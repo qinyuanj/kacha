@@ -158,12 +158,13 @@ export function useSessionLifecycle(options: {
     [store, setActiveKey],
   );
   /** 新建画板并立即落盘占住文件名。画板位满时返回统一文案（#89）。 */
-  const createBoard = useCallback(async (): Promise<string | null> => createBoardSession(store, ports, userRoot, flush, setActiveKey), [store, flush, setActiveKey]);
+  const createBoard = useCallback(async (): Promise<string | null> => createBoardSession(store, ports, userRootRef.current, flush, setActiveKey), [store, flush, setActiveKey]);
   /** 导入画板由本机存储在锁内写好；本页只打开返回路径。 */
   const openImportedBoard = useCallback(async (path: string): Promise<void> => {
-    if (!userRoot) throw new Error("数据根未就绪");
-    if (!await openPath(resolveFromRoot(userRoot, path), true)) throw new Error("导入画板已写入但无法打开，请重新载入画板列表");
-  }, [openPath, userRoot]);
+    const root = userRootRef.current;
+    if (!root) throw new Error("数据根未就绪");
+    if (!await openPath(resolveFromRoot(root, path), true)) throw new Error("导入画板已写入但无法打开，请重新载入画板列表");
+  }, [openPath]);
   /** 关掉标签页且不再保存：画板已删除，或用户放弃一块本机存储已不存在的画板。 */
   const dropSession = useCallback(
     (key: string) => {
@@ -217,17 +218,17 @@ export function useSessionArchive(options: {
   }, [store]);
   /** 归档（#90）：本页开着的先保存再带版本搬，标签页留着、变为只读。 */
   const archiveBoard = useCallback(
-    async (path: string) => archiveBoardSession(store, ports, userRoot, flush, movingSessions.current, movedTo, path),
+    async (path: string) => archiveBoardSession(store, ports, userRootRef.current, flush, movingSessions.current, movedTo, path),
     [store, flush, movedTo],
   );
   /** 取消归档：画板位满时返回统一文案；成功为 null。 */
   const unarchiveBoard = useCallback(
-    async (path: string): Promise<string | null> => unarchiveBoardSession(store, ports, userRoot, movedTo, path),
+    async (path: string): Promise<string | null> => unarchiveBoardSession(store, ports, userRootRef.current, movedTo, path),
     [store, movedTo],
   );
   /** 复制为新画板：归档画板内容只新建写进画板目录并打开，原画板不动。 */
   const copyAsNewBoard = useCallback(
-    async (path: string): Promise<string | null> => copyAsNewBoardSession(store, ports, userRoot, openPath, path),
+    async (path: string): Promise<string | null> => copyAsNewBoardSession(store, ports, userRootRef.current, openPath, path),
     [store, openPath],
   );
   /** 本页打开该路径画板的标签页 key；没打开为 null。 */

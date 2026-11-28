@@ -109,7 +109,7 @@ export function useAppState(): AppStore {
 /** 启动时读能力表覆盖与界面状态；读能力表覆盖失败只降级，读界面状态失败只标记。 */
 export function useStartupReads(
   reads: { capabilityOverride(): Promise<string | null>; uiState(): Promise<string | null> },
-  store: Pick<AppStore, "setTableError" | "setMetadataReady" | "setFatal" | "initialUi" | "uiReadFailedRef">,
+  store: Pick<AppStore, "setTableError" | "setLastSeenVersion" | "setMetadataReady" | "setFatal" | "initialUi" | "uiReadFailedRef">,
   setTable: (table: import("../core/capabilities").CapabilityTable) => void,
 ): void {
   useEffect(() => {
@@ -120,12 +120,28 @@ export function useStartupReads(
         if (startup.tableError) store.setTableError(startup.tableError);
         store.initialUi.current = startup.ui;
         store.uiReadFailedRef.current = startup.uiReadFailed;
+        store.setLastSeenVersion(startup.ui.last_seen_version);
         store.setMetadataReady(true);
       } catch (e) {
         store.setFatal(String(e));
       }
     })();
   }, []);
+}
+
+async function finishRestore(
+  activate: string | null,
+  deps: { openPath(path: string, activate: boolean): Promise<boolean>; createBoardOrExplain(): Promise<void>; toast(message: string): void },
+  setReady: (ready: boolean) => void,
+): Promise<void> {
+  try {
+    if (activate) await deps.openPath(activate, true);
+    else await deps.createBoardOrExplain();
+  } catch (e) {
+    deps.toast(errorMessage(e));
+  } finally {
+    setReady(true);
+  }
 }
 
 /** 恢复标签页：照界面状态里的顺序打开，最后激活当前画板或新建一块。 */
@@ -158,9 +174,7 @@ export function useRestoreTabs(
       // 找不到的画板在这里提示（restorePlan 统一给出，不重复提示）；打开时抛错的只报真实错误。
       const plan = restorePlan(ui, opened, failed);
       for (const notice of plan.notices) deps.toast(notice);
-      if (plan.activate) await deps.openPath(plan.activate, true);
-      else await deps.createBoardOrExplain();
-      store.setReady(true);
+      await finishRestore(plan.activate, deps, store.setReady);
     })();
   }, [deps.metadataReady, deps.settingsLoaded, deps.openPath, deps.createBoardOrExplain, deps.toast]);
 }
@@ -188,15 +202,14 @@ export function useToastTimer(toastText: string | null, setToastText: (text: str
   }, [toastText]);
 }
 
-/** 界面状态的串行写入：后写的覆盖先写的，不并发。 */
-export function useUiStateWriter(write: () => Promise<void>): () => void {
+/** 界面状态的串行写入：后写的覆盖先写的，不并发；调用方可等待严格落盘或忽略异常。 */
+export function useUiStateWriter(write: () => Promise<void>): () => Promise<void> {
   const chain = useRef(Promise.resolve());
-  const persist = useCallback(() => {
+  return useCallback(() => {
     const next = chain.current.then(() => write());
     chain.current = next.catch(() => undefined);
     return next;
   }, [write]);
-  return useCallback(() => void persist().catch(() => undefined), [persist]);
 }
 
 /** 错误的一句话说法。 */

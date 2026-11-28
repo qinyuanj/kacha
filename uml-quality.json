@@ -6,7 +6,9 @@
       "client/src/**/*.test.ts",
       "client/src/**/*.test.tsx",
       "client/src/core/__fixtures__",
-      "client/src/core/testing"
+      "client/src/core/testing",
+      "client/src/shell/testing",
+      "client/src/mygo.ts"
     ]
   }
 }

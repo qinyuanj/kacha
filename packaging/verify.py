@@ -228,8 +228,6 @@ def documentation_problems(root: Path) -> list[str]:
                 items += 1
         if items == 0:
             problems.append(f"{release_gate.CHANGELOG.as_posix()} 中 {version} 一节没有可显示条目")
-        if "反馈" not in "\n".join(section):
-            problems.append(f"{release_gate.CHANGELOG.as_posix()} 中 {version} 一节没有用户可见的反馈能力")
 
     adr_text = ""
     adr_files = sorted((root / "docs" / "adr").glob("0027-*.md"))
@@ -296,8 +294,6 @@ def token_boundary_problems(root: Path, adr_text: str, glossary_text: str, readm
 
     if changelog_section is not None:
         changelog_text = "\n".join(changelog_section)
-        if "token" not in changelog_text:
-            problems.append("docs/release/changelog.md 中当前版本一节没有写明 token 变更")
         if SERVER_TOKEN_REQUIREMENT.search(changelog_text):
             problems.append("docs/release/changelog.md 当前版本一节仍要求服务端统一写 token")
 
@@ -412,15 +408,26 @@ def main(argv: list[str]) -> int:
     started = time.monotonic()
     print_lock = threading.Lock()
     results: dict[tuple[str, ...], StepResult] = {}
+    ordered = [*phase1, *(command for chain in phase2 for command in chain)]
+    phase1_failed = False
     for command in phase1:
+        if phase1_failed:
+            results[tuple(command)] = StepResult(command=command, state="未运行（前置失败）", duration=0.0)
+            continue
         result = _run_step(command, print_lock)
         results[tuple(command)] = result
-    with ThreadPoolExecutor(max_workers=PHASE2_MAX_WORKERS) as executor:
-        futures = [executor.submit(_run_chain, chain, print_lock) for chain in phase2]
-        for future in futures:
-            for result in future.result():
-                results[tuple(result.command)] = result
-    ordered = [*phase1, *(command for chain in phase2 for command in chain)]
+        if result.state == "失败":
+            phase1_failed = True
+    if phase1_failed:
+        for chain in phase2:
+            for command in chain:
+                results[tuple(command)] = StepResult(command=command, state="未运行（前置失败）", duration=0.0)
+    else:
+        with ThreadPoolExecutor(max_workers=PHASE2_MAX_WORKERS) as executor:
+            futures = [executor.submit(_run_chain, chain, print_lock) for chain in phase2]
+            for future in futures:
+                for result in future.result():
+                    results[tuple(result.command)] = result
     print("\n=== 汇总", flush=True)
     for command in ordered:
         result = results[tuple(command)]

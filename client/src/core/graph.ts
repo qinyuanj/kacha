@@ -272,18 +272,24 @@ export interface Removal {
   severed: number;
 }
 
+function cascadeGoneIds(board: Board, ids: string[]): Set<string> {
+  const gone = new Set(ids.filter((id) => board.nodes.some((n) => n.id === id)));
+  for (const e of board.edges) {
+    if (e.system && gone.has(e.from[0]) && board.nodes.find((n) => n.id === e.to[0])?.type === "result") gone.add(e.to[0]);
+  }
+  return gone;
+}
+
 /**
  * 删除节点：不设禁删，删任务节点级联删除其结果列（系统连线指向的结果节点），
  * 连带删除相关连线（含系统连线），受影响任务的图片端口序号紧凑。删排队 / 执行中任务前的「先取消再删」确认由界面负责。
  */
 export function removeNodes(board: Board, ids: string[]): Removal {
-  const gone = new Set(ids.filter((id) => board.nodes.some((n) => n.id === id)));
-  for (const e of board.edges) {
-    if (e.system && gone.has(e.from[0]) && board.nodes.find((n) => n.id === e.to[0])?.type === "result") gone.add(e.to[0]);
-  }
+  const gone = cascadeGoneIds(board, ids);
   const nodes = board.nodes.filter((n) => !gone.has(n.id));
   const touched = board.edges.filter((e) => gone.has(e.from[0]) || gone.has(e.to[0]));
-  let edges = board.edges.filter((e) => !touched.includes(e));
+  const touchedSet = new Set(touched);
+  let edges = board.edges.filter((e) => !touchedSet.has(e));
   const severed = touched.filter((e) => !e.system && gone.has(e.from[0]) && !gone.has(e.to[0])).length;
   const tasks = new Set(touched.filter((e) => !gone.has(e.to[0]) && imagePortIndex(e.to[1]) !== null).map((e) => e.to[0]));
   for (const taskId of tasks) edges = renumber(edges, taskId, imageEdges({ ...board, edges }, taskId));
@@ -396,6 +402,17 @@ export function splitReferenceRefusal(
   return null;
 }
 
+function ruleTargetsFor(board: Board, nodeId: string, fallbackModel: string | null): { model: string; scene: InputScene }[] {
+  const downstream = board.edges.flatMap((e) => {
+    if (e.from[0] !== nodeId) return [];
+    const task = findTask(board, e.to[0]);
+    return task ? [{ model: task.model, scene: (task.layer_decomposition ? "layer_split" : "generate") as InputScene }] : [];
+  });
+  if (downstream.length > 0) return downstream;
+  if (!fallbackModel || board.nodes.find((n) => n.id === nodeId)?.type !== "reference") return [];
+  return [{ model: fallbackModel, scene: "generate" }];
+}
+
 /**
  * 图片节点该按哪条规则标黄（#176）：逐条下游任务按自己的场景取 —— 拆分任务用拆分声明，
  * 其余用该模型的工作流级 / 模型级规则。未接线的参考图按回退模型，结果图没接任务不提示。
@@ -403,28 +420,14 @@ export function splitReferenceRefusal(
 export function inputRulesFor(board: Board, table: CapabilityTable, nodeId: string, fallbackModel: string | null): InputImageRule[] {
   const rules: InputImageRule[] = [];
   const seen = new Set<string>();
-  const downstream = board.edges.filter((e) => e.from[0] === nodeId).map((e) => findTask(board, e.to[0]));
-  for (const modelId of inputRuleModels(board, nodeId, fallbackModel)) {
-    const model = findModel(table, modelId);
-    if (!model) continue;
-    const scene: InputScene = downstream.find((t) => t?.model === modelId)?.layer_decomposition ? "layer_split" : "generate";
-    const key = `${modelId}|${scene}`;
+  for (const target of ruleTargetsFor(board, nodeId, fallbackModel)) {
+    const key = `${target.model}|${target.scene}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    rules.push(inputImageRuleOf(model, "image_edit", scene));
+    const model = findModel(table, target.model);
+    if (model) rules.push(inputImageRuleOf(model, "image_edit", target.scene));
   }
   return rules;
-}
-
-/**
- * 图片节点按哪些模型的输入规则提示：直接下游任务的模型（去重）。
- * 未接线的参考图按调用方给的回退模型（新建任务实际会用的默认模型）；结果图没接任务不提示。
- */
-export function inputRuleModels(board: Board, nodeId: string, fallbackModel: string | null): string[] {
-  const downstream = [...new Set(board.edges.filter((e) => e.from[0] === nodeId).flatMap((e) => findTask(board, e.to[0])?.model ?? []))];
-  if (downstream.length > 0) return downstream;
-  if (board.nodes.find((n) => n.id === nodeId)?.type !== "reference") return [];
-  return fallbackModel ? [fallbackModel] : [];
 }
 
 // 规则判定只有一处实现（imageRule.ts）：标黄、拖线拦截、请求体与提交前快照共用同一套说法。

@@ -53,7 +53,6 @@ function stubBridge(outcomes: { rename?: DesktopOutcome; remove?: DesktopOutcome
       return outcomes.unarchive ?? { ok: true, kind: "", message: "", version: "" };
     },
     readFile: async () => "",
-    writeNewFile: async () => ({ ok: true, kind: "", message: "", version: "" }),
     writeNewFileBase64: async () => ({ ok: true, kind: "", message: "", version: "" }),
     saveCopyAs: async () => ({ ok: true, kind: "", message: "", version: "" }),
     saveResult: async () => ({ ok: true, kind: "", message: "", version: "" }),
@@ -68,8 +67,6 @@ function stubBridge(outcomes: { rename?: DesktopOutcome; remove?: DesktopOutcome
     readModelsCache: async () => "",
     writeModelsCache: async () => ({ ok: true, kind: "", message: "", version: "" }),
     readCapabilityOverride: async () => "",
-    boardsDir: async () => INFO.board_root,
-    userDataRoot: async () => INFO.user_data_root,
   };
   return { bridge: { info: async () => INFO, local }, calls };
 }
@@ -197,13 +194,14 @@ describe("桌面壳的画板方法", () => {
     expect(stub.calls.unarchive[0]).toEqual({ from: to, to: from });
   });
 
-  it("满位 / 已归档 / 版本冲突：Go 的类别原样传给界面", async () => {
-    for (const kind of ["slotsFull", "archived", "conflict"] as const) {
-      const stub = stubBridge({ archive: { ok: false, kind, message: kind, version: "" } });
+  it("满位 / 已归档 / 版本冲突 / 迁移中：Go 的类别映射为对应端口失败类别", async () => {
+    for (const [goKind, expected] of [["slotsFull", "slotsFull"], ["archived", "archived"], ["conflict", "conflict"], ["moving", "conflict"]] as const) {
+      const stub = stubBridge({ archive: { ok: false, kind: goKind, message: goKind, version: "" } });
       const { port } = await createDesktopPort(stub.bridge);
       const failure = await port.board.archive("/~/a", "/~/归档/a").then(() => null, (e: unknown) => portFailureOf(e));
-      expect(failure?.kind).toBe(kind);
-      expect(failure?.message).toBe(kind);
+      expect(failure?.kind).toBe(expected);
+      expect(failure?.code).toBe(goKind);
+      expect(failure?.message).toBe(goKind);
     }
   });
 

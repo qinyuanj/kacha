@@ -241,6 +241,14 @@ func plan(src string) ([]string, error) {
 	return files, nil
 }
 
+type destFile interface {
+	io.WriteCloser
+	Sync() error
+}
+
+// createDest 打开迁移目标文件用于写入；单测替换它模拟落盘损坏，验证读回目标摘要能拦住静默位翻转。
+var createDest = func(path string) (destFile, error) { return os.Create(path) }
+
 // copyOne 复制一份文件并校验：长度与 sha256 都对上才算这一份成功。
 func copyOne(from, to string) (int64, error) {
 	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
@@ -251,7 +259,7 @@ func copyOne(from, to string) (int64, error) {
 		return 0, fail(KindFailed, "读不了 %s: %v", from, err)
 	}
 	defer src.Close()
-	dst, err := os.Create(to)
+	dst, err := createDest(to)
 	if err != nil {
 		return 0, fail(KindFailed, "写不了 %s: %v", to, err)
 	}
@@ -268,11 +276,12 @@ func copyOne(from, to string) (int64, error) {
 	if closeErr != nil {
 		return 0, fail(KindFailed, "收尾 %s 失败：%v", to, closeErr)
 	}
-	want, err := digestOf(from)
+	want := hex.EncodeToString(hash.Sum(nil))
+	got, err := digestOf(to)
 	if err != nil {
 		return 0, err
 	}
-	if got := hex.EncodeToString(hash.Sum(nil)); got != want {
+	if got != want {
 		return 0, fail(KindFailed, "校验 %s 不一致：目标内容与源不同", to)
 	}
 	if info, err := os.Stat(to); err != nil || info.Size() != n {

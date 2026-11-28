@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Board, BoardEdge, BoardNode, TaskNode } from "./board";
-import { BUILTIN_TABLE, type CapabilityTable, type ModelCapability } from "./capabilities";
+import { BUILTIN_TABLE, findModel, inputImageRuleOf, type CapabilityTable, type ModelCapability } from "./capabilities";
 import {
   canConnect,
   chainedEdit,
@@ -13,7 +13,7 @@ import {
   hasDownstreamRecords,
   imageKey,
   imageRuleViolations,
-  inputRuleModels,
+  inputRulesFor,
   layerRelPath,
   moveImagePort,
   nodeImages,
@@ -332,18 +332,19 @@ describe("图层路径与图层键", () => {
   });
 });
 
-describe("图片节点按哪些模型给输入规则提示", () => {
+describe("图片节点按哪些模型与场景给输入规则提示", () => {
   const none = { source: "none" } as const;
   const FLASH = "doubao-seedream-5-0-flash-260915";
+  const ruleOf = (id: string) => findModel(table, id)!.input_image_rule;
 
   it("未接线参考图：画板没有最近选择时按新建任务的默认模型 Flash，而非旗舰档第一个", () => {
     const b = board([node("r", "reference")]);
-    expect(inputRuleModels(b, "r", defaultTaskModel(table, none, b.last_model))).toEqual([FLASH]);
+    expect(inputRulesFor(b, table, "r", defaultTaskModel(table, none, b.last_model))).toEqual([ruleOf(FLASH)]);
   });
 
   it("未接线参考图：画板有最近选择时按该模型", () => {
     const b = { ...board([node("r", "reference")]), last_model: SEEDREAM_PRO };
-    expect(inputRuleModels(b, "r", defaultTaskModel(table, none, b.last_model))).toEqual([SEEDREAM_PRO]);
+    expect(inputRulesFor(b, table, "r", defaultTaskModel(table, none, b.last_model))).toEqual([ruleOf(SEEDREAM_PRO)]);
   });
 
   it("有下游任务的参考图仍按下游任务的模型，去重", () => {
@@ -355,13 +356,37 @@ describe("图片节点按哪些模型给输入规则提示", () => {
       ]),
       last_model: FLASH,
     };
-    expect(inputRuleModels(b, "r", FLASH)).toEqual(["qwen-image-3.0-pro", SEEDREAM_PRO]);
+    expect(inputRulesFor(b, table, "r", FLASH)).toEqual([ruleOf("qwen-image-3.0-pro"), ruleOf(SEEDREAM_PRO)]);
   });
 
   it("结果图只按下游任务提示，没接任务不提示", () => {
-    expect(inputRuleModels(board([node("res", "result")]), "res", FLASH)).toEqual([]);
+    expect(inputRulesFor(board([node("res", "result")]), table, "res", FLASH)).toEqual([]);
     const b = board([node("res", "result"), task("t1", SEEDREAM_PRO)], [edge("res", "out", "t1", "image:0")]);
-    expect(inputRuleModels(b, "res", FLASH)).toEqual([SEEDREAM_PRO]);
+    expect(inputRulesFor(b, table, "res", FLASH)).toEqual([ruleOf(SEEDREAM_PRO)]);
+  });
+
+  it("同一参考图同时连向同模型的普通生成与图层拆分任务时，保留两条场景规则并按模型+场景去重", () => {
+    const flash = findModel(table, FLASH)!;
+    const genRule = inputImageRuleOf(flash, "image_edit", "generate");
+    const splitRule = inputImageRuleOf(flash, "image_edit", "layer_split");
+    expect(genRule).not.toEqual(splitRule);
+
+    const forward = board(
+      [node("r", "reference"), task("tGen", FLASH), task("tSplit", FLASH, { layer_decomposition: true }), task("tGen2", FLASH)],
+      [edge("r", "out", "tGen", "image:0"), edge("r", "out", "tSplit", "image:0"), edge("r", "out", "tGen2", "image:0")],
+    );
+    expect(inputRulesFor(forward, table, "r", null)).toEqual([genRule, splitRule]);
+
+    const reversed = board(
+      [node("r", "reference"), task("tSplit", FLASH, { layer_decomposition: true }), task("tGen", FLASH)],
+      [edge("r", "out", "tSplit", "image:0"), edge("r", "out", "tGen", "image:0")],
+    );
+    expect(inputRulesFor(reversed, table, "r", null)).toEqual([splitRule, genRule]);
+
+    // 未接线参考图无回退模型、未接线结果图、未知下游模型均不误报
+    expect(inputRulesFor(board([node("r", "reference")]), table, "r", null)).toEqual([]);
+    expect(inputRulesFor(board([node("res", "result")]), table, "res", FLASH)).toEqual([]);
+    expect(inputRulesFor(board([node("r", "reference"), task("tUnknown", "missing-model")], [edge("r", "out", "tUnknown", "image:0")]), table, "r", FLASH)).toEqual([]);
   });
 });
 

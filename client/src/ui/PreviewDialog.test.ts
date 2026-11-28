@@ -50,12 +50,13 @@ function actions(patch: Partial<BoardActions> = {}): BoardActions {
   };
 }
 
-async function show(req: PreviewRequest, port: FakePort, board = actions()): Promise<void> {
+async function show(req: PreviewRequest, port: FakePort, board = actions(), onClose = vi.fn()): Promise<ReturnType<typeof vi.fn>> {
   await act(async () =>
     dom.render(
-      createElement(ShellProvider, { port, children: createElement(BoardContext.Provider, { value: board }, createElement(PreviewDialog, { req, toast: vi.fn(), onClose: vi.fn() })) }),
+      createElement(ShellProvider, { port, children: createElement(BoardContext.Provider, { value: board }, createElement(PreviewDialog, { req, toast: vi.fn(), onClose })) }),
     ),
   );
+  return onClose;
 }
 
 /** 按文字找按钮。 */
@@ -76,13 +77,37 @@ describe("放大预览弹窗", () => {
     expect(container.textContent).not.toContain("区域轮廓");
   });
 
-  it("有图层：侧栏列出图层名与透明徽标", async () => {
+  it("有图层：侧栏列出图层名与透明徽标，缩略图走 thumbUrl 并支持键盘切换单层预览", async () => {
     const port = createFakePort();
     port.files.inspectImage = async () => ({ sha256: "a", bytes: 10, width: 100, height: 100, format: "png", has_alpha: true });
     await show({ title: "预览", absPath: "/~/a.png", layers: [{ record: layerRecord(), absPath: "/~/l0.png" }] }, port);
+    await act(async () => undefined);
     expect(container.querySelector(".preview-side")).not.toBeNull();
     expect(container.textContent).toContain("第一层");
     expect(container.textContent).toContain("透明");
+    const thumb = container.querySelector<HTMLImageElement>(".layer-list img")!;
+    expect(thumb.getAttribute("src")).toBe(port.media.thumbUrl("/~/l0.png"));
+    expect(thumb.getAttribute("src")).not.toBe("/~/l0.png");
+    expect(thumb.getAttribute("role")).toBe("button");
+    expect(thumb.tabIndex).toBe(0);
+    expect(thumb.getAttribute("aria-pressed")).toBe("false");
+
+    await act(async () => {
+      thumb.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(thumb.getAttribute("aria-pressed")).toBe("true");
+    expect(container.textContent).toContain("单层：图层1");
+
+    await act(async () => {
+      thumb.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+    });
+    expect(thumb.getAttribute("aria-pressed")).toBe("false");
+    expect(container.textContent).not.toContain("单层：图层1");
+
+    await act(async () => {
+      thumb.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    });
+    expect(thumb.getAttribute("aria-pressed")).toBe("false");
   });
 
   it("结果节点：露出「以此继续编辑」与「加为参考图」", async () => {
@@ -164,5 +189,91 @@ describe("放大预览弹窗", () => {
     expect(ocr.querySelectorAll(".badge").length).toBeGreaterThan(0);
     const foot = container.querySelector(".modal-foot")!;
     expect(foot.querySelector(".modal-foot-note")).not.toBeNull();
+  });
+
+  it("拖拽画框期间连续移动不重复重绑 window 监听，松手后落框", async () => {
+    const port = createFakePort();
+    const target = {
+      label: "图1",
+      edgeRef: { from: ["r1", "out"] as [string, string], to: ["t1", "image:0"] as [string, string] },
+      rects: [] as [number, number, number, number][],
+      render: "highlight_overlay" as const,
+      firstRegion: 0,
+    };
+    await show({ title: "预览", absPath: "/~/a.png", edit: target }, port);
+    const stageImg = container.querySelector<HTMLImageElement>(".preview-base-image")!;
+    vi.spyOn(stageImg, "getBoundingClientRect").mockReturnValue({
+      left: 0, top: 0, width: 100, height: 100, right: 100, bottom: 100, x: 0, y: 0, toJSON: () => ({}),
+    });
+    const addSpy = vi.spyOn(window, "addEventListener");
+    try {
+      await act(async () => {
+        stageImg.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 10, clientY: 10 }));
+      });
+      const bindCallsAfterDown = addSpy.mock.calls.filter(([type]) => type === "pointermove").length;
+      expect(bindCallsAfterDown).toBe(1);
+
+      for (const pos of [20, 40, 60]) {
+        await act(async () => {
+          window.dispatchEvent(new PointerEvent("pointermove", { clientX: pos, clientY: pos }));
+        });
+      }
+      expect(addSpy.mock.calls.filter(([type]) => type === "pointermove").length).toBe(1);
+
+      await act(async () => {
+        window.dispatchEvent(new PointerEvent("pointerup", { clientX: 80, clientY: 80 }));
+      });
+      expect(container.querySelectorAll(".preview-rect")).toHaveLength(1);
+    } finally {
+      addSpy.mockRestore();
+    }
+  });
+
+  it("Escape 优先退出从预览进入的区域编辑再关闭弹窗；编辑态 Delete/Backspace 删除选中区域框", async () => {
+    const port = createFakePort();
+    const target = {
+      label: "图1",
+      edgeRef: { from: ["r1", "out"] as [string, string], to: ["t1", "image:0"] as [string, string] },
+      rects: [[0.1, 0.1, 0.5, 0.5] as [number, number, number, number]],
+      render: "highlight_overlay" as const,
+      firstRegion: 0,
+    };
+    const onClose = await show({ title: "预览", absPath: "/~/a.png", regionTargets: [target] }, port);
+    const dialog = container.querySelector<HTMLElement>("[role='dialog']")!;
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+
+    await act(async () => buttonWithText("图1（1 区域）").click());
+    expect(container.textContent).toContain("编辑区域：图1");
+
+    const stageImg = container.querySelector<HTMLImageElement>(".preview-base-image")!;
+    vi.spyOn(stageImg, "getBoundingClientRect").mockReturnValue({
+      left: 0, top: 0, width: 100, height: 100, right: 100, bottom: 100, x: 0, y: 0, toJSON: () => ({}),
+    });
+    const rectEl = container.querySelector<HTMLElement>("[data-rect-index='0']")!;
+    await act(async () => {
+      rectEl.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 20, clientY: 20 }));
+    });
+    await act(async () => {
+      window.dispatchEvent(new PointerEvent("pointerup", { clientX: 20, clientY: 20 }));
+    });
+    expect(buttonWithText("删除选中").disabled).toBe(false);
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true }));
+    });
+    expect(container.querySelectorAll(".preview-rect")).toHaveLength(0);
+
+    // 第一次 Escape：退出区域编辑回到纯预览，不直接关窗。
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(container.textContent).not.toContain("编辑区域：图1");
+    expect(onClose).not.toHaveBeenCalled();
+
+    // 第二次 Escape：关闭预览弹窗。
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

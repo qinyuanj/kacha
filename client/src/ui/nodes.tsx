@@ -43,6 +43,7 @@ import { useShell } from "./shell";
 import { HoverButton, HoverSpan, useHover } from "./hoverInfo";
 import { Port } from "./ports";
 import type { Rect01 } from "./rects";
+import { usePopoverDismiss } from "./useModalFocus";
 
 /** recorded：直接下游有已提交过的任务，编辑时三选；autoFocus：「以此继续编辑」刚新建的空提示词；draft：等待三选一的未提交文本（画布保管）。 */
 /** portKind：输出端口类型色（只连负向端口 = 负向色）。 */
@@ -241,6 +242,10 @@ export const PromptNodeView = memo(function PromptNodeView({ data, width, height
     setTypedText(null);
     setKeep(true);
   };
+  const cancelEdit = () => {
+    setPending(null);
+    setTypedText(null);
+  };
   const holdFocus = (e: React.MouseEvent) => e.preventDefault();
   const change = (text: string, cursor: number | null = null) => {
     setTypedText(text);
@@ -291,8 +296,7 @@ export const PromptNodeView = memo(function PromptNodeView({ data, width, height
             e.preventDefault();
             fork();
           } else if (e.key === "Escape") {
-            setPending(null);
-            setTypedText(null);
+            cancelEdit();
           }
         }}
         onChange={(e) => {
@@ -335,7 +339,7 @@ export const PromptNodeView = memo(function PromptNodeView({ data, width, height
           <HoverButton onClick={noFork} info={textHoverInfo("保持连线，下游任务全部变脏")}>
             不断开
           </HoverButton>
-          <HoverButton onClick={() => setPending(null)} info={textHoverInfo("放弃这次修改（Esc）")}>
+          <HoverButton onClick={cancelEdit} info={textHoverInfo("放弃这次修改（Esc）")}>
             取消编辑
           </HoverButton>
         </div>
@@ -425,14 +429,16 @@ export function ModelOptions({ table, available }: { table: CapabilityTable; ava
 }
 
 /** 模型说明浮层：档位、参考图上限、待测能力与官方文档链接。导出只作为单测接缝（生产调用都在本文件内）。 */
-export function ModelInfo({ modelId, onClose }: { modelId: string; onClose: () => void }) {
+export function ModelInfo({ modelId, onClose, triggerRef }: { modelId: string; onClose: () => void; triggerRef?: React.RefObject<HTMLElement | null> }) {
   const port = useShell();
   const { table } = useBoardActions();
+  const popoverRef = useRef<HTMLDivElement>(null);
   const model = findModel(table, modelId);
+  usePopoverDismiss(model !== undefined, onClose, popoverRef, triggerRef);
   if (!model) return null;
   const untested = untestedCapabilities(model);
   return (
-    <div className="popover nodrag">
+    <div ref={popoverRef} className="popover nodrag">
       <div className="popover-head">
         <strong>{model.display_name}</strong>
         <button className="link" onClick={onClose}>
@@ -461,14 +467,23 @@ export function ModelInfo({ modelId, onClose }: { modelId: string; onClose: () =
   );
 }
 
+function statusTimerDeps(status: TaskStatus): [TaskStatus["kind"], number | null, number | null] {
+  return [
+    status.kind,
+    status.kind === "running" ? status.startedAt : null,
+    status.kind === "backoff" ? status.retryAt : null,
+  ];
+}
+
 /** 任务状态徽标；排队 / 执行中的计时随每秒刷新。导出只作为单测接缝（生产调用都在本文件内）。 */
 export function StatusBadge({ status }: { status: TaskStatus }) {
   const [now, setNow] = useState(() => Date.now());
+  const [kind, startedAt, retryAt] = statusTimerDeps(status);
   useEffect(() => {
-    if (status.kind !== "running" && status.kind !== "backoff") return;
+    if (kind !== "running" && kind !== "backoff") return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [status]);
+  }, [kind, startedAt, retryAt]);
   switch (status.kind) {
     case "queued":
       return <span className="status status-queued">排队中</span>;
@@ -689,6 +704,67 @@ export function RatioCombo({
   );
 }
 
+function commitLayerCount(draft: string | null, current: number, rule: { min: number; max: number }): number | null {
+  const trimmed = draft?.trim() ?? "";
+  const parsed = trimmed === "" ? NaN : Number(trimmed);
+  if (!Number.isFinite(parsed)) return null;
+  const next = Math.min(rule.max, Math.max(rule.min, Math.trunc(parsed)));
+  return next === current ? null : next;
+}
+
+/**
+ * 图层数量输入框：本地草稿缓冲，失焦 / Enter 时钳制到声明范围并一次性提交（避免边敲边回弹与拆成多步撤销），Esc 放弃修改。
+ * 导出只作为单测接缝（生产调用都在本文件内）。
+ */
+export function LayerCountInput({
+  value,
+  rule,
+  disabled,
+  onCommit,
+}: {
+  value: number | undefined;
+  rule: { min: number; max: number; default: number };
+  disabled: boolean;
+  onCommit: (count: number) => void;
+}) {
+  const current = value ?? rule.default;
+  const [draft, setDraft] = useState<string | null>(null);
+  const draftRef = useRef<string | null>(null);
+  const updateDraft = (next: string | null) => {
+    draftRef.current = next;
+    setDraft(next);
+  };
+  useEffect(() => {
+    if (disabled) updateDraft(null);
+  }, [disabled]);
+  const commit = () => {
+    const next = commitLayerCount(draftRef.current, current, rule);
+    updateDraft(null);
+    if (next !== null) onCommit(next);
+  };
+  return (
+    <input
+      type="number"
+      aria-label="图层数量"
+      className="layer-count nowheel"
+      min={rule.min}
+      max={rule.max}
+      value={draft ?? String(current)}
+      title={`拆分出的图层张数，${rule.min}–${rule.max}，缺省 ${rule.default}`}
+      disabled={disabled}
+      onChange={(e) => updateDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") e.currentTarget.blur();
+        else if (e.key === "Escape") {
+          updateDraft(null);
+          e.currentTarget.blur();
+        }
+      }}
+    />
+  );
+}
+
 /**
  * 份数控件：可选 1 到页面当前并发上限。画板里的份数超过上限时照原值显示、不改写（实际份数在提交时按上限截断）。
  * 锁定（有任务占着任务队列）时置灰。
@@ -716,6 +792,7 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
   const outputOptions = node.output_options ?? DEFAULT_OUTPUT_OPTIONS;
   const { reasons, warnings, unreferenced, toggles } = view;
   const [infoOpen, setInfoOpen] = useState(false);
+  const infoButtonRef = useRef<HTMLButtonElement>(null);
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const updateInternals = useUpdateNodeInternals();
   const model = findModel(table, node.model);
@@ -808,7 +885,7 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
               {!listed && <option disabled value={node.model}>{modelLabel}</option>}
               <ModelOptions table={table} available={availableModels} />
             </select>
-            <HoverButton className="icon" aria-label="模型说明" info={textHoverInfo("模型说明")} onClick={() => setInfoOpen((v) => !v)} disabled={!model}>
+            <HoverButton ref={infoButtonRef} className="icon" aria-label="模型说明" info={textHoverInfo("模型说明")} onClick={() => setInfoOpen((v) => !v)} disabled={!model}>
               ⓘ
             </HoverButton>
           </div>
@@ -818,7 +895,7 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
               <label><input type="checkbox" checked={outputOptions.watermark} disabled={locked} onChange={(e) => apply({ kind: "setOutputOptions", taskId: node.id, options: { ...outputOptions, watermark: e.target.checked } })} />水印</label>
             </div>
           )}
-          {infoOpen && <ModelInfo modelId={node.model} onClose={() => setInfoOpen(false)} />}
+          {infoOpen && <ModelInfo modelId={node.model} onClose={() => setInfoOpen(false)} triggerRef={infoButtonRef} />}
 
           {(ports.layerDecomposition || ports.transparentBackground) && (
             <div className="toggles nodrag">
@@ -873,16 +950,11 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
           </select>
           <span className="muted small" title="auto：921600–4624220 像素保持原尺寸，较小放到 1K，较大缩到 2K">底图跟随输入，图层跟随元素</span>
           {layerMaxImages && (
-            <input
-              type="number"
-              aria-label="图层数量"
-              className="layer-count"
-              min={layerMaxImages.min}
-              max={layerMaxImages.max}
-              value={node.layer_max_images ?? layerMaxImages.default}
-              title={`拆分出的图层张数，${layerMaxImages.min}–${layerMaxImages.max}，缺省 ${layerMaxImages.default}`}
+            <LayerCountInput
+              value={node.layer_max_images}
+              rule={layerMaxImages}
               disabled={locked}
-              onChange={(e) => apply({ kind: "setLayerMaxImages", taskId: node.id, count: Number(e.target.value) })}
+              onCommit={(count) => apply({ kind: "setLayerMaxImages", taskId: node.id, count })}
             />
           )}
         </div>

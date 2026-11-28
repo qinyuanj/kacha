@@ -255,6 +255,19 @@ class PublishCoordinatorTest(RepoFixture):
         self.assertEqual(len(self.gitea.releases), 1)
         self.assertNotIn(("create_release", TAG), self.gitea.calls)
 
+    def test_forwards_repo_root_into_signature_verification(self):
+        self.write_assets()
+        self.signature_ok.stop()
+        with mock.patch.object(
+            publish_release.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess(list(publish_release.RELEASE_TOOL), 0, stdout="", stderr=""),
+        ) as run_mock:
+            code, _ = self.run_publish()
+        self.assertEqual(code, 0)
+        run_mock.assert_called_once()
+        self.assertEqual(run_mock.call_args.kwargs.get("cwd"), self.root)
+
 
 class DefaultReleaseDirTest(RepoFixture):
     """#246：--release-dir 的默认值就是正式构建的输出目录，仓库根的 release/ 不再参与发布。

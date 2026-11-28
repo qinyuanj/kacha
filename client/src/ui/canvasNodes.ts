@@ -70,9 +70,12 @@ type NodeBase = Pick<Node, "id" | "position" | "selected" | "measured" | "classN
 /** 画布上真的画出来的节点：本版本不认识的类型没有位置（也永远不渲染）。 */
 type PlacedNode = Exclude<BoardNode, { type: "unknown" }>;
 
+/** 一次 canvasNodes 调用内预建的 id → 节点索引，消除端口标签与提示词引导里的重复线性查找。 */
+type IndexedCanvasInput = CanvasNodeInput & { nodeById: ReadonlyMap<string, BoardNode> };
+
 /** 图片端口来源：参考图与结果节点各自的标签与绝对路径；源节点不存在时标签为「?」、没有路径。 */
-function labelOf(input: CanvasNodeInput, id: string): ImagePortInfo {
-  const src = input.board.nodes.find((n) => n.id === id);
+function labelOf(input: IndexedCanvasInput, id: string): ImagePortInfo {
+  const src = input.nodeById.get(id);
   if (src?.type === "reference") return { label: src.display_name, absPath: resolveFromRoot(input.userRoot, src.path) };
   if (src?.type === "result") return { label: src.file, absPath: resolveFromRoot(input.userRoot, src.path) };
   return { label: "?", absPath: null };
@@ -84,7 +87,7 @@ function isPromptPortEdge(edge: { from: [string, string]; to: [string, string] }
 }
 
 /** 某任务接了哪些图片（按端口升序）：「图N」的序号与来源标签；读不到路径的来源不成为条目（叠加图不可点）。 */
-function guideImagesOf(input: CanvasNodeInput, taskId: string): PromptReferenceGuideTask["images"] {
+function guideImagesOf(input: IndexedCanvasInput, taskId: string): PromptReferenceGuideTask["images"] {
   return imageEdges(input.board, taskId).flatMap((imageEdge, index) => {
     const info = labelOf(input, imageEdge.from[0]);
     return info.absPath ? [{ port: index + 1, label: info.label, absPath: info.absPath, rects: imageEdge.region?.rects ?? [] }] : [];
@@ -92,12 +95,12 @@ function guideImagesOf(input: CanvasNodeInput, taskId: string): PromptReferenceG
 }
 
 /** 提示词节点的「图N」引导：直接下游任务逐个列出（同一任务只算一次），没有可点条目的任务不出现。 */
-function promptGuidesOf(input: CanvasNodeInput, promptId: string): PromptReferenceGuideTask[] {
+function promptGuidesOf(input: IndexedCanvasInput, promptId: string): PromptReferenceGuideTask[] {
   const groups: PromptReferenceGuideTask[] = [];
   const taskIds = new Set<string>();
   for (const promptEdge of input.board.edges) {
     if (!isPromptPortEdge(promptEdge, promptId)) continue;
-    const task = input.board.nodes.find((n) => n.id === promptEdge.to[0]);
+    const task = input.nodeById.get(promptEdge.to[0]);
     if (task?.type !== "task" || taskIds.has(task.id)) continue;
     taskIds.add(task.id);
     const modelName = findModel(input.table, task.model)?.display_name ?? task.model;
@@ -134,7 +137,7 @@ function baseNodeOf(input: CanvasNodeInput, n: PlacedNode): NodeBase {
 }
 
 /** 提示词节点：下游有已提交过的任务时编辑三选一；聚焦请求、未提交草稿与输出端口色都由画布状态给。 */
-function promptNodeOf(input: CanvasNodeInput, n: PromptNode): Node {
+function promptNodeOf(input: IndexedCanvasInput, n: PromptNode): Node {
   return {
     ...baseNodeOf(input, n),
     type: "prompt",
@@ -150,7 +153,7 @@ function promptNodeOf(input: CanvasNodeInput, n: PromptNode): Node {
 }
 
 /** 结果节点：结果回灌到任务上才按下游模型规则提示；没接任务不提示。 */
-function resultNodeOf(input: CanvasNodeInput, n: ResultNode): Node {
+function resultNodeOf(input: IndexedCanvasInput, n: ResultNode): Node {
   return {
     ...baseNodeOf(input, n),
     ...imageBox(input, n),
@@ -160,12 +163,12 @@ function resultNodeOf(input: CanvasNodeInput, n: ResultNode): Node {
 }
 
 /** 参考图节点：没接任务时按新建任务会用的默认模型提示。 */
-function referenceNodeOf(input: CanvasNodeInput, n: ReferenceNode): Node {
+function referenceNodeOf(input: IndexedCanvasInput, n: ReferenceNode): Node {
   return { ...baseNodeOf(input, n), ...imageBox(input, n), type: "reference", data: { node: n, rules: rulesOf(input, n.id), missing: input.missing.has(n.id) } };
 }
 
 /** 端口行：图片槽带来源标签与区域事实，叠加锁定行从属原图、没有自己的连线。 */
-function slotOf(input: CanvasNodeInput, taskId: string, s: PortSlot): ImageSlotInfo {
+function slotOf(input: IndexedCanvasInput, taskId: string, s: PortSlot): ImageSlotInfo {
   const src = labelOf(input, s.edge.from[0]);
   if (s.kind === "overlay") return { kind: "overlay", port: s.port, userPort: s.userPort, label: src.label, absPath: null, handleIndex: null, rects: [], firstRegion: 0, edgeRef: null };
   return {
@@ -182,7 +185,7 @@ function slotOf(input: CanvasNodeInput, taskId: string, s: PortSlot): ImageSlotI
 }
 
 /** 生成任务节点：端口、任务视图、锁定、工作流、端口槽、区域渲染、状态摘要、展开与运行按钮（与菜单同一条目）。 */
-function taskNodeOf(input: CanvasNodeInput, n: TaskNode): Node {
+function taskNodeOf(input: IndexedCanvasInput, n: TaskNode): Node {
   // 节点用缓存事实；运行前 App 逐张重新探测，同样的事实得出同样的原因。
   const view = taskView(input.board, input.table, n.id, { missingNodes: input.missing, alphaByNode: input.alphaByNode, discovery: input.discovery, concurrency: input.concurrency })!;
   const render = effectiveRegionRender(findModel(input.table, n.model));
@@ -210,7 +213,7 @@ function taskNodeOf(input: CanvasNodeInput, n: TaskNode): Node {
 }
 
 /** 单个画板节点：本版本不认识的类型整条原样保留在画板文件里，不渲染。 */
-function nodeOf(input: CanvasNodeInput, n: BoardNode): Node[] {
+function nodeOf(input: IndexedCanvasInput, n: BoardNode): Node[] {
   if (n.type === "unknown") return [];
   switch (n.type) {
     case "prompt":
@@ -226,5 +229,6 @@ function nodeOf(input: CanvasNodeInput, n: BoardNode): Node[] {
 
 /** 画布节点列表：顺序与画板节点一致，未知类型不出现。 */
 export function canvasNodes(input: CanvasNodeInput): Node[] {
-  return input.board.nodes.flatMap((n) => nodeOf(input, n));
+  const indexed: IndexedCanvasInput = { ...input, nodeById: new Map(input.board.nodes.map((n) => [n.id, n])) };
+  return input.board.nodes.flatMap((n) => nodeOf(indexed, n));
 }

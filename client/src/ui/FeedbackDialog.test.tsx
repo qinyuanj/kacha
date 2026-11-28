@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
 import { ShellProvider } from "./shell";
-import { FeedbackDialog, redactFeedbackText } from "./FeedbackDialog";
+import { FeedbackDialog, feedbackBoardName, redactFeedbackText } from "./FeedbackDialog";
 import { FEEDBACK_AUTH_REQUIRED, FEEDBACK_TOKEN_NOTICE, FEEDBACK_TOKEN_SCOPE } from "../core/feedback";
 import type { FeedbackAttachment, FeedbackOutcome, FeedbackSpec } from "../shell/port";
 
@@ -32,7 +32,7 @@ function byText<T extends Element>(selector: string, text: string): T {
 }
 
 async function show(port: FakePort, onClose: () => void = () => undefined): Promise<void> {
-  await act(async () => root.render(createElement(ShellProvider, { port, children: createElement(FeedbackDialog, { version: "1.8.0", build: "42", boardName: "/tmp/boards/项目 A.kacha", onClose }) })));
+  await act(async () => root.render(createElement(ShellProvider, { port, children: createElement(FeedbackDialog, { version: "1.8.0", build: "42", boardName: "/tmp/boards/项目 A.ugcboard.json", onClose }) })));
 }
 
 async function setInput(label: string, value: string): Promise<void> {
@@ -99,6 +99,8 @@ describe("反馈对话框（#206）", () => {
   });
 
   it("预览显示版本、构建、系统、仅名字的画板名与脱敏正文", async () => {
+    expect(feedbackBoardName("C:\\Users\\demo\\boards\\测试画板.ugcboard.json")).toBe("测试画板");
+    expect(feedbackBoardName("")).toBe("");
     await show(createFakePort());
     await setInput("正文", "打开 C:/secret/项目 时失败，密钥 sk-abcdef");
     await click("预览");
@@ -367,16 +369,24 @@ describe("反馈预览、结局与重试（#208）", () => {
     expect(findButton("已复制内容")?.disabled).toBe(true);
   });
 
-  it("发送中禁用确认按钮，结局回来后显示回执", async () => {
+  it("发送中禁用确认按钮并屏蔽 Escape / 遮罩关闭，结局回来后显示回执与底部关闭按钮", async () => {
     let resolveSend: (outcome: FeedbackOutcome) => void = () => undefined;
+    const onClose = vi.fn();
     const port = createFakePort({ feedbackSend: () => new Promise<FeedbackOutcome>((resolve) => { resolveSend = resolve; }) });
-    await show(port);
+    await show(port, onClose);
     await setInput("正文", "等待发送");
     await click("预览");
     await click("确认发送");
     expect(byText<HTMLButtonElement>("button", "确认发送").disabled).toBe(true);
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      container.querySelector(".modal-backdrop")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
     await act(async () => resolveSend(SUCCESS));
     expect(container.textContent).toContain("已提交 #17");
+    await click("关闭");
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("预览取消不发送，失败后关闭只回调一次且不重复发送", async () => {
@@ -399,12 +409,14 @@ describe("反馈预览、结局与重试（#208）", () => {
 });
 
 describe("Gitea 一键授权（#242）", () => {
-  it("未授权时显示一键授权按钮，拦下预览且不发送", async () => {
+  it("未授权时显示一键授权按钮与直连 Gitea 说明，拦下预览且不发送", async () => {
     const port = createFakePort({ feedbackAuthStatus: { authorized: false, pending: false, message: "" } });
     await show(port);
     await setInput("正文", "未授权正文");
     expect(findButton("一键授权 Gitea")).not.toBeUndefined();
     expect(findButton("预览")!.disabled).toBe(true);
+    expect(container.textContent).toContain("授权 token 只保存在本机，提交时直接向 Gitea 发起请求，不经过中继。");
+    expect(container.textContent).not.toContain("交给中继");
     expect(container.textContent).toContain(FEEDBACK_AUTH_REQUIRED);
     expect(port.calls.feedback).toHaveLength(0);
   });

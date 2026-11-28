@@ -2,7 +2,7 @@
 //
 // 界面只认 ShellPort（见 shell/port.ts），本文件负责 MyGo 桌面实现。
 // 画板、文件与元数据经 MyGo 绑定（Go 侧 internal/localstore 与 internal/localservice）落到本机数据根；
-// 还没实现的能力（如结果中转）按 features 关掉，
+// 未开放或桥上未绑定的能力按 features 关掉，
 // 调用时以 kind: "unavailable" 拒绝：界面据此标「尚不可用」，不失败得更晚，也不伪装成功。
 //
 // 桥（DesktopBridge）是 Go 绑定在页面侧的形状；测试用假桥，不必起窗口。
@@ -62,8 +62,7 @@ export interface DesktopLocalBridge {
   readFile(path: string): Promise<string>;
   /** 本机选图（#154）：Go 弹系统对话框并按路径读成 base64——页面拿不到本机路径，也读不到数据根之外的文件。 */
   pickImages(multiple: boolean): Promise<DesktopPickedImage[]>;
-  writeNewFile(path: string, bytes: Uint8Array): Promise<DesktopOutcome>;
-  /** 与 writeNewFile 相同，字节以 base64 传（Uint8Array 在 JSON 里解不进 Go 的 []byte）。 */
+  /** 原子写新文件，字节以 base64 传（Uint8Array 在 JSON 里解不进 Go 的 []byte）。 */
   writeNewFileBase64(path: string, data: string): Promise<DesktopOutcome>;
   /** 把数据根里的图片另存为用户选的位置（#130 的「另存为…」兜底）。 */
   saveCopyAs(path: string): Promise<DesktopOutcome>;
@@ -80,8 +79,6 @@ export interface DesktopLocalBridge {
   readModelsCache(): Promise<string>;
   writeModelsCache(text: string): Promise<DesktopOutcome>;
   readCapabilityOverride(): Promise<string>;
-  boardsDir(): Promise<string>;
-  userDataRoot(): Promise<string>;
 }
 
 /** Go 侧选中的本机图片（Local.PickImages）：name 是文件名，data 是 base64 的原始字节。 */

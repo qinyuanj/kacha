@@ -2,6 +2,7 @@
 // App 里只留「把这些函数接到界面上」的转发（转发体里没有分支，复杂度记在这里）。
 import type { Board } from "../core/board";
 import type { SizeTier } from "../core/boardSize";
+import { errorText } from "../core/errors";
 import type { Session } from "./useBoardSessions";
 import { UNAVAILABLE_TEXT } from "../core/uiText";
 import { packExportDisabled, usageNoticeVisible } from "./appUiState";
@@ -84,14 +85,16 @@ export const orDefault = <T,>(value: T | null | undefined, fallback: T): T => (v
 /** 可选字符串：没有时给空串。 */
 export const orEmpty = (value: string | null | undefined): string => orDefault(value, "");
 
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set<string>();
+
 /** 当前画板的锁定集（没有画板时为空集）。 */
 export function lockedOf(locked: ReadonlySet<string> | undefined): ReadonlySet<string> {
-  return locked ?? new Set<string>();
+  return locked ?? EMPTY_STRING_SET;
 }
 
 /** 当前画板已经手过的任务（没有画板时为空集）。 */
 export function handledOf(handled: ReadonlySet<string> | undefined): ReadonlySet<string> {
-  return handled ?? new Set<string>();
+  return handled ?? EMPTY_STRING_SET;
 }
 
 /** 记录的版本号：没有版本时为 undefined。 */
@@ -112,10 +115,19 @@ export function dismissBoardNotice(session: Session | undefined, dismiss: (key: 
   dismiss(session.key);
 }
 
-/** 归档画板的取消归档 / 复制。 */
-export function archivedAction(archived: string | null, run: (path: string) => Promise<string | null>): void {
-  if (!archived) return;
-  void run(archived);
+/** 归档画板的取消归档 / 复制：画板位满或出错时提示原因。 */
+export function archivedAction(
+  archived: string | null,
+  run: (path: string) => Promise<string | null>,
+  toast: (message: string) => void,
+): Promise<void> {
+  if (!archived) return Promise.resolve();
+  return run(archived).then(
+    (refusal) => {
+      if (refusal) toast(refusal);
+    },
+    (e) => toast(errorText(e)),
+  );
 }
 
 /** 画板包菜单里点了一项之后该做什么。 */

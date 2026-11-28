@@ -80,7 +80,7 @@ def validate_release_assets(manifest: dict[str, object], expected_version: str) 
     if version != expected_version or not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", version):
         raise SystemExit(f"发布资产版本必须等于 mygo.config.ts 的 {expected_version}，当前是 {version!r}")
     if manifest.get("platform") != "windows-amd64":
-        raise SystemExit(f"发布资产的平台必须是 windows/amd64，当前是 {manifest.get('platform')!r}")
+        raise SystemExit(f"发布资产的平台必须是 windows-amd64，当前是 {manifest.get('platform')!r}")
     url = manifest.get("url")
     if not isinstance(url, str) or f"/v{version}/" not in url or "://" not in url:
         raise SystemExit(f"发布包 URL 必须指向 v{version} 的 Gitea Release 附件")

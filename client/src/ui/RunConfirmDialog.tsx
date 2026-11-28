@@ -4,6 +4,7 @@ import { useState } from "react";
 import { toggled } from "../core/collections";
 import type { ConfirmItem } from "../core/submission";
 import { ItemProblems, SendTextBody } from "./SendTextDialog";
+import { closeOnBackdrop, useModalFocus } from "./useModalFocus";
 
 interface Props {
   items: ConfirmItem[];
@@ -56,13 +57,14 @@ function RunConfirmRow(input: {
 export function RunConfirmDialog({ items, scope, onConfirm, onCancel }: Props) {
   const [checked, setChecked] = useState(() => runnableTaskIds(items));
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const modalProps = useModalFocus({ onClose: onCancel });
   const blocked = items.filter((item) => item.reasons.length > 0).length;
   const toggleCheck = (taskId: string) => setChecked((current) => toggled(current, taskId));
   const toggleExpand = (taskId: string) => setExpanded((current) => toggled(current, taskId));
 
   return (
-    <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onCancel()}>
-      <div className="modal modal-wide" role="dialog" aria-label="确认运行">
+    <div className="modal-backdrop" onMouseDown={(event) => closeOnBackdrop(event, onCancel)}>
+      <div {...modalProps} className="modal modal-wide" aria-label="确认运行">
         <div className="modal-head">
           <h2>确认运行（{scope === "selection" ? "选中子图" : "整个画板"}）</h2>
         </div>

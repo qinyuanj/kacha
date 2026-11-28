@@ -2,7 +2,7 @@
 // 同步、纯：弹确认框、选文件、读图片宽高与 sha 等副作用由界面先做完，把事实放进变更；时钟不进来，撤销步由 sessions 落账。
 // 规则都在这里：变更属于哪一类、撤销步描述与归并键（由变更种类决定）、后置管线（图片端口同步 → 自动宽高比）、运行期锁定。
 import type { OutputOptions } from "./gateway";
-import { isLayerSize, outputOptions } from "./gateway";
+import { DEFAULT_OUTPUT_OPTIONS, isLayerSize, outputOptions } from "./gateway";
 import { syncAutoRatios } from "./autoRatio";
 import { taskCount, type Board, type BoardEdge, type PortRef, type PromptNode, type Region, type TaskNode } from "./board";
 import { findModel, type CapabilityTable } from "./capabilities";
@@ -360,17 +360,25 @@ function sizeDraft(board: Board, change: ChangeOf<"setTier" | "setRatio">, env: 
   }
 }
 
-function layerDraft(board: Board, change: ChangeOf<"setLayerSize" | "setOutputOptions" | "setLayerMaxImages">): Draft {
+function sameOutputOptions(a: OutputOptions | undefined, b: OutputOptions): boolean {
+  const cur = a ?? DEFAULT_OUTPUT_OPTIONS;
+  return cur.output_format === b.output_format && cur.response_format === b.response_format && cur.watermark === b.watermark;
+}
+
+function layerDraft(board: Board, change: ChangeOf<"setLayerSize" | "setLayerMaxImages">): Draft {
   switch (change.kind) {
     case "setLayerSize":
       if (!isLayerSize(change.size)) return { board };
-      return { board: mapTask(board, change.taskId, (t) => ({ ...t, layer_size: change.size })), step: { label: "修改图层尺寸" } };
+      return { board: mapTask(board, change.taskId, (t) => ((t.layer_size ?? "auto") === change.size ? t : { ...t, layer_size: change.size })), step: { label: "修改图层尺寸" } };
     case "setLayerMaxImages":
       if (!Number.isInteger(change.count) || change.count < 1) return { board };
       return { board: mapTask(board, change.taskId, (t) => (t.layer_max_images === change.count ? t : { ...t, layer_max_images: change.count })), step: { label: "修改图层数量" } };
-    case "setOutputOptions":
-      return { board: mapTask(board, change.taskId, (t) => ({ ...t, output_options: outputOptions(change.options) })), step: { label: "修改输出选项" } };
   }
+}
+
+function outputOptionsDraft(board: Board, change: ChangeOf<"setOutputOptions">): Draft {
+  const next = outputOptions(change.options);
+  return { board: mapTask(board, change.taskId, (t) => (sameOutputOptions(t.output_options, next) ? t : { ...t, output_options: next })), step: { label: "修改输出选项" } };
 }
 
 /** 画板开关的中文说法：撤销步与界面同一个词。 */
@@ -460,7 +468,7 @@ const HANDLERS: DraftHandlers = {
   setRatio: sizeDraft,
   setLayerSize: layerDraft,
   setLayerMaxImages: layerDraft,
-  setOutputOptions: layerDraft,
+  setOutputOptions: outputOptionsDraft,
   setCount: countDraft,
   setTaskFlag: countDraft,
   setModel: modelDraft,
@@ -533,6 +541,8 @@ function finishEdit(board: Board, change: BoardChange, cls: ChangeClass, d: Draf
   return { board: next, step: d.step ?? null, ...extras };
 }
 
+const GEOMETRY = new Set<BoardChange["kind"]>(["move", "resize", "nudge"]);
+
 /** 应用一次画板变更。被拒或无变化时返回原画板（同一引用）、撤销步为 null。 */
 export function editBoard(board: Board, change: BoardChange, env: EditEnv): EditResult {
   const cls = changeClass(change);
@@ -540,5 +550,7 @@ export function editBoard(board: Board, change: BoardChange, env: EditEnv): Edit
   if (cls === "view") return { board: d.board, step: null, ...extrasOf(d) };
   // 用户变更本身没改动（被拒、落点无效）就不跑管线，免得把无关的补算记成这一步。
   if (cls === "user" && d.board === board) return { board, step: null, ...hintOf(d) };
+  // 纯几何变更只动位置 / 尺寸，不影响端口、宽高比或锁定面，直接跳过后置管线与锁定比对。
+  if (GEOMETRY.has(change.kind)) return { board: d.board, step: d.step!, ...extrasOf(d) };
   return finishEdit(board, change, cls, d, env);
 }

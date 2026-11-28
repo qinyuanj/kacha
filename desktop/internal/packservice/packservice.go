@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"github.com/qinyuanj/kacha/desktop/internal/dataroot"
+	"github.com/qinyuanj/kacha/desktop/internal/localstore"
 	"github.com/qinyuanj/kacha/desktop/internal/packimport"
 )
 
@@ -57,11 +58,21 @@ type Snapshot struct {
 	Outcome *Outcome `json:"outcome"`
 }
 
+// Config 是画板包服务的装配参数。
+type Config struct {
+	Root  string
+	Roots *dataroot.Roots
+	// Store 非空时导入直接交由 packimport.NewWithStore 复用同一本地存储实例；
+	// 为空时按 Roots 或 Root 构造，保持既有调用方式兼容。
+	Store *localstore.Store
+}
+
 // Service 是绑定给页面的画板包服务。
 type Service struct {
 	root string
 	// roots 是可切换的数据根（迁移 #161）：装了它，导入与导出都跟着走。
 	roots *dataroot.Roots
+	store *localstore.Store
 
 	// export 是画板包导出的独立状态：与导入互不阻塞，也各自有取消标记。
 	export exportState
@@ -76,18 +87,26 @@ type Service struct {
 
 // New 造一个以 root 为数据根的服务。
 func New(root string) *Service {
-	return &Service{root: root}
+	return NewWithConfig(Config{Root: root})
 }
 
 // NewFollowing 造一个跟着共享数据根走的服务：迁移切换后导入与导出都落到新位置。
 func NewFollowing(roots *dataroot.Roots) *Service {
-	return &Service{roots: roots}
+	return NewWithConfig(Config{Roots: roots})
+}
+
+// NewWithConfig 按给定配置构造画板包服务。
+func NewWithConfig(cfg Config) *Service {
+	return &Service{root: cfg.Root, roots: cfg.Roots, store: cfg.Store}
 }
 
 // Root 返回当前数据根。
 func (s *Service) Root() string {
 	if s.roots != nil {
 		return s.roots.Current()
+	}
+	if s.store != nil {
+		return s.store.Root()
 	}
 	return s.root
 }
@@ -97,7 +116,7 @@ func (s *Service) Root() string {
 // 导入会往数据根里写任务目录与画板，写成旧位置在切换后就没用了；导出也在搬同一批文件，
 // 与迁移抢着读同一份内容。两边都直接失败，给用户一句「等迁移结束」，而不是静默丢写。
 func (s *Service) moving() bool {
-	return s.roots != nil && s.roots.Moving()
+	return (s.roots != nil && s.roots.Moving()) || (s.store != nil && s.store.Moving())
 }
 
 // Pick 让用户选一个画板包，返回它的绝对路径；取消时返回空串。
@@ -127,10 +146,11 @@ func (s *Service) Start(packPath string) Outcome {
 	if info, err := os.Stat(packPath); err != nil || info.IsDir() {
 		return Outcome{Kind: "invalid", Step: packimport.StepCheck, Message: "选中的画板包读不出来：" + packPath}
 	}
+	s.mu.Lock()
 	if s.moving() {
+		s.mu.Unlock()
 		return Outcome{Kind: KindMoving, Step: packimport.StepCheck, Message: "正在迁移数据位置，完成前不能导入画板包"}
 	}
-	s.mu.Lock()
 	if s.running {
 		s.mu.Unlock()
 		return Outcome{Kind: "busy", Message: "已有导入在进行，请等它结束"}
@@ -162,12 +182,22 @@ func (s *Service) Cancel() {
 	}
 }
 
+func (s *Service) newImporter() *packimport.Importer {
+	if s.store != nil {
+		return packimport.NewWithStore(s.store)
+	}
+	if s.roots != nil {
+		return packimport.NewWithStore(localstore.NewFollowing(s.roots))
+	}
+	return packimport.New(s.Root())
+}
+
 // run 在后台跑一次导入，把进度与结局写回快照。
 func (s *Service) run(packPath string, generation int64) {
 	// stale 报告这次导入是否已经被取消（或已被新的一次顶掉）。
 	stale := func() bool { return s.generation.Load() != generation }
 
-	importer := packimport.New(s.Root())
+	importer := s.newImporter()
 	importer.OnCancel(stale)
 	importer.OnProgress(func(p packimport.Progress) {
 		s.mu.Lock()

@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Board } from "../core/board";
 import { createFakePort } from "../shell/testing/fakePort";
-import { archiveBoardSession, copyAsNewBoardSession, deleteBoardSession, editable, freePathIn, reloadBoardSession, renameBoardSession, unarchiveBoardSession, type SessionPorts, type SessionStore } from "./boardSessionsOps";
+import { archiveBoardSession, copyAsNewBoardSession, deleteBoardSession, editable, freePathIn, openBoardPath, reloadBoardSession, renameBoardSession, unarchiveBoardSession, type SessionPorts, type SessionStore } from "./boardSessionsOps";
 
 /** 一块画板。 */
 const board = (title = "a"): Board => ({ format_version: 2, title, viewport: { zoom: 1, x: 0, y: 0 }, nodes: [], edges: [], extra: {} });
@@ -172,6 +172,39 @@ describe("改名", () => {
     expect(port.calls.rename).toHaveLength(0);
     expect(apply).not.toHaveBeenCalled();
     expect(store.sessionOf("k1")).toMatchObject({ status: "ok", notice: "归档画板只读，不能编辑。" });
+  });
+
+  it("落盘刷新版本后用最新版本号改名，落盘报错则中止改名", async () => {
+    const port = createFakePort({ boards: [{ path: "/~/a.ugcboard.json", main: "{}", version: "v2" }] });
+    const store = storeOf([okSession("k1", "/~/a.ugcboard.json", "a")]);
+    const flush = vi.fn(async () => {
+      store.patch("k1", (x) => ({ ...x, version: "v2" }));
+    });
+    await renameBoardSession(store, port as unknown as SessionPorts, flush, vi.fn(), vi.fn(), () => false, new Set(), "k1", "新名字");
+    expect(port.calls.rename).toHaveLength(1);
+    expect(port.calls.rename[0].version).toBe("v2");
+
+    const portFail = createFakePort({ boards: [{ path: "/~/a.ugcboard.json", main: "{}", version: "v1" }] });
+    const storeFail = storeOf([okSession("k1", "/~/a.ugcboard.json", "a")]);
+    const flushFail = vi.fn(async () => {
+      storeFail.patch("k1", (x) => ({ ...x, saveError: "写盘失败" }));
+    });
+    await renameBoardSession(storeFail, portFail as unknown as SessionPorts, flushFail, vi.fn(), vi.fn(), () => false, new Set(), "k1", "新名字");
+    expect(portFail.calls.rename).toHaveLength(0);
+  });
+
+  it("并发打开同一路径：只保留一个会话标签页", async () => {
+    const main = JSON.stringify(board("并发画板"));
+    const port = createFakePort({ boards: [{ path: "/~/a.ugcboard.json", main, version: "v1" }] });
+    const store = storeOf([]);
+    const active: string[] = [];
+    const results = await Promise.all([
+      openBoardPath(store, port as unknown as SessionPorts, "/~", true, (k) => active.push(k), "/~/a.ugcboard.json"),
+      openBoardPath(store, port as unknown as SessionPorts, "/~", true, (k) => active.push(k), "/~/a.ugcboard.json"),
+    ]);
+    expect(results).toEqual([true, true]);
+    expect(store.sessionsRef.current).toHaveLength(1);
+    expect(active).toEqual([store.sessionsRef.current[0].key, store.sessionsRef.current[0].key]);
   });
 });
 

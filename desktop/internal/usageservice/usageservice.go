@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/qinyuanj/kacha/desktop/internal/localstore"
@@ -86,6 +87,7 @@ type CleanResult struct {
 
 // Service 是页面能调用的本机用量能力。
 type Service struct {
+	mu    sync.Mutex
 	store *localstore.Store
 	now   func() time.Time
 }
@@ -354,6 +356,8 @@ func (s *Service) moveToRecycle(dir string, stat dirStat, m *recycleManifest) (C
 
 // Cleanup 只处理执行时仍可靠未引用的任务目录；预览里的清单不构成授权。
 func (s *Service) Cleanup(dirs []string) CleanResult {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	result := CleanResult{OK: true, Moved: []Candidate{}, Skipped: []string{}, Failed: []string{}}
 	refs, unreadable, err := s.references()
 	if err != nil {
@@ -390,6 +394,8 @@ func (s *Service) Cleanup(dirs []string) CleanResult {
 
 // Recycle 列出回收区条目；到期与否按注入时钟判定，14 天内绝不提前删除。
 func (s *Service) Recycle() []RecycleEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	out := []RecycleEntry{}
 	for _, r := range s.loadManifest().Entries {
 		out = append(out, RecycleEntry{
@@ -411,6 +417,8 @@ func (s *Service) findRecord(id string) (recycleManifest, int) {
 
 // Restore 把一份内容恢复到原位置；原位置已有内容时拒绝，绝不覆盖。
 func (s *Service) Restore(id string) Outcome {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	m, idx := s.findRecord(id)
 	if idx < 0 {
 		return failed(KindMissing, "回收区里没有这一项")
@@ -449,6 +457,8 @@ func (s *Service) Restore(id string) Outcome {
 
 // PurgeExpired 只清理用户确认过的期满项；未到期内容与画板、归档都不碰。
 func (s *Service) PurgeExpired() Outcome {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	m := s.loadManifest()
 	kept := []recycleRecord{}
 	purged := 0
@@ -471,18 +481,103 @@ func (s *Service) PurgeExpired() Outcome {
 	return Outcome{OK: true, Message: fmt.Sprintf("已清理 %d 个期满项", purged)}
 }
 
+func mergeStat(dst *dirStat, add dirStat) {
+	dst.bytes += add.bytes
+	if add.last > dst.last {
+		dst.last = add.last
+	}
+}
+
+func scanDateDir(dayAbs, dateName string, tasks map[string]dirStat) (dirStat, error) {
+	var dayTotal dirStat
+	children, err := os.ReadDir(dayAbs)
+	if err != nil {
+		return dayTotal, err
+	}
+	for _, c := range children {
+		if c.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		abs := filepath.Join(dayAbs, c.Name())
+		if !c.IsDir() {
+			info, err := c.Info()
+			if err != nil {
+				return dayTotal, err
+			}
+			mergeStat(&dayTotal, dirStat{bytes: info.Size(), last: info.ModTime().Unix()})
+			continue
+		}
+		st, err := statDir(abs)
+		if err != nil {
+			return dayTotal, err
+		}
+		mergeStat(&dayTotal, st)
+		if !strings.HasPrefix(c.Name(), ".") {
+			tasks[dateName+"/"+c.Name()] = st
+		}
+	}
+	return dayTotal, nil
+}
+
+// scanTree 单遍统计数据根总字节、画板目录字节与全部任务目录体量，避免对同一子树重复 WalkDir。
+func (s *Service) scanTree() (dirStat, dirStat, map[string]dirStat, error) {
+	var total, boards dirStat
+	tasks := map[string]dirStat{}
+	rootPath := s.store.Root()
+	top, err := os.ReadDir(rootPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return total, boards, tasks, nil
+	}
+	if err != nil {
+		return total, boards, nil, err
+	}
+	for _, d := range top {
+		if d.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		abs := filepath.Join(rootPath, d.Name())
+		if !d.IsDir() {
+			info, err := d.Info()
+			if err != nil {
+				return total, boards, nil, err
+			}
+			st := dirStat{bytes: info.Size(), last: info.ModTime().Unix()}
+			mergeStat(&total, st)
+			if strings.EqualFold(d.Name(), localstore.BoardsDir) {
+				boards = st
+			}
+			continue
+		}
+		if strings.EqualFold(d.Name(), localstore.BoardsDir) {
+			st, err := statDir(abs)
+			if err != nil {
+				return total, boards, nil, err
+			}
+			boards = st
+			mergeStat(&total, st)
+			continue
+		}
+		if dateDir.MatchString(d.Name()) {
+			dayStat, err := scanDateDir(abs, d.Name(), tasks)
+			if err != nil {
+				return total, boards, nil, err
+			}
+			mergeStat(&total, dayStat)
+			continue
+		}
+		st, err := statDir(abs)
+		if err != nil {
+			return total, boards, nil, err
+		}
+		mergeStat(&total, st)
+	}
+	return total, boards, tasks, nil
+}
+
 // Usage 扫描数据根，给出真实字节、任务目录体量与持久化的提醒档位。
 func (s *Service) Usage() (Usage, error) {
 	u := Usage{ByDate: []DateBytes{}, Unreferenced: []Candidate{}}
-	root, err := statDir(s.store.Root())
-	if err != nil {
-		return u, err
-	}
-	boards, err := statDir(s.store.BoardDir())
-	if err != nil {
-		return u, err
-	}
-	tasks, err := s.taskDirs()
+	root, boards, tasks, err := s.scanTree()
 	if err != nil {
 		return u, err
 	}

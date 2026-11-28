@@ -67,4 +67,41 @@ describe("高级设置接线", () => {
     await act(async () => undefined);
     expect(problem).toBe("保存设置失败：写不进去");
   });
+
+  it("清除密钥后晚到的旧模型发现不会复活，且切主题不覆盖新设置", async () => {
+    const port = createFakePort();
+    let resolveDiscovery: ((models: string[]) => void) | null = null;
+    port.core.settingsPorts.fetch = () =>
+      new Promise((resolve) => {
+        resolveDiscovery = (ids: string[]) =>
+          resolve(new Response(JSON.stringify({ data: ids.map((id) => ({ id })) }), { status: 200 }));
+      });
+    let latest: ReturnType<typeof useSettings> | null = null;
+    const Probe = () => {
+      latest = useSettings();
+      return null;
+    };
+    await act(async () => dom.render(createElement(ShellProvider, { port, children: createElement(Probe) })));
+    await act(async () => undefined);
+
+    await act(async () => {
+      await latest!.save({ ...latest!.settings, base_url: "http://gw.example:3001", concurrency: 3 }, "sk-old");
+    });
+    expect(resolveDiscovery).not.toBeNull();
+    const finishStale = resolveDiscovery as unknown as (models: string[]) => void;
+
+    await act(async () => {
+      await latest!.save({ ...latest!.settings, base_url: "http://gw.example:3001", concurrency: 3 }, "");
+    });
+    await act(async () => {
+      finishStale(["doubao-seedream-5-0-260128"]);
+    });
+    expect(latest!.discovery).toEqual({ source: "none" });
+
+    await act(async () => {
+      await latest!.setTheme("dark");
+    });
+    expect(latest!.settings.theme).toBe("dark");
+    expect(latest!.settings.concurrency).toBe(3);
+  });
 });

@@ -580,3 +580,99 @@ func TestImportReportsProgress(t *testing.T) {
 		t.Fatalf("最后的进度 = %d/%d, want 全部做完", lastDone, lastTotal)
 	}
 }
+
+// zip 炸弹防护：超过解压上限的清单或资产条目都被拒绝，本地数据不改、不残留临时目录。
+func TestImportRejectsOversizedEntries(t *testing.T) {
+	t.Run("oversized_manifest", func(t *testing.T) {
+		root := seededRoot(t)
+		before := snapshot(t, root)
+		huge := make([]byte, maxReadEntryBytes+1)
+		pack := buildPack(t,
+			zipEntry{name: "manifest.json", data: huge},
+			zipEntry{name: "画板/画板一.ugcboard.json", data: []byte(boardText)},
+		)
+		_, err := New(root).Import(pack)
+		var failure *Error
+		if !errors.As(err, &failure) || failure.Kind != KindCorrupt || failure.Step != StepCheck {
+			t.Fatalf("err = %v, want corrupt at check", err)
+		}
+		if got := snapshot(t, root); !sameSnapshot(before, got) {
+			t.Fatalf("拒绝后本地数据变了：%v", diffKeys(before, got))
+		}
+	})
+
+	t.Run("oversized_asset", func(t *testing.T) {
+		oldLimit := maxWriteEntryBytes
+		maxWriteEntryBytes = 64 << 10
+		t.Cleanup(func() { maxWriteEntryBytes = oldLimit })
+
+		root := seededRoot(t)
+		before := snapshot(t, root)
+		pack := buildPack(t,
+			zipEntry{name: "manifest.json", data: manifestV2("1.0.0", []string{"画板/画板一.ugcboard.json"}, nil)},
+			zipEntry{name: "画板/画板一.ugcboard.json", data: []byte(boardText)},
+			zipEntry{name: "2026-01-02/t1/task.json", data: []byte("{}")},
+			zipEntry{name: "2026-01-02/t1/result.png", data: make([]byte, (64<<10)+1)},
+		)
+		_, err := New(root).Import(pack)
+		var failure *Error
+		if !errors.As(err, &failure) || failure.Kind != KindCorrupt || failure.Step != StepExtract {
+			t.Fatalf("err = %v, want corrupt at extract", err)
+		}
+		if got := snapshot(t, root); !sameSnapshot(before, got) {
+			t.Fatalf("拒绝后本地数据变了：%v", diffKeys(before, got))
+		}
+		if leftovers := tempDirs(t, root); len(leftovers) != 0 {
+			t.Fatalf("临时目录留下了：%v", leftovers)
+		}
+	})
+}
+
+// 跨多块（>64 KiB）流式比对参考图：逐字节一致时跳过，尾字节不同时报冲突且保留本地原件。
+func TestImportSameFileStreamingMultiChunk(t *testing.T) {
+	root := t.TempDir()
+	refRel := "导入参考图/abc.png"
+	refAbs := filepath.Join(root, filepath.FromSlash(refRel))
+	if err := os.MkdirAll(filepath.Dir(refAbs), 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	baseData := make([]byte, 80<<10)
+	for i := range baseData {
+		baseData[i] = byte(i % 251)
+	}
+	if err := os.WriteFile(refAbs, baseData, 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	samePack := buildPack(t,
+		zipEntry{name: "manifest.json", data: manifestV2("1.0.0", []string{"画板/画板一.ugcboard.json"}, nil)},
+		zipEntry{name: "画板/画板一.ugcboard.json", data: []byte(boardText)},
+		zipEntry{name: refRel, data: baseData},
+	)
+	report, err := New(root).Import(samePack)
+	if err != nil {
+		t.Fatalf("Import identical: %v", err)
+	}
+	if len(report.Conflicts) != 0 {
+		t.Fatalf("一致参考图误报冲突：%v", report.Conflicts)
+	}
+
+	diffData := append([]byte(nil), baseData...)
+	diffData[len(diffData)-1] ^= 0xff
+	diffPack := buildPack(t,
+		zipEntry{name: "manifest.json", data: manifestV2("1.0.0", []string{"画板/画板一.ugcboard.json"}, nil)},
+		zipEntry{name: "画板/画板一.ugcboard.json", data: []byte(boardText)},
+		zipEntry{name: refRel, data: diffData},
+	)
+	report, err = New(root).Import(diffPack)
+	if err != nil {
+		t.Fatalf("Import conflict: %v", err)
+	}
+	if len(report.Conflicts) != 1 || report.Conflicts[0] != refRel {
+		t.Fatalf("尾字节不同的参考图应报冲突：%v", report.Conflicts)
+	}
+	kept, err := os.ReadFile(refAbs)
+	if err != nil || string(kept) != string(baseData) {
+		t.Fatalf("本机参考图被改动")
+	}
+}

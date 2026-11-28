@@ -2,9 +2,11 @@ package usageservice
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -303,6 +305,138 @@ func TestRecycleRetentionAndPartialFailure(t *testing.T) {
 	}
 	if _, err := os.Stat(archived); err != nil {
 		t.Fatalf("归档画板不参与按时间删除：%v", err)
+	}
+}
+
+// Usage 单遍扫描同时覆盖画板、任务目录、元数据、顶层文件与日期目录下隐藏目录，不重复计入任务字节。
+func TestUsageSinglePassCountsAllCategoriesWithoutDoubleCounting(t *testing.T) {
+	root := t.TempDir()
+	older := time.Date(2026, 11, 10, 1, 0, 0, 0, time.UTC)
+	newer := time.Date(2026, 11, 20, 2, 0, 0, 0, time.UTC)
+	board := `{"nodes":[{"type":"result","path":"2026-11-01/task1/result.png"}]}`
+	writeAt(t, filepath.Join(root, localstore.BoardsDir, "a.ugcboard.json"), board, older)
+	writeAt(t, filepath.Join(root, "2026-11-01", "task1", "result.png"), "12345", older)
+	writeAt(t, filepath.Join(root, "2026-11-02", "task2", "result.png"), "1234567", newer)
+	writeAt(t, filepath.Join(root, "2026-11-01", ".hidden", "scratch.bin"), "1234", older)
+	writeAt(t, filepath.Join(root, localstore.MetaDir, "settings.json"), "123", older)
+	writeAt(t, filepath.Join(root, "api-key.protected"), "12", older)
+
+	svc := NewWithClock(localstore.New(root), fixedClock(newer))
+	u, err := svc.Usage()
+	if err != nil {
+		t.Fatalf("Usage: %v", err)
+	}
+	wantBoards := int64(len(board))
+	wantTasks := int64(5 + 7)
+	wantMeta := int64(4 + 3 + 2)
+	if u.BoardsBytes != wantBoards {
+		t.Fatalf("boards_bytes = %d, want %d", u.BoardsBytes, wantBoards)
+	}
+	if u.TotalBytes != wantBoards+wantTasks+wantMeta {
+		t.Fatalf("total_bytes = %d, want %d", u.TotalBytes, wantBoards+wantTasks+wantMeta)
+	}
+	if u.MetaBytes != wantMeta {
+		t.Fatalf("meta_bytes = %d, want %d", u.MetaBytes, wantMeta)
+	}
+	if u.LastAccess != newer.Unix() {
+		t.Fatalf("last_access = %d, want %d", u.LastAccess, newer.Unix())
+	}
+	if len(u.ByDate) != 2 || u.ByDate[0].Bytes != 5 || u.ByDate[1].Bytes != 7 {
+		t.Fatalf("by_date = %+v", u.ByDate)
+	}
+	if len(u.Unreferenced) != 1 || u.Unreferenced[0].Dir != "2026-11-02/task2" {
+		t.Fatalf("unreferenced = %+v", u.Unreferenced)
+	}
+}
+
+// 并发执行 Cleanup / Restore / PurgeExpired 时互斥串行，回收清单不丢记录、不撞编号。
+func TestConcurrentCleanupRestoreAndPurgeSerializeManifest(t *testing.T) {
+	root := t.TempDir()
+	baseTime := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	writeAt(t, filepath.Join(root, localstore.BoardsDir, "a.ugcboard.json"), `{"nodes":[]}`, baseTime)
+
+	var clockMu sync.Mutex
+	current := baseTime
+	svc := NewWithClock(localstore.New(root), func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return current
+	})
+
+	// 先移入 2 个旧条目（稍后满 14 天供 PurgeExpired 清理）和 2 个近期条目（供 Restore 恢复）。
+	for i := 0; i < 2; i++ {
+		writeAt(t, filepath.Join(root, "2026-11-01", fmt.Sprintf("old%d", i), "result.png"), "old", baseTime)
+	}
+	if res := svc.Cleanup([]string{"2026-11-01/old0", "2026-11-01/old1"}); !res.OK || len(res.Moved) != 2 {
+		t.Fatalf("初始旧条目清理失败：%+v", res)
+	}
+
+	clockMu.Lock()
+	current = baseTime.Add(10 * 24 * time.Hour)
+	clockMu.Unlock()
+	for i := 0; i < 2; i++ {
+		writeAt(t, filepath.Join(root, "2026-11-02", fmt.Sprintf("restore%d", i), "result.png"), "keep", baseTime)
+	}
+	if res := svc.Cleanup([]string{"2026-11-02/restore0", "2026-11-02/restore1"}); !res.OK || len(res.Moved) != 2 {
+		t.Fatalf("待恢复条目清理失败：%+v", res)
+	}
+	var restoreIDs []string
+	for _, e := range svc.Recycle() {
+		if strings.HasPrefix(e.Dir, "2026-11-02/") {
+			restoreIDs = append(restoreIDs, e.ID)
+		}
+	}
+
+	// 再推进到第 15 天：old0/old1 已期满，restore0/restore1 仅 5 天仍可恢复，同时新准备 fresh0..fresh3 并发清理。
+	clockMu.Lock()
+	current = baseTime.Add(15 * 24 * time.Hour)
+	clockMu.Unlock()
+	for i := 0; i < 4; i++ {
+		writeAt(t, filepath.Join(root, "2026-11-03", fmt.Sprintf("fresh%d", i), "result.png"), "fresh", baseTime)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			res := svc.Cleanup([]string{fmt.Sprintf("2026-11-03/fresh%d", n)})
+			if !res.OK || len(res.Moved) != 1 {
+				t.Errorf("并发 Cleanup(%d) = %+v", n, res)
+			}
+		}(i)
+	}
+	for _, id := range restoreIDs {
+		wg.Add(1)
+		go func(rid string) {
+			defer wg.Done()
+			if out := svc.Restore(rid); !out.OK {
+				t.Errorf("并发 Restore(%s) = %+v", rid, out)
+			}
+		}(id)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if out := svc.PurgeExpired(); !out.OK {
+			t.Errorf("并发 PurgeExpired = %+v", out)
+		}
+	}()
+	wg.Wait()
+
+	remaining := svc.Recycle()
+	if len(remaining) != 4 {
+		t.Fatalf("最终回收区条目数 = %d, want 4（fresh0..fresh3）：%+v", len(remaining), remaining)
+	}
+	ids := map[string]bool{}
+	for _, e := range remaining {
+		if ids[e.ID] {
+			t.Fatalf("回收区出现重复 ID：%s", e.ID)
+		}
+		ids[e.ID] = true
+		if !strings.HasPrefix(e.Dir, "2026-11-03/fresh") {
+			t.Fatalf("回收区残留了非预期条目：%+v", e)
+		}
 	}
 }
 

@@ -40,8 +40,8 @@ func bindServices(shell *shellapp.Shell, roots *dataroot.Roots) {
 	// Clipboard 读写系统剪贴板（#129 / #130）：粘贴截图不必先存成文件，画板上的图也能交给别的软件。
 	// 复制按路径读数据根里的字节（localstore 自带越界拒绝），界面不把整张图搬过 IPC。
 	mygo.BindAs("Clipboard", clipboard.NewBound(store.ReadFile))
-	// Pack 选包并导入（#131）：包在本机解压合并，全程不出数据根。
-	pack := packservice.NewFollowing(roots)
+	// Pack 选包并导入（#131）：包在本机解压合并，全程不出数据根，复用共享 store 守住画板位互斥。
+	pack := packservice.NewWithConfig(packservice.Config{Roots: roots, Store: store})
 	mygo.BindAs("Pack", pack)
 	// Gateway 在本机发网关请求并把密钥交给 Windows 系统保护（#152）：
 	// 密钥文件落在同一份数据根，不按凭据分身份；迁移时和别的数据一起复制过去。
@@ -59,11 +59,7 @@ func bindServices(shell *shellapp.Shell, roots *dataroot.Roots) {
 	})
 	mygo.BindAs("Update", updates)
 	mygo.BindAs("Diagnostics", diagnostics.NewFollowing(shell.Version(), roots, func() []string {
-		key, err := gw.ReadApiKey()
-		if err != nil || key == "" {
-			return nil
-		}
-		return []string{key}
+		return collectDiagnosticSecrets(gw, feedbackAuth)
 	}))
 	// Storage 迁移本机数据位置（#161）：复制校验后原子切换数据根记录与共享数据根。
 	// 迁移前先问一遍在途操作：打包 / 导入期间两边都在搬同一份文件，必须等它们结束。
@@ -77,6 +73,22 @@ func bindServices(shell *shellapp.Shell, roots *dataroot.Roots) {
 		return ""
 	})
 	mygo.BindAs("Storage", storageSvc)
+}
+
+// collectDiagnosticSecrets 汇总需要从诊断日志和诊断包中抹除的本机凭据：网关密钥与反馈 OAuth token。
+func collectDiagnosticSecrets(gw *gateway.Service, feedbackAuth *feedbackauth.Service) []string {
+	var secrets []string
+	if gw != nil {
+		if key, err := gw.ReadApiKey(); err == nil && key != "" {
+			secrets = append(secrets, key)
+		}
+	}
+	if feedbackAuth != nil {
+		if token, err := feedbackAuth.Token(); err == nil && token != "" {
+			secrets = append(secrets, token)
+		}
+	}
+	return secrets
 }
 
 // statePath 返回数据根记录（shell-state.json）的位置：它在应用数据目录里，不在数据根里——

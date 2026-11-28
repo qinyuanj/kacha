@@ -1,6 +1,4 @@
 node_modules/
 dist/
-../server/target/
-src-tauri/gen/
 test-results/
 playwright-report/

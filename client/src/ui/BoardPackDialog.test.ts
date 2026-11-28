@@ -65,11 +65,21 @@ describe("画板包模态", () => {
     expect(container.querySelector("progress")?.getAttribute("max")).toBe("1");
   });
 
-  it("进度中点背景不关闭，只能取消", async () => {
+  it("进度中点背景或按 Escape 都不关闭，非进度阶段按 Escape 可关闭且带 aria-modal", async () => {
     const onClose = vi.fn();
     await show({ stage: "progress", title: "正在导出" }, { onClose });
-    await act(async () => (container.querySelector(".modal-backdrop") as HTMLElement).click());
+    expect(container.querySelector("[role='dialog']")?.getAttribute("aria-modal")).toBe("true");
+    await act(async () => {
+      (container.querySelector(".modal-backdrop") as HTMLElement).dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
     expect(onClose).not.toHaveBeenCalled();
+
+    await show({ stage: "importDone", message: "部分导入", conflicts: [], notice: null }, { onClose });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("进度：可以取消", async () => {

@@ -2,10 +2,14 @@ package packservice
 
 import (
 	"archive/zip"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/qinyuanj/kacha/desktop/internal/localstore"
+	"github.com/qinyuanj/kacha/desktop/internal/packimport"
 )
 
 // buildPack 造一个最小可导入的画板包（一个任务目录 + 一块画板）。
@@ -105,5 +109,48 @@ func TestStartRejectsSecondImportWhileRunning(t *testing.T) {
 	// 立刻再开一份：第一份还没跑完（或刚好跑完，那就再看一次 running）。
 	if got := svc.Start(pack); got.Kind != "" && got.Kind != "busy" {
 		t.Fatalf("第二次 Start = %+v, want busy 或已结束", got)
+	}
+}
+
+// Config.Store 非空时导入复用同一 localstore.Store（受同一画板位与锁保护）；为空时保持兼容。
+func TestNewWithConfigUsesProvidedStoreAndKeepsNilCompatible(t *testing.T) {
+	root := t.TempDir()
+	store := localstore.New(root)
+	for i := 1; i <= localstore.BoardSlots; i++ {
+		if _, r := store.CreateBoard(fmt.Sprintf("已占%d", i), "{}"); !r.OK {
+			t.Fatalf("CreateBoard #%d: %+v", i, r)
+		}
+	}
+	svc := NewWithConfig(Config{Store: store})
+	if got := svc.Start(buildPack(t)); !got.OK {
+		t.Fatalf("Start = %+v", got)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	var snap Snapshot
+	for time.Now().Before(deadline) {
+		snap = svc.Snapshot()
+		if !snap.Running && snap.Outcome != nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if snap.Outcome == nil || snap.Outcome.OK || snap.Outcome.Kind != packimport.KindSlotsFull {
+		t.Fatalf("满位共享 Store 导入结局 = %+v, want slotsFull", snap.Outcome)
+	}
+
+	compatRoot := t.TempDir()
+	compatSvc := NewWithConfig(Config{Root: compatRoot})
+	if got := compatSvc.Start(buildPack(t)); !got.OK {
+		t.Fatalf("compat Start = %+v", got)
+	}
+	for time.Now().Before(deadline) {
+		snap = compatSvc.Snapshot()
+		if !snap.Running && snap.Outcome != nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if snap.Outcome == nil || !snap.Outcome.OK {
+		t.Fatalf("Store 为空时兼容导入结局 = %+v, want OK", snap.Outcome)
 	}
 }

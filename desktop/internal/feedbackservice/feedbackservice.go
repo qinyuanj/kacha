@@ -4,9 +4,11 @@ package feedbackservice
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
+	"hash"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -112,6 +114,11 @@ type dedupEntry struct {
 	at     time.Time
 }
 
+type inflightCall struct {
+	done    chan struct{}
+	outcome Outcome
+}
+
 // Service 持有 HTTP 客户端与本机短期去重状态；token 只用于单次请求和内存指纹。
 type Service struct {
 	cfg    Config
@@ -119,8 +126,10 @@ type Service struct {
 	client *http.Client
 	now    func() time.Time
 
-	mu    sync.Mutex
-	dedup map[string]dedupEntry
+	mu       sync.Mutex
+	dedup    map[string]dedupEntry
+	inflight map[string]*inflightCall
+	resetGen uint64
 }
 
 // New 造一个直连 Gitea 的反馈服务。
@@ -133,7 +142,7 @@ func New(cfg Config) *Service {
 	}
 	return &Service{
 		cfg: cfg, auth: cfg.Auth, client: &http.Client{Timeout: 30 * time.Second},
-		now: time.Now, dedup: map[string]dedupEntry{},
+		now: time.Now, dedup: map[string]dedupEntry{}, inflight: map[string]*inflightCall{},
 	}
 }
 
@@ -142,13 +151,49 @@ func redact(text string) string {
 	return strings.TrimSpace(redaction.Redact(text))
 }
 
-// contentFingerprint 把提交者与完整内容折成短期内存键；token 及其哈希不持久化。
+func writeHashString(h hash.Hash, s string) {
+	var lenBuf [8]byte
+	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(s)))
+	_, _ = h.Write(lenBuf[:])
+	_, _ = io.WriteString(h, s)
+}
+
+func writeHashBytes(h hash.Hash, b []byte) {
+	var lenBuf [8]byte
+	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(b)))
+	_, _ = h.Write(lenBuf[:])
+	_, _ = h.Write(b)
+}
+
+// contentFingerprint 把提交者与完整内容流式折成短期内存键；token 及其哈希不持久化。
 func contentFingerprint(token string, spec Spec) string {
-	payload, _ := json.Marshal(spec)
 	h := sha256.New()
-	_, _ = h.Write([]byte(token))
-	_, _ = h.Write([]byte{0})
-	_, _ = h.Write(payload)
+	writeHashString(h, token)
+	writeHashString(h, spec.Title)
+	writeHashString(h, spec.Category)
+	writeHashString(h, spec.Body)
+	writeHashString(h, spec.Version)
+	writeHashString(h, spec.Build)
+	writeHashString(h, spec.OS)
+	writeHashString(h, spec.BoardName)
+	writeHashString(h, spec.Contact)
+
+	var countBuf [8]byte
+	binary.BigEndian.PutUint64(countBuf[:], uint64(len(spec.Screenshots)))
+	_, _ = h.Write(countBuf[:])
+	for _, shot := range spec.Screenshots {
+		writeHashString(h, shot.Name)
+		writeHashString(h, shot.ContentType)
+		writeHashBytes(h, shot.Data)
+	}
+	if spec.DiagnosticsPack == nil {
+		_, _ = h.Write([]byte{0})
+	} else {
+		_, _ = h.Write([]byte{1})
+		writeHashString(h, spec.DiagnosticsPack.Name)
+		writeHashString(h, spec.DiagnosticsPack.ContentType)
+		writeHashBytes(h, spec.DiagnosticsPack.Data)
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -172,6 +217,7 @@ func (s *Service) AuthStart() feedbackauth.Start {
 func (s *Service) AuthReset() error {
 	s.mu.Lock()
 	s.dedup = map[string]dedupEntry{}
+	s.resetGen++
 	s.mu.Unlock()
 	if s.auth == nil {
 		return nil
@@ -204,23 +250,32 @@ func (s *Service) Send(spec Spec) Outcome {
 	safe.Category = category
 	safe.Title = redact(spec.Title)
 	safe.Body = redact(spec.Body)
+	safe.BoardName = redact(spec.BoardName)
+	safe.Contact = redact(spec.Contact)
 	fingerprint := contentFingerprint(token, safe)
-	if out, ok := s.lookupDuplicate(fingerprint); ok {
-		return out
+	call, startGen, existing, reused := s.beginSend(fingerprint)
+	if reused {
+		return existing
 	}
+	var created *createdIssue
+	var outcome Outcome
+	defer func() {
+		s.finishSend(fingerprint, call, startGen, created, outcome)
+	}()
 
 	title := strings.TrimSpace(safe.Title)
 	if title == "" {
 		title = "[" + categoryLabel[category] + "] " + firstRunes(safe.Body, 40)
 	}
 	issueBody := composeBody(safe.Body, metadata{
-		version: strings.TrimSpace(spec.Version), build: strings.TrimSpace(spec.Build),
-		os: strings.TrimSpace(spec.OS), boardName: strings.TrimSpace(spec.BoardName),
-		contact: strings.TrimSpace(spec.Contact),
+		version: strings.TrimSpace(safe.Version), build: strings.TrimSpace(safe.Build),
+		os: strings.TrimSpace(safe.OS), boardName: safe.BoardName,
+		contact: safe.Contact,
 	})
-	created, err := s.createIssue(title, issueBody, category, token)
+	issue, err := s.createIssue(title, issueBody, category, token)
 	if err != nil {
-		return outcomeForError(err)
+		outcome = outcomeForError(err)
+		return outcome
 	}
 
 	uploads := make([]Attachment, 0, len(spec.Screenshots)+1)
@@ -230,9 +285,10 @@ func (s *Service) Send(spec Spec) Outcome {
 	}
 	var links []string
 	for _, attachment := range uploads {
-		assetURL, uploadErr := s.uploadAsset(created.Number, attachment, token)
+		assetURL, uploadErr := s.uploadAsset(issue.Number, attachment, token)
 		if uploadErr != nil {
-			return outcomeForError(uploadErr)
+			outcome = outcomeForError(uploadErr)
+			return outcome
 		}
 		if strings.HasPrefix(attachment.ContentType, "image/") {
 			links = append(links, fmt.Sprintf("![%s](%s)", attachment.Name, assetURL))
@@ -241,13 +297,15 @@ func (s *Service) Send(spec Spec) Outcome {
 		}
 	}
 	if len(links) > 0 {
-		if err := s.patchIssue(created.Number, issueBody+"\n\n---\n\n"+strings.Join(links, "\n\n"), token); err != nil {
-			return outcomeForError(err)
+		if err := s.patchIssue(issue.Number, issueBody+"\n\n---\n\n"+strings.Join(links, "\n\n"), token); err != nil {
+			outcome = outcomeForError(err)
+			return outcome
 		}
 	}
 
-	s.remember(fingerprint, created)
-	return Outcome{OK: true, Kind: KindOK, Message: fmt.Sprintf("已提交 #%d", created.Number), Number: created.Number, URL: created.HTMLURL}
+	created = &issue
+	outcome = Outcome{OK: true, Kind: KindOK, Message: fmt.Sprintf("已提交 #%d", issue.Number), Number: issue.Number, URL: issue.HTMLURL}
+	return outcome
 }
 
 // validateAttachments 在发请求前拦下不合规附件，给出可操作的稳定文案。
@@ -269,30 +327,58 @@ func validateAttachments(spec Spec) *Outcome {
 	return nil
 }
 
-func (s *Service) lookupDuplicate(fingerprint string) (Outcome, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	entry, ok := s.dedup[fingerprint]
-	if !ok {
-		return Outcome{}, false
+func duplicateOutcome(number int, url string) Outcome {
+	return Outcome{
+		OK:      true,
+		Kind:    KindDuplicate,
+		Message: fmt.Sprintf("刚刚已提交过 #%d", number),
+		Number:  number,
+		URL:     url,
 	}
-	if s.now().Sub(entry.at) > dedupWindow {
-		delete(s.dedup, fingerprint)
-		return Outcome{}, false
-	}
-	return Outcome{OK: true, Kind: KindDuplicate, Message: fmt.Sprintf("刚刚已提交过 #%d", entry.number), Number: entry.number, URL: entry.url}, true
 }
 
-func (s *Service) remember(fingerprint string, issue createdIssue) {
+func (s *Service) beginSend(fingerprint string) (*inflightCall, uint64, Outcome, bool) {
+	s.mu.Lock()
+	if entry, ok := s.dedup[fingerprint]; ok {
+		if s.now().Sub(entry.at) <= dedupWindow {
+			s.mu.Unlock()
+			return nil, 0, duplicateOutcome(entry.number, entry.url), true
+		}
+		delete(s.dedup, fingerprint)
+	}
+	if waitCall, busy := s.inflight[fingerprint]; busy {
+		s.mu.Unlock()
+		<-waitCall.done
+		return nil, 0, waitCall.outcome, true
+	}
+	call := &inflightCall{done: make(chan struct{})}
+	s.inflight[fingerprint] = call
+	gen := s.resetGen
+	s.mu.Unlock()
+	return call, gen, Outcome{}, false
+}
+
+func (s *Service) finishSend(fingerprint string, call *inflightCall, startGen uint64, created *createdIssue, outcome Outcome) {
 	now := s.now()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	for key, entry := range s.dedup {
-		if now.Sub(entry.at) > dedupWindow {
-			delete(s.dedup, key)
+	if created != nil {
+		call.outcome = duplicateOutcome(created.Number, created.HTMLURL)
+		if s.resetGen == startGen {
+			for key, entry := range s.dedup {
+				if now.Sub(entry.at) > dedupWindow {
+					delete(s.dedup, key)
+				}
+			}
+			s.dedup[fingerprint] = dedupEntry{number: created.Number, url: created.HTMLURL, at: now}
 		}
+	} else {
+		call.outcome = outcome
 	}
-	s.dedup[fingerprint] = dedupEntry{number: issue.Number, url: issue.HTMLURL, at: now}
+	if s.inflight[fingerprint] == call {
+		delete(s.inflight, fingerprint)
+	}
+	close(call.done)
+	s.mu.Unlock()
 }
 
 func firstRunes(text string, limit int) string {

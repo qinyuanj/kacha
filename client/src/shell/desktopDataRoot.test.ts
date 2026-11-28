@@ -62,6 +62,7 @@ describe("数据位置（#161）", () => {
 	it("目标已有内容 / 路径越界 / 取消各有各的类别，消息照抄 Go", async () => {
 		const cases: [string, string, string][] = [
 			["notEmpty", "conflict", "目标位置里已有内容"],
+			["moving", "conflict", "正在迁移数据位置"],
 			["nested", "invalid", "目标在数据根里面"],
 			["sameRoot", "invalid", "就是当前位置"],
 			["cancelled", "cancelled", "已取消迁移"],

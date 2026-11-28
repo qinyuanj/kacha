@@ -9,7 +9,7 @@ import { PNG_1X1 as PNG } from "./testing/png";
 import { layerFileName, layersExportJson, LocalError, newTaskId, parseLayersFile, parseOutcome, readLayers, readOutcome, readSubmission, restoreResultLayers, saveLayers, saveResult, sniffImage, tableDigest, taskDirOfRelPath, taskDirOfTaskId, taskFilePath, writeOutcome, writeSubmission, type SubmissionPlan } from "./taskDir";
 
 /** 最小结果节点（图层真源测试用）。 */
-function resultNode(id: string, taskId: string, model: string, layers?: unknown): BoardNode {
+function resultNode(id: string, taskId: string, model: string, layers?: unknown, layerCount = 0): BoardNode {
   return {
     id,
     type: "result",
@@ -19,7 +19,7 @@ function resultNode(id: string, taskId: string, model: string, layers?: unknown)
     task_id: taskId,
     file: "result.png",
     path: `2026-09-16/${taskId}/result.png`,
-    layer_count: 0,
+    layer_count: layerCount,
     record: { model, prompt: "", negative_prompt: "", size_spec: { tier: "1K", ratio: "1:1", width: null, height: null }, submitted_at: "", ...(layers ? { layers } : {}) },
   } as BoardNode;
 }
@@ -528,5 +528,35 @@ describe("图层元数据真源 layers.json", () => {
     const fs = memoryTaskFs([[`${DIR}/layers.json`, new TextEncoder().encode("{ not json")]]);
     const flash = resultNode("x", TASK, "doubao-seedream-5-0-flash-260915", []);
     await expect(restoreResultLayers(fs, "/root", boardOf([flash]))).rejects.toThrow("图层元数据损坏");
+  });
+
+  it("任意支持图层拆分的模型（如 5.5 或未来模型）按 layer_count 恢复 layers.json；无图层普通结果不读盘", async () => {
+    const task55 = "20260916T091500Z-00000055";
+    const taskFuture = "20260916T091500Z-00000099";
+    const reads: string[] = [];
+    const mem = memoryTaskFs([
+      [`/root/2026-09-16/${task55}/layers.json`, new TextEncoder().encode(metadata())],
+      [`/root/2026-09-16/${taskFuture}/layers.json`, new TextEncoder().encode(metadata())],
+    ]);
+    const trackingFs: Pick<TaskFs, "readFile"> = {
+      readFile: (p) => {
+        reads.push(p);
+        return mem.readFile(p);
+      },
+    };
+    const five = resultNode("five", task55, "doubao-seedream-5-5-261028", undefined, 1);
+    const future = resultNode("future", taskFuture, "future-layered-model", undefined, 2);
+    const plainFlash = resultNode("plain", TASK, "doubao-seedream-5-0-flash-260915", undefined, 0);
+    const prompt: BoardNode = { id: "p", type: "prompt", pos: [0, 0], size: [100, 100], text: "hi", extra: {} };
+    const restored = await restoreResultLayers(trackingFs, "/root", boardOf([five, future, plainFlash, prompt]));
+
+    const rFive = restored.nodes.find((n) => n.id === "five");
+    const rFuture = restored.nodes.find((n) => n.id === "future");
+    expect(rFive?.type === "result" && rFive.layer_count).toBe(2);
+    expect(rFive?.type === "result" && rFive.record.layers).toHaveLength(2);
+    expect(rFuture?.type === "result" && rFuture.layer_count).toBe(2);
+    expect(rFuture?.type === "result" && rFuture.record.layers?.[0]).toMatchObject({ file: "layers/01.png", z_index: 1, name: "主体" });
+    expect(restored.nodes.find((n) => n.id === "plain")).toBe(plainFlash);
+    expect(reads).toEqual([`/root/2026-09-16/${task55}/layers.json`, `/root/2026-09-16/${taskFuture}/layers.json`]);
   });
 });

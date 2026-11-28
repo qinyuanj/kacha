@@ -4,6 +4,7 @@ import { emptyHistory } from "../core/history";
 import type { Session } from "./useBoardSessions";
 import {
   appView,
+  archivedAction,
   canvasBoard,
   createBoardOrExplain,
   dismissBoardNotice,
@@ -91,5 +92,20 @@ describe("其它判定", () => {
     const dismiss = vi.fn();
     dismissBoardNotice(undefined, dismiss);
     expect(dismiss).not.toHaveBeenCalled();
+  });
+
+  it("归档动作：画板位满与抛错都经 toast 提示，空路径或成功不提示", async () => {
+    const toast = vi.fn();
+    await archivedAction(null, async () => "不该调", toast);
+    await archivedAction("/~/画板/归档/a.ugcboard.json", async () => null, toast);
+    expect(toast).not.toHaveBeenCalled();
+
+    await archivedAction("/~/画板/归档/a.ugcboard.json", async () => "画板位已满（20/20）", toast);
+    expect(toast).toHaveBeenCalledWith("画板位已满（20/20）");
+
+    await archivedAction("/~/画板/归档/a.ugcboard.json", async () => {
+      throw new Error("磁盘不可写");
+    }, toast);
+    expect(toast).toHaveBeenCalledWith("磁盘不可写");
   });
 });

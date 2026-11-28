@@ -15,6 +15,7 @@ import { LayerSidebar, type PreviewLayer } from "./previewSidebar";
 import { exportAllImages, exportOneImage } from "./previewExport";
 import { dragPoint, editStateOf, pointAt, rectsAfter, startDragAt } from "./previewDrag";
 import { initialEditTarget, previewLayers, previewOutlines, previewTargets } from "./previewHandlers";
+import { closeOnBackdrop, useModalFocus } from "./useModalFocus";
 
 /** 弹窗里可编辑区域的一条目标连线（任务端口行单条，或参考图 / 结果扇出的多条）。 */
 export interface RegionTarget {
@@ -50,14 +51,23 @@ interface Props {
   onClose: () => void;
 }
 
-/** 拖拽时的窗口事件：移动跟手，松手落框。 */
+/** 拖拽时的窗口事件：移动跟手，松手落框；用 ref 保存最新 drag，仅在拖拽开关变化时启停监听。 */
 function useDragWindow(drag: Drag | null, stage: React.RefObject<HTMLImageElement | null>, setRects: (fn: (rs: Rect01[]) => Rect01[]) => void, setDrag: (drag: Drag | null) => void): void {
+  const dragRef = useRef(drag);
+  dragRef.current = drag;
+  const dragging = drag !== null;
   useEffect(() => {
-    if (!drag) return;
-    const move = (e: PointerEvent) => setDrag(drag ? dragPoint(drag, pointAt(stage, e)) : drag);
+    if (!dragging) return;
+    const move = (e: PointerEvent) => {
+      const next = dragPoint(dragRef.current!, pointAt(stage, e));
+      dragRef.current = next;
+      setDrag(next);
+    };
     const up = (e: PointerEvent) => {
+      const current = dragRef.current!;
       const p = pointAt(stage, e);
-      setRects((rs) => rectsAfter(drag, rs, p));
+      setRects((rs) => rectsAfter(current, rs, p));
+      dragRef.current = null;
       setDrag(null);
     };
     window.addEventListener("pointermove", move);
@@ -68,7 +78,28 @@ function useDragWindow(drag: Drag | null, stage: React.RefObject<HTMLImageElemen
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
     };
-  }, [drag]);
+  }, [dragging, stage, setRects, setDrag]);
+}
+
+function isRegionDeleteKey(e: KeyboardEvent, canDelete: boolean, isEditable: (target: EventTarget | null) => boolean): boolean {
+  return canDelete && (e.key === "Delete" || e.key === "Backspace") && !isEditable(e.target);
+}
+
+/** 编辑态下按 Delete / Backspace 删除当前选中的区域框。 */
+function usePreviewDeleteKey(canDelete: boolean, removeOne: () => void, isEditable: (target: EventTarget | null) => boolean): void {
+  const removeRef = useRef(removeOne);
+  removeRef.current = removeOne;
+  useEffect(() => {
+    if (!canDelete) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!isRegionDeleteKey(e, true, isEditable)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      removeRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [canDelete, isEditable]);
 }
 
 /** 区域编辑的状态与拖拽。 */
@@ -87,6 +118,12 @@ function useRegionEditing(req: { edit?: RegionTarget }) {
     setRegionMode(next.regionMode);
     setRects(next.rects);
     setSelected(next.selected);
+  };
+
+  const exitEdit = () => {
+    setEditing(null);
+    setSelected(null);
+    setDrag(null);
   };
 
   const onPointerDown = (e: React.PointerEvent) => {
@@ -108,14 +145,17 @@ function useRegionEditing(req: { edit?: RegionTarget }) {
     setRects(clearRects());
     setSelected(null);
   };
-  return { stage, editing, regionMode, setRegionMode, rects, selected, startEdit, onPointerDown, removeOne, clearAll, shown: shownRects(drag, rects) };
+  return { stage, editing, regionMode, setRegionMode, rects, selected, startEdit, exitEdit, onPointerDown, removeOne, clearAll, shown: shownRects(drag, rects) };
 }
 
 export function PreviewDialog({ req, toast, onClose }: Props) {
   const port = useShell();
   const { apply, addAsReference, continueEditing } = useBoardActions();
   const region = useRegionEditing(req);
-  const { stage, editing, regionMode, setRegionMode, rects, selected, startEdit, onPointerDown, removeOne, clearAll, shown } = region;
+  const { stage, editing, regionMode, setRegionMode, rects, selected, startEdit, exitEdit, onPointerDown, removeOne, clearAll, shown } = region;
+  const onEscape = editing !== null && !req.edit ? exitEdit : onClose;
+  const modalProps = useModalFocus({ onClose: onEscape });
+  usePreviewDeleteKey(editing !== null && selected !== null, removeOne, port.ui.isEditableTarget);
   const [checked, setChecked] = useState<ReadonlySet<number>>(new Set());
   const [solo, setSolo] = useState<number | null>(null);
   const [showOutlines, setShowOutlines] = useState(false);
@@ -138,8 +178,8 @@ export function PreviewDialog({ req, toast, onClose }: Props) {
   const exportAll = () => void exportAllImages(port.media, toast, setBusy, req.absPath);
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={`modal modal-preview ${layers.length ? "modal-preview-wide" : ""}`} role="dialog" aria-label={req.title}>
+    <div className="modal-backdrop" onMouseDown={(e) => closeOnBackdrop(e, onClose)}>
+      <div {...modalProps} className={`modal modal-preview ${layers.length ? "modal-preview-wide" : ""}`} aria-label={req.title}>
         <PreviewHeader
           title={req.title}
           editing={editing}
@@ -179,6 +219,7 @@ export function PreviewDialog({ req, toast, onClose }: Props) {
               busy={busy}
               resultId={req.resultId}
               layerInfos={layerInfos}
+              thumbUrl={(p) => port.media.thumbUrl(p)}
               onToggle={(i) => setChecked((s) => toggleChecked(s, i))}
               onSolo={(i) => setSolo((s) => toggleSolo(s, i))}
               onPickSource={setPickSource}

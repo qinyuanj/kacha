@@ -108,3 +108,23 @@ func TestSuggestedNameFollowsLayers(t *testing.T) {
 		t.Fatalf("普通结果建议名 = %s", got)
 	}
 }
+
+// 打包中途读图层失败时，必须先关闭句柄再删除临时文件，绝不残留 .kacha-save-*.tmp。
+func TestSaveResultWriteFailureLeavesNoTempFile(t *testing.T) {
+	root, src := seedRoot(t)
+	makeUnreadableForTest(t, filepath.Join(root, "2026-01-02", "t1", "layers", "01.png"))
+
+	outDir := t.TempDir()
+	target := filepath.Join(outDir, "t1.zip")
+	err := SaveResult(root, src, target)
+	if err == nil || err.Kind != KindFailed {
+		t.Fatalf("保存失败结局 = %+v, want failed", err)
+	}
+	entries, readErr := os.ReadDir(outDir)
+	if readErr != nil {
+		t.Fatalf("ReadDir(%s): %v", outDir, readErr)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("写入失败后残留了文件：%+v", entries)
+	}
+}

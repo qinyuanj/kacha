@@ -54,7 +54,7 @@ export function useCanvasData({ board, boardFile, userRoot, table, locked, handl
     applyChange({ kind: "syncAutoRatios" });
   }, [board, imageInfos, locked, table, userRoot, applyChange]);
   const alphaByNode = useMemo(() => alphaByNodeOf(images, imageInfos), [images, imageInfos]);
-  const missing = useMissingImages(board, userRoot);
+  const missing = useMissingImages(images, imageInfos);
 
   const stored = useStoredStatuses(board, boardFile, userRoot, handled);
   // 本次运行经手过的以运行器为准；否则按任务目录推导（重开后），两者同形、同样按节点聚合。

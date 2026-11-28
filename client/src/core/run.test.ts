@@ -453,6 +453,48 @@ describe("Seedream：执行", () => {
     expect(String(err2.message)).toContain("透明背景结果必须为带透明通道的 PNG");
     expect([...wrongFormat.files.keys()].some((key) => key.endsWith("result.png"))).toBe(false);
   });
+
+  it("5.5 原生透明文生图无需参考图即可准备、执行与重新生成；非 PNG 输出或带不透明参考图仍拦截", async () => {
+    const t2i55 = (): Board => {
+      const b = board(false);
+      b.nodes = b.nodes.map((n) => (n.type === "task" ? { ...n, model: "doubao-seedream-5-5-261028", size_spec: { tier: "2K", ratio: "1:1", width: null, height: null }, transparent_background: true } : n));
+      return b;
+    };
+    const native = deps(respond);
+    native.d.imageCodec = alphaCodec(() => true);
+    downloadAs(PNG)(native.d);
+    const { job: prepared, board: b1 } = await prepare(native.d, { board: t2i55(), table: BUILTIN_TABLE, tableSha256: "x", userRoot: "/root", taskNodeId: "t" });
+    expect(prepared.plan.references).toEqual([]);
+    const written = await writeJob(native.d, "/root", prepared);
+    await executeJob(native.d, { job: written, userRoot: "/root", baseUrl: "http://gw", apiKey: "k" });
+    const body = JSON.parse(native.requests[0].init.body!);
+    expect(body).toMatchObject({ model: "doubao-seedream-5-5-261028", background: "transparent", output_format: "png" });
+    expect(body).not.toHaveProperty("image");
+
+    const { job: again } = await regen(native.d, { board: b1, table: BUILTIN_TABLE, tableSha256: "x", userRoot: "/root", taskNodeId: "t" });
+    expect(again.plan.transparentBackground).toBe(true);
+    expect(again.plan.references).toEqual([]);
+
+    // 重新生成遇到历史记录为 jpeg 输出时仍在提交准备阶段拦下
+    const recordPath = `/root/${written.relDir}/task.json`;
+    const tampered = JSON.parse(new TextDecoder().decode(native.files.get(recordPath)!));
+    tampered.output_options = { output_format: "jpeg", response_format: "url", watermark: false };
+    native.files.set(recordPath, new TextEncoder().encode(JSON.stringify(tampered)));
+    await expect(prepareRegenerate(native.d, { board: b1, table: BUILTIN_TABLE, tableSha256: "x", userRoot: "/root", taskNodeId: "t" })).rejects.toThrow("透明背景输出必须为 PNG");
+
+    // 能力表不支持透明背景的模型在提交准备阶段拦下
+    tampered.model = "qwen-image-3.0-pro";
+    delete tampered.output_options;
+    native.files.set(recordPath, new TextEncoder().encode(JSON.stringify(tampered)));
+    await expect(prepareRegenerate(native.d, { board: b1, table: BUILTIN_TABLE, tableSha256: "x", userRoot: "/root", taskNodeId: "t" })).rejects.toThrow("模型不支持透明背景");
+
+    // 5.5 带参考图时进入图片编辑工作流（非 native），仍要求带透明通道的快照
+    const edit55 = board(true);
+    edit55.nodes = edit55.nodes.map((n) => (n.type === "task" ? { ...n, model: "doubao-seedream-5-5-261028", size_spec: { tier: "2K", ratio: "1:1", width: null, height: null }, transparent_background: true } : n));
+    const opaqueEdit = deps(respond);
+    opaqueEdit.d.imageCodec = alphaCodec(() => false);
+    await expect(prepareJob(opaqueEdit.d, { board: edit55, table: BUILTIN_TABLE, tableSha256: "x", userRoot: "/root", taskNodeId: "t" })).rejects.toThrow("透明背景需要已确认带透明通道的参考图快照");
+  });
 });
 
 describe("区域指示：提交链路", () => {

@@ -12,8 +12,8 @@ import type { SizeSpec } from "../core/size";
 import { createFakePort } from "../shell/testing/fakePort";
 
 import { BoardContext, type BoardActions } from "./context";
-import { ImageNode, ModelInfo, RatioCombo, ResultNodeView, StatusBadge } from "./nodes";
-import type { ResultFlowNode } from "./nodes";
+import { ImageNode, LayerCountInput, ModelInfo, PromptNodeView, RatioCombo, ResultNodeView, StatusBadge } from "./nodes";
+import type { PromptFlowNode, ResultFlowNode } from "./nodes";
 import { AUTO_RATIO } from "./ratioCombo";
 import { ShellProvider } from "./shell";
 
@@ -134,6 +134,23 @@ describe("StatusBadge", () => {
       vi.useRealTimers();
     }
   });
+
+  it("父组件每次渲染传入同值新对象引用时，不会重置 1 秒计时器", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T08:00:00Z"));
+    try {
+      const startedAt = Date.now() - 10_000;
+      await show(createElement(StatusBadge, { status: { kind: "running", startedAt } }));
+      expect(container.textContent).toContain("执行中 0:10");
+      // 500ms 时用全新对象引用重渲染：若依赖对象引用则会清掉定时器，再过 500ms 仍停在 0:10。
+      await act(async () => vi.advanceTimersByTime(500));
+      await show(createElement(StatusBadge, { status: { kind: "running", startedAt } }));
+      await act(async () => vi.advanceTimersByTime(500));
+      expect(container.textContent).toContain("执行中 0:11");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 // ---- 模型说明浮层 ----
@@ -183,6 +200,26 @@ describe("ModelInfo", () => {
     } finally {
       vi.restoreAllMocks();
     }
+  });
+
+  it("点击浮层外部与按 Escape 都会关闭模型说明，点击内部不关闭", async () => {
+    const onClose = vi.fn();
+    await show(inBoard(createElement(ModelInfo, { modelId: flash.model_id, onClose }), board({ table: tableOf(flash) })));
+    const popover = container.querySelector<HTMLElement>(".popover")!;
+    await act(async () => {
+      popover.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => {
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -470,5 +507,113 @@ describe("结果节点上的角标", () => {
   it("旧画板里定稿的结果只显示任务信息角标（定稿徽标随特性移除）", async () => {
     await showResult(dataOf({ node: legacyResult() }));
     expect(badgeTexts()).toEqual([]);
+  });
+});
+
+// ---- 提示词节点三选一取消编辑 ----
+
+describe("PromptNodeView 取消编辑", () => {
+  it("下游已执行过时，点「取消编辑」同步清空未提交草稿与输入框本地镜像文本", async () => {
+    let draft: string | null = null;
+    const actions = board({
+      setPromptDraft: vi.fn((_id: string, next: string | null) => {
+        draft = next;
+      }),
+    });
+    const renderPrompt = async () => {
+      const data: PromptFlowNode["data"] = {
+        node: { id: "p1", type: "prompt", pos: [0, 0], size: [240, 140], extra: {}, text: "原始提示词" },
+        recorded: true,
+        autoFocus: false,
+        draft,
+        portKind: "positive",
+        guides: [],
+      };
+      const view = createElement(PromptNodeView, { id: "p1", data, selected: false, width: 240, height: 140 } as unknown as NodeProps<PromptFlowNode>);
+      await show(inBoard(view, actions));
+    };
+
+    await renderPrompt();
+    const textarea = () => container.querySelector<HTMLTextAreaElement>("textarea")!;
+    await act(async () => {
+      textarea().focus();
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(textarea(), "修改后的文本");
+      textarea().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(draft).toBe("修改后的文本");
+    await renderPrompt();
+    expect(textarea().value).toBe("修改后的文本");
+
+    const cancelBtn = [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "取消编辑")!;
+    await act(async () => {
+      cancelBtn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      cancelBtn.click();
+    });
+    expect(draft).toBeNull();
+    await renderPrompt();
+    expect(textarea().value).toBe("原始提示词");
+  });
+});
+
+// ---- 图层数量输入框 ----
+
+describe("LayerCountInput", () => {
+  const rule = { min: 2, max: 100, default: 30 };
+  const numberInput = () => container.querySelector<HTMLInputElement>("input.layer-count")!;
+
+  it("连续键入只留在本地草稿，失焦或按 Enter 才提交一次并钳制越界值，Esc 放弃", async () => {
+    const onCommit = vi.fn();
+    await show(createElement(LayerCountInput, { value: undefined, rule, disabled: false, onCommit }));
+    expect(numberInput().value).toBe("30");
+
+    await act(async () => {
+      numberInput().focus();
+      typeInto(numberInput(), "1");
+    });
+    // 键入中间态 "1" 不立即提交，也不被回弹成 30。
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(numberInput().value).toBe("1");
+
+    await act(async () => typeInto(numberInput(), "15"));
+    expect(onCommit).not.toHaveBeenCalled();
+    await act(async () => pressKey(numberInput(), "Enter"));
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit).toHaveBeenLastCalledWith(15);
+
+    // 越界值在失焦时钳制到 [min, max]。
+    await act(async () => {
+      numberInput().focus();
+      typeInto(numberInput(), "999");
+      numberInput().blur();
+    });
+    expect(onCommit).toHaveBeenLastCalledWith(100);
+
+    // 空文本与 Esc 不提交，恢复当前值。
+    onCommit.mockClear();
+    await act(async () => {
+      numberInput().focus();
+      typeInto(numberInput(), "");
+      numberInput().blur();
+    });
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(numberInput().value).toBe("30");
+
+    await act(async () => {
+      numberInput().focus();
+      typeInto(numberInput(), "45");
+      pressKey(numberInput(), "Escape");
+    });
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(numberInput().value).toBe("30");
+  });
+
+  it("手填途中被锁定时清空草稿回到原值", async () => {
+    const onCommit = vi.fn();
+    await show(createElement(LayerCountInput, { value: 20, rule, disabled: false, onCommit }));
+    await act(async () => typeInto(numberInput(), "55"));
+    expect(numberInput().value).toBe("55");
+    await show(createElement(LayerCountInput, { value: 20, rule, disabled: true, onCommit }));
+    expect(numberInput().value).toBe("20");
+    expect(onCommit).not.toHaveBeenCalled();
   });
 });

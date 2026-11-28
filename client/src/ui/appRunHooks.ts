@@ -2,7 +2,6 @@
 import { useCallback } from "react";
 import type { Board } from "../core/board";
 import type { CapabilityTable } from "../core/capabilities";
-import type { BoardChange } from "../core/edit";
 import type { Runner, RunTarget } from "../core/runner";
 import type { ConfirmItem } from "../core/submission";
 import type { Discovery } from "../core/settings";
@@ -27,8 +26,6 @@ export interface RunCallbacks {
   copyText(text: string): void;
   /** 重新生成 / 生成变体。 */
   doRegenerate(taskNodeId: string, fromTaskId?: string): Promise<void>;
-  /** 取消任务节点。 */
-  cancelTask(taskNodeId: string): void;
   /** 提交一次运行（二次确认框点了「运行」之后调它）。 */
   runNow(boardKey: string, board: Board, taskIds: string[]): Promise<void>;
   /** 当前画板是否在运行。 */
@@ -54,7 +51,6 @@ export function useRunCallbacks(options: {
   openSettings(): void;
   setConfirm(confirm: { boardKey: string; board: Board; items: ConfirmItem[]; scope: "selection" | "board" } | null): void;
   setSendText(item: ConfirmItem): void;
-  applyOne(key: string, change: BoardChange): unknown;
 }): RunCallbacks {
   const { activeKey, userRoot, apiKey, boards, runner, runState, ctx, targetOf, toast, openSettings, setConfirm, setSendText } = options;
   const run = useRunSubmit({ userRoot, runner, ctx, targetOf, toast, setConfirm });
@@ -129,6 +125,24 @@ function useOpenRun(options: {
   return { openRun };
 }
 
+/** 读取单个任务节点的发送文本确认项；无画板或无该节点时直接返回。 */
+export async function loadSendTextForNode(
+  input: {
+    activeKey: string | null;
+    userRoot: string | null;
+    boards: { getBoard(key: string): Board | null };
+    ctx: RunContext;
+    setSendText(item: ConfirmItem): void;
+  },
+  taskNodeId: string,
+): Promise<void> {
+  if (!input.activeKey || !input.userRoot) return;
+  const board = input.boards.getBoard(input.activeKey);
+  if (!board) return;
+  const [item] = await confirmItemsOf(input.ctx, board, [taskNodeId], input.userRoot);
+  if (item) input.setSendText(item);
+}
+
 /** 查看发送文本与复制。 */
 function useTextActions(options: {
   activeKey: string | null;
@@ -141,13 +155,7 @@ function useTextActions(options: {
   const { activeKey, userRoot, boards, ctx, toast, setSendText } = options;
   const port = useShell();
   const viewSendText = useCallback(
-    async (taskNodeId: string) => {
-      if (!activeKey || !userRoot) return;
-      const board = boards.getBoard(activeKey);
-      if (!board) return;
-      const [item] = await confirmItemsOf(ctx, board, [taskNodeId], userRoot);
-      if (item) setSendText(item);
-    },
+    (taskNodeId: string) => loadSendTextForNode({ activeKey, userRoot, boards, ctx, setSendText }, taskNodeId),
     [activeKey, userRoot, boards, ctx, setSendText],
   );
   const copyText = useCallback(
@@ -158,7 +166,7 @@ function useTextActions(options: {
   return { viewSendText, copyText };
 }
 
-/** 重新生成与取消任务。 */
+/** 重新生成。 */
 function useRegenerateActions(options: {
   activeKey: string | null;
   userRoot: string | null;
@@ -169,7 +177,7 @@ function useRegenerateActions(options: {
   targetOf(boardKey: string): RunTarget;
   toast(message: string): void;
   openSettings(): void;
-}): { doRegenerate(taskNodeId: string, fromTaskId?: string): Promise<void>; cancelTask(taskNodeId: string): void } {
+}): { doRegenerate(taskNodeId: string, fromTaskId?: string): Promise<void> } {
   const { activeKey, userRoot, apiKey, boards, runner, ctx, targetOf, toast, openSettings } = options;
   const port = useShell();
   const doRegenerate = useCallback(
@@ -193,11 +201,7 @@ function useRegenerateActions(options: {
     },
     [activeKey, userRoot, apiKey, boards, ctx, runner, targetOf, toast, openSettings],
   );
-  const cancelTask = useCallback(
-    (taskNodeId: string) => (activeKey ? runner.cancel({ kind: "task", boardKey: activeKey, taskNodeId }) : undefined),
-    [runner, activeKey],
-  );
-  return { doRegenerate, cancelTask };
+  return { doRegenerate };
 }
 
 /** 运行相关的其余接线：确认、查看文本、复制与重新生成。 */
@@ -220,5 +224,5 @@ function useRunActions(options: {
   const open = useOpenRun({ activeKey, userRoot, apiKey, boards, runner, runState, ctx, toast, openSettings, setConfirm, runNow });
   const text = useTextActions({ activeKey, userRoot, boards, ctx, toast, setSendText });
   const regen = useRegenerateActions({ activeKey, userRoot, apiKey, boards, runner, ctx, targetOf, toast, openSettings });
-  return { openRun: open.openRun, viewSendText: text.viewSendText, copyText: text.copyText, doRegenerate: regen.doRegenerate, cancelTask: regen.cancelTask };
+  return { openRun: open.openRun, viewSendText: text.viewSendText, copyText: text.copyText, doRegenerate: regen.doRegenerate };
 }

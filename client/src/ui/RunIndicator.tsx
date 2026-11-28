@@ -1,7 +1,8 @@
 // 顶栏运行指示「执行 n · 排队 m」：点开小列表，可跳到对应画板与节点、取消其中一份，或取消全部排队。不是任务中心。
 // 计数取运行器的忙闲判断（activity）：读参考图、排队、执行与退避都算未完成的份（#155）。
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { ActiveTask, TaskActivity } from "../core/runner";
+import { usePopoverDismiss } from "./useModalFocus";
 
 interface Props {
   active: readonly ActiveTask[];
@@ -15,6 +16,8 @@ interface Props {
 
 export function RunIndicator({ active, activity, titleOf, onJump, onCancelCopy, onCancelWaiting }: Props) {
   const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  usePopoverDismiss(open && activity.pending > 0, () => setOpen(false), rootRef);
   if (activity.pending === 0) return null;
   // 取消全部排队 = 所有还没执行的份（读图中、排队、退避）；执行中的不受影响。
   const cancellable = activity.pending - activity.running;
@@ -23,8 +26,8 @@ export function RunIndicator({ active, activity, titleOf, onJump, onCancelCopy, 
     activity.reading > 0 ? `读图 ${activity.reading}` : "",
   ].filter((text) => text !== "");
   return (
-    <div className="run-indicator">
-      <button onClick={() => setOpen((v) => !v)}>
+    <div ref={rootRef} className="run-indicator">
+      <button aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         {[`执行 ${activity.running} · 排队 ${activity.waiting}`, ...extras].join(" · ")}
       </button>
       {open && (

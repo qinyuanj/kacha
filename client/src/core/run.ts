@@ -1,7 +1,7 @@
 // 单个任务从提交到出结果的内部件：读参考图（提交）→ 写任务目录（派发，不可变）→ 调网关 → 存结果图。
 // 副作用全部由调用方注入；调用顺序与状态由任务运行器（runner.ts）负责，界面不直接调用。
 import type { Board, ResultRecord, TaskNode } from "./board";
-import { findModel, inputImageRuleOf, isRetiredModel, isSupported, LITE_RETIRED_HINT, maxReferencesOf, workflowFor, type CapabilityTable, type InputImageRule, type ModelCapability } from "./capabilities";
+import { findModel, inputImageRuleOf, isRetiredModel, isSupported, LITE_RETIRED_HINT, maxReferencesOf, transparentRuleOf, workflowFor, type CapabilityTable, type InputImageRule, type ModelCapability } from "./capabilities";
 import { fitImage, type FittedBytes, type ImageCodec } from "./fitImage";
 import { ERROR_CATEGORY_LABELS, fetchResultImage, GatewayError, generate, isFlashShape, type FetchLike, type GenerationInput, type LayerMetadata, validLayerBox } from "./gateway";
 import { chainedEdit, chainedSubmission, imagePortSlots, imageSources, imageRuleViolations, referencePolicy, workflowOf } from "./graph";
@@ -261,21 +261,33 @@ export async function prepareJob(
   return { job: jobOf(taskNodeId, plan, model, chained), lastSubmitted: { task_id: taskId, ...snapshot } };
 }
 
-/** 透明背景只对能力表支持它的模型生效；提交前按实际快照确认 alpha，不拿界面探测当事实。 */
-async function validateTransparency(deps: RunDeps, plan: SubmissionPlan, model: ModelCapability): Promise<void> {
-  if (!plan.transparentBackground) return;
-  if (!isSupported(model.transparent_background)) throw new LocalError("模型不支持透明背景");
-  if (plan.references.length !== 1) throw new LocalError("透明背景需要恰好一张实际参考图");
+function outputFormatOf(plan: SubmissionPlan, model: ModelCapability): string {
   const fixed = model.fixed_params["output_format"];
-  const format = plan.outputOptions?.output_format ?? (typeof fixed === "string" ? fixed : "png");
-  if (format !== "png") throw new LocalError("透明背景输出必须为 PNG");
+  return plan.outputOptions?.output_format ?? (typeof fixed === "string" ? fixed : "png");
+}
+
+async function assertReferenceAlpha(deps: RunDeps, bytes: Uint8Array): Promise<void> {
   if (!deps.imageCodec) throw new LocalError("参考图透明通道尚未确认");
   let decoded;
-  try { decoded = await deps.imageCodec.decode(plan.references[0].bytes); }
+  try { decoded = await deps.imageCodec.decode(bytes); }
   catch { throw new LocalError("参考图透明通道尚未确认"); }
   try {
     if (decoded.hasAlpha() !== true) throw new LocalError("透明背景需要已确认带透明通道的参考图快照");
   } finally { decoded.close(); }
+}
+
+function nativeTransparent(plan: SubmissionPlan, model: ModelCapability): boolean {
+  return plan.references.length === 0 && transparentRuleOf(model, plan.send.workflow) === "native";
+}
+
+/** 透明背景只对能力表支持它的模型生效；原生透明文生图只验 PNG，其余按实际快照确认 alpha。 */
+async function validateTransparency(deps: RunDeps, plan: SubmissionPlan, model: ModelCapability): Promise<void> {
+  if (!plan.transparentBackground) return;
+  if (!isSupported(model.transparent_background)) throw new LocalError("模型不支持透明背景");
+  const native = nativeTransparent(plan, model);
+  if (!native && plan.references.length !== 1) throw new LocalError("透明背景需要恰好一张实际参考图");
+  if (outputFormatOf(plan, model) !== "png") throw new LocalError("透明背景输出必须为 PNG");
+  if (!native) await assertReferenceAlpha(deps, plan.references[0].bytes);
 }
 
 function jobOf(taskNodeId: string, plan: SubmissionPlan, model: ModelCapability, chained: boolean): PreparedJob {

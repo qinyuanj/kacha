@@ -17,6 +17,7 @@ const KIND_BY_GO: Record<string, "conflict" | "missing" | "alreadyExists" | "slo
   slotsFull: "slotsFull",
   archived: "archived",
   invalid: "invalid",
+  moving: "conflict",
 };
 
 /** 本切片还没有的能力：以 kind: "unavailable" 拒绝。能力名与界面共用 port.ts 的那一份（C1）。 */
@@ -250,6 +251,7 @@ const DATA_ROOT_KINDS: Record<string, "conflict" | "invalid" | "cancelled" | "fa
 	nested: "invalid",
 	invalid: "invalid",
 	busy: "conflict",
+	moving: "conflict",
 	cancelled: "cancelled",
 };
 

@@ -27,6 +27,8 @@ interface Options {
   selection: Selection;
   /** 弹窗开着时画布键位不响应。 */
   dialogOpen: MutableRefObject<boolean>;
+  /** 页面级模态开着时画布键位同样不响应。 */
+  modalOpen?: boolean;
   /** 画板写入（见 core/edit），由调用方照建议选中切换选区。 */
   apply: (change: BoardChange) => EditResult | null;
   /** 焦点 / 点击是否落在可编辑控件里（端口）。 */
@@ -91,21 +93,46 @@ function applyChange(apply: (change: BoardChange) => EditResult | null, change: 
   return change ? apply(change) : null;
 }
 
-export function useCanvasInteraction({ wrapper, boardRef, selection, dialogOpen, apply, isEditableTarget }: Options) {
+function isKeyBlocked(
+  isEditableTarget: (target: EventTarget | null) => boolean,
+  target: EventTarget | null,
+  blocked: boolean,
+  el: HTMLDivElement | null,
+): boolean {
+  return isEditableTarget(target) || blocked || !el?.isConnected;
+}
+
+export function useCanvasInteraction({ wrapper, boardRef, selection, dialogOpen, modalOpen = false, apply, isEditableTarget }: Options) {
   const flow = useReactFlow();
   const store = useStoreApi();
 
-  // Shift + 框选：React Flow 框选开始时会先清空选区，按下时记下原选区并忽略对它的取消选中。
+  // Shift + 框选：React Flow 框选开始时会先清空选区，按下时记下原选区并忽略对它的取消选中；
+  // 指针拖出画布释放、系统取消或窗口失焦时经 window 监听兜底清理，防止旧选区永久卡死。
   const keep = useRef(NONE);
+  const releaseKeepRef = useRef<(() => void) | null>(null);
+  const clearKeep = useCallback(() => {
+    keep.current = NONE;
+    releaseKeepRef.current?.();
+    releaseKeepRef.current = null;
+  }, []);
   const onPointerDownCapture = useCallback(
     (e: React.PointerEvent) => {
-      keep.current = pointerKeepsSelection(e.shiftKey, onPane(e.target)) ? { nodes: selection.nodes.current, edges: selection.edges.current } : NONE;
+      clearKeep();
+      if (!pointerKeepsSelection(e.shiftKey, onPane(e.target))) return;
+      keep.current = { nodes: selection.nodes.current, edges: selection.edges.current };
+      window.addEventListener("pointerup", clearKeep);
+      window.addEventListener("pointercancel", clearKeep);
+      window.addEventListener("blur", clearKeep);
+      releaseKeepRef.current = () => {
+        window.removeEventListener("pointerup", clearKeep);
+        window.removeEventListener("pointercancel", clearKeep);
+        window.removeEventListener("blur", clearKeep);
+      };
     },
-    [selection],
+    [selection, clearKeep],
   );
-  const onPointerUpCapture = useCallback(() => {
-    keep.current = NONE;
-  }, []);
+  const onPointerUpCapture = clearKeep;
+  useEffect(() => () => clearKeep(), [clearKeep]);
   const selectNodes = useCallback((changes: SelectChange[]) => selection.setNodes((s) => applySelection(s, changes, keep.current.nodes)), [selection]);
   const selectEdges = useCallback((changes: SelectChange[]) => selection.setEdges((s) => applySelection(s, changes, keep.current.edges)), [selection]);
 
@@ -149,10 +176,10 @@ export function useCanvasInteraction({ wrapper, boardRef, selection, dialogOpen,
   }, [wrapper, flow]);
 
   useEffect(() => {
-    // 可编辑焦点、弹窗开着、wrapper 已卸载这三道前置不进 canvasKeyCommand：它们与键位语义无关，
+    // 可编辑焦点、弹窗或模态开着、wrapper 已卸载这三道前置不进 canvasKeyCommand：它们与键位语义无关，
     // 只决定这次 keydown 归不归画布管。
     const onKey = (e: KeyboardEvent) => {
-      if (isEditableTarget(e.target) || dialogOpen.current || !wrapper.current?.isConnected) return;
+      if (isKeyBlocked(isEditableTarget, e.target, dialogOpen.current || modalOpen, wrapper.current)) return;
       const ctx: KeyContext = { selected: [...selection.nodes.current], connectionInProgress: store.getState().connection.inProgress };
       const cmd = canvasKeyCommand(e, ctx);
       if (!cmd) return;
@@ -160,7 +187,7 @@ export function useCanvasInteraction({ wrapper, boardRef, selection, dialogOpen,
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [wrapper, flow, store, selection, dialogOpen, apply, isEditableTarget]);
+  }, [wrapper, flow, store, selection, dialogOpen, modalOpen, apply, isEditableTarget]);
 
   return { flowProps: canvasFlowProps, selectNodes, selectEdges, startDrag, stopDrag, onPointerDownCapture, onPointerUpCapture };
 }
