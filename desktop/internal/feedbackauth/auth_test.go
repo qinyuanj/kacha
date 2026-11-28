@@ -5,8 +5,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -190,4 +194,257 @@ func TestCallbackRejectsMismatchedState(t *testing.T) {
 		t.Fatal("mismatched state saved a token")
 	}
 	svc.Reset()
+}
+
+func TestRootFuncSwitchDirectsReadWriteAndResetToNewRoot(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("DPAPI token store only runs on Windows")
+	}
+	rootA := t.TempDir()
+	rootB := t.TempDir()
+	var mu sync.Mutex
+	currentRoot := rootA
+
+	var issued atomic.Int32
+	tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := issued.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			_, _ = w.Write([]byte(`{"access_token":"token-root-a","token_type":"Bearer"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"access_token":"token-root-b","token_type":"Bearer"}`))
+	}))
+	defer tokenServer.Close()
+
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := probe.Addr().String()
+	_ = probe.Close()
+	redirect := "http://" + addr + "/callback"
+
+	svc := New(Config{
+		GiteaBase:   tokenServer.URL,
+		RedirectURL: redirect,
+		ClientID:    "test-client",
+		RootFunc: func() string {
+			mu.Lock()
+			defer mu.Unlock()
+			return currentRoot
+		},
+		OpenBrowser: func(string) error { return nil },
+	})
+	defer svc.Reset()
+
+	// 在 rootA 完成首次授权，凭据文件落入 rootA。
+	startA := svc.Start()
+	if !startA.OK {
+		t.Fatalf("Start in rootA failed: %+v", startA)
+	}
+	uA, err := url.Parse(startA.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Get(redirect + "?code=code-a&state=" + url.QueryEscape(uA.Query().Get("state")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	waitAuthorized(t, svc)
+
+	if tok, err := svc.Token(); err != nil || tok != "token-root-a" {
+		t.Fatalf("Token() in rootA = %q, %v", tok, err)
+	}
+	if _, err := os.Stat(filepath.Join(rootA, "feedback-oauth-token.dat")); err != nil {
+		t.Fatalf("expected token file in rootA: %v", err)
+	}
+
+	// 切换数据根到空的 rootB：不应继续读冻结的 rootA。
+	mu.Lock()
+	currentRoot = rootB
+	mu.Unlock()
+
+	if tok, err := svc.Token(); err != nil || tok != "" {
+		t.Fatalf("Token() after switching to empty rootB = %q, %v; want empty", tok, err)
+	}
+
+	// 在 rootB 重新授权并随后 Reset：读写与删除都落在 rootB，rootA 旧文件保持不动。
+	startB := svc.Start()
+	if !startB.OK {
+		t.Fatalf("Start in rootB failed: %+v", startB)
+	}
+	uB, err := url.Parse(startB.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err = http.Get(redirect + "?code=code-b&state=" + url.QueryEscape(uB.Query().Get("state")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	waitAuthorized(t, svc)
+
+	if tok, err := svc.Token(); err != nil || tok != "token-root-b" {
+		t.Fatalf("Token() in rootB = %q, %v", tok, err)
+	}
+	fileB := filepath.Join(rootB, "feedback-oauth-token.dat")
+	if _, err := os.Stat(fileB); err != nil {
+		t.Fatalf("expected token file in rootB: %v", err)
+	}
+	if err := svc.Reset(); err != nil {
+		t.Fatalf("Reset in rootB: %v", err)
+	}
+	if _, err := os.Stat(fileB); !os.IsNotExist(err) {
+		t.Fatalf("expected rootB token file deleted after Reset, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(rootA, "feedback-oauth-token.dat")); err != nil {
+		t.Fatalf("rootA file must remain untouched after Reset in rootB: %v", err)
+	}
+}
+
+func TestResetReleasesCallbackPortImmediately(t *testing.T) {
+	store := &fakeStore{}
+	tokenServer := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer tokenServer.Close()
+
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := probe.Addr().String()
+	_ = probe.Close()
+
+	svc := New(Config{
+		GiteaBase:   tokenServer.URL,
+		RedirectURL: "http://" + addr + "/callback",
+		ClientID:    "test-client",
+		Store:       store,
+		OpenBrowser: func(string) error { return nil },
+	})
+	defer svc.Reset()
+
+	first := svc.Start()
+	if !first.OK || first.Message != MessagePending {
+		t.Fatalf("first Start() = %+v", first)
+	}
+	if err := svc.Reset(); err != nil {
+		t.Fatalf("Reset(): %v", err)
+	}
+	second := svc.Start()
+	if !second.OK || second.Message != MessagePending {
+		t.Fatalf("second Start() on same port after Reset() failed: %+v", second)
+	}
+}
+
+func TestConcurrentStartAndCallbackExchangeOnce(t *testing.T) {
+	store := &fakeStore{}
+	var exchangeCalls atomic.Int32
+	tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := exchangeCalls.Add(1)
+		time.Sleep(25 * time.Millisecond)
+		if n > 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"single-exchange-token","token_type":"Bearer"}`))
+	}))
+	defer tokenServer.Close()
+
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := probe.Addr().String()
+	_ = probe.Close()
+	redirect := "http://" + addr + "/callback"
+
+	var listenCalls atomic.Int32
+	svc := New(Config{
+		GiteaBase:   tokenServer.URL,
+		RedirectURL: redirect,
+		ClientID:    "test-client",
+		Store:       store,
+		Listen: func(network, address string) (net.Listener, error) {
+			listenCalls.Add(1)
+			return net.Listen(network, address)
+		},
+		OpenBrowser: func(string) error { return nil },
+	})
+	defer svc.Reset()
+
+	const callers = 8
+	starts := make([]Start, callers)
+	var startWG sync.WaitGroup
+	startGate := make(chan struct{})
+	for i := 0; i < callers; i++ {
+		startWG.Add(1)
+		go func(idx int) {
+			defer startWG.Done()
+			<-startGate
+			starts[idx] = svc.Start()
+		}(i)
+	}
+	close(startGate)
+	startWG.Wait()
+
+	if got := listenCalls.Load(); got != 1 {
+		t.Fatalf("Listen called %d times, want 1", got)
+	}
+	var authURL string
+	for i, st := range starts {
+		if !st.OK || st.URL == "" {
+			t.Fatalf("Start[%d] failed under concurrency: %+v", i, st)
+		}
+		if authURL == "" {
+			authURL = st.URL
+		} else if st.URL != authURL {
+			t.Fatalf("Start[%d] URL = %q, want %q", i, st.URL, authURL)
+		}
+	}
+
+	parsed, err := url.Parse(authURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := parsed.Query().Get("state")
+
+	var cbWG sync.WaitGroup
+	cbGate := make(chan struct{})
+	statuses := make([]int, callers)
+	for i := 0; i < callers; i++ {
+		cbWG.Add(1)
+		go func(idx int) {
+			defer cbWG.Done()
+			<-cbGate
+			resp, reqErr := http.Get(redirect + "?code=once-code&state=" + url.QueryEscape(state))
+			if reqErr == nil {
+				statuses[idx] = resp.StatusCode
+				resp.Body.Close()
+			}
+		}(i)
+	}
+	close(cbGate)
+	cbWG.Wait()
+
+	if got := exchangeCalls.Load(); got != 1 {
+		t.Fatalf("token exchange called %d times, want 1", got)
+	}
+	okCount := 0
+	for _, code := range statuses {
+		if code == http.StatusOK {
+			okCount++
+		}
+	}
+	if okCount != 1 {
+		t.Fatalf("HTTP 200 callbacks = %d, want 1 (statuses=%v)", okCount, statuses)
+	}
+	if tok, err := svc.Token(); err != nil || tok != "single-exchange-token" {
+		t.Fatalf("Token() = %q, %v", tok, err)
+	}
+	if st := svc.Status(); !st.Authorized {
+		t.Fatalf("Status() = %+v, want Authorized", st)
+	}
 }

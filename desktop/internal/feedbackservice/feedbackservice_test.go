@@ -106,6 +106,8 @@ func TestSendDirectCreatesIssueUploadsAttachmentsAndRedacts(t *testing.T) {
 	spec := sampleSpec()
 	spec.Title = `草稿 C:\Users\me\draft.md 上的错误 ` + bareHexTokenFixture
 	spec.Body = "api_key=hunter2 " + barePlaceholderFixture
+	spec.BoardName = `草稿 C:\Users\me\secret_board.ugcboard.json`
+	spec.Contact = "artist@example.com sk-contactsecret99"
 	spec.Screenshots = []Attachment{
 		{Name: "画面.png", ContentType: "image/png", Data: []byte{0x89, 'P', 'N', 'G', 1}},
 		{Name: "另一张.jpg", ContentType: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff, 1}},
@@ -120,10 +122,13 @@ func TestSendDirectCreatesIssueUploadsAttachmentsAndRedacts(t *testing.T) {
 	if got.issueCalls != 1 || !reflect.DeepEqual(got.labels, []int64{1, 5}) {
 		t.Fatalf("issue calls=%d labels=%v", got.issueCalls, got.labels)
 	}
-	for _, secret := range []string{"hunter2", bareHexTokenFixture, barePlaceholderFixture, `C:\Users\me`} {
+	for _, secret := range []string{"hunter2", bareHexTokenFixture, barePlaceholderFixture, `C:\Users\me`, "sk-contactsecret99"} {
 		if strings.Contains(got.title+got.body, secret) {
 			t.Fatalf("issue still contains secret/path %q: title=%q body=%q", secret, got.title, got.body)
 		}
+	}
+	if !strings.Contains(got.body, "artist@example.com") {
+		t.Fatalf("expected non-secret contact email preserved: %q", got.body)
 	}
 	if !strings.Contains(got.body, "[REDACTED]") || !strings.Contains(got.body, "_由 Kacha 直接提交_") {
 		t.Fatalf("issue body missing redaction/direct marker: %q", got.body)
@@ -277,6 +282,93 @@ func TestSendDeduplicatesByTokenAndContentForTwoMinutes(t *testing.T) {
 	now = now.Add(dedupWindow + time.Second)
 	if out := svc.Send(sampleSpec()); out.Kind != KindOK || capture().issueCalls != 4 {
 		t.Fatalf("after dedup window: %+v, issue calls=%d", out, capture().issueCalls)
+	}
+}
+
+func TestSendConcurrentInflightDeduplicatesDoubleClick(t *testing.T) {
+	var mu sync.Mutex
+	issueCalls := 0
+	inCreate := make(chan struct{})
+	releaseCreate := make(chan struct{})
+	var closeOnce sync.Once
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/o/r/labels":
+			_, _ = io.WriteString(w, `[]`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/repos/o/r/issues":
+			closeOnce.Do(func() { close(inCreate) })
+			<-releaseCreate
+			mu.Lock()
+			issueCalls++
+			num := issueCalls
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"number": num, "html_url": "http://gitea.test/issues/" + strconv.Itoa(num)})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/assets"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"browser_download_url": "http://gitea.test/assets/a.png"})
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v1/repos/o/r/issues/"):
+			_, _ = io.WriteString(w, `{}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	svc := New(Config{GiteaBase: server.URL, OwnerRepo: "o/r", Auth: &fakeAuth{token: "alice"}})
+	spec := sampleSpec()
+	spec.Screenshots = []Attachment{{Name: "a.png", ContentType: "image/png", Data: []byte{1, 2, 3}}}
+
+	const callers = 5
+	outcomes := make([]Outcome, callers)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		outcomes[0] = svc.Send(spec)
+	}()
+
+	<-inCreate
+	for i := 1; i < callers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			outcomes[idx] = svc.Send(spec)
+		}(i)
+	}
+	// 给并发调用方进入 in-flight 等待队列的时间窗口。
+	time.Sleep(20 * time.Millisecond)
+	close(releaseCreate)
+	wg.Wait()
+
+	mu.Lock()
+	gotCalls := issueCalls
+	mu.Unlock()
+	if gotCalls != 1 {
+		t.Fatalf("concurrent identical Send() created %d issues, want 1", gotCalls)
+	}
+	okCount, dupCount := 0, 0
+	for _, oc := range outcomes {
+		if !oc.OK || oc.Number != 1 {
+			t.Fatalf("unexpected outcome: %+v", oc)
+		}
+		switch oc.Kind {
+		case KindOK:
+			okCount++
+		case KindDuplicate:
+			dupCount++
+		default:
+			t.Fatalf("unexpected kind %q", oc.Kind)
+		}
+	}
+	if okCount != 1 || dupCount != callers-1 {
+		t.Fatalf("ok=%d duplicate=%d, want 1 and %d", okCount, dupCount, callers-1)
+	}
+
+	// 流式指纹对附件字节差异敏感：仅修改截图一个字节即视为不同内容。
+	diff := spec
+	diff.Screenshots = []Attachment{{Name: "a.png", ContentType: "image/png", Data: []byte{1, 2, 4}}}
+	if out := svc.Send(diff); out.Kind != KindOK || out.Number != 2 {
+		t.Fatalf("different screenshot bytes must not collide: %+v", out)
 	}
 }
 

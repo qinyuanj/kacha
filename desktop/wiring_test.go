@@ -1,12 +1,24 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 
 	"github.com/qinyuanj/kacha/desktop/internal/dataroot"
+	"github.com/qinyuanj/kacha/desktop/internal/diagnostics"
+	"github.com/qinyuanj/kacha/desktop/internal/feedbackauth"
+	"github.com/qinyuanj/kacha/desktop/internal/gateway"
 )
 
 // 绑定的服务与页面调用名是前端与 Go 的约定（#129）：少绑一个，页面调用会落到 notBound，
@@ -89,5 +101,98 @@ func TestRegisterAssetProtocol(t *testing.T) {
 	defer mygo.Protocol.Unhandle(assetScheme)
 	if !mygo.Protocol.IsHandled("kacha") {
 		t.Fatal("协议 kacha 没注册上：页面读不到数据根里的图片")
+	}
+}
+
+// 装配层必须把网关密钥与反馈 OAuth token 一并传给 Diagnostics 脱敏，不依赖正则碰巧命中。
+func TestCollectDiagnosticSecretsIncludesGatewayKeyAndFeedbackToken(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("本机 DPAPI 凭据存储仅在 Windows 下可用")
+	}
+	roots := dataroot.NewRoots(t.TempDir())
+	gw := gateway.NewFollowing(roots)
+	gwKey := "gw_custom_secret_not_matching_regex_11"
+	if err := gw.WriteApiKey(gwKey); err != nil {
+		t.Fatalf("WriteApiKey: %v", err)
+	}
+
+	oauthToken := "gitea_oauth_custom_not_matching_regex_22"
+	tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"`+oauthToken+`","token_type":"Bearer"}`)
+	}))
+	defer tokenServer.Close()
+
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := probe.Addr().String()
+	_ = probe.Close()
+	redirect := "http://" + addr + "/callback"
+
+	fbAuth := feedbackauth.New(feedbackauth.Config{
+		GiteaBase:   tokenServer.URL,
+		RedirectURL: redirect,
+		ClientID:    "test-client",
+		RootFunc:    roots.Current,
+		OpenBrowser: func(string) error { return nil },
+	})
+	defer fbAuth.Reset()
+
+	st := fbAuth.Start()
+	if !st.OK {
+		t.Fatalf("fbAuth.Start: %+v", st)
+	}
+	parsed, err := url.Parse(st.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Get(redirect + "?code=ok&state=" + url.QueryEscape(parsed.Query().Get("state")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && !fbAuth.Status().Authorized {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !fbAuth.Status().Authorized {
+		t.Fatal("feedbackAuth did not complete authorization")
+	}
+
+	diag := diagnostics.NewFollowing("1.7.0", roots, func() []string {
+		return collectDiagnosticSecrets(gw, fbAuth)
+	})
+	diag.Log("auth", map[string]string{
+		"gw_echo":    "seen " + gwKey,
+		"oauth_echo": "seen " + oauthToken,
+	})
+	bundle := diag.Bundle()
+	if !bundle.OK {
+		t.Fatalf("diag.Bundle: %+v", bundle)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(bundle.Data), int64(len(bundle.Data)))
+	if err != nil {
+		t.Fatalf("zip.NewReader: %v", err)
+	}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(raw)
+		if strings.Contains(text, gwKey) {
+			t.Fatalf("%s leaked gateway key: %s", f.Name, text)
+		}
+		if strings.Contains(text, oauthToken) {
+			t.Fatalf("%s leaked feedback OAuth token: %s", f.Name, text)
+		}
 	}
 }

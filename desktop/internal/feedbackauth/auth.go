@@ -65,6 +65,8 @@ type pendingAuth struct {
 	verifier string
 	authURL  string
 	done     chan error
+	closed   chan struct{}
+	consumed bool
 	finished bool
 	err      error
 }
@@ -100,20 +102,23 @@ func New(cfg Config) *Service {
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{Timeout: 20 * time.Second}
 	}
-	store := cfg.Store
-	if store == nil {
-		root := ""
-		if cfg.RootFunc != nil {
-			root = cfg.RootFunc()
-		}
-		store = newTokenStore(root)
+	return &Service{cfg: cfg, store: cfg.Store}
+}
+
+func (s *Service) currentStore() tokenStore {
+	if s.store != nil {
+		return s.store
 	}
-	return &Service{cfg: cfg, store: store}
+	root := ""
+	if s.cfg.RootFunc != nil {
+		root = s.cfg.RootFunc()
+	}
+	return newTokenStore(root)
 }
 
 // Token 给反馈发送使用；token 不经过页面，只在 Go 内存中短暂存在。
 func (s *Service) Token() (string, error) {
-	return s.store.Load()
+	return s.currentStore().Load()
 }
 
 // Status 只读本机 token 是否存在与当前授权窗口状态，不返回 token 本身。
@@ -138,9 +143,21 @@ func (s *Service) Status() Status {
 // Reset 清除本机 token 和进行中的授权，下一次反馈需要重新授权。
 func (s *Service) Reset() error {
 	s.mu.Lock()
+	p := s.pending
 	s.pending = nil
+	if p != nil {
+		p.consumed = true
+		p.finished = true
+	}
 	s.mu.Unlock()
-	return s.store.Delete()
+	if p != nil {
+		select {
+		case p.done <- errors.New("authorization reset"):
+		default:
+		}
+		<-p.closed
+	}
+	return s.currentStore().Delete()
 }
 
 // Start 起一次性本机回调服务、打开浏览器，并返回可复制的授权地址。
@@ -149,37 +166,56 @@ func (s *Service) Start() Start {
 		return Start{OK: true, Message: MessageAuthorized}
 	}
 	s.mu.Lock()
-	if p := s.pending; p != nil && !p.finished {
-		url := p.authURL
+	if prev := s.pending; prev != nil && prev.finished {
+		closed := prev.closed
 		s.mu.Unlock()
-		return Start{OK: true, URL: url, Message: MessageBusy}
+		<-closed
+		s.mu.Lock()
 	}
-	s.mu.Unlock()
+	if token, err := s.Token(); err == nil && token != "" {
+		s.mu.Unlock()
+		return Start{OK: true, Message: MessageAuthorized}
+	}
+	if p := s.pending; p != nil && !p.finished {
+		authURL := p.authURL
+		s.mu.Unlock()
+		return Start{OK: true, URL: authURL, Message: MessageBusy}
+	}
 
 	state, err := randomString()
 	if err != nil {
+		s.mu.Unlock()
 		return Start{Message: MessageFailed}
 	}
 	verifier, err := randomString()
 	if err != nil {
+		s.mu.Unlock()
 		return Start{Message: MessageFailed}
 	}
 	sum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
 	authURL, err := s.authorizeURL(state, challenge)
 	if err != nil {
+		s.mu.Unlock()
 		return Start{Message: MessageFailed}
 	}
 	address, err := callbackAddress(s.cfg.RedirectURL)
 	if err != nil {
+		s.mu.Unlock()
 		return Start{Message: MessageFailed}
 	}
 	listener, err := s.cfg.Listen("tcp", address)
 	if err != nil {
+		s.mu.Unlock()
 		return Start{Message: "授权回调端口不可用，请稍后重试"}
 	}
-	p := &pendingAuth{state: state, verifier: verifier, authURL: authURL, done: make(chan error, 1)}
-	s.mu.Lock()
+	p := &pendingAuth{
+		state:    state,
+		verifier: verifier,
+		authURL:  authURL,
+		done:     make(chan error, 1),
+		closed:   make(chan struct{}),
+	}
 	s.pending = p
 	s.mu.Unlock()
 	go s.serveOnce(listener, p)
@@ -213,6 +249,7 @@ func callbackAddress(raw string) (string, error) {
 }
 
 func (s *Service) serveOnce(listener net.Listener, p *pendingAuth) {
+	defer close(p.closed)
 	mux := http.NewServeMux()
 	path := "/callback"
 	if u, err := url.Parse(s.cfg.RedirectURL); err == nil && u.Path != "" {
@@ -220,40 +257,65 @@ func (s *Service) serveOnce(listener net.Listener, p *pendingAuth) {
 	}
 	mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) { s.callback(w, r, p) })
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	go func() { _ = server.Serve(listener) }()
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		_ = server.Serve(listener)
+	}()
+	timer := time.NewTimer(5 * time.Minute)
+	defer timer.Stop()
 	select {
 	case <-p.done:
-	case <-time.After(5 * time.Minute):
+	case <-timer.C:
 		s.finish(p, errors.New("authorization timeout"))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_ = server.Shutdown(ctx)
+	_ = listener.Close()
+	<-serveDone
 }
 
 func (s *Service) callback(w http.ResponseWriter, r *http.Request, p *pendingAuth) {
 	state := r.URL.Query().Get("state")
 	code := r.URL.Query().Get("code")
 	if errText := r.URL.Query().Get("error"); errText != "" || code == "" {
-		s.finish(p, errors.New("authorization rejected"))
+		s.mu.Lock()
+		canReject := s.pending == p && !p.consumed && !p.finished && (state == "" || state == p.state)
+		if canReject {
+			p.consumed = true
+		}
+		s.mu.Unlock()
+		if canReject {
+			s.finish(p, errors.New("authorization rejected"))
+		}
 		http.Error(w, "授权未完成，请关闭窗口后重试", http.StatusBadRequest)
 		return
 	}
 	s.mu.Lock()
-	current := s.pending
-	verifier := p.verifier
-	s.mu.Unlock()
-	if current != p || state != p.state {
+	if s.pending != p || state != p.state || p.consumed || p.finished {
+		s.mu.Unlock()
 		http.Error(w, "授权状态不匹配", http.StatusBadRequest)
 		return
 	}
+	p.consumed = true
+	verifier := p.verifier
+	s.mu.Unlock()
+
 	token, err := s.exchange(code, verifier)
 	if err != nil {
 		s.finish(p, err)
 		http.Error(w, "换取授权失败，请关闭窗口后重试", http.StatusBadGateway)
 		return
 	}
-	if err := s.store.Save(token); err != nil {
+	s.mu.Lock()
+	canceled := s.pending != p
+	s.mu.Unlock()
+	if canceled {
+		http.Error(w, "授权状态不匹配", http.StatusBadRequest)
+		return
+	}
+	if err := s.currentStore().Save(token); err != nil {
 		s.finish(p, err)
 		http.Error(w, "保存本机授权失败", http.StatusInternalServerError)
 		return

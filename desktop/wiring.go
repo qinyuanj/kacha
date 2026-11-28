@@ -59,11 +59,7 @@ func bindServices(shell *shellapp.Shell, roots *dataroot.Roots) {
 	})
 	mygo.BindAs("Update", updates)
 	mygo.BindAs("Diagnostics", diagnostics.NewFollowing(shell.Version(), roots, func() []string {
-		key, err := gw.ReadApiKey()
-		if err != nil || key == "" {
-			return nil
-		}
-		return []string{key}
+		return collectDiagnosticSecrets(gw, feedbackAuth)
 	}))
 	// Storage 迁移本机数据位置（#161）：复制校验后原子切换数据根记录与共享数据根。
 	// 迁移前先问一遍在途操作：打包 / 导入期间两边都在搬同一份文件，必须等它们结束。
@@ -77,6 +73,22 @@ func bindServices(shell *shellapp.Shell, roots *dataroot.Roots) {
 		return ""
 	})
 	mygo.BindAs("Storage", storageSvc)
+}
+
+// collectDiagnosticSecrets 汇总需要从诊断日志和诊断包中抹除的本机凭据：网关密钥与反馈 OAuth token。
+func collectDiagnosticSecrets(gw *gateway.Service, feedbackAuth *feedbackauth.Service) []string {
+	var secrets []string
+	if gw != nil {
+		if key, err := gw.ReadApiKey(); err == nil && key != "" {
+			secrets = append(secrets, key)
+		}
+	}
+	if feedbackAuth != nil {
+		if token, err := feedbackAuth.Token(); err == nil && token != "" {
+			secrets = append(secrets, token)
+		}
+	}
+	return secrets
 }
 
 // statePath 返回数据根记录（shell-state.json）的位置：它在应用数据目录里，不在数据根里——

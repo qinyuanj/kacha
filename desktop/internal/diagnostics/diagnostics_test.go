@@ -487,3 +487,73 @@ func TestExportDoesNotDuplicateLogEntries(t *testing.T) {
 		t.Fatalf("日志条数 = %d, want 1（同一条不该出现两次）：\n%s", len(lines), entries["logs.jsonl"])
 	}
 }
+
+// 单条多字段日志只读取一次秘密回调，避免每个字段重复触发磁盘与 DPAPI 解密。
+func TestLogReadsSecretsOncePerEntry(t *testing.T) {
+	root := t.TempDir()
+	customSecret := "custom_non_regex_secret_42"
+	calls := 0
+	svc := NewFollowing("1.5.0", dataroot.NewRoots(root), func() []string {
+		calls++
+		return []string{customSecret}
+	})
+
+	fields := make(map[string]string, 12)
+	for i := 0; i < 12; i++ {
+		fields["field_"+strconv.Itoa(i)] = "value with " + customSecret
+	}
+	svc.Log("perf", fields)
+	if calls != 1 {
+		t.Fatalf("secrets callback invoked %d times for a 12-field Log(), want 1", calls)
+	}
+
+	out := svc.Bundle()
+	if !out.OK {
+		t.Fatalf("Bundle failed: %+v", out)
+	}
+	zipPath := filepath.Join(t.TempDir(), "bundle.zip")
+	if err := os.WriteFile(zipPath, out.Data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := readZip(t, zipPath)
+	for name, body := range entries {
+		if strings.Contains(body, customSecret) {
+			t.Fatalf("%s leaked custom secret: %s", name, body)
+		}
+	}
+}
+
+// 日志文件达到上限触发删除重写时，与并发 Bundle 读取同一文件不得发生竞态或失败。
+func TestConcurrentFileRolloverAndBundleIsSafe(t *testing.T) {
+	root := t.TempDir()
+	boards := filepath.Join(root, localstore.BoardsDir)
+	if err := os.MkdirAll(boards, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 预置接近上限的落盘日志，使并发 Log 立即触发删除与重建路径。
+	initial := bytes.Repeat([]byte(`{"at":"2026-01-01T00:00:00Z","kind":"seed","fields":{"x":"1"}}`+"\n"), maxLogFileBytes/64+2)
+	if err := os.WriteFile(filepath.Join(root, logFileName), initial, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc := newService(root)
+	payload := strings.Repeat("a", 1500)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 120; i++ {
+			svc.Log("rollover", map[string]string{"i": strconv.Itoa(i), "msg": payload})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 30; i++ {
+			if out := svc.Bundle(); !out.OK {
+				t.Errorf("concurrent Bundle failed during rollover: %+v", out)
+				return
+			}
+		}
+	}()
+	wg.Wait()
+}

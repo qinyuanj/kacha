@@ -28,6 +28,8 @@ const (
 	MaxPackageBytes = 512 << 20
 	// MaxDescriptorBytes 是更新描述字节上限。
 	MaxDescriptorBytes = 1 << 20
+	// metadataRequestTimeout 是发行列表、更新描述与签名附件请求的单次超时。
+	metadataRequestTimeout = 30 * time.Second
 	// relaunchFlag 是交给安装器的参数：静默装完之后启动新版本。
 	// installer/installer.nsh 的 customInit 读同一个字面量，两端由
 	// packaging/tests/test_installer_include.py 锁住。
@@ -201,6 +203,7 @@ func (s *Service) runCheck(gen int64) {
 		return
 	}
 	s.cand = cand
+	s.pkgPath = ""
 	s.snap.Phase = PhaseAvailable
 	s.snap.Version = cand.Version
 	s.snap.Notes = cand.Notes
@@ -221,6 +224,7 @@ func (s *Service) markUpToDate(gen int64) {
 		return
 	}
 	s.cand = nil
+	s.pkgPath = ""
 	s.snap.Phase = PhaseUpToDate
 	s.snap.Version = ""
 	s.snap.Notes = ""
@@ -238,6 +242,7 @@ func (s *Service) fail(gen int64, message string) {
 	if s.generation != gen {
 		return
 	}
+	s.pkgPath = ""
 	s.snap.Phase = PhaseError
 	s.snap.Error = message
 	s.snap.Verified = false
@@ -246,7 +251,7 @@ func (s *Service) fail(gen int64, message string) {
 
 // download 下载安装器到数据根的 更新/ 下，再在本机验签。
 //
-// 下载完成只到 downloading 的进度；只有验签通过才进 ready。
+// 下载完成只到 downloading 的进度；只有验签通过才原子重命名为最终安装器并进 ready。
 // 「下完了」与「能装了」是两件事。
 func (s *Service) download(gen int64, cand *Candidate) {
 	s.mu.Lock()
@@ -262,24 +267,34 @@ func (s *Service) download(gen int64, cand *Candidate) {
 		return
 	}
 	target := filepath.Join(dir, InstallerName(cand.Version))
-	digest, err := s.fetchPackage(gen, cand.PackageURL, target)
+	tmp := target + ".part"
+	digest, written, err := s.fetchPackage(gen, cand.PackageURL, tmp, cand.Size)
 	if err != nil {
+		_ = os.Remove(tmp)
 		s.fail(gen, "下载更新失败："+err.Error())
 		return
 	}
 	sig, err := s.fetchSignature(cand.SignatureURL)
 	if err != nil {
+		_ = os.Remove(tmp)
 		s.fail(gen, "下载更新签名失败："+err.Error())
 		return
 	}
 	// 描述里的签名与 .sig 附件必须是同一个值：对不上说明资产是半套。
 	if err := sameSignature(cand.Descriptor.Signature, sig); err != nil {
+		_ = os.Remove(tmp)
 		s.fail(gen, "更新签名不可用："+err.Error())
 		return
 	}
 	// 真正验签：用内置发布者公钥核对包摘要。哈希对得上不代表签名对得上。
 	if err := Verify(s.key, digest, sig); err != nil {
+		_ = os.Remove(tmp)
 		s.fail(gen, "更新包验签失败，已拒绝安装："+err.Error())
+		return
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		_ = os.Remove(tmp)
+		s.fail(gen, "下载更新失败："+err.Error())
 		return
 	}
 	s.mu.Lock()
@@ -291,13 +306,15 @@ func (s *Service) download(gen int64, cand *Candidate) {
 	s.snap.Verified = true
 	s.snap.Installable = true
 	s.snap.Phase = PhaseReady
-	s.snap.Downloaded = cand.Size
+	s.snap.Downloaded = written
 }
 
 // fetchReleases 列出 Gitea 上的发行；只读公开清单，不带凭据。
 func (s *Service) fetchReleases() ([]Release, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), metadataRequestTimeout)
+	defer cancel()
 	url := s.base + "/api/v1/repos/" + OwnerRepo + "/releases?limit=50"
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -351,7 +368,9 @@ func (s *Service) fetchDescriptor(r Release) (Manifest, error) {
 	if !ok {
 		return Manifest{}, fmt.Errorf("发行缺少 %s", ManifestName)
 	}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, asset.URL, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), metadataRequestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, asset.URL, nil)
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -370,56 +389,72 @@ func (s *Service) fetchDescriptor(r Release) (Manifest, error) {
 	return m, nil
 }
 
-// fetchPackage 下载安装器并返回它的 SHA-256 摘要；字节数要与描述一致。
-func (s *Service) fetchPackage(gen int64, url, target string) ([]byte, error) {
+type progressWriter struct {
+	svc   *Service
+	gen   int64
+	total int64
+}
+
+func (pw *progressWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	pw.total += int64(n)
+	pw.svc.mu.Lock()
+	if pw.svc.generation == pw.gen {
+		pw.svc.snap.Downloaded = pw.total
+	}
+	pw.svc.mu.Unlock()
+	return n, nil
+}
+
+// fetchPackage 下载安装器到临时 .part 文件并返回 SHA-256 摘要与字节数；字节数须与描述一致。
+func (s *Service) fetchPackage(gen int64, url, tmp string, expectedSize int64) ([]byte, int64, error) {
+	if expectedSize > MaxPackageBytes {
+		return nil, 0, errors.New("安装器超过字节上限")
+	}
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("下载安装器返回 %d", resp.StatusCode)
+		return nil, 0, fmt.Errorf("下载安装器返回 %d", resp.StatusCode)
 	}
-	// 先写 .part，验签通过后才认这个文件：半截包不会冒充已下载。
-	tmp := target + ".part"
 	f, err := os.Create(tmp)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	hasher := sha256.New()
-	written, copyErr := io.Copy(io.MultiWriter(f, hasher), io.LimitReader(resp.Body, MaxPackageBytes+1))
+	progress := &progressWriter{svc: s, gen: gen}
+	written, copyErr := io.Copy(io.MultiWriter(f, hasher, progress), io.LimitReader(resp.Body, MaxPackageBytes+1))
 	closeErr := f.Close()
 	if copyErr != nil {
-		os.Remove(tmp)
-		return nil, copyErr
+		_ = os.Remove(tmp)
+		return nil, 0, copyErr
 	}
 	if closeErr != nil {
-		os.Remove(tmp)
-		return nil, closeErr
+		_ = os.Remove(tmp)
+		return nil, 0, closeErr
 	}
 	if written > MaxPackageBytes {
-		os.Remove(tmp)
-		return nil, errors.New("安装器超过字节上限")
+		_ = os.Remove(tmp)
+		return nil, 0, errors.New("安装器超过字节上限")
 	}
-	if err := os.Rename(tmp, target); err != nil {
-		os.Remove(tmp)
-		return nil, err
+	if expectedSize > 0 && written != expectedSize {
+		_ = os.Remove(tmp)
+		return nil, 0, fmt.Errorf("安装器字节数与描述不一致：收到 %d，预期 %d", written, expectedSize)
 	}
-	s.mu.Lock()
-	if s.generation == gen {
-		s.snap.Downloaded = written
-	}
-	s.mu.Unlock()
-	return hasher.Sum(nil), nil
+	return hasher.Sum(nil), written, nil
 }
 
 // fetchSignature 读 .sig 附件（base64 的 Ed25519 签名）。
 func (s *Service) fetchSignature(url string) (string, error) {
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), metadataRequestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
 	}
