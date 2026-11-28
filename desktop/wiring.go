@@ -40,8 +40,8 @@ func bindServices(shell *shellapp.Shell, roots *dataroot.Roots) {
 	// Clipboard 读写系统剪贴板（#129 / #130）：粘贴截图不必先存成文件，画板上的图也能交给别的软件。
 	// 复制按路径读数据根里的字节（localstore 自带越界拒绝），界面不把整张图搬过 IPC。
 	mygo.BindAs("Clipboard", clipboard.NewBound(store.ReadFile))
-	// Pack 选包并导入（#131）：包在本机解压合并，全程不出数据根。
-	pack := packservice.NewFollowing(roots)
+	// Pack 选包并导入（#131）：包在本机解压合并，全程不出数据根，复用共享 store 守住画板位互斥。
+	pack := packservice.NewWithConfig(packservice.Config{Roots: roots, Store: store})
 	mygo.BindAs("Pack", pack)
 	// Gateway 在本机发网关请求并把密钥交给 Windows 系统保护（#152）：
 	// 密钥文件落在同一份数据根，不按凭据分身份；迁移时和别的数据一起复制过去。
