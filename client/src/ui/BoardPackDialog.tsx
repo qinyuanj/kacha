@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useShell } from "./shell";
 import type { ExportPlan, PackContents } from "../core/boardPack";
 import { dismissible, estimateText, exportButtonLabel, exportSummary, progressMax, progressText } from "./boardPackView";
+import { closeOnBackdrop, useModalFocus } from "./useModalFocus";
 
 export type PackDialogState =
   | { stage: "confirmExport"; boardFile: string; plan: ExportPlan; contents: PackContents }
@@ -113,11 +114,12 @@ function ImportDone({ state, onClose }: { state: Extract<PackDialogState, { stag
 }
 
 export function BoardPackDialog({ state, onExport, onCancelProgress, onClose }: BoardPackDialogProps) {
-  // 进度中不响应点背景关闭：只能点「取消」。
+  // 进度中不响应点背景或 Esc 关闭：只能点「取消」。
   const dismiss = dismissible(state) ? onClose : undefined;
+  const modalProps = useModalFocus({ onClose: dismiss });
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && dismiss?.()}>
-      <div className="modal" role="dialog" aria-label="画板包">
+    <div className="modal-backdrop" onMouseDown={(e) => closeOnBackdrop(e, dismiss)}>
+      <div {...modalProps} className="modal" aria-label="画板包">
         {state.stage === "progress" && <Progress title={state.title} detail={state.detail} onCancel={onCancelProgress} />}
         {state.stage === "confirmExport" && <ConfirmExport state={state} onExport={onExport} onClose={onClose} />}
         {state.stage === "importDone" && <ImportDone state={state} onClose={onClose} />}

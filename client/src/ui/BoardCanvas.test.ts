@@ -38,8 +38,8 @@ const IMAGE_INFO = { sha256: SHA_A, bytes: 12, width: 240, height: 160, format: 
 
 /** @xyflow/react 替身里供测试读 / 改的部分：captured = ReactFlow 这一帧收到的 props。 */
 const xyflow = vi.hoisted(() => {
-  /** props = ReactFlow 这一帧收到的 props；plugin = 画布插件（Background / Controls / MiniMap 等）各自收到的 props。 */
-  const captured: { props: Record<string, unknown>; plugin: Record<string, Record<string, unknown>> } = { props: {}, plugin: {} };
+  /** props = ReactFlow 这一帧收到的 props；plugin = 画布插件（Background / Controls / MiniMap 等）各自收到的 props；renders = ReactFlow 渲染计数。 */
+  const captured: { props: Record<string, unknown>; plugin: Record<string, Record<string, unknown>>; renders: number } = { props: {}, plugin: {}, renders: 0 };
   /** 拖线态（useConnection 收到的 ConnectionState）：换成一个进行中的连线即可模拟「正拖着一条线」。 */
   const connection: { current: Record<string, unknown> } = { current: { inProgress: false, fromHandle: null } };
   const flow = {
@@ -69,6 +69,7 @@ vi.mock("@xyflow/react", async () => {
     ReactFlow: (props: { children?: ReactNode }) => {
       // 把这一帧的 props 交给测试；节点 / 连线的 selected、画布配置都从这里断言。
       xyflow.captured.props = props;
+      xyflow.captured.renders += 1;
       return h("div", { className: "react-flow", "data-testid": "react-flow" }, h("div", { className: "react-flow__pane" }), props.children);
     },
     Background: box("background"),
@@ -615,6 +616,36 @@ describe("键盘快捷键（接线）", () => {
     expect(editChanges(apply)).toEqual([]);
   });
 
+  it("modalOpen 为真时 Delete/Backspace、方向键微移、Ctrl+J、缩放键、Esc、Shift+F10 全部不穿透到背后画布", async () => {
+    const harness = await renderCanvas();
+    await selectNodes(["p1"]);
+    expect(selectedOf("p1")).toBe(true);
+
+    const lockedProps = { ...harness.props, modalOpen: true };
+    await act(async () => root.render(createElement(ShellProvider, { port, children: createElement(BoardCanvas, lockedProps) })));
+    await flush();
+
+    expect(flowProps().deleteKeyCode).toBeNull();
+    await press("ArrowRight");
+    await press("ArrowDown", { shiftKey: true });
+    await press("j", { ctrlKey: true });
+    await press("0", { ctrlKey: true });
+    await press("1", { ctrlKey: true });
+    await press("=", { ctrlKey: true });
+    await press("-", { ctrlKey: true });
+    await press("Escape");
+    await press("F10", { shiftKey: true }, canvasRoot());
+    await press("ContextMenu", {}, canvasRoot());
+
+    expect(editChanges(harness.apply)).toEqual([]);
+    expect(xyflow.flow.fitView).not.toHaveBeenCalled();
+    expect(xyflow.flow.zoomTo).not.toHaveBeenCalled();
+    expect(xyflow.flow.zoomIn).not.toHaveBeenCalled();
+    expect(xyflow.flow.zoomOut).not.toHaveBeenCalled();
+    expect(selectedOf("p1")).toBe(true);
+    expect(menuEl()).toBeNull();
+  });
+
 });
 
 describe("页面级粘贴（#96：从系统剪贴板粘图片 / 节点）", () => {
@@ -724,12 +755,13 @@ describe("图片节点悬浮、保留入口与只读悬浮信息", () => {
     expect(saveCopyAs).toHaveBeenCalledWith("/~/reference/r1.png");
   });
 
-  it("连线悬浮出信息浮层，移出即收起", async () => {
+  it("连线悬浮出信息浮层，移出即收起，且悬停显隐不触发整个 BoardCanvas 重渲染", async () => {
     await renderCanvas();
     await selectNodes(["t1"]);
     const edge = canvasFlowEdges()[1];
     const hoverLines = edgeHoverInfo(sampleBoard().edges[1]);
     expect(hoverLines.length).toBeGreaterThan(0);
+    const rendersBeforeHover = xyflow.captured.renders;
     await act(async () => {
       flowProps().onEdgeMouseMove!({ buttons: 0, clientX: 10, clientY: 20 } as unknown as ReactMouseEvent, edge);
     });
@@ -745,6 +777,7 @@ describe("图片节点悬浮、保留入口与只读悬浮信息", () => {
       flowProps().onEdgeMouseLeave!({} as ReactMouseEvent, edge);
     });
     expect(container.querySelector('[role="tooltip"]')).toBeNull();
+    expect(xyflow.captured.renders).toBe(rendersBeforeHover);
   });
 });
 
@@ -852,6 +885,27 @@ describe("画布结构", () => {
     // 参考图左上角 (320, 60) + 半尺寸 (100, 110)。
     expect([cx, cy]).toEqual([420, 170]);
     expect(selectedOf("r1")).toBe(true);
+  });
+
+  it("节点从画板删除后，measured 清理已不存在节点的缓存尺寸", async () => {
+    const harness = await renderCanvas();
+    await act(async () => {
+      flowProps().onNodesChange!([
+        { type: "dimensions", id: "p1", dimensions: { width: 250, height: 150 } },
+        { type: "dimensions", id: "r1", dimensions: { width: 210, height: 140 } },
+      ]);
+    });
+    expect(flowNodeOf("r1").measured).toEqual({ width: 210, height: 140 });
+
+    const withoutR1: Board = { ...harness.props.board, nodes: harness.props.board.nodes.filter((n) => n.id !== "r1"), edges: [] };
+    await act(async () => root.render(createElement(ShellProvider, { port, children: createElement(BoardCanvas, { ...harness.props, board: withoutR1 }) })));
+    await flush();
+
+    // 重新加入同 id 节点时，旧的 measured 已随删除清理，回到空的待测量对象。
+    await act(async () => root.render(createElement(ShellProvider, { port, children: createElement(BoardCanvas, harness.props) })));
+    await flush();
+    expect(flowNodeOf("p1").measured).toEqual({ width: 250, height: 150 });
+    expect(flowNodeOf("r1").measured).toEqual({});
   });
 });
 

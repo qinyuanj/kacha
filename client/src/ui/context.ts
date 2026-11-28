@@ -1,16 +1,16 @@
-import { createContext, useEffect, useState } from "react";
+import { createContext, useEffect, useMemo, useState } from "react";
 import type { Board, PortRef } from "../core/board";
 import type { CapabilityTable, ModelCapability } from "../core/capabilities";
 import type { BoardAction, MenuTarget } from "../core/contextMenu";
 import type { BoardChange } from "../core/edit";
-import { nodeImages } from "../core/graph";
+import type { NodeImage } from "../core/graph";
 import type { NodeRunState } from "../core/runner";
 import { createInterruptedLog, interruptedCandidates, storedStatuses } from "../core/submission";
 import type { TaskFs } from "../core/taskDir";
 import type { ImageInfo } from "../shell/port";
 import { useShell } from "./shell";
 import { useRequiredContext } from "./requiredContext";
-import { createImageInfoCache } from "./imageInfoCache";
+import { CACHE_CAPACITY, createImageInfoCache, setBounded } from "./imageInfoCache";
 
 export interface BoardActions {
   table: CapabilityTable;
@@ -87,7 +87,8 @@ export function useImageInfos(absPaths: string[]): ReadonlyMap<string, ImageInfo
   const signature = JSON.stringify(absPaths);
   useEffect(() => {
     let alive = true;
-    void Promise.all(absPaths.map(async (abs) => [abs, await imageInfoCache.read(port.files.inspectImage, abs)] as const)).then(
+    const unique = [...new Set(absPaths)];
+    void Promise.all(unique.map(async (abs) => [abs, await imageInfoCache.read(port.files.inspectImage, abs)] as const)).then(
       (entries) => alive && setInfos(new Map(entries)),
     );
     return () => {
@@ -98,39 +99,37 @@ export function useImageInfos(absPaths: string[]): ReadonlyMap<string, ImageInfo
   return infos;
 }
 
-/** 图片文件读不到的参考图 / 结果节点 id；读完之前为空（不闪缺图占位）。结果节点的图层文件按 imageKey 分键，与底图互不株连。 */
-export function useMissingImages(board: Board, userRoot: string): ReadonlySet<string> {
-  const port = useShell();
-  const [missing, setMissing] = useState<ReadonlySet<string>>(new Set());
-  const images = board.nodes.flatMap((n) => nodeImages(n, userRoot));
-  const signature = JSON.stringify(images);
-  useEffect(() => {
-    let alive = true;
-    void Promise.all(images.map(async ({ key, absPath }) => ((await imageInfoCache.read(port.files.inspectImage, absPath)) ? null : key))).then(
-      (ids) => alive && setMissing(new Set(ids.filter((id): id is string => id !== null))),
-    );
-    return () => {
-      alive = false;
-    };
-    // images 由 signature 概括。
-  }, [signature]);
-  return missing;
+/** 图片文件读不到的参考图 / 结果节点 id；直接从 imageInfos 派生（读完之前不在 Map 中，不闪缺图占位；读取失败记为 null）。 */
+export function useMissingImages(images: readonly NodeImage[], imageInfos: ReadonlyMap<string, ImageInfo | null>): ReadonlySet<string> {
+  return useMemo(() => {
+    const missing = new Set<string>();
+    for (const { key, absPath } of images) {
+      if (imageInfos.get(absPath) === null) missing.add(key);
+    }
+    return missing;
+  }, [images, imageInfos]);
 }
 
 // 按路径缓存读到的文件：只交给 storedStatuses 读结局记录——结局记录只写一次，读过就不再读。
-// 失败不缓存：401 / 断网恢复后要能重读，否则一次故障就永久显示成已中断。
+// 失败不缓存：401 / 断网恢复后要能重读，否则一次故障就永久显示成已中断；容量设上限防长生命周期累积。
 const fileReads = new Map<string, Promise<Uint8Array>>();
-const cachedReadFs = (taskFs: Pick<TaskFs, "readFile">): Pick<TaskFs, "readFile"> => ({
-  readFile: (path) => {
-    let pending = fileReads.get(path);
-    if (!pending) {
-      pending = taskFs.readFile(path);
-      fileReads.set(path, pending);
-      void pending.catch(() => fileReads.delete(path));
-    }
-    return pending;
-  },
-});
+export function cachedReadFs(
+  taskFs: Pick<TaskFs, "readFile">,
+  cache: Map<string, Promise<Uint8Array>> = fileReads,
+  capacity = CACHE_CAPACITY,
+): Pick<TaskFs, "readFile"> {
+  return {
+    readFile: (path) => {
+      let pending = cache.get(path);
+      if (!pending) {
+        pending = taskFs.readFile(path);
+        setBounded(cache, path, pending, capacity);
+        void pending.catch(() => cache.delete(path));
+      }
+      return pending;
+    },
+  };
+}
 
 /** 已中断只在本次运行里首次发现时记一次日志（去重规则见 core/submission.ts 的 createInterruptedLog）。 */
 const interruptedLog = createInterruptedLog();

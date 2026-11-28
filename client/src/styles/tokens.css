@@ -200,6 +200,15 @@
   --radius-xl: 10px;
   --radius-pill: 999px;
 
+  /* 层叠阶梯（低 → 高）：节点内浮层 < 顶栏下拉 < 锚定弹层 < 模态遮罩 < 上下文菜单 < toast < 悬浮提示 */
+  --z-node-popover: 20;
+  --z-dropdown: 100;
+  --z-popover: 150;
+  --z-modal: 200;
+  --z-menu: 300;
+  --z-toast: 400;
+  --z-tooltip: 500;
+
   /* 区域指示三色是发给模型的颜色指代契约（core/overlay.ts 的 REGION_COLORS）：
    * 字面值不随主题改，这里只是给样式一个具名引用。
    * 契约值见 core/overlay.ts，改这里等于改模型约定。 */

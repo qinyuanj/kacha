@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, type KeyboardEvent } from "react";
 import { NOTICE_PREFIX, parseChangelog, visibleReleases, type ChangelogVersion } from "../core/changelog";
 import changelogText from "../../../docs/release/changelog.md?raw";
+import { closeOnBackdrop, useModalFocus } from "./useModalFocus";
 
 // 格式错误只让弹窗显示提示，不让整个页面在加载时崩溃；日常验证由守护测试抓。
 function loadReleases(): { releases: ChangelogVersion[]; error: string | null } {
@@ -11,18 +12,12 @@ function loadReleases(): { releases: ChangelogVersion[]; error: string | null } 
   }
 }
 
-/** 弹窗键盘边界：Esc 关闭，Tab 在关闭按钮与正文之间循环。 */
-function handleDialogKey(event: KeyboardEvent<HTMLDivElement>, onClose: () => void, close: HTMLButtonElement | null, content: HTMLDivElement | null): void {
-  if (event.key === "Escape") {
-    event.stopPropagation();
-    onClose();
-    return;
-  }
-  if (event.key === "Tab") {
-    event.preventDefault();
-    const next = document.activeElement === close ? content : close;
-    next?.focus();
-  }
+/** 弹窗内 Tab 在关闭按钮与正文之间循环；Esc 与焦点归还由 useModalFocus 统一提供。 */
+function handleTabCycle(event: KeyboardEvent<HTMLDivElement>, close: HTMLButtonElement | null, content: HTMLDivElement | null): void {
+  if (event.key !== "Tab") return;
+  event.preventDefault();
+  const next = document.activeElement === close ? content : close;
+  next?.focus();
 }
 
 export function ChangelogDialog({ currentVersion, onClose }: { currentVersion: string; onClose: () => void }) {
@@ -30,24 +25,19 @@ export function ChangelogDialog({ currentVersion, onClose }: { currentVersion: s
   const contentRef = useRef<HTMLDivElement>(null);
   const currentRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const modalProps = useModalFocus({ onClose, initialFocusRef: closeRef });
 
   useEffect(() => {
-    const previous = document.activeElement;
-    closeRef.current?.focus();
     currentRef.current?.scrollIntoView({ block: "start" });
-    return () => {
-      if (previous instanceof HTMLElement) previous.focus();
-    };
   }, []);
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="modal-backdrop" onMouseDown={(e) => closeOnBackdrop(e, onClose)}>
       <div
+        {...modalProps}
         className="modal changelog-dialog"
-        role="dialog"
-        aria-modal="true"
         aria-labelledby="changelog-title"
-        onKeyDown={(event) => handleDialogKey(event, onClose, closeRef.current, contentRef.current)}
+        onKeyDown={(event) => handleTabCycle(event, closeRef.current, contentRef.current)}
       >
         <div className="modal-head">
           <h2 id="changelog-title">更新内容</h2>

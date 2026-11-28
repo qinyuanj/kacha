@@ -105,6 +105,18 @@ function runShortcut(cmd: ShortcutCommand, e: KeyboardEvent, opts: Options): voi
   copyShortcut(e, opts);
 }
 
+function canOpenMenu(ctx: ReturnType<typeof shortcutContextOf>): boolean {
+  return !ctx.editable && ctx.connected && !ctx.dialogOpen && !ctx.modalOpen;
+}
+
+function openMenuShortcut(e: KeyboardEvent, opts: Options): void {
+  e.preventDefault();
+  const el = opts.wrapper.current!;
+  el.focus();
+  const rect = el.getBoundingClientRect();
+  opts.onOpenMenu({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+}
+
 /**
  * 画布的键盘快捷键：Ctrl / ⌘+C 按选区复制图片，或记录节点到应用内剪贴板并写系统标记。
  * Ctrl / ⌘+Z 撤销，Ctrl / ⌘+Shift+Z、Ctrl / ⌘+Y 重做；文本框聚焦时交给原生撤销。
@@ -116,17 +128,9 @@ export function useBoardKeyboard({ wrapper, boardRef, selectedRef, dialogOpen, m
     const onKey = (e: KeyboardEvent) => {
       const input = keyInputOf(e);
       const ctx = shortcutContextOf(e, opts);
-      if (isMenuShortcut(input) && !ctx.editable && ctx.connected && !ctx.dialogOpen) {
-        e.preventDefault();
-        const el = opts.wrapper.current!;
-        el.focus();
-        const rect = el.getBoundingClientRect();
-        opts.onOpenMenu({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
-        return;
-      }
+      if (isMenuShortcut(input) && canOpenMenu(ctx)) return openMenuShortcut(e, opts);
       const cmd = shortcutCommand(input, ctx);
-      if (cmd === null) return;
-      runShortcut(cmd, e, opts);
+      if (cmd !== null) runShortcut(cmd, e, opts);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

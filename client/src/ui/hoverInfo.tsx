@@ -1,6 +1,21 @@
 // 悬浮信息的弹出层：光标停留约 400ms 后在光标旁弹只读浮层，移出即消失；
 // 浮层在窗口坐标里渲染，不随画布缩放。内容由 core/hoverInfo 组装；嵌套时最内层的悬浮目标生效。
-import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type HTMLAttributes, type ReactElement } from "react";
+// shown 状态落在独立的 HoverOverlay 子组件内部订阅 controller，避免指针悬停触发整个 BoardCanvas 重渲染。
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ComponentPropsWithRef,
+  type HTMLAttributes,
+  type ReactElement,
+} from "react";
 import { clampMenuPosition } from "../core/contextMenu";
 import type { HoverInfo } from "../core/hoverInfo";
 
@@ -17,45 +32,76 @@ export interface HoverController {
 
 type Shown = { info: HoverInfo; x: number; y: number };
 
+interface HoverStore {
+  controller: HoverController;
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => Shown | null;
+}
+
+function createHoverStore(): HoverStore {
+  let shown: Shown | null = null;
+  let current: { key: string; info: HoverInfo; x: number; y: number } | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const listeners = new Set<() => void>();
+
+  const updateShown = (next: Shown | null) => {
+    if (shown === next) return;
+    shown = next;
+    listeners.forEach((fn) => fn());
+  };
+
+  const clearTimer = () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+  };
+
+  const hide = () => {
+    clearTimer();
+    current = null;
+    updateShown(null);
+  };
+
+  const move = (key: string, info: HoverInfo, x: number, y: number) => {
+    if (!info.length) return hide();
+    const same = current?.key === key;
+    current = { key, info, x, y };
+    if (same) return;
+    clearTimer();
+    updateShown(null);
+    timer = setTimeout(() => {
+      timer = null;
+      if (current) updateShown({ info: current.info, x: current.x, y: current.y });
+    }, HOVER_DELAY_MS);
+  };
+
+  const leave = (key: string) => {
+    if (current?.key === key) hide();
+  };
+
+  return {
+    controller: { move, leave, hide },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot: () => shown,
+  };
+}
+
 const HoverContext = createContext<HoverController | null>(null);
 export const HoverProvider = HoverContext.Provider;
 
-/** 画布级：建控制器与浮层；按下指针、滚轮时收起。 */
-export function useHoverLayer(): { controller: HoverController; layer: ReactElement | null } {
-  const [shown, setShown] = useState<Shown | null>(null);
-  const current = useRef<{ key: string; info: HoverInfo; x: number; y: number } | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+function HoverOverlay({ store }: { store: HoverStore }) {
+  const shown = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  return shown ? <HoverLayer {...shown} /> : null;
+}
 
-  const controller = useMemo<HoverController>(() => {
-    const clearTimer = () => {
-      if (timer.current !== null) clearTimeout(timer.current);
-      timer.current = null;
-    };
-    const hide = () => {
-      clearTimer();
-      current.current = null;
-      setShown(null);
-    };
-    return {
-      move: (key, info, x, y) => {
-        if (!info.length) return hide();
-        const same = current.current?.key === key;
-        current.current = { key, info, x, y };
-        if (same) return;
-        clearTimer();
-        setShown(null);
-        timer.current = setTimeout(() => {
-          timer.current = null;
-          const target = current.current;
-          if (target) setShown({ info: target.info, x: target.x, y: target.y });
-        }, HOVER_DELAY_MS);
-      },
-      leave: (key) => {
-        if (current.current?.key === key) hide();
-      },
-      hide,
-    };
-  }, []);
+/** 画布级：建控制器与独立订阅的浮层元素；按下指针、滚轮、失焦时收起，自身不持有重渲染状态。 */
+export function useHoverLayer(): { controller: HoverController; layer: ReactElement } {
+  const store = useMemo(createHoverStore, []);
+  const { controller } = store;
 
   useEffect(() => {
     window.addEventListener("pointerdown", controller.hide, true);
@@ -69,7 +115,8 @@ export function useHoverLayer(): { controller: HoverController; layer: ReactElem
     };
   }, [controller]);
 
-  return { controller, layer: shown && <HoverLayer {...shown} /> };
+  const layer = useMemo(() => <HoverOverlay store={store} />, [store]);
+  return { controller, layer };
 }
 
 function HoverLayer({ info, x, y }: Shown) {
@@ -118,12 +165,12 @@ export function useHover(info: HoverInfo | null): Pick<HTMLAttributes<HTMLElemen
 }
 
 /** 带悬浮信息的按钮；disabled 用 aria-disabled 表示（禁用的按钮收不到指针事件，悬浮不出原因），点击时不触发。 */
-export function HoverButton({ info, disabled, onClick, ...rest }: { info: HoverInfo | null } & ButtonHTMLAttributes<HTMLButtonElement>) {
+export function HoverButton({ info, disabled, onClick, ...rest }: { info: HoverInfo | null } & ComponentPropsWithRef<"button">) {
   const hover = useHover(info);
   return <button {...rest} {...hover} aria-disabled={disabled || undefined} onClick={disabled ? (e) => e.preventDefault() : onClick} />;
 }
 
-export function HoverSpan({ info, ...rest }: { info: HoverInfo | null } & HTMLAttributes<HTMLSpanElement>) {
+export function HoverSpan({ info, ...rest }: { info: HoverInfo | null } & ComponentPropsWithRef<"span">) {
   const hover = useHover(info);
   return <span {...rest} {...hover} />;
 }

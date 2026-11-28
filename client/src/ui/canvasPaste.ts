@@ -60,8 +60,15 @@ export function useCanvasPaste({
     const move = (e: PointerEvent) => {
       lastPointer.current = { x: e.clientX, y: e.clientY };
     };
+    const leave = () => {
+      lastPointer.current = null;
+    };
     el.addEventListener("pointermove", move);
-    return () => el.removeEventListener("pointermove", move);
+    el.addEventListener("pointerleave", leave);
+    return () => {
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerleave", leave);
+    };
   }, [wrapper]);
 
   useEffect(() => {

@@ -82,4 +82,25 @@ describe("顶栏运行指示", () => {
     await act(async () => (container.querySelector('[aria-label^="取消任务"]') as HTMLButtonElement).click());
     expect(onCancelCopy).toHaveBeenCalledWith("20261117T000000Z-11112222");
   });
+
+  it("展开后点击外部或按 Escape 收起下拉列表", async () => {
+    await render([task("a", "running")], { ...idle, busy: true, pending: 1, running: 1, boards: ["A"] });
+    const trigger = container.querySelector("button") as HTMLButtonElement;
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => trigger.click());
+    expect(container.querySelector(".run-list")).not.toBeNull();
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+
+    await act(async () => {
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    });
+    expect(container.querySelector(".run-list")).toBeNull();
+
+    await act(async () => trigger.click());
+    expect(container.querySelector(".run-list")).not.toBeNull();
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(container.querySelector(".run-list")).toBeNull();
+  });
 });

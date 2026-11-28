@@ -51,9 +51,23 @@ function selectionOfMenuTarget(target: MenuTarget, selected: ReadonlySet<string>
   return target.kind === "node" ? selectionForMenu(selected, target.nodeId) : selected;
 }
 
-/** 弹窗 / 菜单开着或归档画板时关掉 React Flow 自带的删除键（键位交给画布自己的快捷键判定）。 */
-export function deleteKeyCodeFor(dialogOpen: boolean, readOnly: boolean): ReactFlowProps["deleteKeyCode"] {
-  return dialogOpen || readOnly ? null : canvasFlowProps.deleteKeyCode ?? null;
+/** 画布内弹层或页面级模态开着：屏蔽背后画板的快捷键、删除键与粘贴。 */
+export function isOverlayBlocked(dialogOpen: boolean, modalOpen: boolean): boolean {
+  return dialogOpen || modalOpen;
+}
+
+/** 节点删除后清掉已不在画板上的实测尺寸；全部仍在时返回原对象（不触发重渲染）。 */
+export function pruneMeasured<T>(measured: Record<string, T>, nodes: readonly { id: string }[]): Record<string, T> {
+  const keys = Object.keys(measured);
+  if (keys.length === 0) return measured;
+  const live = new Set(nodes.map((n) => n.id));
+  if (keys.every((id) => live.has(id))) return measured;
+  return Object.fromEntries(keys.filter((id) => live.has(id)).map((id) => [id, measured[id]]));
+}
+
+/** 弹窗 / 菜单 / 页面级模态开着或归档画板时关掉 React Flow 自带的删除键（键位交给画布自己的快捷键判定）。 */
+export function deleteKeyCodeFor(overlayBlocked: boolean, readOnly: boolean): ReactFlowProps["deleteKeyCode"] {
+  return overlayBlocked || readOnly ? null : canvasFlowProps.deleteKeyCode ?? null;
 }
 
 /** 拖线中的连线按起点端口着色（端口类型色见 core/ports）。 */

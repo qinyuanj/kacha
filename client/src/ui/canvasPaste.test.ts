@@ -176,6 +176,14 @@ describe("粘贴图片", async () => {
     expect(importPastedImages).toHaveBeenCalledWith([expect.anything()], { x: 500, y: 401 });
   });
 
+  it("指针移出画布（pointerleave）后清空落点，粘贴回退到视口中央", async () => {
+    pointerMove({ x: 101, y: 51 });
+    canvasEl.dispatchEvent(new MouseEvent("pointerleave", { bubbles: false }));
+    await paste({ files: [image()] });
+    expect(centerPosition).toHaveBeenCalled();
+    expect(importPastedImages).toHaveBeenCalledWith([expect.anything()], { x: 500, y: 401 });
+  });
+
   it("只读画板：只提示，不上传不落盘", async () => {
     opts = { ...opts, readOnly: true };
     await show();

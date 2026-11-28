@@ -26,6 +26,12 @@ export interface PreviewLayer {
   absPath: string;
 }
 
+function onSoloKeyDown(e: React.KeyboardEvent, toggle: () => void): void {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  e.preventDefault();
+  toggle();
+}
+
 /** 图层侧栏：勾选叠加显示、点缩略图看单层、导出与继续编辑的入口。 */
 export function LayerSidebar(props: {
   layers: PreviewLayer[];
@@ -35,6 +41,7 @@ export function LayerSidebar(props: {
   busy: boolean;
   resultId: string | undefined;
   layerInfos: ReadonlyMap<string, { has_alpha: boolean } | null>;
+  thumbUrl(path: string): string;
   onToggle(index: number): void;
   onSolo(index: number): void;
   onPickSource(value: number): void;
@@ -55,15 +62,19 @@ export function LayerSidebar(props: {
             <label>
               <input type="checkbox" checked={checked.has(i)} onChange={() => props.onToggle(i)} />
               <img
-                src={layer.absPath}
+                src={props.thumbUrl(layer.absPath)}
                 alt={layer.record.file}
                 draggable={false}
+                role="button"
+                tabIndex={0}
+                aria-pressed={solo === i}
                 className={solo === i ? "layer-solo" : ""}
                 title="点选只显示该层（再点取消）"
                 onClick={(e) => {
                   e.preventDefault();
                   props.onSolo(i);
                 }}
+                onKeyDown={(e) => onSoloKeyDown(e, () => props.onSolo(i))}
               />
               <span title={layer.record.description}>
                 {layerName(layer.record, i)}

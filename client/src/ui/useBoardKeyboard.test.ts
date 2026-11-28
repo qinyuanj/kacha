@@ -154,12 +154,22 @@ describe("撤销 / 重做", () => {
     expect(onUndo).toHaveBeenCalledTimes(1);
   });
 
-  it("弹窗开着：吞掉原生撤销，但不作用于背后的画板", () => {
+  it("弹窗或页面级模态开着：吞掉原生撤销但不作用于背后画板，也不触发 Shift+F10 打开画布菜单", async () => {
     opts.dialogOpen.current = true;
     expect(press({ key: "z", ctrlKey: true }).defaultPrevented).toBe(true);
     expect(press({ key: "z", ctrlKey: true, shiftKey: true }).defaultPrevented).toBe(true);
+    expect(press({ key: "F10", shiftKey: true }).defaultPrevented).toBe(false);
     expect(onUndo).not.toHaveBeenCalled();
     expect(onRedo).not.toHaveBeenCalled();
+    expect(opts.onOpenMenu).not.toHaveBeenCalled();
+
+    opts = { ...opts, dialogOpen: { current: false }, modalOpen: true };
+    await show();
+    expect(press({ key: "F10", shiftKey: true }).defaultPrevented).toBe(false);
+    expect(press({ key: "ContextMenu" }).defaultPrevented).toBe(false);
+    expect(press({ key: "c", ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(opts.onOpenMenu).not.toHaveBeenCalled();
+    expect(readClipboard()).toBeNull();
   });
 
   it("带 Shift 的 Y 与其它 Ctrl 组合放行", () => {

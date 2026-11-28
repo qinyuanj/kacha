@@ -1,5 +1,6 @@
 // 「查看发送文本」：只读展示单个任务当前会发给模型的内容，与二次确认同源（同一 ConfirmItem）。
 import type { ConfirmItem } from "../core/submission";
+import { closeOnBackdrop, useModalFocus } from "./useModalFocus";
 
 interface Props {
   item: ConfirmItem;
@@ -8,9 +9,10 @@ interface Props {
 }
 
 export function SendTextDialog({ item, onCopy, onClose }: Props) {
+  const modalProps = useModalFocus({ onClose });
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal modal-wide" role="dialog" aria-label="查看发送文本">
+    <div className="modal-backdrop" onMouseDown={(e) => closeOnBackdrop(e, onClose)}>
+      <div {...modalProps} className="modal modal-wide" aria-label="查看发送文本">
         <div className="modal-head">
           <h2>查看发送文本（{item.modelName}）</h2>
         </div>

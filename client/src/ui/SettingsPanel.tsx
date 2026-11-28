@@ -1,6 +1,6 @@
 // 高级设置：网关地址、连接测试、按页面并发上限、存储用量与自助清理。
 // 可见判定在 ui/settingsPanelView.ts（#137），这里只留接线与 DOM 摆放。
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useShell } from "./shell";
 import { DataRootSection } from "./DataRootSection";
 import type { DataRootActions } from "./dataRootMove";
@@ -9,6 +9,7 @@ import { DEFAULT_SETTINGS, MAX_CONCURRENCY, MIN_CONCURRENCY, normalizeBaseUrl } 
 import { UsageSection } from "./UsageSection";
 import type { ConnectionResult, useSettings } from "./useSettings";
 import { concurrencyOnBlur, connectionText, discoveryText, settingsPanelView, settingsToSave } from "./settingsPanelView";
+import { closeOnBackdrop, useModalFocus } from "./useModalFocus";
 
 interface Props {
   settings: ReturnType<typeof useSettings>;
@@ -80,10 +81,6 @@ function ConcurrencyRow({
   );
 }
 
-function closeOnBackdrop(event: React.MouseEvent, onClose: () => void): void {
-  if (event.target === event.currentTarget) onClose();
-}
-
 /** 面板上的三个动作：测试连接、保存、清除密钥。状态归面板所有，这里只收流程与「成功才关窗」。 */
 function panelActions(input: {
   settings: ReturnType<typeof useSettings>;
@@ -143,6 +140,8 @@ export function SettingsPanel({ settings, onClose, dataRoot }: Props) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [version, setVersion] = useState<string | null>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const modalProps = useModalFocus({ onClose: saving ? undefined : onClose, initialFocusRef: closeRef });
   useEffect(() => {
     void port.ui.version().then(setVersion, () => undefined);
   }, []);
@@ -172,12 +171,12 @@ export function SettingsPanel({ settings, onClose, dataRoot }: Props) {
   });
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => closeOnBackdrop(e, onClose)}>
-      <div className="modal settings-dialog" role="dialog" aria-label="高级设置">
+    <div className="modal-backdrop" onMouseDown={(e) => closeOnBackdrop(e, saving ? undefined : onClose)}>
+      <div {...modalProps} className="modal settings-dialog" aria-label="高级设置">
         <div className="modal-head">
           <h2>高级设置</h2>
           {version && <span className="muted small">版本 {version}</span>}
-          <button className="icon-button" aria-label="关闭" onClick={onClose}>✕</button>
+          <button ref={closeRef} className="icon-button" aria-label="关闭" onClick={onClose}>✕</button>
         </div>
         {settings.fileProblem && <div className="notice notice-warn">{settings.fileProblem}</div>}
 

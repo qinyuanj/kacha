@@ -35,8 +35,42 @@ export function dropAttachOf(hit: DropTarget | null, board: Board): { taskId: st
   return card?.type === "task" ? { taskId: card.id, place: "left" } : undefined;
 }
 
+export const IMPORT_CONCURRENCY = 4;
+
+type UploadedItem = { file: File; path: string; sha256: string; width: number; height: number; bytes: number };
+
+async function importOneImage(
+  file: File,
+  deps: { userRoot: string; toast: (message: string) => void; ports: ImagePorts },
+): Promise<UploadedItem | null> {
+  try {
+    const uploaded = await deps.ports.upload(file);
+    const abs = resolveFromRoot(deps.userRoot, uploaded.path);
+    const info = await deps.ports.inspect(abs);
+    deps.ports.prime(abs, info);
+    return { file, path: uploaded.path, sha256: info.sha256, width: info.width, height: info.height, bytes: info.bytes };
+  } catch (e) {
+    deps.toast(IMPORT_TEXT.failed(file.name, errorText(e)));
+    return null;
+  }
+}
+
+async function mapConcurrent<T, R>(items: readonly T[], limit: number, worker: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const run = async (): Promise<void> => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await worker(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => run()));
+  return results;
+}
+
 /**
- * 本机图片先上传到数据根的 导入参考图/，再按本机存储给出的路径读元信息并写进缓存。单张失败只提示，不打断其余。
+ * 本机图片先上传到数据根的 导入参考图/，再按本机存储给出的路径读元信息并写进缓存。单张失败只提示，不打断其余；
+ * 最多同时并发 4 张，结果顺序与传入文件一致。
  * displayNames = 整批上传后统一合成显示名（粘贴的图按「粘贴-…」命名，扩展名取落盘路径而不是剪贴板里的类型声明）；缺省用本机文件名。
  */
 export async function importImages(
@@ -48,19 +82,9 @@ export async function importImages(
     displayNames?: (uploadedPaths: string[]) => string[];
   },
 ): Promise<ImportedImage[]> {
-  // 先收集成功的，再整批算显示名：同一分钟粘多张时，要等整批落盘路径都出来才排得开 -2、-3。
-  const done: { file: File; path: string; sha256: string; width: number; height: number; bytes: number }[] = [];
-  for (const file of files) {
-    try {
-      const uploaded = await deps.ports.upload(file);
-      const abs = resolveFromRoot(deps.userRoot, uploaded.path);
-      const info = await deps.ports.inspect(abs);
-      deps.ports.prime(abs, info);
-      done.push({ file, path: uploaded.path, sha256: info.sha256, width: info.width, height: info.height, bytes: info.bytes });
-    } catch (e) {
-      deps.toast(IMPORT_TEXT.failed(file.name, errorText(e)));
-    }
-  }
+  // 先按有限并发收集成功的（保序），再整批算显示名：同一分钟粘多张时，要等整批落盘路径都出来才排得开 -2、-3。
+  const settled = await mapConcurrent([...files], IMPORT_CONCURRENCY, (file) => importOneImage(file, deps));
+  const done = settled.filter((item): item is UploadedItem => item !== null);
   const names = deps.displayNames?.(done.map((u) => u.path));
   return done.map((u, i) => ({ path: u.path, sha256: u.sha256, display_name: names?.[i] ?? u.file.name, width: u.width, height: u.height, bytes: u.bytes }));
 }

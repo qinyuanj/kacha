@@ -135,6 +135,41 @@ describe("importImages", () => {
     const partial = await importImages([fileOf("a.png"), fileOf("b.png")], { ...deps, displayNames: () => ["只有第一张有名字"] });
     expect(partial.map((img) => img.display_name)).toEqual(["只有第一张有名字", "b.png"]);
   });
+
+  it("有限并发（上限 4）导入多张图片，后完成的先返回也不打乱传入顺序", async () => {
+    let active = 0;
+    let maxActive = 0;
+    const pending: (() => void)[] = [];
+    const upload = vi.fn((file: File) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      return new Promise<{ path: string }>((resolve) => {
+        pending.push(() => {
+          active -= 1;
+          resolve({ path: `导入参考图/${file.name}` });
+        });
+      });
+    });
+    const inspect = vi.fn(async (absPath: string) => imageInfo(`sha-${absPath}`));
+    const files = Array.from({ length: 7 }, (_, i) => fileOf(`${i + 1}.png`));
+
+    const promise = importImages(files, { userRoot: USER_ROOT, toast: vi.fn(), ports: { upload, inspect, prime: vi.fn() } });
+    await Promise.resolve();
+    expect(maxActive).toBe(4);
+    expect(pending).toHaveLength(4);
+
+    // 故意倒序结算每一批，证明结果依然严格保序且任意时刻不超过 4 个并发。
+    while (pending.length > 0) {
+      const next = pending.pop()!;
+      next();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(maxActive).toBeLessThanOrEqual(4);
+    }
+
+    const result = await promise;
+    expect(result.map((img) => img.display_name)).toEqual(["1.png", "2.png", "3.png", "4.png", "5.png", "6.png", "7.png"]);
+  });
 });
 
 describe("importPastedImages", () => {

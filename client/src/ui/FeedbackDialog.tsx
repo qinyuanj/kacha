@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import type { DiagnosticsPackOutcome, FeedbackAttachment, FeedbackAuthStatus, FeedbackKind, FeedbackOutcome, FeedbackSpec } from '../shell/port';
 import { FEEDBACK_AUTH_REQUIRED, FEEDBACK_CATEGORIES, FEEDBACK_FAILURE_MESSAGES as FEEDBACK_MESSAGES, FEEDBACK_MAX_SCREENSHOT_BYTES as MAX_SCREENSHOT_BYTES, FEEDBACK_MAX_SCREENSHOTS as MAX_SCREENSHOTS, FEEDBACK_TOKEN_NOTICE, FEEDBACK_TOKEN_SCOPE, feedbackCategoryLabel } from '../core/feedback';
 import { useShell } from './shell';
 import { useFeedbackAuth } from './useFeedbackAuth';
+import { closeOnBackdrop, useModalFocus } from './useModalFocus';
 
 const IMAGE_TYPES = ['image/png', 'image/jpeg'];
 
@@ -27,7 +28,7 @@ export function redactFeedbackText(text: string): string {
 /** 画板名只取最后一段，绝不把路径带进反馈。 */
 export function feedbackBoardName(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
-  return parts.at(-1)?.replace(/\.kacha$/i, '') ?? '';
+  return parts.at(-1)?.replace(/\.ugcboard\.json$/i, '') ?? '';
 }
 
 function feedbackMessage(outcome: FeedbackOutcome): string {
@@ -186,14 +187,6 @@ async function sendFeedback(port: ReturnType<typeof useShell>, request: Feedback
   }
 }
 
-function closeOnBackdrop(event: React.MouseEvent, onClose: () => void): void {
-  if (event.target === event.currentTarget) onClose();
-}
-
-function closeOnEscape(event: React.KeyboardEvent, onClose: () => void): void {
-  if (event.key === 'Escape') onClose();
-}
-
 interface FeedbackFormProps {
   title: string; setTitle: Setter<string>;
   category: string; setCategory: Setter<string>;
@@ -219,7 +212,7 @@ function FeedbackAuthRow(props: FeedbackAuthRowProps) {
       ) : (
         <>
           <button type='button' onClick={props.onStart} disabled={props.busy || props.auth.pending}>{props.auth.pending ? '等待授权…' : '一键授权 Gitea'}</button>
-          <span className='form-row-hint'>授权 token 只保存在本机，提交时随本次请求交给中继。</span>
+          <span className='form-row-hint'>授权 token 只保存在本机，提交时直接向 Gitea 发起请求，不经过中继。</span>
           {(props.message || props.auth.message) && <span className='form-error modal-foot-note' role='alert'>{props.message || props.auth.message}</span>}
           {props.url && <a href={props.url} target='_blank' rel='noreferrer'>打开授权页面</a>}
         </>
@@ -332,14 +325,19 @@ function FeedbackPreview(props: FeedbackPreviewProps) {
   );
 }
 
-interface FeedbackSuccessProps { outcome: FeedbackOutcome; }
+interface FeedbackSuccessProps { outcome: FeedbackOutcome; onClose(): void; }
 
-function FeedbackSuccess({ outcome }: FeedbackSuccessProps) {
+function FeedbackSuccess({ outcome, onClose }: FeedbackSuccessProps) {
   return (
-    <div className='feedback-receipt'>
-      <p className='feedback-receipt-title'>已提交 {outcome.number ? <a href={outcome.url} target='_blank' rel='noreferrer'>#{outcome.number}</a> : ''}</p>
-      {outcome.url && <p className='feedback-url'>{outcome.url}</p>}
-    </div>
+    <>
+      <div className='feedback-receipt'>
+        <p className='feedback-receipt-title'>已提交 {outcome.number ? <a href={outcome.url} target='_blank' rel='noreferrer'>#{outcome.number}</a> : ''}</p>
+        {outcome.url && <p className='feedback-url'>{outcome.url}</p>}
+      </div>
+      <div className='modal-foot'>
+        <button className='primary' onClick={onClose}>关闭</button>
+      </div>
+    </>
   );
 }
 
@@ -372,7 +370,7 @@ interface FeedbackReceiptProps {
 
 function FeedbackReceipt(props: FeedbackReceiptProps) {
   if (isFailure(props.outcome)) return <FeedbackFailure {...props} />;
-  return <FeedbackSuccess outcome={props.outcome} />;
+  return <FeedbackSuccess outcome={props.outcome} onClose={props.onClose} />;
 }
 
 /** 首屏反馈表单（#206 / #207 / #208）：预览可改，失败不丢内容，按 kind 给不同结局。 */
@@ -392,10 +390,8 @@ export function FeedbackDialog({ version, build, boardName, onClose }: FeedbackD
   const [submittedSpec, setSubmittedSpec] = useState<FeedbackSpec | null>(null);
   const [copied, setCopied] = useState(false);
   const closeRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    closeRef.current?.focus();
-  }, []);
+  const dismiss = sending ? undefined : onClose;
+  const modalProps = useModalFocus({ onClose: dismiss, initialFocusRef: closeRef });
 
   const spec = feedbackSpecOf({ title, category, body, version, build, boardName, contact, screenshots, diagnosticsPack });
   const attachmentSummary = [
@@ -411,11 +407,11 @@ export function FeedbackDialog({ version, build, boardName, onClose }: FeedbackD
   const copyContent = async () => { await port.media.copyText(feedbackClipboardText(submittedSpec ?? spec)); setCopied(true); };
 
   return (
-    <div className='modal-backdrop' onMouseDown={(event) => closeOnBackdrop(event, onClose)}>
-      <div className='modal' role='dialog' aria-modal='true' aria-labelledby='feedback-title' onKeyDown={(event) => closeOnEscape(event, onClose)} onPaste={(event) => void paste(event)}>
+    <div className='modal-backdrop' onMouseDown={(event) => closeOnBackdrop(event, dismiss)}>
+      <div {...modalProps} className='modal' aria-labelledby='feedback-title' onPaste={(event) => void paste(event)}>
         <div className='modal-head'>
           <h2 id='feedback-title'>反馈</h2>
-          <button ref={closeRef} className='icon-button' aria-label='关闭反馈' onClick={onClose}>✕</button>
+          <button ref={closeRef} className='icon-button' aria-label='关闭反馈' disabled={sending} onClick={onClose}>✕</button>
         </div>
         {step === 'form' && <FeedbackForm title={title} setTitle={setTitle} category={category} setCategory={setCategory} body={body} setBody={setBody} contact={contact} setContact={setContact} screenshots={screenshots} setScreenshots={setScreenshots} diagnosticsPack={diagnosticsPack} attachmentError={attachmentError} diagnosticsAvailable={!!port.features.diagnostics} onPick={() => void pick()} onToggleDiagnostics={(pressed) => void toggle(pressed)} auth={authView.auth} authBusy={authView.busy} authUrl={authView.url} authMessage={authView.message} onAuthStart={authView.start} onClose={onClose} onPreview={() => setStep('preview')} />}
         {step === 'preview' && <FeedbackPreview title={title} setTitle={setTitle} category={category} setCategory={setCategory} body={body} setBody={setBody} spec={spec} attachmentSummary={attachmentSummary} sending={sending} onBack={() => setStep('form')} onClose={onClose} onSend={() => void send(spec)} />}
