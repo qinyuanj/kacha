@@ -11,7 +11,6 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import subprocess
 import sys
 import urllib.error
@@ -171,7 +170,8 @@ def check_descriptor(descriptor: dict, version: str, base_url: str, repo: str, r
         raise SystemExit("更新描述里的签名与 .sig 附件不一致；半套资产的发行不能发布")
 
 
-def collect_assets(release_dir: Path, version: str, base_url: str, repo: str) -> list[Path]:
+def collect_assets(release_dir: Path, version: str, base_url: str, repo: str,
+                   *, repo_root: Path = REPO_ROOT) -> list[Path]:
     paths = [release_dir / name.format(version=version) for name in REQUIRED]
     missing = [path.name for path in paths if not path.is_file()]
     if missing:
@@ -189,7 +189,7 @@ def collect_assets(release_dir: Path, version: str, base_url: str, repo: str) ->
     if not isinstance(descriptor, dict):
         raise SystemExit(f"更新描述 {DESCRIPTOR} 不是 JSON 对象")
     check_descriptor(descriptor, version, base_url, repo, release_dir)
-    verify_release_signature(release_dir / INSTALLER.format(version=version), descriptor_path)
+    verify_release_signature(release_dir / INSTALLER.format(version=version), descriptor_path, repo_root=repo_root)
     return paths
 
 
@@ -238,7 +238,7 @@ def main(argv: list[str] | None = None, *, repo_root: Path = REPO_ROOT,
         raise SystemExit("缺少环境变量 GITEA_TOKEN：发布脚本只从环境变量读取 token")
     version = desktop_version(repo_root)
     release_dir = Path(args.release_dir)
-    paths = collect_assets(release_dir, version, args.base_url, args.repo)
+    paths = collect_assets(release_dir, version, args.base_url, args.repo, repo_root=repo_root)
     body = release_body(repo_root, version)
     api = client_factory(args.base_url, token, args.repo)  # type: ignore[operator]
     try:

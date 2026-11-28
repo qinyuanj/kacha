@@ -60,6 +60,41 @@ class ScopeTest(unittest.TestCase):
                                           "client/e2e/c.ts", "client/src/style.css", "docs/a.md"]),
                          ["client/src/a.ts", "client/src/b.tsx"])
 
+    def test_real_uml_quality_json_excludes_test_helpers_and_generated_bindings(self):
+        scope = Scope.load(quality.ROOT)
+        self.assertIn("client/src/shell/testing", scope.excludes)
+        self.assertIn("client/src/mygo.ts", scope.excludes)
+        self.assertEqual(
+            in_scope(scope, [
+                "client/src/a.ts",
+                "client/src/a.test.ts",
+                "client/src/ui/b.test.tsx",
+                "client/src/core/__fixtures__/sample.ts",
+                "client/src/core/testing/packFixture.ts",
+                "client/src/shell/testing/fakePort.ts",
+                "client/src/mygo.ts",
+                "client/src/core/testingHelper.ts",
+                "client/src/mygoHelper.ts",
+            ]),
+            ["client/src/a.ts", "client/src/core/testingHelper.ts", "client/src/mygoHelper.ts"],
+        )
+
+    def test_test_only_changes_yield_empty_in_scope(self):
+        scope = Scope.load(quality.ROOT)
+        self.assertEqual(
+            in_scope(scope, [
+                "client/src/root.test.ts",
+                "client/src/ui/shellPort.test.ts",
+                "client/src/ui/Canvas.test.tsx",
+                "client/src/core/testing/packFixture.ts",
+                "client/src/shell/testing/portContracts.test.ts",
+                "client/src/mygo.ts",
+            ]),
+            [],
+        )
+        wildcard_scope = Scope(roots=("client/src",), excludes=("**/*.test.ts", "**/*.test.tsx"))
+        self.assertEqual(in_scope(wildcard_scope, ["client/src/a.test.ts", "client/src/ui/b.test.tsx"]), [])
+
 
 class PackagesTest(unittest.TestCase):
     scope = Scope(roots=("client/src",), excludes=("client/src/**/*.test.ts", "client/src/core/testing"))
@@ -360,6 +395,27 @@ class QualityBaseTest(unittest.TestCase):
         self.assertIn("--use-existing-coverage", reused_crap)
         self.assertEqual(reused_dry[1], "dry")
         self.assertNotIn("--use-existing-coverage", reused_dry)
+
+    def test_test_only_branch_skips_viewer_binary_lookup(self):
+        (self.root / "uml-quality.json").write_text(
+            (Path(__file__).resolve().parents[2] / "uml-quality.json").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        for relative in (
+            "client/src/ui/panel.test.tsx",
+            "client/src/shell/testing/fakePort.ts",
+            "client/src/mygo.ts",
+        ):
+            target = self.root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("export const x = 1;\n", encoding="utf-8")
+        self.commit_all("tests only")
+        output = io.StringIO()
+        with mock.patch.object(quality, "viewer_binary", side_effect=AssertionError("纯测试改动不应查找 uml-viewer")):
+            with redirect_stdout(output), redirect_stderr(io.StringIO()):
+                result = quality.main(["--base", "origin/pr-base"])
+        self.assertEqual(result, 0)
+        self.assertIn("没有改动业务源码，跳过", output.getvalue())
 
 
 class ChangedFilesTest(unittest.TestCase):

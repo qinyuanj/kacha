@@ -132,6 +132,7 @@ class ReleaseAssetGateTest(unittest.TestCase):
         with self.assertRaises(SystemExit) as caught:
             validate_release_assets(self.manifest(platform="linux-amd64"), "1.5.0")
         self.assertIn("平台", str(caught.exception))
+        self.assertIn("windows-amd64", str(caught.exception))
 
     def test_rejects_package_url_without_the_product_tag(self):
         with self.assertRaises(SystemExit) as caught:

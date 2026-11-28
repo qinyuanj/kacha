@@ -104,6 +104,42 @@ class VerificationCommandsTest(unittest.TestCase):
         self.assertEqual(len(phase2_starts), 6)
         self.assertTrue(all(idx > knip_end for idx in phase2_starts), events)
 
+    def test_phase1_failure_stops_remaining_phase1_and_skips_phase2(self):
+        """Phase 1 任一步失败时立即停止，后续 Phase 1 与全部 Phase 2 命令均标为未运行（前置失败）且不启动。"""
+        all_commands = commands([])
+        for failing, expected_ran in (
+            (TYPECHECK, [TYPECHECK[1:]]),
+            (LINT_DEAD, [TYPECHECK[1:], LINT_DEAD[1:]]),
+        ):
+            with self.subTest(failing=failing):
+                started: list[list[str]] = []
+
+                def fake_run(command, **kwargs):
+                    key = list(command[1:])
+                    started.append(key)
+                    code = 1 if key == failing[1:] else 0
+                    return subprocess.CompletedProcess(command, code, stdout="", stderr="")
+
+                out = io.StringIO()
+                with (
+                    mock.patch.object(verify, "preflight", return_value=0),
+                    mock.patch.object(verify, "dependencies_preflight", return_value=0),
+                    mock.patch.object(verify, "documentation_preflight", return_value=0),
+                    mock.patch.object(verify, "race_toolchain_available", return_value=True),
+                    mock.patch.object(verify.shutil, "which", return_value="tool"),
+                    mock.patch("subprocess.run", side_effect=fake_run),
+                    mock.patch("sys.stdout", out),
+                ):
+                    self.assertEqual(main([]), 1)
+
+                self.assertEqual(started, expected_ran)
+                summary = out.getvalue().split("=== 汇总", 1)[1]
+                self.assertIn(f"失败  {' '.join(failing)}", summary)
+                skipped_start = all_commands.index(failing) + 1
+                for skipped in all_commands[skipped_start:]:
+                    self.assertIn(f"未运行（前置失败）  {' '.join(skipped)} (0.0s)", summary)
+                self.assertIn("总耗时", summary)
+
     def test_phase2_runs_all_steps_with_bounded_concurrency(self):
         """Phase 2 受控并发（max_workers=2）：全部步骤都会跑，并发度不超过上限，汇总顺序稳定。"""
         barrier = threading.Barrier(PHASE2_MAX_WORKERS, timeout=5)
@@ -282,18 +318,18 @@ class DocumentationGateTest(unittest.TestCase):
 
     @staticmethod
     def make_tree(root: Path, *, version: str = "2.0.0", changelog_version: str | None = None,
-                  feedback_note: bool = True, adr: bool = True, glossary: bool = True,
+                  adr: bool = True, glossary: bool = True,
                   token_docs: bool = True, legacy_server_token: bool = False,
-                  changelog_token: bool = True) -> None:
+                  legacy_changelog_token: bool = False) -> None:
         (root / "mygo.config.ts").write_text(
             f'export default {{\n  version: "{version}",\n}};\n', encoding="utf-8")
         heading = changelog_version or version
-        item = "- 用户可从首屏提交反馈并附带脱敏诊断包。" if feedback_note else "- 修复了本地画板保存问题。"
-        if changelog_token:
-            item += " 本次提交使用用户自带的 Gitea token。"
+        item = "- 修复了本地画板保存问题。"
+        if legacy_changelog_token:
+            item += " 服务端必须配置统一写 token 才能接收反馈。"
         (root / "docs" / "release").mkdir(parents=True, exist_ok=True)
         (root / "docs" / "release" / "changelog.md").write_text(
-            f"<!-- 当前版本在最前 -->\n\n# {heading}\n\n## 新增\n\n{item}\n", encoding="utf-8")
+            f"<!-- 当前版本在最前 -->\n\n# {heading}\n\n## 修复\n\n{item}\n", encoding="utf-8")
         (root / "docs" / "adr").mkdir(parents=True, exist_ok=True)
         if adr:
             adr_text = (
@@ -339,12 +375,6 @@ class DocumentationGateTest(unittest.TestCase):
             problems = documentation_problems(root)
             self.assertTrue(any("2.0.0" in problem and "2.0.1" in problem for problem in problems), problems)
 
-    def test_changelog_without_user_visible_feedback_is_reported(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            self.make_tree(root, feedback_note=False)
-            self.assertTrue(any("反馈" in problem for problem in documentation_problems(root)))
-
     def test_missing_user_owned_token_statements_are_reported(self):
         """#260：文档必须说清 token 由用户自带、桌面直连、权限范围与核心仍离线。"""
         with tempfile.TemporaryDirectory() as tmp:
@@ -356,20 +386,17 @@ class DocumentationGateTest(unittest.TestCase):
             self.assertTrue(any("ADR 0027" in problem for problem in problems), problems)
 
     def test_server_side_token_requirement_is_reported(self):
-        """#214：服务端统一写 token 的要求不再成立，出现即失败。"""
+        """#214：服务端统一写 token 的要求不再成立，文档或 changelog 出现即失败。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             self.make_tree(root, legacy_server_token=True)
             problems = documentation_problems(root)
-            self.assertTrue(any("统一写 token" in problem for problem in problems), problems)
-
-    def test_changelog_without_token_change_is_reported(self):
-        """#214：当前版本的更新说明必须写明 token 变更。"""
+            self.assertTrue(any("README.md" in problem and "统一写 token" in problem for problem in problems), problems)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            self.make_tree(root, changelog_token=False)
+            self.make_tree(root, legacy_changelog_token=True)
             problems = documentation_problems(root)
-            self.assertTrue(any("token" in problem for problem in problems), problems)
+            self.assertTrue(any("changelog.md" in problem and "统一写 token" in problem for problem in problems), problems)
 
     def test_missing_adr_and_glossary_terms_are_reported(self):
         with tempfile.TemporaryDirectory() as tmp:

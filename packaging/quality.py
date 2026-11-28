@@ -97,9 +97,69 @@ def packages(scope: Scope) -> list[Package]:
     return result
 
 
+def _glob_segment_regex(segment: str) -> str:
+    out: list[str] = []
+    index = 0
+    while index < len(segment):
+        char = segment[index]
+        if char == "*":
+            out.append("[^/]*")
+        elif char == "?":
+            out.append("[^/]")
+        elif char == "[":
+            end = segment.find("]", index + 1)
+            if end != -1:
+                inner = segment[index + 1:end]
+                if inner.startswith("!"):
+                    inner = "^" + inner[1:]
+                out.append(f"[{inner}]")
+                index = end
+            else:
+                out.append(r"\[")
+        else:
+            out.append(re.escape(char))
+        index += 1
+    return "".join(out)
+
+
+def _is_excluded(path: str, pattern: str) -> bool:
+    """按 uml-quality.json 的排除规则匹配路径（支持精确路径、目录前缀与 **/* 通配符）。"""
+    normalized = pattern.strip("/")
+    if not normalized:
+        return False
+    if not any(meta in normalized for meta in "*?["):
+        return path == normalized or path.startswith(normalized + "/")
+    parts: list[str] = []
+    for raw in normalized.split("/"):
+        if raw and not (raw == "**" and parts and parts[-1] == "**"):
+            parts.append(raw)
+    if parts == ["**"]:
+        return bool(path)
+    pieces: list[str] = ["^"]
+    for idx, part in enumerate(parts):
+        if part == "**":
+            if idx == 0:
+                pieces.append("(?:.+/)?")
+            elif idx == len(parts) - 1:
+                pieces.append("(?:/.*)?")
+            else:
+                pieces.append("/(?:.+/)?")
+        else:
+            if idx > 0 and parts[idx - 1] != "**":
+                pieces.append("/")
+            pieces.append(_glob_segment_regex(part))
+    pieces.append("$")
+    return re.match("".join(pieces), path) is not None
+
+
 def in_scope(scope: Scope, files: list[str]) -> list[str]:
-    """留下前端源码根下的 TypeScript 文件；排除规则交给工具按同一套规则执行。"""
-    return [f for f in files if f.endswith(SOURCE_SUFFIXES) and any(f.startswith(r + "/") for r in scope.roots)]
+    """留下前端源码根下、且未被排除规则命中的业务 TypeScript 文件。"""
+    return [
+        f for f in files
+        if f.endswith(SOURCE_SUFFIXES)
+        and any(f.startswith(r + "/") for r in scope.roots)
+        and not any(_is_excluded(f, pattern) for pattern in scope.excludes)
+    ]
 
 
 def _git_lines(root: Path, *args: str) -> list[str]:

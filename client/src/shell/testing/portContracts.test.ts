@@ -1,4 +1,3 @@
-import { describe, expect, it } from "vitest";
 import { createDesktopPort, type DesktopBridge, type DesktopInfo, type DesktopLocalBridge } from "../desktop";
 import { sha256Hex } from "../../core/sha256";
 import { createFakePort } from "./fakePort";
@@ -74,14 +73,3 @@ boardStoreContract("内存替身", () => ({
 }));
 fileStoreContract("桌面壳", desktopHarness);
 fileStoreContract("内存替身", () => ({ port: createFakePort(), filePath: FILE_PATH, fileDir: FILE_DIR, bytes: BYTES }));
-
-describe("共享契约的独立失败证明", () => {
-  it("桌面壳与替身对同一类冲突都给出类别化结局", async () => {
-    const real = await desktopHarness();
-    const fake = createFakePort({ boards: [{ path: BOARD_PATH, main: "原内容", version: "v1" }] });
-    for (const port of [real.port, fake]) {
-      const error = await port.board.write(BOARD_PATH, "新内容", { createOnly: true }).then(() => null, (e: unknown) => e);
-      expect(error).toMatchObject({ kind: "alreadyExists" });
-    }
-  });
-});
