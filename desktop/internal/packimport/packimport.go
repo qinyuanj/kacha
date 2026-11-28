@@ -15,6 +15,7 @@ package packimport
 
 import (
 	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -45,7 +46,12 @@ const (
 	PackFormatVersion = 2
 	// staleTempAge 是临时目录的清扫门槛：更老的说明上次导入中断了。
 	staleTempAge = time.Hour
+	// maxReadEntryBytes 是清单与画板文本条目的最大解压字节数（16 MiB），防止伪造小头的 zip 炸弹耗尽内存。
+	maxReadEntryBytes int64 = 16 << 20
 )
+
+// maxWriteEntryBytes 是单个文件条目的最大解压字节数（默认 512 MiB），防止 zip 炸弹撑满磁盘。
+var maxWriteEntryBytes int64 = 512 << 20
 
 // 导入的步骤名：错误里带上它，界面据此说清卡在哪一步。
 const (
@@ -474,7 +480,7 @@ func (im *Importer) extract(tempDir string, planned plan) (int64, error) {
 	return written, nil
 }
 
-// writeEntry 把一个 zip 条目写进 dst（目标已存在就拒绝）。
+// writeEntry 把一个 zip 条目写进 dst（目标已存在就拒绝），并限制解压体积防止 zip 炸弹。
 func writeEntry(file *zip.File, dst string) (int64, error) {
 	rc, err := file.Open()
 	if err != nil {
@@ -485,12 +491,18 @@ func writeEntry(file *zip.File, dst string) (int64, error) {
 	if err != nil {
 		return 0, &Error{Kind: KindFailed, Step: StepExtract, Message: "写不了文件：" + err.Error()}
 	}
-	n, copyErr := io.Copy(out, rc)
+	n, copyErr := io.Copy(out, io.LimitReader(rc, maxWriteEntryBytes+1))
 	closeErr := out.Close()
 	if copyErr != nil {
+		_ = os.Remove(dst)
 		return n, corruptf(StepExtract, "包内条目 %s 解不出来（可能不完整）：%v", file.Name, copyErr)
 	}
+	if n > maxWriteEntryBytes {
+		_ = os.Remove(dst)
+		return n, corruptf(StepExtract, "包内条目 %s 超出 %d 字节解压上限", file.Name, maxWriteEntryBytes)
+	}
 	if closeErr != nil {
+		_ = os.Remove(dst)
 		return n, &Error{Kind: KindFailed, Step: StepExtract, Message: "写不了文件：" + closeErr.Error()}
 	}
 	return n, nil
@@ -734,47 +746,101 @@ func sameContent(src, dst, identity string) (bool, error) {
 	return sameFile(filepath.Join(src, identity), filepath.Join(dst, identity))
 }
 
-// sameFile 逐字节比对两个文件；一边读不出来就是不一样（按冲突处理）。
+// sameFile 先按文件大小快速排除，再分块流式逐字节比对；一边读不出来就是不一样（按冲突处理）。
 func sameFile(a, b string) (bool, error) {
-	left, err := os.ReadFile(a)
+	leftInfo, err := os.Stat(a)
 	if err != nil {
 		return false, err
 	}
-	right, err := os.ReadFile(b)
+	rightInfo, err := os.Stat(b)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return false, nil
 		}
 		return false, err
 	}
-	if len(left) != len(right) {
+	if leftInfo.IsDir() || rightInfo.IsDir() {
+		return false, fmt.Errorf("不能按普通文件比对目录")
+	}
+	if leftInfo.Size() != rightInfo.Size() {
 		return false, nil
 	}
-	for i := range left {
-		if left[i] != right[i] {
+	if leftInfo.Size() == 0 {
+		return true, nil
+	}
+	fa, err := os.Open(a)
+	if err != nil {
+		return false, err
+	}
+	defer fa.Close()
+	fb, err := os.Open(b)
+	if err != nil {
+		if os.IsNotExist(err) {
 			return false, nil
 		}
+		return false, err
 	}
-	return true, nil
+	defer fb.Close()
+
+	bufA := make([]byte, 32<<10)
+	bufB := make([]byte, 32<<10)
+	for {
+		na, errA := io.ReadFull(fa, bufA)
+		nb, errB := io.ReadFull(fb, bufB)
+		if errA != nil && errA != io.EOF && errA != io.ErrUnexpectedEOF {
+			return false, errA
+		}
+		if errB != nil && errB != io.EOF && errB != io.ErrUnexpectedEOF {
+			return false, errB
+		}
+		if na != nb || !bytes.Equal(bufA[:na], bufB[:nb]) {
+			return false, nil
+		}
+		if errA != nil || errB != nil {
+			return errA == errB, nil
+		}
+	}
 }
 
-// copyFile 复制文件（硬链接不可用时用）。
+// copyFile 流式复制文件（硬链接不可用时用）。
 func copyFile(src, dst string) error {
-	data, err := os.ReadFile(src)
+	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(dst, data, 0o644)
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, in)
+	closeErr := out.Close()
+	if copyErr != nil {
+		_ = os.Remove(dst)
+		return copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(dst)
+		return closeErr
+	}
+	return nil
 }
 
-// readEntry 读出一个 zip 条目的全部字节。
+// readEntry 读出一个 zip 条目的全部字节，带解压上限防 zip 炸弹。
 func readEntry(file *zip.File) ([]byte, error) {
 	rc, err := file.Open()
 	if err != nil {
 		return nil, err
 	}
 	defer rc.Close()
-	return io.ReadAll(rc)
+	data, err := io.ReadAll(io.LimitReader(rc, maxReadEntryBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxReadEntryBytes {
+		return nil, fmt.Errorf("条目超出 %d 字节解压上限", maxReadEntryBytes)
+	}
+	return data, nil
 }
 
 // isBoardEntry 判条目名是不是 画板/<文件>。

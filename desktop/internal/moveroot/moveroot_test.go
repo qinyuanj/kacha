@@ -198,3 +198,56 @@ func assertRootStill(t *testing.T, statePath, want string) {
 		t.Fatalf("数据根 = %q, want %q", got, want)
 	}
 }
+
+type corruptingDest struct {
+	*os.File
+	flipped bool
+}
+
+func (c *corruptingDest) Write(p []byte) (int, error) {
+	if len(p) == 0 || c.flipped {
+		return c.File.Write(p)
+	}
+	buf := append([]byte(nil), p...)
+	buf[0] ^= 0xff
+	c.flipped = true
+	return c.File.Write(buf)
+}
+
+// 目标文件落盘字节被篡改（长度不变但内容变了）时，读回校验必须检出失败并清理半成品，绝不切换数据根。
+func TestMigrateDetectsCorruptedTargetBytes(t *testing.T) {
+	base := t.TempDir()
+	statePath := filepath.Join(base, "appdata", "shell-state.json")
+	source := filepath.Join(base, "data")
+	target := filepath.Join(base, "新位置")
+	write(t, filepath.Join(source, "2026-09-16", "t1", "result.png"), "PNG-BYTES")
+	if _, err := dataroot.Resolve(statePath, source); err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+
+	oldCreate := createDest
+	createDest = func(path string) (destFile, error) {
+		f, err := os.Create(path)
+		if err != nil {
+			return nil, err
+		}
+		return &corruptingDest{File: f}, nil
+	}
+	t.Cleanup(func() { createDest = oldCreate })
+
+	_, err := Migrate(source, target, statePath, nil)
+	if err == nil {
+		t.Fatal("目标文件字节被篡改时应当检出校验失败")
+	}
+	if got := KindOf(err); got != KindFailed {
+		t.Fatalf("失败类别 = %q, want %q（%v）", got, KindFailed, err)
+	}
+	assertRootStill(t, statePath, source)
+	entries, readErr := os.ReadDir(target)
+	if readErr != nil {
+		t.Fatalf("失败后目标目录读不出来：%v", readErr)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("校验失败后目标目录仍有残留项：%d", len(entries))
+	}
+}
