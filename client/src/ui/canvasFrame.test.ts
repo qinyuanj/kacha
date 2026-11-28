@@ -15,8 +15,10 @@ import {
   blockNativeContextMenu,
   connectionAllowed,
   connectionLineStyle,
+  deleteKeyCodeFor,
   dragFromOf,
   edgeHoverMove,
+  isOverlayBlocked,
   menuEntriesOf,
   menuViewFor,
   openEdgeMenu,
@@ -25,6 +27,7 @@ import {
   openSelectionContextMenu,
   pickMenuAction,
   pickReferencesOf,
+  pruneMeasured,
   saveNodeAsOf,
   type CommandTable,
 } from "./canvasFrame";
@@ -147,6 +150,23 @@ describe("右键菜单", () => {
 });
 
 describe("React Flow 的开关与着色", () => {
+  it("弹层 / 页面模态 / 只读任一成立时屏蔽 React Flow 删除键", () => {
+    expect(isOverlayBlocked(false, false)).toBe(false);
+    expect(isOverlayBlocked(true, false)).toBe(true);
+    expect(isOverlayBlocked(false, true)).toBe(true);
+    expect(deleteKeyCodeFor(false, false)).toEqual(["Delete", "Backspace"]);
+    expect(deleteKeyCodeFor(true, false)).toBeNull();
+    expect(deleteKeyCodeFor(false, true)).toBeNull();
+  });
+
+  it("节点删除后清理已不存在的实测尺寸，全部仍在时保留原对象引用", () => {
+    const empty: Record<string, { width: number }> = {};
+    expect(pruneMeasured(empty, [{ id: "a" }])).toBe(empty);
+    const live = { a: { width: 100 }, b: { width: 200 } };
+    expect(pruneMeasured(live, [{ id: "a" }, { id: "b" }])).toBe(live);
+    expect(pruneMeasured(live, [{ id: "b" }])).toEqual({ b: { width: 200 } });
+  });
+
   it("拖线中按起点端口着色，没拖线不着色", () => {
     const board = boardOf([prompt("p")]);
     expect(connectionLineStyle(board, null)).toBeUndefined();

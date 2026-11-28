@@ -325,7 +325,7 @@
 }
 .run-list {
   position: absolute;
-  z-index: 30;
+  z-index: var(--z-dropdown);
   right: 0;
   top: calc(100% + 4px);
   width: 360px;
@@ -426,7 +426,7 @@
   box-shadow: var(--shadow-popover);
   text-align: center;
   pointer-events: none;
-  z-index: 300;
+  z-index: var(--z-toast);
 }
 
 /* ---- #221 顶栏主题切换：一个三态图标按钮，取代占横向空间的文字分段控件。
@@ -436,7 +436,7 @@
   align-items: center;
   justify-content: center;
   width: 30px;
-  height: 26px;
+  height: 28px;
   padding: 0;
   border: 1px solid var(--border-1);
   border-radius: var(--radius-md);

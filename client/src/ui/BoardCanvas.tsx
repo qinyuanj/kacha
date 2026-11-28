@@ -35,6 +35,7 @@ import {
   deleteKeyCodeFor,
   dragFromOf,
   edgeHoverMove,
+  isOverlayBlocked,
   menuEntriesOf,
   menuViewFor,
   openEdgeMenu,
@@ -43,6 +44,7 @@ import {
   openSelectionContextMenu,
   pickMenuAction,
   pickReferencesOf,
+  pruneMeasured,
   saveNodeAsOf,
 } from "./canvasFrame";
 import { canvasNodes } from "./canvasNodes";
@@ -159,8 +161,14 @@ export function BoardCanvas({
   const apply = useCanvasApply({ applyChange, toast, readOnly, setSelectedNodes, setSelectedEdges });
   const canvasData = useCanvasData({ board, boardFile, userRoot, table, locked, handled, runNodes, applyChange });
   const overlays = useCanvasOverlaysState({ flow, selectedRef, setSelectedNodes, clearPromptFocus: () => requestPromptFocus(null) });
-  const nav = useCanvasInteraction({ wrapper, boardRef, selection, dialogOpen: overlays.dialogOpenRef, apply, isEditableTarget: port.ui.isEditableTarget });
+  const overlayBlocked = isOverlayBlocked(overlays.dialogOpen, modalOpen);
+  const overlayBlockedRef = useRef(overlayBlocked);
+  overlayBlockedRef.current = overlayBlocked;
+  const nav = useCanvasInteraction({ wrapper, boardRef, selection, dialogOpen: overlayBlockedRef, modalOpen, apply, isEditableTarget: port.ui.isEditableTarget });
   const hover = useHoverLayer();
+  useEffect(() => {
+    setMeasured((prev) => pruneMeasured(prev, board.nodes));
+  }, [board.nodes]);
 
   // 选中任一节点即高亮其谱系。
   const highlighted = useMemo(() => lineage(board, [...selectedNodes]), [board, selectedNodes]);
@@ -265,12 +273,12 @@ export function BoardCanvas({
     (client: { x: number; y: number }) => overlays.openMenu({ clientX: client.x, clientY: client.y, preventDefault: () => undefined }, { kind: "pane" }),
     [overlays.openMenu],
   );
-  useBoardKeyboard({ wrapper, boardRef, selectedRef, dialogOpen: overlays.dialogOpenRef, modalOpen, onUndo, onRedo, onOpenMenu: openKeyboardMenu, toast, port });
+  useBoardKeyboard({ wrapper, boardRef, selectedRef, dialogOpen: overlayBlockedRef, modalOpen, onUndo, onRedo, onOpenMenu: openKeyboardMenu, toast, port });
   useCanvasDrop({ wrapper, boardRef, screenToFlowPosition: (client) => flow.screenToFlowPosition(client), apply, toast, userRoot, readOnly, port });
   // 页面级粘贴接管（#96）：分派在 core/pageInput（纯逻辑），这里只把落点、模态与图片导入接上。
   useCanvasPaste({
     wrapper,
-    dialogOpen: overlays.dialogOpenRef,
+    dialogOpen: overlayBlockedRef,
     modalOpen,
     readOnly,
     screenToFlowPosition: (client) => flow.screenToFlowPosition(client),
@@ -319,7 +327,7 @@ export function BoardCanvas({
               proOptions={{ hideAttribution: true }}
               // 只渲染视口内的节点与连线：DOM、布局与解码开销随视口而不随画板总量（#66）。依赖 measured 的回传。
               onlyRenderVisibleElements
-              deleteKeyCode={deleteKeyCodeFor(overlays.dialogOpen, readOnly)}
+              deleteKeyCode={deleteKeyCodeFor(overlayBlocked, readOnly)}
               nodesDraggable={!readOnly}
               nodesConnectable={!readOnly}
               defaultViewport={board.viewport}

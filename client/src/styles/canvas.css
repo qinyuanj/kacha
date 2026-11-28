@@ -199,10 +199,16 @@
   background: repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0 / 16px 16px;
 }
 .thumb-missing {
-  height: 100px;
+  height: auto;
+  min-height: 100px;
   display: grid;
   place-items: center;
+  align-content: center;
+  gap: 4px;
+  padding: 8px;
   color: var(--danger-inline-text);
+  text-align: center;
+  overflow: hidden;
 }
 .badge {
   display: inline-block;
@@ -238,7 +244,7 @@
 }
 .popover {
   position: absolute;
-  z-index: 20;
+  z-index: var(--z-node-popover);
   left: 100%;
   top: 0;
   margin-left: 8px;
@@ -374,7 +380,7 @@ body[data-port-drag="ok"] * {
 .react-flow__edge-path,
 .react-flow__connection-path {
   stroke-width: 2.5;
-  transition: stroke-width 0.12s ease, filter 0.12s ease;
+  transition: stroke-width 0.12s ease, stroke 0.12s ease, stroke-opacity 0.12s ease;
 }
 .react-flow__edge-interaction {
   stroke-width: 24;
@@ -499,15 +505,6 @@ body[data-port-drag="ok"] * {
   gap: 6px;
   width: 180px;
 }
-.thumb-missing {
-  height: auto;
-  min-height: 100px;
-  align-content: center;
-  gap: 4px;
-  padding: 8px;
-  text-align: center;
-  overflow: hidden;
-}
 .thumb-missing .mono {
   color: var(--text-2);
   max-width: 100%;
@@ -584,7 +581,7 @@ body[data-port-drag="ok"] * {
 }
 .context-menu {
   position: fixed;
-  z-index: 1000;
+  z-index: var(--z-menu);
   min-width: 160px;
   padding: 4px 0;
   display: flex;
@@ -644,7 +641,7 @@ body[data-port-drag="ok"] * {
 /* ---- 悬浮信息（窗口坐标，不随画布缩放） ---- */
 .hover-info {
   position: fixed;
-  z-index: 1100;
+  z-index: var(--z-tooltip);
   max-width: 320px;
   padding: 6px 8px;
   background: var(--surface-raised);
@@ -683,6 +680,19 @@ body[data-port-drag="ok"] * {
 .size-field > select:first-child {
   flex: 0 0 auto;
 }
+.size-field > .muted {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.layer-count {
+  flex: 0 0 auto;
+  width: 54px;
+  padding: 4px 6px;
+  font-variant-numeric: tabular-nums;
+}
 .size-pixels {
   flex-shrink: 0;
   color: var(--text-2);
@@ -719,7 +729,7 @@ body[data-port-drag="ok"] * {
 }
 .ratio-combo-list {
   position: absolute;
-  z-index: 20;
+  z-index: var(--z-node-popover);
   left: 0;
   top: 100%;
   min-width: 100%;
@@ -744,7 +754,7 @@ body[data-port-drag="ok"] * {
 }
 .ratio-combo-hint {
   position: absolute;
-  z-index: 20;
+  z-index: var(--z-node-popover);
   left: 0;
   top: 100%;
   margin-top: 2px;

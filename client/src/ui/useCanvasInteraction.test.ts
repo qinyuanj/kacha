@@ -61,8 +61,8 @@ const apply = (change: BoardChange): EditResult | null => {
 };
 
 /** 探针组件：调 hook，把返回值挂到外面的 nav 上，并按 BoardCanvas 的方式接线（画布根元素 + 指针捕获）。 */
-function Probe(props: { wireRef: boolean }) {
-  nav = useCanvasInteraction({ wrapper: wrapperRef, boardRef, selection, dialogOpen, apply, isEditableTarget });
+function Probe(props: { wireRef: boolean; modalOpen?: boolean }) {
+  nav = useCanvasInteraction({ wrapper: wrapperRef, boardRef, selection, dialogOpen, modalOpen: props.modalOpen, apply, isEditableTarget });
   return createElement("div", {
     className: "canvas",
     ref: (el: HTMLDivElement | null) => {
@@ -77,7 +77,7 @@ function Probe(props: { wireRef: boolean }) {
  * 渲染 hook。wireRef = false：wrapper 一直是 null（还没量到画布）。
  * 画布根元素由 React 渲染（root 会清空 container 的既有子节点），wrapper 的 ref 由 ref 回调回填。
  */
-function mount(options: { nodes?: string[]; board?: Board; wireRef?: boolean } = {}): void {
+function mount(options: { nodes?: string[]; board?: Board; wireRef?: boolean; modalOpen?: boolean } = {}): void {
   nodes = new Set(options.nodes ?? ["a"]);
   edges = new Set();
   applied = [];
@@ -98,7 +98,7 @@ function mount(options: { nodes?: string[]; board?: Board; wireRef?: boolean } =
     setNodes,
     setEdges,
   };
-  act(() => root.render(createElement(Probe, { wireRef: options.wireRef !== false })));
+  act(() => root.render(createElement(Probe, { wireRef: options.wireRef !== false, modalOpen: options.modalOpen })));
   canvas = container.querySelector<HTMLDivElement>(".canvas")!;
 }
 
@@ -249,12 +249,21 @@ describe("键盘", () => {
     expect(flowStub.fitView).not.toHaveBeenCalled();
   });
 
-  it("弹窗开着时不响应画布键位", () => {
+  it("弹窗或页面级模态开着时不响应画布键位", () => {
     mount();
     dialogOpen.current = true;
     keydown("ArrowRight");
     keydown("Escape");
     expect(applied).toEqual([]);
+    expect([...nodes]).toEqual(["a"]);
+
+    mount({ modalOpen: true });
+    keydown("ArrowRight");
+    keydown("j", { ctrlKey: true });
+    keydown("0", { ctrlKey: true });
+    keydown("Escape");
+    expect(applied).toEqual([]);
+    expect(flowStub.fitView).not.toHaveBeenCalled();
     expect([...nodes]).toEqual(["a"]);
   });
 
@@ -414,6 +423,18 @@ describe("Shift 框选加选", () => {
     pointer("pointerdown", pane(), { shiftKey: true });
     act(() => nav.selectEdges([{ id: "e", selected: false }]));
     expect([...edges]).toEqual(["e"]);
+  });
+
+  it("拖出画布后在 window 松手、取消指针或窗口失焦也会清理保留选区", () => {
+    for (const eventType of ["pointerup", "pointercancel", "blur"] as const) {
+      mount({ nodes: ["a"] });
+      pointer("pointerdown", pane(), { shiftKey: true });
+      act(() => {
+        window.dispatchEvent(new Event(eventType));
+      });
+      act(() => nav.selectNodes([{ id: "a", selected: false }]));
+      expect([...nodes], `${eventType} 应清理 keep.current`).toEqual([]);
+    }
   });
 });
 

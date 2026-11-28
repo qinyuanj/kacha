@@ -42,4 +42,19 @@ describe("图片信息缓存", () => {
     await expect(cache.read(inspect, "/~/a.png")).resolves.toEqual(info("a"));
     expect(inspect).not.toHaveBeenCalled();
   });
+
+  it("超过容量上限时淘汰最早写入的条目，刷新过的条目保留", async () => {
+    const cache = createImageInfoCache(2);
+    const inspect = vi.fn(async (path: string) => info(path));
+    await cache.read(inspect, "/~/a.png");
+    await cache.read(inspect, "/~/b.png");
+    // 重新 prime a.png 使其变为最新，随后写入 c.png 应淘汰 b.png。
+    cache.prime("/~/a.png", info("/~/a.png"));
+    await cache.read(inspect, "/~/c.png");
+    expect(cache.known("/~/a.png")).toEqual(info("/~/a.png"));
+    expect(cache.known("/~/b.png")).toBeUndefined();
+    expect(cache.known("/~/c.png")).toEqual(info("/~/c.png"));
+    await cache.read(inspect, "/~/b.png");
+    expect(inspect).toHaveBeenCalledTimes(4);
+  });
 });
