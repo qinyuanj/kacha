@@ -161,8 +161,8 @@ type DirEntry struct {
 
 // Store 是数据根上的文件层。
 type Store struct {
-	// mu 串行化画板的创建 / 归档 / 取消归档：画板位与文件搬移都是一个原子决定，
-	// 并发抢位时不能各看到 19 位然后都写进去。
+	// mu 串行化画板与只新建文件的写入、改名、删除、归档与取消归档：
+	// 画板位、重名派生与版本核对都是原子决定，并发操作不能互相踩。
 	mu sync.Mutex
 	// roots 是可切换的数据根（迁移 #161）：每次读写都现取，切一次就落到新位置。
 	// 用 New 造的 Store 没有它，位置固定。
@@ -188,10 +188,15 @@ func (s *Store) Root() string {
 	return s.root
 }
 
+// Moving 报告共享数据根是否正在迁移复制。
+func (s *Store) Moving() bool {
+	return s.roots != nil && s.roots.Moving()
+}
+
 // movingFailure 在迁移复制期间返回拦截原因：这一段里状态记录还没切，
 // 写进旧位置的内容在切换重载后就丢了，所以宁可直接失败，也不静默丢写（#161）。
 func (s *Store) movingFailure() (Result, bool) {
-	if s.roots != nil && s.roots.Moving() {
+	if s.Moving() {
 		return fail(KindMoving, "正在迁移数据位置，完成前不能写入"), true
 	}
 	return Result{}, false
@@ -306,6 +311,10 @@ type WriteOptions struct {
 func (s *Store) WriteBoard(path, text string, opts WriteOptions) Result {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.writeBoardLocked(path, text, opts)
+}
+
+func (s *Store) writeBoardLocked(path, text string, opts WriteOptions) Result {
 	if out, moving := s.movingFailure(); moving {
 		return out
 	}
@@ -365,12 +374,17 @@ func (s *Store) WriteBoard(path, text string, opts WriteOptions) Result {
 // CreateBoard 在画板目录里新建一块画板：文件名由标题派生（重名加 (2)），
 // 只新建不覆盖已有画板。返回画板路径与结局（成功时带内容版本）。
 func (s *Store) CreateBoard(title, text string) (string, Result) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if out, moving := s.movingFailure(); moving {
+		return "", out
+	}
 	existing, err := s.ListBoardNames(s.BoardDir())
 	if err != nil {
 		return "", fail(KindFailed, err.Error())
 	}
 	path := filepath.Join(s.BoardDir(), BoardFileName(title, existing))
-	result := s.WriteBoard(path, text, WriteOptions{CreateOnly: true})
+	result := s.writeBoardLocked(path, text, WriteOptions{CreateOnly: true})
 	if !result.OK {
 		return "", result
 	}
@@ -439,25 +453,32 @@ func (s *Store) List() (BoardListing, error) {
 	return listing, nil
 }
 
-// bodySize 量一块画板的体量（#158）：引用的任务目录与独立图片各计一次，主文件读不懂时按 .bak 算。
+// bodySize 量一块画板的体量（#158）：引用的任务目录与独立图片各计一次，仅在主文件读取或解析失败时才惰性读取 .bak。
 // 主文件与备份都读不懂时为 nil —— 体量未知，不当成 0，也不等同于按内容去重后的画板包大小。
 //
 // 数据根一律现取 s.Root()：装配走 NewFollowing 时 s.root 是空的，用它会量出恒为 0 的体量。
 func (s *Store) bodySize(abs string) *int64 {
-	text := func(path string) *string {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil
+	root := s.Root()
+	if data, err := os.ReadFile(abs); err == nil {
+		mainText := string(data)
+		if size := boardmeasure.BoardBytes(root, &mainText, nil); size != nil {
+			return size
 		}
-		value := string(data)
-		return &value
 	}
-	return boardmeasure.BoardBytes(s.Root(), text(abs), text(abs+".bak"))
+	bakData, err := os.ReadFile(abs + ".bak")
+	if err != nil {
+		return nil
+	}
+	bakText := string(bakData)
+	return boardmeasure.BoardBytes(root, nil, &bakText)
 }
 
 // RenameBoard 改画板名：主文件与 .bak 一起搬；目标已存在（含只剩 .bak 的孤儿）则拒绝。
+// 禁止源或目标落入归档子目录（归档只读，归档与取消归档必须走各自入口）。
 // 带版本：内容已变就说画板已在别处改过，原地不动。
 func (s *Store) RenameBoard(from, to string, version string) Result {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if out, moving := s.movingFailure(); moving {
 		return out
 	}
@@ -468,6 +489,12 @@ func (s *Store) RenameBoard(from, to string, version string) Result {
 	dst, err := s.Resolve(to)
 	if err != nil {
 		return fail(KindInvalid, err.Error())
+	}
+	if s.withinArchiveDir(src) {
+		return fail(KindArchived, "归档画板只读，不能改名")
+	}
+	if s.withinArchiveDir(dst) {
+		return fail(KindInvalid, "改名目标不能在归档目录里")
 	}
 	if !s.exists(src) {
 		return fail(KindMissing, "画板不存在")
@@ -578,6 +605,8 @@ func (s *Store) UnarchiveBoard(from, to string) Result {
 // RemoveBoard 删画板：主文件与 .bak 移进回收区（可恢复），不是抹掉。
 // 带版本：内容已变就拒绝，画板留在原地。
 func (s *Store) RemoveBoard(path string, version string) Result {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if out, moving := s.movingFailure(); moving {
 		return out
 	}
@@ -625,6 +654,8 @@ func (s *Store) ReadFile(path string) ([]byte, error) {
 
 // WriteNewFile 写新文件：目标已存在就拒绝（不覆盖）。
 func (s *Store) WriteNewFile(path string, data []byte) Result {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if out, moving := s.movingFailure(); moving {
 		return out
 	}

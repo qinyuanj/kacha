@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/qinyuanj/kacha/desktop/internal/boardmeasure"
@@ -521,5 +523,127 @@ func TestListBodySizeFollowsSharedDataRoot(t *testing.T) {
 	}
 	if listed == nil || *listed != *want {
 		t.Fatalf("列表体量 = %v，boardmeasure = %d，两处口径不一致", listed, *want)
+	}
+}
+
+// 并发用同一标题 CreateBoard：锁内列出已有名称并新建，不会因重名撞车失败。
+func TestConcurrentCreateBoardSameTitleAssignsUniqueNames(t *testing.T) {
+	s := New(t.TempDir())
+	const workers = 10
+	var wg sync.WaitGroup
+	var succeeded atomic.Int64
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, r := s.CreateBoard("同名", "{\"format_version\":2,\"nodes\":[]}"); r.OK {
+				succeeded.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if succeeded.Load() != workers {
+		t.Fatalf("并发同名新建成功 %d 次, want %d", succeeded.Load(), workers)
+	}
+	names, err := s.ListBoardNames(s.BoardDir())
+	if err != nil || len(names) != workers {
+		t.Fatalf("落盘画板 = %v, %v, want %d", names, err, workers)
+	}
+}
+
+// 并发向同一路径 WriteNewFile：锁内串行，只允许一份成功，其余明确报 alreadyExists。
+func TestConcurrentWriteNewFileRejectsDuplicates(t *testing.T) {
+	s := New(t.TempDir())
+	const workers = 10
+	var wg sync.WaitGroup
+	var okCount, dupCount atomic.Int64
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			r := s.WriteNewFile("导入参考图/same.png", []byte{byte(n)})
+			if r.OK {
+				okCount.Add(1)
+			} else if r.Kind == KindAlreadyExist {
+				dupCount.Add(1)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if okCount.Load() != 1 || dupCount.Load() != workers-1 {
+		t.Fatalf("WriteNewFile ok=%d alreadyExists=%d, want 1 and %d", okCount.Load(), dupCount.Load(), workers-1)
+	}
+}
+
+// RenameBoard 禁止源或目标落入归档子目录：归档只读不可改名，也不能借改名绕过归档/取消归档。
+func TestRenameBoardRejectsArchiveDir(t *testing.T) {
+	s := New(t.TempDir())
+	editable, r := s.CreateBoard("可编辑", "{\"title\":\"可编辑\"}")
+	if !r.OK {
+		t.Fatalf("CreateBoard: %+v", r)
+	}
+	intoArchive := filepath.Join(s.BoardDir(), ArchiveDir, "偷渡"+BoardExt)
+	if got := s.RenameBoard(editable, intoArchive, ""); got.OK || got.Kind != KindInvalid {
+		t.Fatalf("改名进归档目录 = %+v, want invalid", got)
+	}
+	if !s.IsFile(editable) || s.IsFile(intoArchive) {
+		t.Fatalf("拒绝改名进归档后文件位置异常")
+	}
+
+	archivedSrc := filepath.Join(s.BoardDir(), ArchiveDir, filepath.Base(editable))
+	if got := s.ArchiveBoard(editable, archivedSrc, ""); !got.OK {
+		t.Fatalf("ArchiveBoard: %+v", got)
+	}
+	outOfArchive := filepath.Join(s.BoardDir(), "逃出归档"+BoardExt)
+	if got := s.RenameBoard(archivedSrc, outOfArchive, ""); got.OK || got.Kind != KindArchived {
+		t.Fatalf("改名移出归档目录 = %+v, want archived", got)
+	}
+	inArchive := filepath.Join(s.BoardDir(), ArchiveDir, "归档内改名"+BoardExt)
+	if got := s.RenameBoard(archivedSrc, inArchive, ""); got.OK || got.Kind != KindArchived {
+		t.Fatalf("归档内改名 = %+v, want archived", got)
+	}
+	if !s.IsFile(archivedSrc) || s.IsFile(outOfArchive) || s.IsFile(inArchive) {
+		t.Fatalf("归档原件不应被改名搬动")
+	}
+}
+
+// 主文件缺失仅剩 .bak 孤儿时惰性读取 .bak 计算体量；主文件有效时以主文件为准。
+func TestListBodySizeOrphanBackupAndValidMain(t *testing.T) {
+	s := New(t.TempDir())
+	if err := os.MkdirAll(filepath.Join(s.Root(), "导入参考图"), 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Root(), "导入参考图", "a.png"), make([]byte, 17), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Root(), "导入参考图", "b.png"), make([]byte, 43), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	mainText := `{"format_version":2,"nodes":[{"id":"i","type":"reference","path":"导入参考图/a.png"}],"edges":[]}`
+	bakText := `{"format_version":2,"nodes":[{"id":"i","type":"reference","path":"导入参考图/b.png"}],"edges":[]}`
+
+	abs := filepath.Join(s.BoardDir(), "孤儿测试"+BoardExt)
+	if err := os.MkdirAll(s.BoardDir(), 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(abs, []byte(mainText), 0o644); err != nil {
+		t.Fatalf("WriteFile main: %v", err)
+	}
+	if err := os.WriteFile(abs+".bak", []byte(bakText), 0o644); err != nil {
+		t.Fatalf("WriteFile bak: %v", err)
+	}
+
+	listing, err := s.List()
+	if err != nil || len(listing.Boards) != 1 || listing.Boards[0].Bytes == nil || *listing.Boards[0].Bytes != 17 {
+		t.Fatalf("主文件有效时体量 = %+v, %v, want 17", listing.Boards, err)
+	}
+
+	if err := os.Remove(abs); err != nil {
+		t.Fatalf("Remove main: %v", err)
+	}
+	listing, err = s.List()
+	if err != nil || len(listing.Boards) != 1 || listing.Boards[0].Bytes == nil || *listing.Boards[0].Bytes != 43 {
+		t.Fatalf("主文件缺失仅剩 .bak 时体量 = %+v, %v, want 43", listing.Boards, err)
 	}
 }

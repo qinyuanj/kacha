@@ -7,7 +7,9 @@ package localservice
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -211,9 +213,19 @@ var saveDialog = func(opts mygo.SaveDialogOptions) (string, error) { return mygo
 // 字节由 Go 按数据根读（越界由 localstore 拒绝）；目标位置由系统「另存为」对话框选，
 // 用户取消返回 kind = cancelled，不写文件。这样承诺的兜底是真能用的，而不是一句「尚不可用」。
 func (s *Service) SaveCopyAs(path string) (Outcome, error) {
-	data, err := s.store.ReadFile(path)
+	src, err := s.store.Resolve(path)
 	if err != nil {
 		return Outcome{}, err
+	}
+	info, err := os.Stat(src)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return Outcome{OK: false, Kind: localstore.KindMissing, Message: "源图片不存在：" + filepath.Base(src)}, nil
+		}
+		return Outcome{}, err
+	}
+	if info.IsDir() {
+		return Outcome{OK: false, Kind: localstore.KindMissing, Message: "源图片读不出来：" + filepath.Base(src)}, nil
 	}
 	ext := strings.TrimPrefix(filepath.Ext(path), ".")
 	if ext == "" {
@@ -230,10 +242,50 @@ func (s *Service) SaveCopyAs(path string) (Outcome, error) {
 	if target == "" {
 		return Outcome{OK: false, Kind: "cancelled", Message: "已取消另存为"}, nil
 	}
-	if err := os.WriteFile(target, data, 0o644); err != nil {
+	data, err := s.store.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return Outcome{OK: false, Kind: localstore.KindMissing, Message: "源图片不存在：" + filepath.Base(src)}, nil
+		}
+		return Outcome{}, err
+	}
+	if err := writeAtomicCopy(target, data); err != nil {
 		return Outcome{OK: false, Kind: localstore.KindFailed, Message: err.Error()}, nil
 	}
 	return Outcome{OK: true}, nil
+}
+
+func writeAtomicCopy(target string, data []byte) error {
+	dir := filepath.Dir(target)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".kacha-copy-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	done := false
+	defer func() {
+		_ = tmp.Close()
+		if !done {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, target); err != nil {
+		return err
+	}
+	done = true
+	return nil
 }
 
 // IsFile 报告路径是不是一个文件。
@@ -265,11 +317,9 @@ func (s *Service) InspectImage(path string) (ImageInfo, error) {
 	if err != nil {
 		return ImageInfo{}, err
 	}
-	sum, err := s.store.Sha256(path)
-	if err != nil {
-		return ImageInfo{}, err
-	}
-	cfg, format, err := image.DecodeConfig(strings.NewReader(string(data)))
+	rawSum := sha256.Sum256(data)
+	sum := hex.EncodeToString(rawSum[:])
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return ImageInfo{}, fmt.Errorf("图片读不出来：%w", err)
 	}

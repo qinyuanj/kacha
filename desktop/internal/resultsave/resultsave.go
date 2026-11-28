@@ -109,39 +109,43 @@ func copyTo(src, target string) *Error {
 		return missingf("结果图片读不出来：%v", err)
 	}
 	defer in.Close()
-	temp, failure := tempOf(target)
+	out, failure := openTemp(target)
 	if failure != nil {
 		return failure
 	}
+	temp := out.Name()
 	done := false
-	defer finishTemp(temp, &done)
-	out, err := os.OpenFile(temp, os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return failedf("写不了目标文件：%v", err)
-	}
-	_, err = io.Copy(out, in)
+	defer func() {
+		_ = out.Close()
+		if !done {
+			_ = os.Remove(temp)
+		}
+	}()
+	_, copyErr := io.Copy(out, in)
 	closeErr := out.Close()
-	if err != nil || closeErr != nil {
-		return failedf("写目标文件失败：%v", err)
+	if copyErr != nil {
+		return failedf("写目标文件失败：%v", copyErr)
 	}
-	if err := commit(temp, target, &done); err != nil {
-		return err
+	if closeErr != nil {
+		return failedf("写目标文件失败：%v", closeErr)
 	}
-	return nil
+	return commit(temp, target, &done)
 }
 
 // writeZip 把条目写成一个可读 zip；文本条目用 Deflate，图片原样存放。
 func writeZip(target string, items []zipItem) *Error {
-	temp, failure := tempOf(target)
+	file, failure := openTemp(target)
 	if failure != nil {
 		return failure
 	}
+	temp := file.Name()
 	done := false
-	defer finishTemp(temp, &done)
-	file, err := os.OpenFile(temp, os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return failedf("写不了结果包：%v", err)
-	}
+	defer func() {
+		_ = file.Close()
+		if !done {
+			_ = os.Remove(temp)
+		}
+	}()
 	zw := zip.NewWriter(file)
 	for _, item := range items {
 		if err := writeZipItem(zw, item); err != nil {
@@ -154,10 +158,7 @@ func writeZip(target string, items []zipItem) *Error {
 	if err := file.Close(); err != nil {
 		return failedf("结果包没有写好：%v", err)
 	}
-	if err := commit(temp, target, &done); err != nil {
-		return err
-	}
-	return nil
+	return commit(temp, target, &done)
 }
 
 // writeZipItem 写一个 zip 条目：图片原样存放。
@@ -175,26 +176,17 @@ func writeZipItem(zw *zip.Writer, item zipItem) error {
 	return err
 }
 
-// tempOf 在目标目录里建临时文件的路径（不提前建目标文件）。
-func tempOf(target string) (string, *Error) {
+// openTemp 在目标目录里建并打开临时文件（不提前建目标文件）。
+func openTemp(target string) (*os.File, *Error) {
 	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", failedf("建不了目标目录：%v", err)
+		return nil, failedf("建不了目标目录：%v", err)
 	}
 	file, err := os.CreateTemp(dir, ".kacha-save-*.tmp")
 	if err != nil {
-		return "", failedf("建不了临时文件：%v", err)
+		return nil, failedf("建不了临时文件：%v", err)
 	}
-	name := file.Name()
-	_ = file.Close()
-	return name, nil
-}
-
-// finishTemp 失败时清掉临时产物。
-func finishTemp(temp string, done *bool) {
-	if !*done {
-		_ = os.Remove(temp)
-	}
+	return file, nil
 }
 
 // commit 原子提交：目标已存在不覆盖；done 由调用点在成功时置位。
