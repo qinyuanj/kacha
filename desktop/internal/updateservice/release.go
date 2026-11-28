@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -78,31 +79,47 @@ func formalTag(tag string) (string, bool) {
 	return v, true
 }
 
-// compareVersions 按数值比较两个正式版本：a<b 返回 -1，相等 0，a>b 返回 1。
-func compareVersions(a, b string) int {
-	as, bs := strings.Split(a, "."), strings.Split(b, ".")
+// parseVersion 安全解析三段正式版本号（X.Y.Z），非三段正式数字版本返回 false。
+func parseVersion(s string) ([3]int, bool) {
+	s = strings.TrimSpace(s)
+	if !formalVersion.MatchString(s) {
+		return [3]int{}, false
+	}
+	parts := strings.Split(s, ".")
+	var nums [3]int
 	for i := 0; i < 3; i++ {
-		x, y := atoi(as[i]), atoi(bs[i])
-		if x != y {
-			if x < y {
+		n, err := strconv.Atoi(parts[i])
+		if err != nil || n < 0 {
+			return [3]int{}, false
+		}
+		nums[i] = n
+	}
+	return nums, true
+}
+
+// compareVersions 按数值比较两个正式版本：a<b 返回 -1，相等 0，a>b 返回 1。
+// 非正式版本（如 dev 或非三段数字）安全退化为低于任意正式版本，不越界 panic。
+func compareVersions(a, b string) int {
+	av, okA := parseVersion(a)
+	bv, okB := parseVersion(b)
+	if !okA || !okB {
+		if !okA && !okB {
+			return 0
+		}
+		if !okA {
+			return -1
+		}
+		return 1
+	}
+	for i := 0; i < 3; i++ {
+		if av[i] != bv[i] {
+			if av[i] < bv[i] {
 				return -1
 			}
 			return 1
 		}
 	}
 	return 0
-}
-
-// atoi 把版本字段折成整数；非数字当 0（formalVersion 已保证是数字）。
-func atoi(s string) int {
-	n := 0
-	for _, r := range s {
-		if r < 0x30 || r > 0x39 {
-			return n
-		}
-		n = n*10 + int(r-0x30)
-	}
-	return n
 }
 
 // assetNames 是本平台三件必需资产的命名规则：描述、安装器与签名。

@@ -44,7 +44,19 @@ const (
 var (
 	// 字段名命中即整值替换，不依赖值长什么样。
 	sensitiveField = regexp.MustCompile(`(?i)(authorization|api[-_]?key|gateway[-_]?key|access[-_]?key|private[-_]?key|token|secret|password|credential|client[-_]?secret)`)
+
+	hostnameOnce   sync.Once
+	cachedHostname string
 )
+
+func localHostname() string {
+	hostnameOnce.Do(func() {
+		if host, err := os.Hostname(); err == nil {
+			cachedHostname = host
+		}
+	})
+	return cachedHostname
+}
 
 // logFileName 是落盘脱敏日志的文件名：固定常量，不含用户内容，也不含任何秘密。
 const logFileName = "diagnostics.log.jsonl"
@@ -114,13 +126,13 @@ func truncate(s string, max int) string {
 	return string(runes) + "...(truncated)"
 }
 
-// redact 对一段即将落进包里的文本做三层脱敏：
+// redactText 对一段即将落进包里的文本做三层脱敏：
 // 当前密钥、本进程见过的旧密钥（替换或清除后仍要遮）、以及鉴权头里的 Bearer 串。
-func (s *Service) redact(text string) string {
-	if host, err := os.Hostname(); err == nil && host != "" {
+func redactText(text string, secrets []string) string {
+	if host := localHostname(); host != "" {
 		text = strings.ReplaceAll(text, host, redacted)
 	}
-	for _, secret := range s.knownSecrets() {
+	for _, secret := range secrets {
 		if secret != "" {
 			text = strings.ReplaceAll(text, secret, redacted)
 		}
@@ -167,6 +179,7 @@ func (s *Service) Log(kind string, fields map[string]string) {
 		s.logs = s.logs[:len(s.logs)-1]
 		s.dropped++
 	}
+	secrets := s.knownSecrets()
 	safe := make(map[string]string)
 	keys := make([]string, 0, len(fields))
 	for k := range fields {
@@ -183,17 +196,18 @@ func (s *Service) Log(kind string, fields map[string]string) {
 			safe[name] = redacted
 			continue
 		}
-		safe[name] = s.redact(fields[k])
+		safe[name] = redactText(fields[k], secrets)
 	}
-	s.logs = append(s.logs, logEntry{
+	entry := logEntry{
 		At:     time.Now().UTC().Format(time.RFC3339),
 		Kind:   truncate(kind, 128),
 		Fields: safe,
-	})
-	s.appendToFile(logEntry{At: s.logs[len(s.logs)-1].At, Kind: truncate(kind, 128), Fields: safe})
+	}
+	s.logs = append(s.logs, entry)
+	s.appendToFile(entry)
 }
 
-// appendToFile 把一条脱敏日志追加到数据根下的日志文件：内容已脱敏，文件大小有界。
+// appendToFile 把一条脱敏日志追加到数据根下的日志文件：内容已脱敏，文件大小有界。调用方须已持有 s.mu。
 func (s *Service) appendToFile(entry logEntry) {
 	line, err := json.Marshal(entry)
 	if err != nil {
@@ -212,7 +226,7 @@ func (s *Service) appendToFile(entry logEntry) {
 	_, _ = f.Write(append(line, '\n'))
 }
 
-// readFileLogs 读回落盘的脱敏日志；文件不存在返回空。
+// readFileLogs 读回落盘的脱敏日志；文件不存在返回空。调用方须已持有 s.mu。
 func (s *Service) readFileLogs() []logEntry {
 	data, err := os.ReadFile(filepath.Join(s.Root(), logFileName))
 	if err != nil {
@@ -302,9 +316,9 @@ func (s *Service) collectLogs() ([]byte, error) {
 	s.mu.Lock()
 	snapshot := make([]logEntry, len(s.logs))
 	copy(snapshot, s.logs)
+	entries := s.readFileLogs()
 	s.mu.Unlock()
 
-	entries := s.readFileLogs()
 	seen := make(map[string]bool, len(entries))
 	for _, entry := range entries {
 		seen[entryKey(entry)] = true
