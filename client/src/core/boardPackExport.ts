@@ -75,12 +75,18 @@ async function planExternalNode(node: ResultNode | ReferenceNode, rel: string, a
 export async function planExport(board: Board, userRoot: string, fs: PackFs): Promise<ExportPlan> {
   const taskDirs = new Set<string>();
   const files = new Map<string, string>();
+  const seenEntries = new Set<string>();
   const missing: ExportPlan["missing"] = [];
   const nodes: BoardNode[] = [];
   for (const node of board.nodes) {
     const planned = await planNode(node, userRoot, fs);
     planned.taskDirs.forEach((dir) => taskDirs.add(dir));
-    for (const file of planned.files) if (![...files.values()].includes(file.entry)) files.set(file.source, file.entry);
+    for (const file of planned.files) {
+      if (!seenEntries.has(file.entry)) {
+        seenEntries.add(file.entry);
+        files.set(file.source, file.entry);
+      }
+    }
     missing.push(...planned.missing);
     nodes.push(planned.node);
   }

@@ -39,6 +39,8 @@ function baseName(path: string): string {
   return path.slice(Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/")) + 1);
 }
 
+const COMMIT_FAILED_KINDS = new Set(["conflict", "failed"]);
+
 /** 失败结局 → core 的 ImportResult（界面按 kind 分支的那一套）。 */
 function failureResult(outcome: DesktopPackOutcome): ImportResult {
   if (outcome.kind === "corrupt") return { kind: "corrupt", reason: outcome.message };
@@ -46,8 +48,8 @@ function failureResult(outcome: DesktopPackOutcome): ImportResult {
   if (outcome.kind === "cancelled") return { kind: "cancelled" };
   // 画板位由本机存储执行：导入撞满位时给界面统一文案，不折成笼统的写入失败。
   if (outcome.kind === "slotsFull") return { kind: "slotsFull", message: outcome.message };
-  // 画板没有写入；合并中途失败时已移入的任务目录保留。
-  if (outcome.kind === "conflict" || outcome.kind === "failed") return { kind: "commitFailed", error: outcome.message };
+  // 画板没有写入；合并中途失败时已移入的任务目录保留。moving / busy 在入口即拦下，走下面的 failed。
+  if (COMMIT_FAILED_KINDS.has(outcome.kind)) return { kind: "commitFailed", error: outcome.message };
   return { kind: "failed", error: outcome.message };
 }
 
@@ -131,9 +133,16 @@ function packIo(pack: DesktopPackBridge | undefined): PackIo {
   };
 }
 
+const EXPORT_KIND_BY_GO: Record<string, "cancelled" | "invalid" | "conflict"> = {
+  cancelled: "cancelled",
+  invalid: "invalid",
+  moving: "conflict",
+  busy: "conflict",
+};
+
 /** Go 的导出失败 → 端口失败：界面按 kind 分支，不读英文文案。 */
 function exportFailure(outcome: DesktopExportOutcome): PortError {
-  const kind = outcome.kind === "cancelled" ? "cancelled" : outcome.kind === "invalid" ? "invalid" : "failed";
+  const kind = EXPORT_KIND_BY_GO[outcome.kind] ?? "failed";
   return new PortError({ kind, code: outcome.kind || "failed", message: outcome.message || "导出失败", status: 0 });
 }
 

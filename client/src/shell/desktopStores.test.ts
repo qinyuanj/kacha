@@ -27,8 +27,15 @@ describe("结局检查", () => {
     expect(() => checked({ ok: true, kind: "", message: "", version: "v" })).not.toThrow();
   });
 
-  it("失败：抛类别化的错误", () => {
+  it("失败：抛类别化的错误；moving 映射为 conflict 且保留原始错误码与文案", () => {
     expect(() => checked({ ok: false, kind: "conflict", message: "已改过", version: "" })).toThrow(PortError);
+    try {
+      checked({ ok: false, kind: "moving", message: "正在迁移数据位置，完成前不能写入", version: "" });
+      throw new Error("本应抛出");
+    } catch (e) {
+      expect(e).toBeInstanceOf(PortError);
+      expect(e).toMatchObject({ kind: "conflict", code: "moving", message: "正在迁移数据位置，完成前不能写入" });
+    }
   });
 
   it("未列出的类别：按 failed 处理", () => {

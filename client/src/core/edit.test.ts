@@ -215,11 +215,16 @@ describe("用户变更：结果画板、撤销步、建议选中", () => {
     expect(editBoard(set.board, { kind: "setRegion", edge: { from: ["a", "out"], to: ["t", "image:0"] }, region: null }, env()).step).toEqual({ label: "清除修改区域" });
   });
 
-  it("图层尺寸 / 输出选项：合法才改，表外的档位不构成步", () => {
+  it("图层尺寸 / 输出选项：合法且有变化才改，表外档位与相同值不构成空撤销步", () => {
     const b = board([task("t")]);
+    // 默认等效为 auto / png+url+无水印，设回同值直接返回原画板
+    expect(editBoard(b, { kind: "setLayerSize", taskId: "t", size: "auto" }, env())).toEqual({ board: b, step: null });
+    expect(editBoard(b, { kind: "setOutputOptions", taskId: "t", options: { output_format: "png", response_format: "url", watermark: false } }, env())).toEqual({ board: b, step: null });
+
     const layer = editBoard(b, { kind: "setLayerSize", taskId: "t", size: "2K" }, env());
     expect(taskOf(layer.board).layer_size).toBe("2K");
     expect(layer.step).toEqual({ label: "修改图层尺寸" });
+    expect(editBoard(layer.board, { kind: "setLayerSize", taskId: "t", size: "2K" }, env())).toEqual({ board: layer.board, step: null });
     // 界面只放出合法档位（isLayerSize 在控件那侧先拦一道）；表外来的值当没发生。
     expect(editBoard(b, { kind: "setLayerSize", taskId: "t", size: "3K" as LayerSize }, env())).toEqual({ board: b, step: null });
 
@@ -227,6 +232,7 @@ describe("用户变更：结果画板、撤销步、建议选中", () => {
     const out = editBoard(b, { kind: "setOutputOptions", taskId: "t", options }, env());
     expect(taskOf(out.board).output_options).toEqual(options);
     expect(out.step).toEqual({ label: "修改输出选项" });
+    expect(editBoard(out.board, { kind: "setOutputOptions", taskId: "t", options: { ...options } }, env())).toEqual({ board: out.board, step: null });
   });
 
   it("份数：新建任务默认为 1；修改份数构成一个撤销步，不改别的参数", () => {
@@ -396,9 +402,24 @@ describe("运行期锁定：后置不变量", () => {
   it("锁定任务不重算自动宽高比，其余任务照常", () => {
     const auto = autoSizeSpec(ruleOf(PRO), "2K", null, null);
     const two = board([reference("wide"), task("t", { size_spec: auto, image_ports: 1 }), task("u", { size_spec: auto, image_ports: 1 })], [edge("wide", "t", "image:0"), edge("wide", "u", "image:0")]);
-    const r = editBoard(two, { kind: "move", moves: [["wide", [5, 5]]], drag: null }, locked("t"));
+    const r = editBoard(two, { kind: "newPrompt", at: [0, 0] }, locked("t"));
     expect(taskOf(r.board, "t").size_spec).toBe(auto);
     expect(taskOf(r.board, "u").size_spec.ratio).toBe("16:9");
+  });
+
+  it("纯几何变更（移动 / 缩放 / 微移）直接跳过端口同步、自动宽高比与锁定比对", () => {
+    const auto = autoSizeSpec(ruleOf(PRO), "2K", null, null);
+    // 故意留未同步的 image_ports: 0 与未算过的 auto，验证几何变更完全不触碰后置管线
+    const g = board([reference("wide"), task("t", { size_spec: auto, image_ports: 0 })], [edge("wide", "t", "image:0")]);
+    let sizeReads = 0;
+    const trackingEnv = env({ locked: new Set(["t"]), imageSize: (p) => (sizeReads++, DIMS[p]) });
+    const moved = editBoard(g, { kind: "move", moves: [["wide", [12, 24]]], drag: null }, trackingEnv);
+    const resized = editBoard(moved.board, { kind: "resize", resize: 1, boxes: [{ id: "wide", width: 240, height: 180, pos: null }] }, trackingEnv);
+    const nudged = editBoard(resized.board, { kind: "nudge", ids: ["t"], delta: [4, -4] }, trackingEnv);
+    expect(sizeReads).toBe(0);
+    expect(taskOf(nudged.board).image_ports).toBe(0);
+    expect(taskOf(nudged.board).size_spec).toBe(auto);
+    expect(nudged.step).toMatchObject({ label: "微移 1 个节点" });
   });
 });
 

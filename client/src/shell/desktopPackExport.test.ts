@@ -112,4 +112,15 @@ describe("桌面画板包导出", () => {
     expect(failure?.kind).toBe("failed");
     expect(failure?.message).toContain("磁盘满了");
   });
+
+  it("数据位置迁移中发起导出：moving 映射为 conflict 且保留提示文案", async () => {
+    const { bridge } = bridgeOf({
+      "Shell.Info": () => INFO,
+      "Pack.PickExport": () => ({ path: "C:/导出/画板.ugcpack", overwrite: false }),
+      "Pack.Export": () => ({ ok: false, kind: "moving", step: "check", message: "正在迁移数据位置，完成前不能导出画板包" }),
+    });
+    const { port } = await createDesktopPort(bridge);
+    const failure = await port.pack.exportPack("画板.ugcpack", SPEC).then(() => null, portFailureOf);
+    expect(failure).toMatchObject({ kind: "conflict", code: "moving", message: "正在迁移数据位置，完成前不能导出画板包" });
+  });
 });

@@ -145,6 +145,15 @@ describe("桌面壳：画板包导入（#131）", () => {
     expect(await port.pack.import(file, options())).toEqual({ kind: "commitFailed", error: "画板没有写入：磁盘写满" });
   });
 
+  it("数据位置迁移中开始导入：moving 入口拦截折为 failed 而非 commitFailed", async () => {
+    const { bridge } = fakeBridge({ picked: "C:/包.ugcpack" });
+    (bridge.pack as DesktopPackBridge).start = async () => ({ ok: false, kind: "moving", step: "check", message: "正在迁移数据位置，完成前不能导入画板包" });
+    const { port } = await createDesktopPort(bridge);
+    const file = (await port.media.pickPackFile())!;
+
+    expect(await port.pack.import(file, options())).toEqual({ kind: "failed", error: "正在迁移数据位置，完成前不能导入画板包" });
+  });
+
   it("取消导入：结局是 cancelled", async () => {
     const { bridge } = fakeBridge({ picked: "C:/包.ugcpack" });
     (bridge.pack as DesktopPackBridge).start = async () => ({ ok: true, kind: "", step: "", message: "" });
