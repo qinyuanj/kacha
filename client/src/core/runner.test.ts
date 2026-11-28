@@ -294,7 +294,7 @@ describe("任务运行器：取消", () => {
     expect(h.statuses().t1).toEqual({ kind: "cancelled", gatewayMayContinue: true });
   });
 
-  it("写任务目录期间取消：目录写完后补记结局，不调网关", async () => {
+  it("写任务目录期间取消：目录写完后只补记结局，不覆盖画板 last_submitted、不调网关", async () => {
     const h = harness();
     h.write.closed = true;
     await h.runner.submit(h.target(), board(), ["t1"]);
@@ -305,6 +305,7 @@ describe("任务运行器：取消", () => {
     h.write.open();
     await settle();
     expect(outcomes(h)).toEqual([{ kind: "cancelled", gatewayMayContinue: false }]);
+    expect(h.changes).toEqual([]);
     expect(h.requests).toEqual([]);
   });
 
@@ -1129,6 +1130,40 @@ describe("任务运行器：提交守护（更新准备）", () => {
     expect(h.runner.getSnapshot().pending()).toBe(0);
     expect(h.files.size).toBeGreaterThan(0);
   });
+
+  it("异步读参考图间隙挂上提交守护：读图返回或失败后一律撤掉，不漏网入队或留失败终态", async () => {
+    const h = harness();
+    h.read.closed = true;
+    const submitting = h.runner.submit(h.target(), board(["t1"], true), ["t1"], { t1: 2 });
+    await settle();
+    expect(h.read.held).toBe(1);
+    expect(h.locked()).toEqual(["t1"]);
+
+    // 读图期间挂上守护再解除，之前在读的份与尚未读的份都不能入队
+    h.runner.setSubmissionGuard(() => undefined);
+    h.runner.setSubmissionGuard(null);
+    h.read.open();
+    expect(await submitting).toEqual([]);
+    await settle();
+    expect(h.runner.getSnapshot().pending()).toBe(0);
+    expect(h.locked()).toEqual([]);
+    expect(h.statuses()).toEqual({});
+    expect(h.files.size).toBe(0);
+    expect(h.requests).toEqual([]);
+
+    // 读图最终失败但期间已挂上守护：同样静默撤掉，不写入 failed 终态
+    h.read.closed = true;
+    const b = board(["t1"], true);
+    const missing = { ...b, nodes: b.nodes.map((n) => (n.id === "r" ? { ...n, path: "refs/missing.png" } : n)) as BoardNode[] };
+    const failing = h.runner.submit(h.target(), missing, ["t1"]);
+    await settle();
+    h.runner.setSubmissionGuard(() => undefined);
+    h.read.open();
+    expect(await failing).toEqual([]);
+    await settle();
+    expect(h.statuses()).toEqual({});
+    expect(h.runner.getSnapshot().pending()).toBe(0);
+  });
 });
 
 describe("任务运行器：忙闲判断与退避取消", () => {
@@ -1172,6 +1207,40 @@ describe("任务运行器：忙闲判断与退避取消", () => {
     h.gateway.open();
     await settle();
     expect(h.changes.filter((c) => c.change.kind === "runResult").map((c) => c.boardKey)).toEqual(["B"]);
+  });
+
+  it("取消或失败后仍有任务目录 / outcome.json 写入在途时 activity.busy 保持为 true，写完自动归零通知", async () => {
+    const h = harness();
+    let notifications = 0;
+    const off = h.runner.subscribe(() => { notifications++; });
+
+    // 场景 1：写任务目录中途取消，writeJob 与随后的 writeOutcome 全部落盘前一直保持 busy
+    h.write.closed = true;
+    await h.runner.submit(h.target("A"), board(["t1"]), ["t1"]);
+    await settle();
+    expect(h.write.held).toBe(1);
+    h.runner.cancel({ kind: "task", boardKey: "A", taskNodeId: "t1" });
+    expect(activity(h)).toEqual({ busy: true, pending: 0, reading: 0, waiting: 0, running: 0, backoff: 0, boards: [] });
+    const beforeOpen = notifications;
+    h.write.open();
+    await settle();
+    expect(activity(h).busy).toBe(false);
+    expect(notifications).toBeGreaterThan(beforeOpen);
+
+    // 场景 2：执行中失败写 outcome.json 卡住时 busy 为 true，落盘完成后归零
+    h.gateway.closed = true;
+    h.replies.push({ status: 500, body: "{}" });
+    await h.runner.submit(h.target("A"), board(["t1"]), ["t1"]);
+    await settle();
+    h.write.closed = true;
+    h.gateway.open();
+    await settle();
+    expect(h.write.held).toBe(1);
+    expect(activity(h)).toEqual({ busy: true, pending: 0, reading: 0, waiting: 0, running: 0, backoff: 0, boards: [] });
+    h.write.open();
+    await settle();
+    expect(activity(h).busy).toBe(false);
+    off();
   });
 });
 

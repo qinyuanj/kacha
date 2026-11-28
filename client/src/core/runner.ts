@@ -250,10 +250,10 @@ function countOf(live: readonly Job[], phase: Phase): number {
   return live.filter((j) => j.phase === phase).length;
 }
 
-/** 忙闲判断：各阶段的份数与涉及的画板，供运行指示与迁移 / 更新准备共读。 */
-function activityOf(live: readonly Job[]): TaskActivity {
+/** 忙闲判断：各阶段的份数、未落完的磁盘写与涉及的画板，供运行指示与迁移 / 更新准备共读。 */
+function activityOf(live: readonly Job[], pendingWrites: number): TaskActivity {
   return {
-    busy: live.length > 0,
+    busy: live.length > 0 || pendingWrites > 0,
     pending: live.length,
     reading: countOf(live, "reading"),
     waiting: countOf(live, "waiting"),
@@ -312,13 +312,13 @@ function taskFields(job: Job) {
 }
 
 /** 快照：画板状态、运行指示与忙闲判断都从同一份任务集合算出。 */
-function snapshotOf(boards: ReadonlyMap<string, BoardRunState>, jobs: Iterable<Job>, running: readonly Job[], waiting: readonly Job[]): RunnerSnapshot {
+function snapshotOf(boards: ReadonlyMap<string, BoardRunState>, jobs: Iterable<Job>, running: readonly Job[], waiting: readonly Job[], pendingWrites: number): RunnerSnapshot {
   const live = [...jobs];
   return {
     board: (key) => boards.get(key) ?? EMPTY_BOARD,
     active: [...running.map(rowOf("running")), ...waiting.map(rowOf("waiting"))],
     pending: (key) => pendingOf(live, key),
-    activity: activityOf(live),
+    activity: activityOf(live, pendingWrites),
   };
 }
 
@@ -345,6 +345,8 @@ class RunnerImpl implements Runner {
   /** 更新准备期间拒绝一切新提交（读摘要之前与之后都查）。 */
   private submissionGuard: (() => void) | null = null;
   private submissionGeneration = 0;
+  /** 在途的任务目录 / 结局写入数：任务从队列移除后仍有落盘未完成时，activity.busy 保持为真。 */
+  private pendingWrites = 0;
   private readonly listeners = new Set<() => void>();
   private snapshot: RunnerSnapshot;
 
@@ -387,7 +389,7 @@ class RunnerImpl implements Runner {
 
   private buildSnapshot(): RunnerSnapshot {
     const { entries, locked } = entriesOf(this.jobs, this.finished, this.pausedUntil);
-    return snapshotOf(boardStatesOf(entries, locked, this.handled), this.jobs, this.running, this.waiting);
+    return snapshotOf(boardStatesOf(entries, locked, this.handled), this.jobs, this.running, this.waiting, this.pendingWrites);
   }
 
   private publish() {
@@ -413,9 +415,18 @@ class RunnerImpl implements Runner {
     this.ports.log("task", { ...taskFields(job), from_status: from, to_status: to, ...extra });
   }
 
+  private finishWrite() {
+    this.pendingWrites--;
+    if (this.pendingWrites === 0) this.publish();
+  }
+
   /** 任务目录已写的任务没有结果时记下结局，重开时据此区分失败 / 已取消 / 已中断；写不了就算了。 */
   private recordOutcome(job: Job, outcome: TaskOutcome) {
-    if (job.written) void writeOutcome(this.deps, job.target.userRoot, job.written.relDir, outcome).catch(() => undefined);
+    if (!job.written) return;
+    this.pendingWrites++;
+    void writeOutcome(this.deps, job.target.userRoot, job.written.relDir, outcome)
+      .catch(() => undefined)
+      .finally(() => this.finishWrite());
   }
 
   private removeJob(job: Job) {
@@ -462,14 +473,22 @@ class RunnerImpl implements Runner {
     return job.controller.signal.aborted;
   }
 
-  /** 任务目录只写一次（429 重试不再写）；写完把 last_submitted 落到画板上。 */
+  /** 任务目录只写一次（429 重试不再写）；写完未取消才把 last_submitted 落到画板上。 */
   private async writeDirOnce(job: Job) {
     if (job.written) return;
     const target = job.target;
-    job.written = await writeJob(this.deps, target.userRoot, job.prepared!);
-    if (job.lastSubmitted !== undefined) this.ports.apply(target.boardKey, { kind: "submitted", taskId: job.taskNodeId, lastSubmitted: withCopyTaskIds(job) });
-    // 写目录期间被取消：取消时目录还没写，这里补记结局。
-    if (this.aborted(job)) this.recordOutcome(job, { kind: "cancelled", gatewayMayContinue: false });
+    this.pendingWrites++;
+    try {
+      job.written = await writeJob(this.deps, target.userRoot, job.prepared!);
+      // 写目录期间被取消：取消时目录还没写，这里只补记结局，不再覆盖画板上的 last_submitted。
+      if (this.aborted(job)) {
+        this.recordOutcome(job, { kind: "cancelled", gatewayMayContinue: false });
+        return;
+      }
+      if (job.lastSubmitted !== undefined) this.ports.apply(target.boardKey, { kind: "submitted", taskId: job.taskNodeId, lastSubmitted: withCopyTaskIds(job) });
+    } finally {
+      this.finishWrite();
+    }
   }
 
   /** 调网关取结果；下载事件逐张记日志。 */
@@ -572,25 +591,27 @@ class RunnerImpl implements Runner {
     const problems: string[] = [];
     let submittedAt: Date | undefined;
     for (const job of copyJobs) {
-      if (job.controller.signal.aborted) continue;
-      if (stopped()) {
-        this.removeJob(job);
-        this.publish();
-        continue;
-      }
-      const problem = await this.enqueue(job, () => prepare(submittedAt));
+      if (this.dropIfStopped(job, stopped)) continue;
+      const problem = await this.enqueue(job, stopped, () => prepare(submittedAt));
       submittedAt ??= job.prepared?.plan.submittedAt;
       if (problem) problems.push(problem);
     }
     return problems;
   }
 
-  /** 读参考图并入队；读的期间被取消则不入队。返回本地失败说明。 */
-  private async enqueue(job: Job, prepare: () => Promise<Prepared>): Promise<string | null> {
+  private dropIfStopped(job: Job, stopped: () => boolean): boolean {
+    if (!this.aborted(job) && !stopped() && !this.closed.has(job.target.boardKey)) return false;
+    this.removeJob(job);
+    this.publish();
+    return true;
+  }
+
+  /** 读参考图并入队；读的期间被取消、关画板或挂上提交守护则撤掉不入队。返回本地失败说明。 */
+  private async enqueue(job: Job, stopped: () => boolean, prepare: () => Promise<Prepared>): Promise<string | null> {
     const { target } = job;
     try {
       const prepared = await prepare();
-      if (job.controller.signal.aborted) return null;
+      if (this.dropIfStopped(job, stopped)) return null;
       job.prepared = prepared.job;
       job.lastSubmitted = prepared.lastSubmitted;
       job.phase = "waiting";
@@ -602,7 +623,7 @@ class RunnerImpl implements Runner {
       this.pump();
       return null;
     } catch (e) {
-      if (job.controller.signal.aborted) return null;
+      if (this.dropIfStopped(job, stopped)) return null;
       this.jobs.delete(job);
       this.setFinished(job, { kind: "failed", label: failureLabel(e) });
       this.publish();

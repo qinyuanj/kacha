@@ -171,13 +171,13 @@ describe("撤销时合并系统状态", () => {
     expect(merged.edges).toEqual([]);
   });
 
-  it("快照里已有的结果节点按快照（撤销对它的移动）；用户粘贴出的结果节点不算系统产出", () => {
+  it("快照里已有的结果节点按快照（撤销对它的移动）；已有系统连线与新增系统连线合并去重", () => {
     const target = board([task("t"), result("r", [400, 0])], [systemEdge("t", "r")]);
-    const current = board([task("t"), result("r", [900, 900]), result("copy")], [systemEdge("t", "r")]);
-    const merged = mergeSystemState(target, current, NONE);
-    expect(ids(merged)).toEqual(["t", "r"]);
+    const current = board([task("t"), result("r", [900, 900]), result("r2", [400, 320]), result("copy")], [systemEdge("t", "r"), systemEdge("t", "r2")]);
+    const merged = mergeSystemState(target, current, NONE, new Set(["r"]));
+    expect(ids(merged)).toEqual(["t", "r", "r2"]);
     expect(merged.nodes[1]).toMatchObject({ pos: [400, 0] });
-    expect(merged.edges).toEqual([systemEdge("t", "r")]);
+    expect(merged.edges).toEqual([systemEdge("t", "r"), systemEdge("t", "r2")]);
   });
 
   it("任务的提交记录按当前状态", () => {

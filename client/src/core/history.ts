@@ -71,13 +71,19 @@ export interface Travel {
 
 /** 撤销一步；无可撤时为 null。locked = 排队 / 执行中的任务节点 id。 */
 export function undo(h: History, current: Board, locked: ReadonlySet<string>): Travel | null {
-  const r = travel(h.undo, h.redo, h.seenResults, current, locked);
-  return r && { history: { ...h, undo: r.from, redo: r.to, mergeable: null, seenResults: r.seenResults }, board: r.board };
+  return stepHistory(h, current, locked, "undo");
 }
 
 export function redo(h: History, current: Board, locked: ReadonlySet<string>): Travel | null {
-  const r = travel(h.redo, h.undo, h.seenResults, current, locked);
-  return r && { history: { ...h, undo: r.to, redo: r.from, mergeable: null, seenResults: r.seenResults }, board: r.board };
+  return stepHistory(h, current, locked, "redo");
+}
+
+function stepHistory(h: History, current: Board, locked: ReadonlySet<string>, dir: "undo" | "redo"): Travel | null {
+  const [from, to] = dir === "undo" ? [h.undo, h.redo] : [h.redo, h.undo];
+  const r = travel(from, to, h.seenResults, current, locked);
+  if (!r) return null;
+  const [nextUndo, nextRedo] = dir === "undo" ? [r.from, r.to] : [r.to, r.from];
+  return { history: { ...h, undo: nextUndo, redo: nextRedo, mergeable: null, seenResults: r.seenResults }, board: r.board };
 }
 
 /** 从 from 栈顶取快照回去，当前画板压入 to 栈。 */
@@ -93,7 +99,30 @@ function travel(from: Snapshot[], to: Snapshot[], seen: ReadonlySet<string>, cur
   };
 }
 
-const sameEdge = (a: BoardEdge, b: BoardEdge) => a.from[0] === b.from[0] && a.from[1] === b.from[1] && a.to[0] === b.to[0] && a.to[1] === b.to[1];
+const edgeKey = (e: BoardEdge) => `${e.from[0]}\u0000${e.from[1]}\u0000${e.to[0]}\u0000${e.to[1]}`;
+
+function mergedTaskNode(n: BoardNode, cur: BoardNode | undefined, locked: ReadonlySet<string>): BoardNode {
+  if (n.type !== "task" || cur?.type !== "task") return n;
+  if (locked.has(n.id)) return { ...cur, pos: n.pos, size: n.size };
+  return cur.last_submitted === n.last_submitted ? n : { ...n, last_submitted: cur.last_submitted };
+}
+
+function isFreshResultEdge(e: BoardEdge, present: ReadonlySet<string>, seenResults: ReadonlySet<string>, currentById: ReadonlyMap<string, BoardNode>): boolean {
+  return e.system && present.has(e.from[0]) && !seenResults.has(e.to[0]) && currentById.get(e.to[0])?.type === "result";
+}
+
+function mergeEdges(targetEdges: readonly BoardEdge[], currentEdges: readonly BoardEdge[], lockedSet: ReadonlySet<string>, lockedInputs: readonly BoardEdge[], present: ReadonlySet<string>): BoardEdge[] {
+  const edges = [...targetEdges.filter((e) => !lockedSet.has(e.to[0]) || e.system), ...lockedInputs];
+  const seen = new Set(edges.map(edgeKey));
+  for (const e of currentEdges) {
+    const key = edgeKey(e);
+    if (e.system && present.has(e.from[0]) && present.has(e.to[0]) && !seen.has(key)) {
+      edges.push(e);
+      seen.add(key);
+    }
+  }
+  return edges;
+}
 
 /**
  * 回到快照 target，同时保留 current 里系统写入的状态：
@@ -104,12 +133,7 @@ const sameEdge = (a: BoardEdge, b: BoardEdge) => a.from[0] === b.from[0] && a.fr
  */
 export function mergeSystemState(target: Board, current: Board, locked: ReadonlySet<string>, seenResults: ReadonlySet<string> = new Set()): Board {
   const currentById = new Map(current.nodes.map((n) => [n.id, n]));
-  const nodes: BoardNode[] = target.nodes.map((n) => {
-    const cur = currentById.get(n.id);
-    if (n.type !== "task" || cur?.type !== "task") return n;
-    if (locked.has(n.id)) return { ...cur, pos: n.pos, size: n.size };
-    return cur.last_submitted === n.last_submitted ? n : { ...n, last_submitted: cur.last_submitted };
-  });
+  const nodes: BoardNode[] = target.nodes.map((n) => mergedTaskNode(n, currentById.get(n.id), locked));
   const present = new Set(nodes.map((n) => n.id));
   const add = (n: BoardNode | undefined) => {
     if (!n || present.has(n.id)) return;
@@ -124,12 +148,9 @@ export function mergeSystemState(target: Board, current: Board, locked: Readonly
   lockedInputs.forEach((e) => add(currentById.get(e.from[0])));
 
   for (const e of current.edges) {
-    if (e.system && present.has(e.from[0]) && !seenResults.has(e.to[0]) && currentById.get(e.to[0])?.type === "result") add(currentById.get(e.to[0]));
+    if (isFreshResultEdge(e, present, seenResults, currentById)) add(currentById.get(e.to[0]));
   }
 
-  const edges = [...target.edges.filter((e) => !lockedSet.has(e.to[0]) || e.system), ...lockedInputs];
-  for (const e of current.edges) {
-    if (e.system && present.has(e.from[0]) && present.has(e.to[0]) && !edges.some((x) => sameEdge(x, e))) edges.push(e);
-  }
+  const edges = mergeEdges(target.edges, current.edges, lockedSet, lockedInputs, present);
   return { ...target, title: current.title, viewport: current.viewport, last_model: current.last_model, nodes, edges };
 }

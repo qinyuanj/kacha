@@ -21,7 +21,7 @@ export type { ImageInfo } from "./types";
 // 界面不再看 HTTP 状态码与错误码：端口把失败折成下面这些类别，分支只认类别（换实现时语义不变）。
 
 /** 可选能力：桌面壳还没有的，界面按 features 隐藏入口，调用时得到 unavailable。 */
-export type FeatureId = "gateway" | "generation" | "usage" | "packExport" | "packImport" | "archive" | "relay" | "copyImage" | "copyText" | "saveImage" | "downloadImage" | "diagnostics" | "update" | "dataRoot" | "feedback";
+export type FeatureId = "gateway" | "generation" | "usage" | "packExport" | "packImport" | "archive" | "copyImage" | "copyText" | "saveImage" | "downloadImage" | "diagnostics" | "update" | "dataRoot" | "feedback";
 
 export interface ShellFeatures {
   /** 生成（网关调用）。 */
@@ -131,7 +131,6 @@ export const FEATURE_LABELS: Record<FeatureId, string> = {
   packExport: "画板包导出",
   packImport: "画板包导入",
   archive: "归档",
-  relay: "结果中转",
   copyImage: "复制图片",
   copyText: "复制文本",
   saveImage: "另存为",

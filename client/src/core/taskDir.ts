@@ -384,11 +384,15 @@ export async function readLayers(fs: Pick<TaskFs, "readFile">, userRoot: string,
   return parseLayersFile(bytes).layers;
 }
 
-/** 打开时按任务目录真源恢复 Flash 结果的图层（画板只冗余展示）；旧普通结果没有 layers.json，保持兼容。 */
+function hasLayeredResult(node: Board["nodes"][number]): node is import("./board").ResultNode {
+  return node.type === "result" && ((node.layer_count ?? 0) > 0 || node.record.layers !== undefined);
+}
+
+/** 打开时按任务目录真源恢复拆分结果的图层（画板只冗余展示）；旧普通结果没有 layers.json，保持兼容。 */
 export async function restoreResultLayers(fs: Pick<TaskFs, "readFile">, userRoot: string, board: Board): Promise<Board> {
   const nodes = await Promise.all(
     board.nodes.map(async (node) => {
-      if (node.type !== "result" || node.record.model !== "doubao-seedream-5-0-flash-260915") return node;
+      if (!hasLayeredResult(node)) return node;
       const layers = await readLayers(fs, userRoot, node.task_id);
       return layers === null ? node : { ...node, layer_count: layers.length, record: { ...node.record, layers } };
     }),
