@@ -76,6 +76,17 @@ describe("其余判定", () => {
         confirmOpen: false,
         sendTextOpen: false,
         packDialogOpen: false,
+        packMenuOpen: true,
+      }),
+    ).toBe(true);
+    expect(
+      modalOpenOf({
+        settingsOpen: false,
+        changelogOpen: false,
+        boardListOpen: false,
+        confirmOpen: false,
+        sendTextOpen: false,
+        packDialogOpen: false,
       }),
     ).toBe(false);
   });

@@ -24,18 +24,35 @@ function useModelRefresh(settingsPorts: ReturnType<typeof useShell>["core"]["set
   const refreshVersion = useRef(0);
   const discoveryRef = useRef<Discovery>({ source: "none" });
   const refreshModels = useCallback(
-    async (baseUrl: string, apiKey: string): Promise<ConnectionResult> => {
+    async (baseUrl: string, apiKey: string): Promise<{ result: ConnectionResult; fresh: boolean }> => {
       const version = ++refreshVersion.current;
       const refreshed = await refreshModelsState(settingsPorts, cacheRef.current, baseUrl, apiKey);
-      if (version === refreshVersion.current) {
+      const fresh = version === refreshVersion.current;
+      if (fresh) {
         if (refreshed.cache) cacheRef.current = refreshed.cache;
         discoveryRef.current = refreshed.discovery;
       }
-      return refreshed.result;
+      return { result: refreshed.result, fresh };
     },
     [settingsPorts],
   );
   return { cacheRef, refreshVersion, discoveryRef, refreshModels };
+}
+
+function mergeSavedState(prev: SettingsState, saved: SettingsState): SettingsState {
+  return { ...saved, settings: { ...saved.settings, theme: prev.settings.theme } };
+}
+
+function applySavedInvalidation(
+  models: { cacheRef: { current: ModelsCache | null }; refreshVersion: { current: number } },
+  baseChanged: boolean,
+  credentialChanged: boolean,
+  apiKey: string,
+): boolean {
+  if (credentialChanged) models.cacheRef.current = null;
+  const invalidated = baseChanged || credentialChanged;
+  if (invalidated) models.refreshVersion.current++;
+  return Boolean(apiKey) && invalidated;
 }
 
 export function useSettings() {
@@ -48,8 +65,8 @@ export function useSettings() {
 
   const refreshModels = useCallback(
     async (baseUrl: string, apiKey: string): Promise<ConnectionResult> => {
-      const result = await models.refreshModels(baseUrl, apiKey);
-      setState((s) => (discoveryApplies(s.settings.base_url, baseUrl) ? { ...s, discovery: models.discoveryRef.current } : s));
+      const { result, fresh } = await models.refreshModels(baseUrl, apiKey);
+      if (fresh) setState((s) => (discoveryApplies(s.settings.base_url, baseUrl) ? { ...s, discovery: models.discoveryRef.current } : s));
       return result;
     },
     [models.refreshModels],
@@ -71,11 +88,10 @@ export function useSettings() {
       const current = stateRef.current;
       const result = await saveSettingsState(settingsPorts, current, next, apiKey);
       if (!result.ok) return saveProblemOf(result);
-      setState(result.state);
-      // 凭据换了，缓存里的旧发现不能拿来给新密钥兜底。
-      if (apiKey !== current.apiKey) models.cacheRef.current = null;
-      if (result.baseChanged) models.refreshVersion.current++;
-      if (apiKey && (result.baseChanged || apiKey !== current.apiKey)) void refreshModels(next.base_url, apiKey);
+      setState((prev) => mergeSavedState(prev, result.state));
+      if (applySavedInvalidation(models, result.baseChanged, apiKey !== current.apiKey, apiKey)) {
+        void refreshModels(next.base_url, apiKey);
+      }
       return null;
     },
     [refreshModels],
@@ -87,9 +103,12 @@ export function useSettings() {
    */
   const setTheme = useCallback(
     async (choice: ThemeChoice): Promise<void> => {
-      const next = await setThemeState(settingsPorts, stateRef.current, choice);
-      stateRef.current = next;
-      setState(next);
+      await setThemeState(settingsPorts, stateRef.current, choice);
+      setState((prev) => {
+        const next: SettingsState = { ...prev, settings: { ...prev.settings, theme: choice } };
+        stateRef.current = next;
+        return next;
+      });
     },
     [settingsPorts],
   );

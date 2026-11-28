@@ -3,7 +3,7 @@ import { useCallback, useRef } from "react";
 import { serializeBoard } from "../core/board";
 import { sha256Hex } from "../core/sha256";
 import { errorText } from "../core/errors";
-import { samePath, saveErrorFlags, saveErrorText } from "./boardSessions";
+import { isMissing, samePath, saveErrorFlags, saveErrorText } from "./boardSessions";
 import type { OkSession, Session } from "./useBoardSessions";
 
 export const AUTOSAVE_DEBOUNCE_MS = 1000;
@@ -43,13 +43,7 @@ function noteSaveFailure(
   e: unknown,
 ): void {
   port.ui.log("board_save_failed", { board_file: s.path.slice(s.path.lastIndexOf("/") + 1), reason: "autosave", message: errorText(e) });
-  patch(key, (x) => ({ ...x, saveError: saveErrorText(s.path, errorText(e), isMissingError(e)), ...saveErrorFlags(e) }));
-}
-
-/** 读不到画板文件算不算「本机存储已没有这块画板」。 */
-function isMissingError(e: unknown): boolean {
-  const kind = (e as { kind?: string } | null)?.kind;
-  return kind === "missing";
+  patch(key, (x) => ({ ...x, saveError: saveErrorText(s.path, errorText(e), isMissing(e)), ...saveErrorFlags(e) }));
 }
 
 /**

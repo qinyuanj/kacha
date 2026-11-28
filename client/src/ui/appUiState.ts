@@ -35,9 +35,19 @@ export function modalOpenOf(state: {
   confirmOpen: boolean;
   sendTextOpen: boolean;
   packDialogOpen: boolean;
+  packMenuOpen?: boolean;
   feedbackOpen?: boolean;
 }): boolean {
-  return state.settingsOpen || state.changelogOpen || state.boardListOpen || state.confirmOpen || state.sendTextOpen || state.packDialogOpen || state.feedbackOpen === true;
+  return [
+    state.settingsOpen,
+    state.changelogOpen,
+    state.boardListOpen,
+    state.confirmOpen,
+    state.sendTextOpen,
+    state.packDialogOpen,
+    Boolean(state.packMenuOpen),
+    Boolean(state.feedbackOpen),
+  ].some(Boolean);
 }
 
 /** 导出画板包的禁用原因：没打开或画板读不出来。 */

@@ -19,7 +19,7 @@ import { useUpdateAutoInstall } from "./ui/useUpdateAutoInstall";
 import { updateStatusView } from "./ui/updateStatusView";
 import { modalOpenOf, uiStateOf, uiStateText } from "./ui/appUiState";
 import { AppOverlays } from "./ui/appDialogs";
-import type { DataRootActions } from "./ui/dataRootMove";
+import { createDataRootActions } from "./ui/dataRootMove";
 import { AppShell } from "./ui/appShell";
 import { useAppState, useRestoreTabs, useStartupReads, useToastTimer, useUiStateWriter, useVersionNotice } from "./ui/useAppState";
 import {
@@ -101,38 +101,25 @@ export function App({ version }: AppProps) {
   const { runner, snapshot: runState } = useRunner(applyOne, settings.settings.concurrency);
   runnerRef.current = runner;
 
-  const toast = useCallback((message: string) => store.setToastText(message), [store]);
+  const toast = useCallback((message: string) => store.setToastText(message), [store.setToastText]);
 
   // 导入与导出是两项能力（#131）：桌面壳能导入、还不能导出。
   const pack = useBoardPack(userRoot, boards, toast);
-
-  // 数据位置迁移（#161）：准备期先落盘并拦下新的生成提交，结束后（成败都）解除；成功才重新载入。
-  const [movingRoot, setMovingRoot] = useState(false);
   const movingRootRef = useRef(false);
-  useEffect(() => {
-    runner.setSubmissionGuard(movingRoot ? () => toast("正在迁移数据位置，请等它结束") : null);
-  }, [movingRoot, runner, toast]);
-  const dataRootActions = useMemo<DataRootActions>(
-    () => ({
-      prepare: async () => {
-        movingRootRef.current = true;
-        setMovingRoot(true);
-        await boards.flushAll();
-      },
-      finish: (moved: boolean) => {
-        movingRootRef.current = false;
-        setMovingRoot(false);
-        // 数据根换了：页面启动时读的地址是快照，必须重新读一次（服务与图片协议已跟着换）。
-        if (moved) window.location.reload();
-      },
-      guard: () => ({
-        pending: runnerRef.current?.getSnapshot().pending() ?? 0,
-        // 进度模态开着就是导入 / 导出在跑；Go 侧也会拒绝并发迁移。
-        packBusy: pack.dialog?.state.stage === "progress",
-        moving: movingRootRef.current,
+  const packBusy = pack.dialog?.state.stage === "progress";
+  const dataRootActions = useMemo(
+    () =>
+      createDataRootActions({
+        movingRef: movingRootRef,
+        flushAll: () => boards.flushAll(),
+        hasUnsavedChanges: () => boards.hasUnsavedChanges(),
+        pendingCount: () => runnerRef.current?.getSnapshot().pending() ?? 0,
+        packBusy,
+        setSubmissionGuard: (guard) => runner.setSubmissionGuard(guard),
+        toast,
+        reload: () => window.location.reload(),
       }),
-    }),
-    [boards, pack.dialog],
+    [boards, packBusy, runner, toast],
   );
 
   useToastTimer(state.toastText, store.setToastText);
@@ -166,10 +153,17 @@ export function App({ version }: AppProps) {
     openSettings: () => store.setSettingsOpen(true),
     setConfirm: (c) => store.setConfirm(c),
     setSendText: (item) => store.setSendText(item),
-    applyOne,
   });
 
   const cancelTask = useCallback((taskNodeId: string) => cancelTaskOn(runner, activeKey, taskNodeId), [runner, activeKey]);
+  const canvasHandlersRef = useRef({ apply, check, undoBoard, redoBoard, activeKey, openRun, viewSendText });
+  canvasHandlersRef.current = { apply, check, undoBoard, redoBoard, activeKey, openRun, viewSendText };
+  const onCanvasApply = useCallback((change: BoardChange) => applyActive(canvasHandlersRef.current.apply, canvasHandlersRef.current.activeKey, change) as ReturnType<typeof apply>, []);
+  const onCanvasCheck = useCallback((change: BoardChange) => checkActive(canvasHandlersRef.current.check, canvasHandlersRef.current.activeKey, change) as ReturnType<typeof check>, []);
+  const onCanvasUndo = useCallback(() => undoOn(canvasHandlersRef.current.undoBoard, canvasHandlersRef.current.activeKey), []);
+  const onCanvasRedo = useCallback(() => redoOn(canvasHandlersRef.current.redoBoard, canvasHandlersRef.current.activeKey), []);
+  const onCanvasRun = useCallback((ids: string[]) => void canvasHandlersRef.current.openRun(ids), []);
+  const onCanvasViewSendText = useCallback((id: string) => void canvasHandlersRef.current.viewSendText(id), []);
 
   const closeOne = useCallback(
     async (key: string) => {
@@ -339,6 +333,7 @@ export function App({ version }: AppProps) {
     confirmOpen: state.confirm !== null,
     sendTextOpen: state.sendText !== null,
     packDialogOpen: pack.dialog !== null,
+    packMenuOpen: state.packMenu !== null,
     feedbackOpen,
   });
   return (
@@ -376,11 +371,11 @@ export function App({ version }: AppProps) {
           boardFile: boardFileOf(view.active),
           table,
           userRoot: orEmpty(userRoot),
-          apply: (change: BoardChange) => applyActive(apply, activeKey, change) as ReturnType<typeof apply>,
-          check: (change: BoardChange) => checkActive(check, activeKey, change) as ReturnType<typeof check>,
+          apply: onCanvasApply,
+          check: onCanvasCheck,
           locked: lockedOf(runState.board(orEmpty(activeKey)).locked),
-          onUndo: () => undoOn(undoBoard, activeKey),
-          onRedo: () => redoOn(redoBoard, activeKey),
+          onUndo: onCanvasUndo,
+          onRedo: onCanvasRedo,
           undoLabel: view.undoLabel,
           redoLabel: view.redoLabel,
           toast,
@@ -388,10 +383,10 @@ export function App({ version }: AppProps) {
           concurrency: settings.settings.concurrency,
           runNodes: runState.board(orEmpty(activeKey)).nodes,
           handled: handledOf(runState.board(orEmpty(activeKey)).handled),
-          onRun: (ids) => void openRun(ids),
+          onRun: onCanvasRun,
           onCancelTask: cancelTask,
           onRegenerate: doRegenerate,
-          onViewSendText: (id) => void viewSendText(id),
+          onViewSendText: onCanvasViewSendText,
           toolbarSlot,
           theme: theme.effective,
           readOnly: view.activeArchived,
@@ -423,8 +418,8 @@ export function App({ version }: AppProps) {
         onOpenSettings={() => store.setSettingsOpen(true)}
         onManageBoards={() => openManageBoards(boards.flushAll, store.setManageBoards, store.setBoardListOpen)}
         onDismissUsage={() => store.setUsageDismissed(usageNotice?.level ?? null)}
-        onUnarchive={() => archivedAction(view.archived, boards.unarchiveBoard)}
-        onCopyArchived={() => archivedAction(view.archived, boards.copyAsNewBoard)}
+        onUnarchive={() => void archivedAction(view.archived, boards.unarchiveBoard, toast)}
+        onCopyArchived={() => void archivedAction(view.archived, boards.copyAsNewBoard, toast)}
         onDismissBoardNotice={() => dismissBoardNotice(view.active, boards.dismissNotice)}
         onReload={(key) => void boards.reload(key)}
         onRetrySave={(key) => void boards.retrySave(key)}

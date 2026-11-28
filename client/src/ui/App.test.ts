@@ -678,4 +678,22 @@ describe("主题切换", () => {
     expect(localStorage.getItem(THEME_MIRROR_KEY)).toBe("light");
     await vi.waitFor(() => expect(writes.map((text) => JSON.parse(text).theme)).toEqual(["dark", "light"]));
   });
+
+  it("启动读到旧版本号时展示更新提示条，新建画板抛错也不卡死加载态", async () => {
+    const port = createFakePort();
+    port.meta.readUiState = async () => JSON.stringify({ open_boards: [], active_board: null, last_seen_version: "1.7.0" });
+    port.board.list = async () => listing();
+    await show(port, { version: "1.8.0" });
+    await vi.waitFor(() => expect(container.textContent).toContain("已更新到 1.8.0"));
+
+    await act(async () => dom.unmount());
+    dom = createRoot(container);
+    const brokenPort = createFakePort();
+    brokenPort.board.list = async () => listing();
+    brokenPort.board.write = async () => {
+      throw new Error("磁盘已满");
+    };
+    await show(brokenPort, { version: "1.8.0" });
+    await vi.waitFor(() => expect(container.querySelector(".canvas")).not.toBeNull());
+  });
 });

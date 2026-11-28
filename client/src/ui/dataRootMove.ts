@@ -34,10 +34,48 @@ async function moveAndRebase(port: ShellPort, target: string, from: string): Pro
 	return moveMessageOf({ kind: "moved", root: result.root, files: result.files });
 }
 
+/** 组装迁移前后的准备、收尾与忙碌判定；仅在迁移期内持有提交守卫，避免误清更新准备守卫。 */
+export function createDataRootActions(input: {
+	movingRef: { current: boolean };
+	flushAll(): Promise<void>;
+	hasUnsavedChanges(): boolean;
+	pendingCount(): number;
+	packBusy: boolean;
+	setSubmissionGuard(guard: (() => void) | null): void;
+	toast(message: string): void;
+	reload(): void;
+}): DataRootActions {
+	const release = () => {
+		if (!input.movingRef.current) return;
+		input.movingRef.current = false;
+		input.setSubmissionGuard(null);
+	};
+	return {
+		prepare: async () => {
+			input.movingRef.current = true;
+			input.setSubmissionGuard(() => input.toast("正在迁移数据位置，请等它结束"));
+			await input.flushAll();
+			if (input.hasUnsavedChanges()) {
+				release();
+				throw new Error("仍有未保存的画板改动，请先保存后再迁移数据位置");
+			}
+		},
+		finish: (moved: boolean) => {
+			release();
+			if (moved) input.reload();
+		},
+		guard: () => ({
+			pending: input.pendingCount(),
+			packBusy: input.packBusy,
+			moving: input.movingRef.current,
+		}),
+	};
+}
+
 /** 已经拦过、选过、确认过：先落盘再迁移，成败都解除准备期阻止。 */
 async function runPrepared(port: ShellPort, actions: DataRootActions, target: string, from: string, report: (message: string) => void): Promise<void> {
-	await actions.prepare();
 	try {
+		await actions.prepare();
 		report(await moveAndRebase(port, target, from));
 		actions.finish(true);
 	} catch (e) {

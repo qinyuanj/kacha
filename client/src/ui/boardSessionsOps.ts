@@ -89,6 +89,13 @@ export function travelHistory(
   scheduleSave(key);
 }
 
+function activateExisting(store: SessionStore, path: string, activate: boolean, setActiveKey: (key: string) => void): boolean {
+  const existing = store.sessionsRef.current.find((s) => samePath(s.path, path));
+  if (!existing) return false;
+  if (activate) setActiveKey(existing.key);
+  return true;
+}
+
 /** 打开画板文件：已打开则切过去。主文件与 .bak 都不存在时返回 false。 */
 export async function openBoardPath(
   store: SessionStore,
@@ -98,15 +105,12 @@ export async function openBoardPath(
   setActiveKey: (key: string) => void,
   path: string,
 ): Promise<boolean> {
-  const existing = store.sessionsRef.current.find((s) => samePath(s.path, path));
-  if (existing) {
-    if (activate) setActiveKey(existing.key);
-    return true;
-  }
+  if (activateExisting(store, path, activate, setActiveKey)) return true;
   const texts = await ports.board.read(path);
   if (texts.main === null && texts.bak === null) return false;
   const opened = openBoard(texts.main, texts.bak);
   const board = await restoreLayers(ports, userRoot, opened);
+  if (activateExisting(store, path, activate, setActiveKey)) return true;
   const key = newId();
   const session = sessionOf(texts, opened, key, path, board);
   store.setSessions([...store.sessionsRef.current, session]);
@@ -312,6 +316,28 @@ async function boardForCopy(store: SessionStore, ports: SessionPorts, path: stri
   return opened.board;
 }
 
+async function performRename(
+  store: SessionStore,
+  ports: SessionPorts,
+  flush: (key: string) => Promise<void>,
+  movedTo: (from: string, to: string) => void,
+  key: string,
+  title: string,
+): Promise<boolean> {
+  await flush(key);
+  const latest = store.sessionOf(key);
+  if (!latest || latest.status !== "ok" || latest.saveError) return false;
+  const nextPath = await renamedPath(store, ports, latest.path, title, key);
+  try {
+    if (nextPath !== latest.path) await ports.board.rename(latest.path, nextPath, latest.version ?? undefined);
+  } catch (e) {
+    store.patch(key, (x) => ({ ...x, notice: `重命名失败：${errorText(e)}` }));
+    return false;
+  }
+  movedTo(latest.path, nextPath);
+  return true;
+}
+
 /** 改标题：文件名由标题派生，重名加 (2)，连同 .bak 一起改名。 */
 export async function renameBoardSession(
   store: SessionStore,
@@ -320,7 +346,7 @@ export async function renameBoardSession(
   apply: (key: string, change: BoardChange) => EditResult | null,
   movedTo: (from: string, to: string) => void,
   readOnlyPath: (path: string) => boolean,
-  moving: ReadonlySet<string>,
+  moving: Set<string>,
   key: string,
   rawTitle: string,
 ): Promise<void> {
@@ -329,16 +355,14 @@ export async function renameBoardSession(
   const title = rawTitle.trim() || DEFAULT_BOARD_TITLE;
   if (title === session.board.title) return;
   if (readOnlyPath(session.path)) return store.patch(key, (x) => ({ ...x, notice: ARCHIVE_TEXT.readOnly }));
-  // 先落盘挂起的修改，避免去抖写入在改名途中把旧文件重新写出来。
-  await flush(key);
-  const nextPath = await renamedPath(store, ports, session.path, title, key);
+  moving.add(key);
+  let renamed = false;
   try {
-    if (nextPath !== session.path) await ports.board.rename(session.path, nextPath, session.version ?? undefined);
-  } catch (e) {
-    store.patch(key, (x) => ({ ...x, notice: `重命名失败：${errorText(e)}` }));
-    return;
+    renamed = await performRename(store, ports, flush, movedTo, key, title);
+  } finally {
+    moving.delete(key);
   }
-  movedTo(session.path, nextPath);
+  if (!renamed) return;
   apply(key, { kind: "title", title });
   await flush(key);
 }
