@@ -1,5 +1,5 @@
-// 更新说明：把 docs/release/changelog.md 解析为按版本倒序的结构。
-// 格式从严：一级标题只能是版本号（新在前、不重复），二级标题只能是 新增 / 改进 / 修复（同版本内不重复），
+// 更新说明：把 docs/release/changelog.md 解析为顶层致谢与按版本倒序的结构。
+// 格式从严：版本列表前可选写一行「感谢反馈：…」，一级标题只能是版本号（新在前、不重复），二级标题只能是 新增 / 改进 / 修复（同版本内不重复），
 // 其余只允许「- 」列表与 HTML 注释；任何不符都抛错并指出行号，由守护测试在日常验证时发现，页面上只降级为提示、不显示乱码。
 
 export type ChangelogGroupTitle = "新增" | "改进" | "修复";
@@ -20,7 +20,13 @@ export interface ChangelogVersion {
   groups: ChangelogGroup[];
 }
 
+export interface ChangelogDocument {
+  thanks: string | null;
+  versions: ChangelogVersion[];
+}
+
 export const NOTICE_PREFIX = "注意：";
+export const THANKS_PREFIX = "感谢反馈：";
 const VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
 const HEADING = /^(#+)\s+(.*)$/;
 const GROUP_TITLES: readonly string[] = ["新增", "改进", "修复"] satisfies ChangelogGroupTitle[];
@@ -56,9 +62,10 @@ export function visibleReleases(releases: ChangelogVersion[], currentVersion: st
   });
 }
 
-/** 解析到一半的进展：原文行、已认下的版本、当前版本与当前组（都带行号，留给收尾时报错），以及未闭合注释的起始行。 */
+/** 解析到一半的进展：原文行、顶层致谢、已认下的版本、当前版本与当前组（都带行号，留给收尾时报错），以及未闭合注释的起始行。 */
 interface ParseProgress {
   lines: string[];
+  thanks: string | null;
   versions: ChangelogVersion[];
   version: { value: ChangelogVersion; line: number } | null;
   group: { value: ChangelogGroup; line: number } | null;
@@ -135,21 +142,39 @@ function addItem(progress: ParseProgress, line: string, lineNo: number): void {
   group.value.items.push({ text: body, notice });
 }
 
-/** 一行归一类：注释、空行、一级标题、二级标题、条目，都不是就报错。 */
+/** 顶层致谢只能出现在所有版本之前，最多一行且名单不能为空。 */
+function readThanks(progress: ParseProgress, line: string, lineNo: number): void {
+  if (progress.versions.length > 0) fail(progress, lineNo, "的致谢只能写在版本列表之前");
+  if (progress.thanks !== null) fail(progress, lineNo, "的致谢重复");
+  const names = line.slice(THANKS_PREFIX.length).trim();
+  if (names === "") fail(progress, lineNo, "的致谢名单为空");
+  progress.thanks = names;
+}
+
+function readHeading(progress: ParseProgress, line: string, lineNo: number): boolean {
+  const heading = HEADING.exec(line);
+  if (!heading) return false;
+  const [, hashes, title] = heading;
+  if (hashes === "#") openVersion(progress, title.trim(), lineNo);
+  else if (hashes === "##") openGroup(progress, title.trim(), lineNo);
+  else fail(progress, lineNo, "不是版本标题、组标题或「- 」条目");
+  return true;
+}
+
+/** 一行归一类：注释、空行、顶层致谢、一级标题、二级标题、条目，都不是就报错。 */
 function readLine(progress: ParseProgress, raw: string, lineNo: number): void {
   const line = raw.trim();
-  if (inComment(progress, line, lineNo)) return;
-  if (line === "") return;
-  const heading = HEADING.exec(line);
-  if (heading?.[1] === "#") return openVersion(progress, heading[2].trim(), lineNo);
-  if (heading?.[1] === "##") return openGroup(progress, heading[2].trim(), lineNo);
+  if (inComment(progress, line, lineNo) || line === "") return;
+  if (line.startsWith(THANKS_PREFIX)) return readThanks(progress, line, lineNo);
+  if (readHeading(progress, line, lineNo)) return;
   if (line === "-" || line.startsWith("- ")) return addItem(progress, line, lineNo);
   fail(progress, lineNo, "不是版本标题、组标题或「- 」条目");
 }
 
-export function parseChangelog(markdown: string): ChangelogVersion[] {
+export function parseChangelog(markdown: string): ChangelogDocument {
   const progress: ParseProgress = {
     lines: markdown.split(/\r?\n/),
+    thanks: null,
     versions: [],
     version: null,
     group: null,
@@ -158,5 +183,5 @@ export function parseChangelog(markdown: string): ChangelogVersion[] {
   progress.lines.forEach((line, index) => readLine(progress, line, index + 1));
   if (progress.commentLine) fail(progress, progress.commentLine, "的 HTML 注释没有闭合");
   closeVersion(progress);
-  return progress.versions;
+  return { thanks: progress.thanks, versions: progress.versions };
 }

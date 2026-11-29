@@ -23,7 +23,7 @@ def write_repo(root: Path, *, desktop: str | None = "1.5.0", notes: str = "") ->
     return root
 
 
-VALID_NOTES = "# 1.5.0\n\n## 改进\n\n- 版本号接在 1.4.0 后面。\n\n# 1.4.0\n\n## 新增\n\n- 旧版本的一条。\n"
+VALID_NOTES = "感谢反馈：叶潇彬\n\n# 1.5.0\n\n## 改进\n\n- 版本号接在 1.4.0 后面。\n\n# 1.4.0\n\n## 新增\n\n- 旧版本的一条。\n"
 
 
 class ReleaseNotesGateTest(unittest.TestCase):
@@ -72,6 +72,7 @@ class ReleaseNotesSourceTest(unittest.TestCase):
             section = release_notes_section(root, "1.5.0")
             self.assertTrue(section.startswith("# 1.5.0"), section)
             self.assertIn("- 版本号接在 1.4.0 后面。", section)
+            self.assertNotIn("感谢反馈", section, "顶层致谢不能混进单版本发布说明")
             self.assertNotIn("旧版本的一条", section, "历史版本的条目不能混进当前版本的发布说明")
             self.assertFalse((root / "docs" / "release" / "release-notes-1.5.0.md").exists())
 

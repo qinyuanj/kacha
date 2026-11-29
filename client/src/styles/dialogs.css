@@ -547,9 +547,18 @@
   border-top: 1px solid var(--border-subtle);
 }
 
-/* ---- 更新说明（changelog）：版本 → 分组 → 条目三级层次 ---- */
+/* ---- 更新说明（changelog）：顶部致谢 + 版本 → 分组 → 条目三级层次 ---- */
 .changelog-dialog {
   overflow: hidden;
+}
+.changelog-thanks {
+  flex-shrink: 0;
+  margin: 0;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-1);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.6;
 }
 .changelog-releases {
   overflow-y: auto;

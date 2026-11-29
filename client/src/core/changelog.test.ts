@@ -3,23 +3,26 @@ import { describe, expect, it } from "vitest";
 import { parseChangelog, shouldShowUpdateNotice, visibleReleases } from "./changelog";
 
 describe("更新说明解析 parseChangelog", () => {
-  it("多版本按文档顺序（新在前）输出版本、组与条目", () => {
-    const md = ["# 1.1.0", "", "## 新增", "", "- 份数", "", "## 修复", "- 中文标点", "", "# 1.0.0", "## 改进", "- 更快"].join("\n");
-    expect(parseChangelog(md)).toEqual([
-      {
-        version: "1.1.0",
-        groups: [
-          { title: "新增", items: [{ text: "份数", notice: false }] },
-          { title: "修复", items: [{ text: "中文标点", notice: false }] },
-        ],
-      },
-      { version: "1.0.0", groups: [{ title: "改进", items: [{ text: "更快", notice: false }] }] },
-    ]);
+  it("解析顶层致谢，并按文档顺序（新在前）输出版本、组与条目", () => {
+    const md = ["感谢反馈：张三、李四", "", "# 1.1.0", "", "## 新增", "", "- 份数", "", "## 修复", "- 中文标点", "", "# 1.0.0", "## 改进", "- 更快"].join("\n");
+    expect(parseChangelog(md)).toEqual({
+      thanks: "张三、李四",
+      versions: [
+        {
+          version: "1.1.0",
+          groups: [
+            { title: "新增", items: [{ text: "份数", notice: false }] },
+            { title: "修复", items: [{ text: "中文标点", notice: false }] },
+          ],
+        },
+        { version: "1.0.0", groups: [{ title: "改进", items: [{ text: "更快", notice: false }] }] },
+      ],
+    });
   });
 
   it("以「注意：」开头的条目标为注意，正文去掉前缀", () => {
     const md = "# 1.0.0\n## 新增\n- 注意：服务端不备份。\n- 普通条目";
-    expect(parseChangelog(md)[0].groups[0].items).toEqual([
+    expect(parseChangelog(md).versions[0].groups[0].items).toEqual([
       { text: "服务端不备份。", notice: true },
       { text: "普通条目", notice: false },
     ]);
@@ -27,14 +30,17 @@ describe("更新说明解析 parseChangelog", () => {
 
   it("忽略多行 HTML 注释（含注释里的 # 与列表）", () => {
     const md = ["<!--", "# 写作约定", "- 一条一句", "-->", "", "# 1.0.0", "## 修复", "- 修好了"].join("\n");
-    expect(parseChangelog(md)).toEqual([
-      { version: "1.0.0", groups: [{ title: "修复", items: [{ text: "修好了", notice: false }] }] },
-    ]);
+    expect(parseChangelog(md)).toEqual({
+      thanks: null,
+      versions: [
+        { version: "1.0.0", groups: [{ title: "修复", items: [{ text: "修好了", notice: false }] }] },
+      ],
+    });
   });
 
-  it("空文档或只有注释时为空数组", () => {
-    expect(parseChangelog("")).toEqual([]);
-    expect(parseChangelog("<!--\n约定\n-->\n\n")).toEqual([]);
+  it("空文档或只有注释时致谢为 null 且版本为空数组", () => {
+    expect(parseChangelog("")).toEqual({ thanks: null, versions: [] });
+    expect(parseChangelog("<!--\n约定\n-->\n\n")).toEqual({ thanks: null, versions: [] });
   });
 
   it("一级标题不是版本号时报格式错误", () => {
@@ -42,6 +48,9 @@ describe("更新说明解析 parseChangelog", () => {
   });
 
   it.each([
+    ["致谢名单为空", "感谢反馈：  \n# 1.0.0\n## 新增\n- 一条", 1],
+    ["致谢重复", "感谢反馈：张三\n感谢反馈：李四\n# 1.0.0\n## 新增\n- 一条", 2],
+    ["致谢写在版本之后", "# 1.0.0\n## 新增\n- 一条\n感谢反馈：张三", 4],
     ["组名不在新增/改进/修复内", "# 1.0.0\n## 其他\n- 一条", 2],
     ["同一版本组重复", "# 1.0.0\n## 新增\n- 一条\n## 新增\n- 两条", 4],
     ["版本重复", "# 1.0.0\n## 新增\n- 一条\n# 1.0.0\n## 新增\n- 两条", 4],
@@ -65,22 +74,23 @@ describe("仓库里的更新说明与桌面版本", () => {
   const read = (relative: string): string => readFileSync(new URL(`../../../${relative}`, import.meta.url), "utf8");
   /** 可查发行版的完整索引：新在前，同号只出现一次。 */
   const RELEASES = [
-    "1.8.1", "1.8.0", "1.7.3", "1.7.2", "1.7.1", "1.7.0", "1.6.12", "1.6.11", "1.6.10", "1.6.9", "1.6.8", "1.6.7", "1.6.6", "1.6.5", "1.6.4", "1.6.3", "1.6.2", "1.6.1", "1.6.0", "1.5.0", "1.4.0", "1.3.1", "1.3.0", "1.2.0", "1.1.1", "1.1.0", "1.0.0",
+    "1.8.2", "1.8.1", "1.8.0", "1.7.3", "1.7.2", "1.7.1", "1.7.0", "1.6.12", "1.6.11", "1.6.10", "1.6.9", "1.6.8", "1.6.7", "1.6.6", "1.6.5", "1.6.4", "1.6.3", "1.6.2", "1.6.1", "1.6.0", "1.5.0", "1.4.0", "1.3.1", "1.3.0", "1.2.0", "1.1.1", "1.1.0", "1.0.0",
     "0.3.2", "0.3.1", "0.3.0", "0.2.2", "0.2.1", "0.2.0", "0.1.0",
   ];
 
-  it("更新说明包含桌面配置的当前版本，该版本一节至少有一条", () => {
-    const notes = read("docs/release/changelog.md");
+  it("更新说明包含顶层反馈致谢与桌面配置的当前版本，该版本一节至少有一条", () => {
+    const parsed = parseChangelog(read("docs/release/changelog.md"));
+    expect(parsed.thanks).toBeTruthy();
     const desktop = /^\s*version:\s*["']([^"']+)["']/m.exec(read("mygo.config.ts"))?.[1];
     expect(desktop, "mygo.config.ts 里读不到 version").toBeDefined();
-    const section = parseChangelog(notes).find((v) => v.version === desktop);
+    const section = parsed.versions.find((v) => v.version === desktop);
     expect(section, `docs/release/changelog.md 缺少当前版本 ${desktop} 的一节`).toBeDefined();
     expect(section!.groups.flatMap((g) => g.items).length, `docs/release/changelog.md 中 ${desktop} 一节没有条目`).toBeGreaterThan(0);
   });
 
   it("恢复全部可查版本，按新在前排列且不重复、不缺漏", () => {
     const notes = read("docs/release/changelog.md");
-    expect(parseChangelog(notes).map((v) => v.version)).toEqual(RELEASES);
+    expect(parseChangelog(notes).versions.map((v) => v.version)).toEqual(RELEASES);
   });
 
   it("每个恢复的版本都有可追溯来源，来源索引同序且同号只列一次", () => {

@@ -42,22 +42,31 @@ function press(key: string): KeyboardEvent {
 }
 
 describe("更新说明弹窗", () => {
-  it("加载产品说明，标出当前版本与注意事项，并定位到当前版本", async () => {
+  it("加载产品说明，在滚动区上方常驻显示反馈致谢，标出当前版本与注意事项并定位到当前版本", async () => {
     await show();
     expect(container.querySelector('[role="dialog"]')?.getAttribute("aria-labelledby")).toBe("changelog-title");
+    const thanks = container.querySelector(".changelog-thanks");
+    const releases = container.querySelector(".changelog-releases")!;
+    expect(thanks?.textContent).toMatch(/^感谢反馈：\S+/);
+    expect(releases.contains(thanks)).toBe(false);
+    expect(thanks!.compareDocumentPosition(releases) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(container.textContent).toContain(currentVersion + "当前版本");
     expect(container.textContent).toContain("Windows 桌面客户端");
     expect(container.querySelector(".changelog-notice")?.textContent).toBe(changelog.NOTICE_PREFIX);
     expect(scroll).toHaveBeenCalledWith({ block: "start" });
     expect(document.activeElement?.getAttribute("aria-label")).toBe("关闭");
   });
-  it("只展示当前及更早版本，尚未发布版本不进入弹窗", async () => {
-    vi.spyOn(changelog, "parseChangelog").mockReturnValue([
-      { version: "1.6.0", groups: [{ title: "新增", items: [{ text: "未来功能", notice: false }] }] },
-      { version: "1.5.0", groups: [{ title: "改进", items: [{ text: "当前说明", notice: false }] }] },
-      { version: "1.4.0", groups: [{ title: "修复", items: [{ text: "旧版说明", notice: false }] }] },
-    ]);
+  it("只展示当前及更早版本，尚未发布版本不进入弹窗；无致谢时不渲染致谢栏", async () => {
+    vi.spyOn(changelog, "parseChangelog").mockReturnValue({
+      thanks: null,
+      versions: [
+        { version: "1.6.0", groups: [{ title: "新增", items: [{ text: "未来功能", notice: false }] }] },
+        { version: "1.5.0", groups: [{ title: "改进", items: [{ text: "当前说明", notice: false }] }] },
+        { version: "1.4.0", groups: [{ title: "修复", items: [{ text: "旧版说明", notice: false }] }] },
+      ],
+    });
     await show("1.5.5");
+    expect(container.querySelector(".changelog-thanks")).toBeNull();
     const headings = [...container.querySelectorAll("section.changelog-release h2")].map((h) => h.textContent);
     expect(headings).toEqual(["1.5.0", "1.4.0"]);
     expect(container.textContent).not.toContain("未来功能");
@@ -90,7 +99,7 @@ describe("更新说明弹窗", () => {
     expect(document.activeElement).toBe(previous);
   });
   it("说明为空时明确显示空状态", async () => {
-    vi.spyOn(changelog, "parseChangelog").mockReturnValue([]);
+    vi.spyOn(changelog, "parseChangelog").mockReturnValue({ thanks: null, versions: [] });
     await show();
     expect(container.textContent).toContain("暂无更新说明");
     expect(container.querySelector("section")).toBeNull();

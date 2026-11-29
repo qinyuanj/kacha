@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, type KeyboardEvent } from "react";
-import { NOTICE_PREFIX, parseChangelog, visibleReleases, type ChangelogVersion } from "../core/changelog";
+import { NOTICE_PREFIX, THANKS_PREFIX, parseChangelog, visibleReleases, type ChangelogDocument } from "../core/changelog";
 import changelogText from "../../../docs/release/changelog.md?raw";
 import { closeOnBackdrop, useModalFocus } from "./useModalFocus";
 
 // 格式错误只让弹窗显示提示，不让整个页面在加载时崩溃；日常验证由守护测试抓。
-function loadReleases(): { releases: ChangelogVersion[]; error: string | null } {
+function loadChangelog(): { doc: ChangelogDocument; error: string | null } {
   try {
-    return { releases: parseChangelog(changelogText), error: null };
+    return { doc: parseChangelog(changelogText), error: null };
   } catch (e) {
-    return { releases: [], error: e instanceof Error ? e.message : String(e) };
+    return { doc: { thanks: null, versions: [] }, error: e instanceof Error ? e.message : String(e) };
   }
 }
 
@@ -21,7 +21,7 @@ function handleTabCycle(event: KeyboardEvent<HTMLDivElement>, close: HTMLButtonE
 }
 
 export function ChangelogDialog({ currentVersion, onClose }: { currentVersion: string; onClose: () => void }) {
-  const { releases, error } = useMemo(loadReleases, []);
+  const { doc, error } = useMemo(loadChangelog, []);
   const contentRef = useRef<HTMLDivElement>(null);
   const currentRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -43,11 +43,12 @@ export function ChangelogDialog({ currentVersion, onClose }: { currentVersion: s
           <h2 id="changelog-title">更新内容</h2>
           <button ref={closeRef} className="icon-button" aria-label="关闭" onClick={onClose}>✕</button>
         </div>
+        {doc.thanks && <p className="changelog-thanks">{THANKS_PREFIX}{doc.thanks}</p>}
         <div ref={contentRef} className="changelog-releases" tabIndex={0} aria-label="各版本更新说明">
           {error && <div className="notice notice-warn">更新说明暂时显示不了：{error}</div>}
-          {!error && releases.length === 0 && <div className="muted">暂无更新说明</div>}
+          {!error && doc.versions.length === 0 && <div className="muted">暂无更新说明</div>}
           {/* 当前版本未收录时也要按版本号过滤，不能把尚未发布的说明显示出来。 */}
-          {visibleReleases(releases, currentVersion).map((release) => (
+          {visibleReleases(doc.versions, currentVersion).map((release) => (
             <section key={release.version} ref={release.version === currentVersion ? currentRef : undefined} className="changelog-release">
               <h2>{release.version}{release.version === currentVersion && <span className="muted small">当前版本</span>}</h2>
               {release.groups.map((group) => (
