@@ -93,20 +93,23 @@ export function referenceHoverInfo({
   ];
 }
 
-function statusLine(status: TaskStatus): HoverLine {
+function statusLines(status: TaskStatus): HoverLine[] {
   switch (status.kind) {
     case "queued":
-      return line("状态", "排队中");
+      return [line("状态", "排队中")];
     case "running":
-      return line("状态", "执行中");
+      return [line("状态", "执行中")];
     case "backoff":
-      return line("状态", "网关限流，等待重试");
+      return [line("状态", "网关限流，等待重试")];
     case "failed":
-      return line("状态", `失败：${status.label}`, { tone: "error" });
+      return [
+        line("状态", `失败：${status.label}`, { tone: "error" }),
+        ...(status.detail ? [line("原因", status.detail, { tone: "error" })] : []),
+      ];
     case "cancelled":
-      return line("状态", status.gatewayMayContinue ? `已取消：${CANCELLED_HINT}` : "已取消");
+      return [line("状态", status.gatewayMayContinue ? `已取消：${CANCELLED_HINT}` : "已取消")];
     case "interrupted":
-      return line("状态", `已中断：${INTERRUPTED_HINT}`);
+      return [line("状态", `已中断：${INTERRUPTED_HINT}`)];
   }
 }
 
@@ -135,7 +138,7 @@ export function taskHoverInfo({
   return [
     line("模型", modelName),
     line("尺寸", taskSizeText(sizeSpec, ratioNote)),
-    ...(status ? [statusLine(status)] : []),
+    ...(status ? statusLines(status) : []),
     ...reasons.map((r) => line(null, r.text, r.category === "error" ? { tone: "error" } : {})),
     ...warnings.map((w) => line(null, w, { tone: "warn" })),
   ];

@@ -400,16 +400,25 @@ export async function restoreResultLayers(fs: Pick<TaskFs, "readFile">, userRoot
   return { ...board, nodes };
 }
 
+/** 失败结局：label 是脱敏类别，detail 是脱敏后的具体说明；旧结局记录没有 detail。 */
+export interface TaskFailure {
+  kind: "failed";
+  label: string;
+  detail?: string;
+}
+
 /** 没有结果图的任务的结局；没有记录 = 上次进行中时程序异常退出（已中断）。 */
-export type TaskOutcome = { kind: "failed"; label: string } | { kind: "cancelled"; gatewayMayContinue: boolean };
+export type TaskOutcome = TaskFailure | { kind: "cancelled"; gatewayMayContinue: boolean };
 
 /** 任务记录与结局记录的文件名（相对任务目录）。 */
 export const TASK_RECORD_FILE = "task.json";
 export const OUTCOME_FILE = "outcome.json";
 
-/** 写结局记录 outcome.json：只含脱敏的错误类别，不含提示词、密钥与网关原文。 */
+/** 写结局记录 outcome.json：失败含脱敏类别与截断后的具体说明，取消记网关是否可能继续。 */
 export async function writeOutcome(fs: Pick<TaskFs, "writeNewFile">, userRoot: string, relDir: string, outcome: TaskOutcome): Promise<void> {
-  const record = outcome.kind === "failed" ? { outcome: "failed", label: outcome.label } : { outcome: "cancelled", gateway_may_continue: outcome.gatewayMayContinue };
+  const record = outcome.kind === "failed"
+    ? { outcome: "failed", label: outcome.label, detail: outcome.detail }
+    : { outcome: "cancelled", gateway_may_continue: outcome.gatewayMayContinue };
   await fs.writeNewFile(taskPath(userRoot, relDir, OUTCOME_FILE), new TextEncoder().encode(`${JSON.stringify(record, null, 2)}\n`));
 }
 
@@ -425,13 +434,14 @@ export async function readOutcome(fs: Pick<TaskFs, "readFile">, userRoot: string
 }
 
 export function parseOutcome(bytes: Uint8Array): TaskOutcome | null {
-  let raw: { outcome?: unknown; label?: unknown; gateway_may_continue?: unknown };
+  let raw: { outcome?: unknown; label?: unknown; detail?: unknown; gateway_may_continue?: unknown };
   try {
     raw = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     return null;
   }
-  if (raw?.outcome === "failed" && typeof raw.label === "string") return { kind: "failed", label: raw.label };
+  if (raw?.outcome === "failed" && typeof raw.label === "string")
+    return { kind: "failed", label: raw.label, ...(typeof raw.detail === "string" ? { detail: raw.detail } : {}) };
   if (raw?.outcome === "cancelled") return { kind: "cancelled", gatewayMayContinue: raw.gateway_may_continue !== false };
   return null;
 }

@@ -36,7 +36,7 @@ previewBoard.nodes.push({
 } as unknown as ResultNode);
 
 const failedTaskId = "20261202T074520Z-b8f2ec36";
-const failureDetail = 'HTTP 400：{"error":{"code":"OutputImageSensitiveContentDetected.PolicyViolation","message":"The request failed because the output ';
+const failureDetail = "HTTP 400：OutputImageSensitiveContentDetected.PolicyViolation：The request failed because the output was blocked";
 const failureBoard = newBoard("失败原因");
 failureBoard.nodes.push({
   id: "failed-task",
