@@ -53,7 +53,7 @@ describe("Flash 图层运行器：官方契约合成回放", () => {
   it("任一图层没有 alpha 则整体失败，没有结果或成功图片落盘", async () => {
     const h = fixture(); h.setAlpha(false);
     await h.runner.submit(h.target, h.b, ["t1"]); await settle();
-    expect(nodeStatus(h.runner.getSnapshot().board("A").nodes.get("t1"))).toEqual({ kind: "failed", label: "响应无效" });
+    expect(nodeStatus(h.runner.getSnapshot().board("A").nodes.get("t1"))).toEqual({ kind: "failed", label: "响应无效", detail: expect.any(String) });
     expect(h.changes.filter((c) => c.kind === "runResult")).toHaveLength(0);
     expect([...h.fs.files.keys()].filter((p) => /\/result\.|\/layers\//.test(p))).toEqual([]);
   });
@@ -168,7 +168,7 @@ describe("Flash 失败政策", () => {
     if (transport === "URL") h.replies.push({ status: 200, body: "", bytes: damaged });
     await h.runner.submit(h.target(), b, ["t1"]);
     await settle();
-    expect(h.statuses().t1).toEqual({ kind: "failed", label: "响应无效" });
+    expect(h.statuses().t1).toEqual({ kind: "failed", label: "响应无效", detail: expect.stringContaining("解码") });
     expect(decoded).toEqual([damaged]);
     expect(h.changes.filter((c) => c.change.kind === "runResult")).toEqual([]);
     expect([...h.files.keys()].some((path) => /\/result\./.test(path))).toBe(false);
@@ -196,7 +196,7 @@ describe("Flash 失败政策", () => {
     h.replies.push({ status: 200, body: JSON.stringify(body) });
     await h.runner.submit(h.target(), b, ["t1"]);
     await settle();
-    expect(h.statuses().t1).toEqual({ kind: "failed", label: "响应无效" });
+    expect(h.statuses().t1).toEqual({ kind: "failed", label: "响应无效", detail: expect.any(String) });
     expect(h.changes.filter((c) => c.change.kind === "runResult")).toEqual([]);
     expect(h.requests).toHaveLength(1);
   });
@@ -207,7 +207,7 @@ describe("Flash 失败政策", () => {
     h.replies.push({ status: 200, body: JSON.stringify({ data: [{ url: "https://result.test/a" }] }) }, { status: 403, body: "denied" });
     await h.runner.submit(h.target(), b, ["t1"]);
     await settle();
-    expect(h.statuses().t1).toEqual({ kind: "failed", label: "网关拒绝" });
+    expect(h.statuses().t1).toEqual({ kind: "failed", label: "网关拒绝", detail: expect.stringContaining("HTTP 403") });
     expect(h.requests).toEqual(["http://gw/v1/images/generations", "https://result.test/a"]);
     expect(h.changes.filter((c) => c.change.kind === "runResult")).toEqual([]);
   });
@@ -218,7 +218,7 @@ describe("Flash 失败政策", () => {
     h.replies.push({ status: 429, body: "{}" });
     await h.runner.submit(h.target(), b, ["t1"]);
     await settle();
-    expect(h.statuses().t1).toEqual({ kind: "failed", label: "网关限流" });
+    expect(h.statuses().t1).toEqual({ kind: "failed", label: "网关限流", detail: "HTTP 429" });
     expect(h.requests).toHaveLength(1);
     expect(h.transitions()).not.toContain("t1:running→backoff");
   });
@@ -494,7 +494,7 @@ describe("任务运行器：按份数展开", () => {
     expect(results(h)).toHaveLength(2);
     expect(h.requests).toHaveLength(3);
     const failedTaskId = h.logs.find((l) => l.kind === "task" && l.fields.to_status === "failed")?.fields.task_id;
-    expect(node(h, "t1")).toEqual({ copies: [{ taskId: failedTaskId, status: { kind: "failed", label: expect.any(String) } }], counts: { failed: 1 }, total: 3 });
+    expect(node(h, "t1")).toEqual({ copies: [{ taskId: failedTaskId, status: { kind: "failed", label: expect.any(String), detail: expect.stringContaining("HTTP 500") } }], counts: { failed: 1 }, total: 3 });
     // 摘要按本次提交的份数：3 份里只剩 1 份失败，仍显示计数摘要与悬停明细。
     expect(nodeSummary(node(h, "t1"))).toBe("失败 1");
     // 成功的份不在明细里，按下标编号会把失败的那份说成「第 1 份」；明细只列状态与原因，不带序号。
@@ -819,9 +819,9 @@ describe("任务节点状态显示", () => {
   });
 
   it("悬停明细：多份时逐份列出状态与失败原因、不带序号；一份时没有", () => {
-    const failed = (label: string) => ({ taskId: null, status: { kind: "failed" as const, label } });
-    expect(nodeCopyDetail({ copies: [failed("网关超时"), failed("内容审核未通过"), copy("cancelled"), copy("running")], counts: { failed: 2, cancelled: 1, running: 1 }, total: 4 })).toBe(
-      "失败 · 网关超时\n失败 · 内容审核未通过\n已取消\n执行中",
+    const failed = (label: string, detail?: string) => ({ taskId: null, status: { kind: "failed" as const, label, detail } });
+    expect(nodeCopyDetail({ copies: [failed("网关超时", "HTTP 500"), failed("内容审核未通过"), copy("cancelled"), copy("running")], counts: { failed: 2, cancelled: 1, running: 1 }, total: 4 })).toBe(
+      "失败 · 网关超时：HTTP 500\n失败 · 内容审核未通过\n已取消\n执行中",
     );
     expect(nodeCopyDetail({ copies: [{ taskId: null, status: { kind: "interrupted" } }, copy("backoff"), copy("queued")], counts: {}, total: 3 })).toBe("已中断\n网关限流，等待重试\n排队中");
     expect(nodeCopyDetail({ copies: [failed("x")], counts: { failed: 1 }, total: 1 })).toBeNull();
@@ -842,7 +842,7 @@ describe("任务运行器：读参考图失败", () => {
     const problems = await h.runner.submit(h.target(), gone, ["t1"]);
     expect(problems).toHaveLength(1);
     expect(problems[0]).toContain("读取图1");
-    expect(h.statuses()).toEqual({ t1: { kind: "failed", label: "本地文件错误" } });
+    expect(h.statuses()).toEqual({ t1: { kind: "failed", label: "本地文件错误", detail: expect.stringContaining("读取图1") } });
     expect(h.locked()).toEqual([]);
     expect(h.files.size).toBe(0);
     expect(h.changes).toEqual([]);
@@ -873,7 +873,7 @@ describe("任务运行器：快照按（画板, 任务节点）聚合", () => {
     expect(node(h, "t1")).toEqual({ copies: [{ taskId: null, status: { kind: "queued" } }], counts: { queued: 1 }, total: 1 });
     h.read.open();
     await submitting;
-    expect(node(h, "t1")).toEqual({ copies: [{ taskId: null, status: { kind: "failed", label: "本地文件错误" } }], counts: { failed: 1 }, total: 1 });
+    expect(node(h, "t1")).toEqual({ copies: [{ taskId: null, status: { kind: "failed", label: "本地文件错误", detail: expect.stringContaining("读取图1") } }], counts: { failed: 1 }, total: 1 });
   });
 
   it("失败的份明细带任务编号与失败原因；再运行成功后不再显示上次的终态", async () => {
@@ -882,7 +882,7 @@ describe("任务运行器：快照按（画板, 任务节点）聚合", () => {
     await h.runner.submit(h.target(), board(), ["t1"]);
     await settle();
     const failedTaskId = h.logs.find((l) => l.kind === "queue_dispatch")?.fields.task_id;
-    expect(node(h, "t1")).toEqual({ copies: [{ taskId: failedTaskId, status: { kind: "failed", label: expect.any(String) } }], counts: { failed: 1 }, total: 1 });
+    expect(node(h, "t1")).toEqual({ copies: [{ taskId: failedTaskId, status: { kind: "failed", label: expect.any(String), detail: expect.stringContaining("HTTP 500") } }], counts: { failed: 1 }, total: 1 });
     await h.runner.submit(h.target(), board(), ["t1"]);
     await settle();
     expect(h.runner.getSnapshot().board("A").nodes.size).toBe(0);
@@ -925,8 +925,8 @@ describe("任务运行器：429 退避", () => {
     expect(h.statuses().t1).toEqual({ kind: "backoff", retryAt: t0 + 90_000 + 120_000 });
     h.advance(120_000);
     await settle();
-    expect(h.statuses().t1).toEqual({ kind: "failed", label: "网关限流" });
-    expect(outcomes(h)).toEqual([{ kind: "failed", label: "网关限流" }]);
+    expect(h.statuses().t1).toEqual({ kind: "failed", label: "网关限流", detail: "HTTP 429" });
+    expect(outcomes(h)).toEqual([{ kind: "failed", label: "网关限流", detail: "HTTP 429" }]);
     // 第 4 次按失败后 t2 立即派发并成功。
     expect(h.statuses().t2).toBeUndefined();
     expect(h.changes.filter((c) => c.change.kind === "submitted")).toHaveLength(2);
@@ -1044,7 +1044,7 @@ describe("任务运行器：关闭画板", () => {
     await settle();
     expect(h.statuses("A")).toEqual({});
     // 执行中被关掉的任务照样记下已取消，重开时由 outcome.json 给出。
-    expect(outcomes(h)).toEqual(expect.arrayContaining([{ kind: "failed", label: "鉴权失败" }, { kind: "cancelled", gatewayMayContinue: true }]));
+    expect(outcomes(h)).toEqual(expect.arrayContaining([{ kind: "failed", label: "鉴权失败", detail: "HTTP 401" }, { kind: "cancelled", gatewayMayContinue: true }]));
     expect(h.changes.filter((c) => c.change.kind === "runResult").map((c) => c.boardKey)).toEqual(["B"]);
   });
 });

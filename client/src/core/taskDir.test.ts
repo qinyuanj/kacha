@@ -363,12 +363,13 @@ describe("保存结果图", () => {
 });
 
 describe("结局记录 outcome.json", () => {
-  it("失败记脱敏类别，取消记网关侧是否可能仍在计算；读回一致", async () => {
+  it("失败记脱敏类别与具体说明，取消记网关侧是否可能仍在计算；读回一致", async () => {
     const fs = memoryTaskFs();
-    await writeOutcome(fs, "/root", "2026-09-16/t1", { kind: "failed", label: "网关限流" });
+    await writeOutcome(fs, "/root", "2026-09-16/t1", { kind: "failed", label: "网关限流", detail: "HTTP 429" });
     await writeOutcome(fs, "/root", "2026-09-16/t2", { kind: "cancelled", gatewayMayContinue: false });
-    expect(JSON.parse(fs.text("/root/2026-09-16/t1/outcome.json"))).toEqual({ outcome: "failed", label: "网关限流" });
-    expect(parseOutcome(fs.files.get("/root/2026-09-16/t1/outcome.json")!)).toEqual({ kind: "failed", label: "网关限流" });
+    expect(JSON.parse(fs.text("/root/2026-09-16/t1/outcome.json"))).toEqual({ outcome: "failed", label: "网关限流", detail: "HTTP 429" });
+    expect(parseOutcome(fs.files.get("/root/2026-09-16/t1/outcome.json")!)).toEqual({ kind: "failed", label: "网关限流", detail: "HTTP 429" });
+    expect(parseOutcome(new TextEncoder().encode('{"outcome":"failed","label":"网关限流"}'))).toEqual({ kind: "failed", label: "网关限流" });
     expect(parseOutcome(fs.files.get("/root/2026-09-16/t2/outcome.json")!)).toEqual({ kind: "cancelled", gatewayMayContinue: false });
   });
 

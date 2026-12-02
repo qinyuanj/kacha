@@ -109,9 +109,14 @@ describe("任务节点悬浮信息", () => {
     ]);
   });
 
-  it("状态详情：失败原因、取消后网关可能仍在计算、已中断", () => {
+  it("状态详情：失败标签保留、具体原因单独一行；取消后网关可能仍在计算、已中断", () => {
     const statusLine = (status: Parameters<typeof taskHoverInfo>[0]["status"]) => taskHoverInfo({ ...base, status }).find((l) => l.label === "状态");
-    expect(statusLine({ kind: "failed", label: "网关超时" })).toEqual({ label: "状态", text: "失败：网关超时", tone: "error" });
+    const failed = { kind: "failed" as const, label: "网关拒绝", detail: "HTTP 400：PolicyViolation" };
+    expect(statusLine(failed)).toEqual({ label: "状态", text: "失败：网关拒绝", tone: "error" });
+    expect(taskHoverInfo({ ...base, status: failed })).toContainEqual({ label: "原因", text: "HTTP 400：PolicyViolation", tone: "error" });
+    expect(taskHoverInfo({ ...base, status: { kind: "failed", label: "网关拒绝" } }).some((l) => l.label === "原因")).toBe(false);
+    expect(statusLine({ kind: "running", startedAt: 0 })).toEqual({ label: "状态", text: "执行中" });
+    expect(statusLine({ kind: "backoff", retryAt: 0 })).toEqual({ label: "状态", text: "网关限流，等待重试" });
     expect(statusLine({ kind: "cancelled", gatewayMayContinue: true })).toEqual({ label: "状态", text: `已取消：${CANCELLED_HINT}` });
     expect(statusLine({ kind: "cancelled", gatewayMayContinue: false })).toEqual({ label: "状态", text: "已取消" });
     expect(statusLine({ kind: "interrupted" })).toEqual({ label: "状态", text: `已中断：${INTERRUPTED_HINT}` });

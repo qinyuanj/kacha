@@ -456,8 +456,12 @@ function parseResponseText(text: string): unknown {
 
 /** 网关原文可能回显请求内容：截短，只留定位问题所需的开头。 */
 function httpFailure(response: FetchResponse, parsed: unknown, config: GatewayConfig, requestId: string | null): GatewayError {
-  const message = (parsed as { error?: { message?: unknown } } | undefined)?.error?.message;
-  const detail = typeof message === "string" && message ? `HTTP ${response.status}：${message.slice(0, 120)}` : `HTTP ${response.status}`;
+  const error = (parsed as { error?: { code?: unknown; message?: unknown } } | undefined)?.error;
+  const code = typeof error?.code === "string" ? error.code : "";
+  const message = typeof error?.message === "string" ? error.message : "";
+  const text = message.slice(0, 120);
+  const reason = code && !text.includes(code) ? [code, text].filter(Boolean).join("：") : text;
+  const detail = reason ? `HTTP ${response.status}：${reason}` : `HTTP ${response.status}`;
   return new GatewayError(categoryForStatus(response.status), redact(detail, config.apiKey), response.status, requestId);
 }
 

@@ -11,7 +11,7 @@ import { planSend } from "./sendPlan";
 import { isAutoRatio, resolveSize } from "./size";
 import { snapshotOf } from "./submission";
 import { layerSplitReferenceText, missingImageText, submissionBlockers } from "./taskView";
-import { LocalError, newTaskId, readSubmission, taskDirOfTaskId, saveLayers, saveResult, sniffImage, writeSubmission, type LayerRecord, type ReferenceSource, type SubmissionPlan, type TaskFs } from "./taskDir";
+import { LocalError, newTaskId, readSubmission, taskDirOfTaskId, saveLayers, saveResult, sniffImage, writeSubmission, type LayerRecord, type ReferenceSource, type SubmissionPlan, type TaskFailure, type TaskFs } from "./taskDir";
 import { errorText } from "./errors";
 
 export type TaskStatus =
@@ -19,7 +19,7 @@ export type TaskStatus =
   | { kind: "running"; startedAt: number }
   /** 429 退避中，到 retryAt（毫秒）后回到派发。 */
   | { kind: "backoff"; retryAt: number }
-  | { kind: "failed"; label: string }
+  | TaskFailure
   /** 已取消；gatewayMayContinue = 请求已发出，网关侧可能仍在计算（限流退避中取消则不会）。 */
   | { kind: "cancelled"; gatewayMayContinue: boolean }
   /** 上次程序非正常退出时仍在排队 / 执行；重开时推导，不持久化。 */
@@ -64,10 +64,14 @@ export function failureLabel(error: unknown): string {
   return "本地文件错误";
 }
 
-/** 日志里的具体说明。分类标签会盖住真正的失败点，诊断包必须带上它（截断以免整段回显网关原文）。 */
+/** 状态、结局与日志共用的具体说明（截断以免整段回显网关原文）。 */
 export function failureDetail(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
   return text.slice(0, 200);
+}
+
+export function failureOf(error: unknown): { kind: "failed"; label: string; detail: string } {
+  return { kind: "failed", label: failureLabel(error), detail: failureDetail(error) };
 }
 
 /** 发给模型的那份按规则处理；画板上的原文件不动。 */

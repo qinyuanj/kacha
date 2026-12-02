@@ -5,7 +5,7 @@ import type { Board, TaskNode } from "./board";
 import type { CapabilityTable } from "./capabilities";
 import type { BoardChange } from "./edit";
 import { GatewayError, isFlashShape } from "./gateway";
-import { CancelledError, executeJob, failureDetail, failureLabel, prepareJob, prepareRegenerate, writeJob, type Prepared, type PreparedJob, type RunDeps, type TaskStatus, type WrittenJob } from "./run";
+import { CancelledError, executeJob, failureOf, prepareJob, prepareRegenerate, writeJob, type Prepared, type PreparedJob, type RunDeps, type TaskStatus, type WrittenJob } from "./run";
 import { groupCopies, type NodeCopyEntry } from "./nodeCopies";
 import { tableDigest, writeOutcome, type TaskOutcome } from "./taskDir";
 import { errorText } from "./errors";
@@ -108,7 +108,7 @@ function copyText(status: TaskStatus): string {
     case "backoff":
       return "网关限流，等待重试";
     case "failed":
-      return `失败 · ${status.label}`;
+      return status.detail ? `失败 · ${status.label}：${status.detail}` : `失败 · ${status.label}`;
     case "cancelled":
       return "已取消";
     case "interrupted":
@@ -228,8 +228,9 @@ const EMPTY_BOARD: BoardRunState = { nodes: new Map(), locked: new Set(), handle
 
 /** 日志里的错误字段：只带类别、状态码、网关请求编号与脱敏说明。 */
 function errorFields(error: unknown): Record<string, unknown> {
-  if (error instanceof GatewayError) return { category: error.category, status_code: error.status, gateway_request_id: error.requestId, message: failureLabel(error), detail: failureDetail(error) };
-  return { category: "local", message: failureLabel(error), detail: failureDetail(error) };
+  const failure = failureOf(error);
+  if (error instanceof GatewayError) return { category: error.category, status_code: error.status, gateway_request_id: error.requestId, message: failure.label, detail: failure.detail };
+  return { category: "local", message: failure.label, detail: failure.detail };
 }
 
 /** 一份的状态：读图中与排队都算排队；退避带上恢复时刻（整条队列共用一个）。 */
@@ -438,7 +439,7 @@ class RunnerImpl implements Runner {
   private fail(job: Job, error: unknown) {
     this.removeJob(job);
     this.logTransition(job, "running", "failed", errorFields(error));
-    const failed = { kind: "failed" as const, label: failureLabel(error) };
+    const failed = failureOf(error);
     this.setFinished(job, failed);
     this.recordOutcome(job, failed);
   }
@@ -625,7 +626,7 @@ class RunnerImpl implements Runner {
     } catch (e) {
       if (this.dropIfStopped(job, stopped)) return null;
       this.jobs.delete(job);
-      this.setFinished(job, { kind: "failed", label: failureLabel(e) });
+      this.setFinished(job, failureOf(e));
       this.publish();
       return errorText(e);
     }

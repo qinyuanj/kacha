@@ -559,6 +559,21 @@ describe("出图解析与错误映射", () => {
     await expect(generate({ baseUrl: BASE, apiKey: "k", fetch }, textInput())).rejects.toMatchObject({ category: "invalid_response" });
   });
 
+  it("HTTP 400 保留错误码和说明；嵌套 JSON 不重复错误码", async () => {
+    const code = "OutputImageSensitiveContentDetected.PolicyViolation";
+    const bodies = [
+      { error: { code, message: "The request failed because the output was blocked" } },
+      { error: { message: JSON.stringify({ error: { code, message: "The request failed because the output was blocked" } }) } },
+    ];
+    for (const body of bodies) {
+      const fetch: FetchLike = async () => ({ status: 400, headers: new Headers(), text: async () => JSON.stringify(body), arrayBuffer: async () => new ArrayBuffer(0) });
+      const error = await generate({ baseUrl: BASE, apiKey: "k", fetch }, textInput()).catch((e) => e);
+      expect(error.message).toContain(code);
+      expect(error.message).toContain("The request failed because the output");
+      expect(error.message.split(code)).toHaveLength(2);
+    }
+  });
+
   it("429 → 限流；其他 4xx → 网关拒绝；5xx → 服务错误；fetch 抛错 → 网络不可达；只发一次", async () => {
     for (const [status, category] of [
       [429, "rate_limited"],
