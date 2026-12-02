@@ -35,11 +35,32 @@ previewBoard.nodes.push({
   },
 } as unknown as ResultNode);
 
+const failedTaskId = "20261202T074520Z-b8f2ec36";
+const failureDetail = 'HTTP 400：{"error":{"code":"OutputImageSensitiveContentDetected.PolicyViolation","message":"The request failed because the output ';
+const failureBoard = newBoard("失败原因");
+failureBoard.nodes.push({
+  id: "failed-task",
+  type: "task",
+  pos: [120, 120],
+  size: [280, 120],
+  extra: {},
+  model: "doubao-seedream-5-5-261028",
+  size_spec: { tier: null, ratio: null, width: 1024, height: 1024 },
+  image_ports: 1,
+  layer_decomposition: false,
+  transparent_background: false,
+  last_submitted: { task_id: failedTaskId },
+});
+
 const port = createFakePort({
   boards: [
     { path: `/~/画板/${longBoardName}.ugcboard.json`, main: null, version: null, bytes: 12345 },
     { path: "/~/画板/米色预览.ugcboard.json", main: serializeBoard(previewBoard), version: "v1", bytes: 1024 },
+    { path: "/~/画板/失败原因.ugcboard.json", main: serializeBoard(failureBoard), version: "v1", bytes: 1024 },
   ],
+  files: {
+    ["/~/2026-12-02/20261202T074520Z-b8f2ec36/outcome.json"]: new TextEncoder().encode(JSON.stringify({ outcome: "failed", label: "网关拒绝", detail: failureDetail })),
+  },
 });
 
 createRoot(document.getElementById("root")!).render(
