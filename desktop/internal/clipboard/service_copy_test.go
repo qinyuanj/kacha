@@ -12,7 +12,7 @@ import (
 )
 
 // mygoClipboardError 拼出 MyGo 在 Windows 上写剪贴板失败时的真实文案形状：
-// fmt.Errorf("mygo: %s failed (HRESULT %#08x)", what, hr)（见 mygo@v0.9.0 internal/windows/com.go）。
+// fmt.Errorf("mygo: %s failed (HRESULT %#08x)", what, hr)（见 mygo@v0.11.1 internal/windows/com.go）。
 // 手写这份字面量是为了让期望值独立于被测代码：要验的正是「按哪种 HRESULT 归类」。
 func mygoClipboardError(what string, hresult string) error {
 	return errors.New("mygo: " + what + " failed (HRESULT " + hresult + ")")

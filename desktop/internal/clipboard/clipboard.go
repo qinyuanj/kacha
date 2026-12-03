@@ -4,7 +4,7 @@
 // 链路落成参考图，两者都没有就明确提示，不静默丢弃。判定要纯，所以拆成两部分：
 //
 //   - 本文件里的纯函数（分类、大小上限、去重命名）：go test 不需要 GUI 就能跑。
-//   - service.go 里的 System：调 MyGo 的剪贴板 API（github.com/egoist/mygo v0.9.0）。
+//   - service.go 里的 System：调 MyGo 的剪贴板 API（github.com/egoist/mygo v0.11.1）。
 //
 // 不写 Win32 代码：MyGo 已经把系统剪贴板包成 Clipboard.Read / ReadText / ReadImage，
 // Windows 上优先读注册过的 PNG 格式（保 alpha），DIB 只是回落（可能丢 alpha）。

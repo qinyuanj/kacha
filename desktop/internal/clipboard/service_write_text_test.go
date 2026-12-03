@@ -51,3 +51,13 @@ func TestWriteTextVerifiesClipboard(t *testing.T) {
 		t.Fatalf("消息没说清是剪贴板没写进去：%q", out.Message)
 	}
 }
+
+// TestWriteTextAcceptsLFNormalizedReadBack MyGo v0.11+ 在 Windows 上 ReadText 返回 LF 换行：
+// 写入含 CRLF 的文本、读回 LF 文本时，仍应视为写入成功。
+func TestWriteTextAcceptsLFNormalizedReadBack(t *testing.T) {
+	w := &fakeTextWriter{}
+	out := Service{TextWriter: w, TextReader: fakeTextReader{clipboard: "line1\nline2"}}.WriteText("line1\r\nline2")
+	if !out.OK {
+		t.Fatalf("CRLF 写入后读回 LF 被误判为失败：%+v", out)
+	}
+}

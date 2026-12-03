@@ -16,7 +16,7 @@ import sys
 
 from release_gate import check_release_notes, desktop_version
 
-MYGO_VERSION = "0.9.0"
+MYGO_VERSION = "0.11.1"
 """固定的 MyGo 版本：go.mod 的 tool 指令也钉在同一版本，升级要单独验证（ADR 0023）。"""
 
 PLATFORM = "windows/amd64"
@@ -50,7 +50,7 @@ def capture(command: list[str], cwd: Path) -> str:
 
 
 def parse_mygo_version(output: str) -> str | None:
-    """mygo version 的输出形如 "mygo 0.9.0"。"""
+    """mygo version 的输出形如 "mygo 0.11.1"。"""
     match = re.search(r"mygo\s+(\d+\.\d+\.\d+)", output)
     return match.group(1) if match else None
 
