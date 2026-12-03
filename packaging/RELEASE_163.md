@@ -6,7 +6,7 @@
 
 ## 原生安装与更新资产
 
-MyGo 固定在 `go.mod` 的 v0.9.0（ADR 0023）。已用该版本 CLI 核实：`go tool mygo build` 生成 Windows x64 当前用户 NSIS 安装器 `kacha-setup-<版本>-amd64.exe`，无需管理员权限，提供开始菜单入口、可选的桌面快捷方式与设置中的卸载入口；`-skip-installer` 只用于 debug 验证。
+MyGo 固定在 `go.mod` 的 v0.11.1（ADR 0023）。已用该版本 CLI 核实：`go tool mygo build` 生成 Windows x64 当前用户 NSIS 安装器 `kacha-setup-<版本>-amd64.exe`，无需管理员权限，提供开始菜单入口、可选的桌面快捷方式与设置中的卸载入口；`-skip-installer` 只用于 debug 验证。
 
 `packaging/build_desktop.py`：
 

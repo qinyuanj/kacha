@@ -4,7 +4,7 @@ Kacha 是单机优先的 Windows 桌面客户端：MyGo / Go 提供本机文件�
 
 ## 构建
 
-开发机使用原生 Windows、PowerShell、Python 3.11+、Node 24 与 `go.mod` 声明的 Go 工具链。MyGo 和 CLI 固定在 `go.mod` 的 v0.9.0；升级应独立验证原生剪贴板、窗口、文件协议与画板包导入。
+开发机使用原生 Windows、PowerShell、Python 3.11+、Node 24 与 `go.mod` 声明的 Go 工具链。MyGo 和 CLI 固定在 `go.mod` 的 v0.11.1；升级应独立验证原生剪贴板、窗口、文件协议与画板包导入。
 
 日常验证使用 debug 构建：
 

@@ -146,7 +146,8 @@ type TextCopyOutcome struct {
 // 写入端没有错误可报时，读回剪贴板是唯一能核实「真的写进去了」的办法（MyGo 的 WriteText 不返回值）。
 func (s Service) WriteText(text string) TextCopyOutcome {
 	s.textWriter().WriteText(text)
-	if s.textReader().ReadText() != text {
+	// MyGo v0.11+ 在 Windows 上 ReadText 会将 CRLF 归一化为 LF，写后读回核实时统一按 LF 比对。
+	if strings.ReplaceAll(s.textReader().ReadText(), "\r\n", "\n") != strings.ReplaceAll(text, "\r\n", "\n") {
 		return TextCopyOutcome{Kind: TextFailed, Message: "复制文本失败：系统剪贴板没有写进去，请重试"}
 	}
 	return TextCopyOutcome{OK: true}

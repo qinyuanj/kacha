@@ -64,7 +64,7 @@ def make_repo(root: Path, changelog: str = VALID_CHANGELOG) -> dict[str, str]:
         "if args[:1] == ['version']:\n"
         "    print('go version go1.27.3 windows/amd64')\n"
         "elif args[:3] == ['tool', 'mygo', 'version']:\n"
-        "    print('mygo 0.9.0')\n"
+        "    print('mygo 0.11.1')\n"
         "else:\n"
         "    base = args[args.index('-o') + 1] if '-o' in args else 'build'\n"
         "    out = Path(base) / 'windows-amd64'\n"
@@ -160,7 +160,7 @@ class BuildDesktopTest(unittest.TestCase):
             info = json.loads((root / "build" / "windows-amd64" / "build-info.json").read_text(encoding="utf-8"))
             self.assertEqual(info["app"], "Kacha")
             self.assertEqual(info["version"], "0.1.0")
-            self.assertEqual(info["mygo"], "0.9.0")
+            self.assertEqual(info["mygo"], "0.11.1")
             self.assertEqual(info["go"], "go1.27.3")
             self.assertIn("webview2", info)
             self.assertEqual(info["platform"], "windows/amd64")
@@ -244,7 +244,7 @@ class BuildDesktopTest(unittest.TestCase):
                 "if sys.argv[1:2] == ['version']:\n"
                 "    print('go version go1.27.3 windows/amd64')\n"
                 "elif sys.argv[1:4] == ['tool', 'mygo', 'version']:\n"
-                "    print('mygo 0.9.0')\n",
+                "    print('mygo 0.11.1')\n",
                 encoding="utf-8",
             )
             result = run_build(root, env)
