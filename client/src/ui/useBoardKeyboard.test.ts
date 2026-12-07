@@ -223,6 +223,26 @@ describe("复制", () => {
     expect(event.defaultPrevented).toBe(false);
     expect(readClipboard()).toBeNull();
   });
+
+  it("用户已在页面中选中文本时，Ctrl+C 放行原生文本复制，不覆盖剪贴板为节点标记", () => {
+    const pre = document.createElement("pre");
+    pre.textContent = '{"watermark": true}';
+    document.body.append(pre);
+    const range = document.createRange();
+    range.selectNodeContents(pre);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+    try {
+      const event = press({ key: "c", ctrlKey: true });
+      expect(event.defaultPrevented).toBe(false);
+      expect(readClipboard()).toBeNull();
+      expect(port.calls.copyText).toEqual([]);
+    } finally {
+      sel?.removeAllRanges();
+      pre.remove();
+    }
+  });
 });
 
 describe("复制图片（#130）", () => {

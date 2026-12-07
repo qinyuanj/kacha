@@ -3,6 +3,7 @@ import type { Board, BoardEdge, BoardNode, TaskNode } from "./board";
 import { BUILTIN_TABLE } from "./capabilities";
 import { imageSources } from "./graph";
 import { buildConfirmItems, collectRunFacts, copiesByNode, createInterruptedLog, interruptedCandidates, isDirty, regenerateDispatch, runDispatch, runScope, snapshotOf, storedStatuses, type ConfirmItem } from "./submission";
+import { RAW_PROMPT_OPTIONS } from "./sendPlan";
 import { taskDirOfTaskId, writeOutcome } from "./taskDir";
 import { nodeStatus, nodeSummary } from "./runner";
 import type { UnrunnableReason } from "./taskView";
@@ -642,5 +643,45 @@ describe("图层来源", () => {
       expect(s.absPath).toBeNull();
       expect(s.label).toBe(`result.png 图层${layer}`);
     }
+  });
+});
+
+describe("实验 B/C 选项参与脏判据与二次确认预览", () => {
+  it("修改 prompt_options / optimize_prompt_mode / Seedream 5.0 pro 水印会让已提交任务变脏，切回默认恢复干净", () => {
+    const proBoard = board(
+      [prompt("p", "给角色换黑衣"), reference("r1"), task("t", { model: "doubao-seedream-5-0-pro-260628", size_spec: { tier: "2K", ratio: "1:1", width: null, height: null } })],
+      [edge("p", "t", "positive"), edge("r1", "t", "image:0")],
+    );
+    const sub = submitted(proBoard, "t");
+    expect(isDirty(sub, BUILTIN_TABLE, "t")).toBe(false);
+
+    const withRaw: Board = { ...sub, nodes: sub.nodes.map((n) => (n.id === "t" ? { ...n, prompt_options: RAW_PROMPT_OPTIONS } : n)) as BoardNode[] };
+    expect(isDirty(withRaw, BUILTIN_TABLE, "t")).toBe(true);
+
+    const withWatermark: Board = {
+      ...sub,
+      nodes: sub.nodes.map((n) => (n.id === "t" ? { ...n, output_options: { output_format: "png", response_format: "url", watermark: true } } : n)) as BoardNode[],
+    };
+    expect(isDirty(withWatermark, BUILTIN_TABLE, "t")).toBe(true);
+
+    const withOpt: Board = { ...sub, nodes: sub.nodes.map((n) => (n.id === "t" ? { ...n, optimize_prompt_mode: "fast" } : n)) as BoardNode[] };
+    expect(isDirty(withOpt, BUILTIN_TABLE, "t")).toBe(true);
+
+    const [item] = buildConfirmItems(withRaw, BUILTIN_TABLE, ["t"], {
+      discovery: { source: "none" },
+      missingNodes: new Set(),
+      alphaByNode: new Map(),
+      concurrency: 2,
+    });
+    expect(item.requestPreview?.body).toMatchObject({ model: "doubao-seedream-5-0-pro-260628", prompt: "给角色换黑衣", watermark: false });
+    expect(item.paramsSummary).toBe("润色：标准 · 只发原词");
+
+    // 5.0 pro 忽略切模型残留的 response_format: "b64_json"，Qwen 忽略残留的 output_format: "jpeg"
+    const proStale = board([prompt("p", "猫"), task("t", { model: "doubao-seedream-5-0-pro-260628", output_options: { output_format: "png", response_format: "b64_json", watermark: false } })], [edge("p", "t", "positive")]);
+    expect(snapshotOf(proStale, BUILTIN_TABLE, "t")?.output_options).toBeUndefined();
+    const proJpeg = board([prompt("p", "猫"), task("t", { model: "doubao-seedream-5-0-pro-260628", output_options: { output_format: "jpeg", response_format: "b64_json", watermark: true } })], [edge("p", "t", "positive")]);
+    expect(snapshotOf(proJpeg, BUILTIN_TABLE, "t")?.output_options).toEqual({ output_format: "jpeg", response_format: "url", watermark: true });
+    const qwenStale = board([prompt("p", "猫"), task("t", { model: "qwen-image-3.0-pro", output_options: { output_format: "jpeg", response_format: "b64_json", watermark: false } })], [edge("p", "t", "positive")]);
+    expect(snapshotOf(qwenStale, BUILTIN_TABLE, "t")?.output_options).toBeUndefined();
   });
 });

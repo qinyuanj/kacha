@@ -6,16 +6,24 @@ import { PNG_1X1 as PNG_BYTES, PNG_1X1_BASE64 as PNG_BASE64 } from "./testing/pn
 import {
   backgroundMode,
   buildGenerationRequest,
+  defaultOptimizePromptMode,
+  defaultOutputOptions,
+  effectiveOutputOptions,
   fetchResultImage,
   generate,
   GatewayError,
   isFlashShape,
   isLayerSize,
+  isOptimizePromptMode,
+  isSeedreamShape,
   LAYER_SIZES,
   listModels,
   parseGeneratedImages,
+  sameOutputOptionsValue,
+  supportsWatermarkParam,
   type FetchLike,
   type GenerationInput,
+  type OptimizePromptMode,
 } from "./gateway";
 
 describe("isFlashShape", () => {
@@ -611,5 +619,73 @@ describe("出图解析与错误映射", () => {
     });
     const error = await listModels({ baseUrl: BASE, apiKey: "sk-secret-123", fetch }).catch((e) => e);
     expect(String(error.message)).not.toContain("sk-secret-123");
+  });
+});
+
+describe("实验 B/C 参数显式控制：watermark、optimize_prompt_options 与 chainedOpaqueBackground", () => {
+  const five = findModel(BUILTIN_TABLE, "doubao-seedream-5-5-261028")!;
+
+  it("模型形态与默认参数判定：按能力表区分支持的输出格式、水印与提示词润色档位", () => {
+    expect([seedreamFlash, five, seedreamPro, qwenPro, undefined].map((m) => isSeedreamShape(m))).toEqual([true, true, true, false, false]);
+    expect([seedreamFlash, five, seedreamPro, qwenPro, undefined].map((m) => supportsWatermarkParam(m))).toEqual([true, true, true, true, false]);
+    expect([seedreamFlash, five, seedreamPro, qwenPro, undefined].map((m) => defaultOptimizePromptMode(m))).toEqual(["standard", "standard", "standard", null, null]);
+    expect(isOptimizePromptMode("fast")).toBe(true);
+    expect(isOptimizePromptMode("off")).toBe(false);
+    expect(isOptimizePromptMode("turbo")).toBe(false);
+    expect(defaultOutputOptions(seedreamPro)).toEqual({ output_format: "png", response_format: "url", watermark: false });
+    expect(defaultOutputOptions({ ...seedreamPro, fixed_params: { watermark: true, output_format: "jpeg" } })).toEqual({
+      output_format: "jpeg",
+      response_format: "url",
+      watermark: true,
+    });
+    expect(effectiveOutputOptions(seedreamPro, { output_format: "jpeg", response_format: "b64_json", watermark: true })).toEqual({
+      output_format: "jpeg",
+      response_format: "url",
+      watermark: true,
+    });
+    expect(effectiveOutputOptions(qwenPro, { output_format: "jpeg", response_format: "b64_json", watermark: true })).toEqual({
+      output_format: "png",
+      response_format: "url",
+      watermark: true,
+    });
+    expect(sameOutputOptionsValue(defaultOutputOptions(five), { output_format: "png", response_format: "url", watermark: false })).toBe(true);
+    expect(sameOutputOptionsValue(defaultOutputOptions(five), { output_format: "png", response_format: "url", watermark: true })).toBe(false);
+  });
+
+  it("Seedream 5.0 pro：支持显式覆盖 watermark / output_format 与 fast 润色模式，默认 standard 保持不冗余发送", () => {
+    const { body } = buildGenerationRequest(
+      textInput({
+        model: seedreamPro,
+        size: { width: 2048, height: 2048 },
+        outputOptions: { output_format: "jpeg", response_format: "url", watermark: true },
+        optimizePromptMode: "fast",
+      }),
+    );
+    expect(body).toMatchObject({ output_format: "jpeg", watermark: true, optimize_prompt_options: { mode: "fast" } });
+
+    const std = buildGenerationRequest(textInput({ model: seedreamPro, size: { width: 2048, height: 2048 }, optimizePromptMode: "standard" })).body;
+    expect(std).not.toHaveProperty("optimize_prompt_options");
+  });
+
+  it("Seedream 5.0 Flash / 5.5：仅支持 standard，传入不支持的 fast 自动回落 standard，非法值拒绝", () => {
+    for (const model of [seedreamFlash, five]) {
+      const clamped = buildGenerationRequest(textInput({ model, size: { width: 1024, height: 1024 }, optimizePromptMode: "fast" })).body;
+      expect(clamped.optimize_prompt_options).toEqual({ mode: "standard" });
+      expect(() => buildGenerationRequest(textInput({ model, size: { width: 1024, height: 1024 }, optimizePromptMode: "bad" as OptimizePromptMode }))).toThrow(/提示词优化/);
+    }
+  });
+
+  it("Qwen：显式水印开关覆盖 fixed_params.watermark，不引入 output_format", () => {
+    const { body } = buildGenerationRequest(textInput({ model: qwenPro, outputOptions: { output_format: "jpeg", response_format: "url", watermark: true } }));
+    expect(body.watermark).toBe(true);
+    expect(body).not.toHaveProperty("output_format");
+  });
+
+  it("chainedOpaqueBackground: false 关闭链式默认 opaque；图层拆分禁用 background；透明背景仍优先 transparent", () => {
+    expect(backgroundMode({ chainedEdit: true, chainedOpaqueBackground: false })).toBeNull();
+    expect(backgroundMode({ chainedEdit: true, layerDecomposition: true })).toBeNull();
+    expect(backgroundMode({ chainedEdit: true, chainedOpaqueBackground: false, transparentBackground: true })).toBe("transparent");
+    const body = buildGenerationRequest(textInput({ model: five, size: { width: 1024, height: 1024 }, references: [png], chainedEdit: true, chainedOpaqueBackground: false })).body;
+    expect(body).not.toHaveProperty("background");
   });
 });

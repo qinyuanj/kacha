@@ -8,6 +8,7 @@
       "help_url": "https://docs.volcengine.com/docs/ark/image-generation-api",
       "request_shape": "seedream_flash_images_generations",
       "fixed_params": { "watermark": false, "output_format": "png", "optimize_prompt_options": { "mode": "standard" } },
+      "optimize_prompt_modes": ["standard"],
       "input_image_rule": {
         "formats": ["jpeg", "png", "webp", "bmp", "tiff", "gif", "heic", "heif"],
         "max_bytes": 30000000,
@@ -195,6 +196,7 @@
       "help_url": "https://docs.volcengine.com/docs/82379/1829186?lang=zh",
       "request_shape": "seedream_images_generations",
       "fixed_params": { "watermark": false, "output_format": "png" },
+      "optimize_prompt_modes": ["standard", "fast"],
       "input_image_rule": {
         "formats": ["jpeg", "png", "webp", "bmp", "tiff", "gif", "heic", "heif"],
         "max_bytes": 31457280,
@@ -256,6 +258,7 @@
       "help_url": "https://ark.volcengine.com/region:cn-beijing/docs/seedream-5-5",
       "request_shape": "seedream_flash_images_generations",
       "fixed_params": { "watermark": false, "output_format": "png", "optimize_prompt_options": { "mode": "standard" } },
+      "optimize_prompt_modes": ["standard"],
       "input_image_rule": {
         "formats": ["jpeg", "png", "webp", "bmp", "tiff", "gif", "heic", "heif"],
         "max_bytes": 30000000,

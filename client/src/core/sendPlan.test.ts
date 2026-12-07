@@ -3,7 +3,7 @@ import type { BoardEdge } from "./board";
 import { BUILTIN_TABLE, findModel, type ModelCapability, type WorkflowName } from "./capabilities";
 import { applyHighlightOverlay, REGION_COLORS } from "./overlay";
 import { expandImageEdges, firstRegionOf, slotsFromReferences, type SlotRef } from "./region";
-import { planSend, promptLanguage, referenceProblemsOf } from "./sendPlan";
+import { DEFAULT_PROMPT_OPTIONS, isDefaultPromptOptions, planSend, promptLanguage, RAW_PROMPT_OPTIONS, referenceProblemsOf } from "./sendPlan";
 
 const flash = findModel(BUILTIN_TABLE, "doubao-seedream-5-0-flash-260915")!;
 
@@ -320,6 +320,50 @@ ${CHAIN_EN}`)).toBe(true);
     expect(plan.text.endsWith(`
 ${CHAIN_ZH}`)).toBe(true);
     expect(plan.text.indexOf("高亮区域之外的所有内容保持完全不变")).toBeLessThan(plan.text.indexOf(CHAIN_ZH));
+  });
+});
+
+describe("发送提示词组装显式开关（实验 B）", () => {
+  it("关闭 reference_note：单图不拼 singleImageNote，多图不拼 referenceNote，直接发送原始提示词", () => {
+    expect(planSend(flash, [image(1, 1)], "把衣服改成黑色风衣", "", { promptOptions: { reference_note: false } }).text).toBe("把衣服改成黑色风衣");
+    expect(planSend(seedreamPro, [image(1, 1), image(2, 2)], "融合两张图", "", { promptOptions: { reference_note: false } }).text).toBe("融合两张图");
+  });
+
+  it("关闭 chain_phrase：链式编辑不追加「保持未编辑区域完全不变。」", () => {
+    const zh = planSend(flash, [image(1, 1)], "换背景", "", { chained: true, promptOptions: { reference_note: false, chain_phrase: false } });
+    expect(zh.text).toBe("换背景");
+    const en = planSend(flash, [image(1, 1)], "change background", "", { chained: true, promptOptions: { reference_note: false, chain_phrase: false } });
+    expect(en.text).toBe("change background");
+  });
+
+  it("关闭 region_phrases：不追加叠加图与坐标区域固定句、不改写「区域N」，且不把未注入的固定句算作图引用", () => {
+    const slots = [image(1, 1), image(2, 2), overlay(3, 2, 2, 1)];
+    const plan = planSend(qwenPro, slots, "@图1 把区域1和区域9改色", "", { promptOptions: { reference_note: false, region_phrases: false } });
+    expect(plan.text).toBe("图1 把区域1和区域9改色");
+    expect(plan.referenceProblems.unreferenced).toEqual([2]);
+    expect(plan.referenceProblems.issues).toEqual([]);
+
+    const coordSlots = expandImageEdges(
+      [{ from: ["a", "out"], to: ["t", "image:0"], source_layer: null, system: false, extra: {}, region: { rects: [[0, 0, 1, 1]], render: "bbox_tag" } }],
+      flash,
+    );
+    const coordPlan = planSend(flash, coordSlots, "把区域1改颜色", "", { promptOptions: RAW_PROMPT_OPTIONS });
+    expect(coordPlan.text).toBe("把区域1改颜色");
+  });
+
+  it("关闭 normalize_image_ref（或一键裸发）：Flash/5.5 不把英文 Image N 暗中改写成「图N」", () => {
+    const def = planSend(flash, [image(1, 1)], "Keep Image 1 character", "", { promptOptions: { reference_note: false } });
+    expect(def.text).toBe("Keep 图1 character");
+    const raw = planSend(flash, [image(1, 1)], "Keep Image 1 character", "", { promptOptions: RAW_PROMPT_OPTIONS });
+    expect(raw.text).toBe("Keep Image 1 character");
+  });
+
+  it("isDefaultPromptOptions 区分默认全开与自定义关闭", () => {
+    expect(isDefaultPromptOptions()).toBe(true);
+    expect(isDefaultPromptOptions(DEFAULT_PROMPT_OPTIONS)).toBe(true);
+    expect(isDefaultPromptOptions(RAW_PROMPT_OPTIONS)).toBe(false);
+    expect(isDefaultPromptOptions({ reference_note: false })).toBe(false);
+    expect(isDefaultPromptOptions({ normalize_image_ref: false })).toBe(false);
   });
 });
 

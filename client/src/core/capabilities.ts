@@ -100,6 +100,8 @@ export interface ModelCapability {
   help_url: string | null;
   request_shape: string;
   fixed_params: Record<string, unknown>;
+  /** 支持的提示词优化模式（optimize_prompt_options.mode）；少于 2 种时画布不露出切换下拉。 */
+  optimize_prompt_modes?: ("standard" | "fast")[];
   input_image_rule: InputImageRule;
   reference_phrasing: { en_verified: TriState };
   region_hint: Record<RegionRender, TriState>;
@@ -320,6 +322,10 @@ function checkModelIdentity(value: Record<string, unknown>, path: string, errors
 function checkModelShape(value: Record<string, unknown>, path: string, errors: string[]): void {
   if (typeof value.request_shape !== "string") errors.push(`${path}.request_shape 必须是字符串`);
   if (!isObject(value.fixed_params)) errors.push(`${path}.fixed_params 必须是对象`);
+  if (value.optimize_prompt_modes !== undefined) {
+    const valid = Array.isArray(value.optimize_prompt_modes) && value.optimize_prompt_modes.every((m) => m === "standard" || m === "fast");
+    if (!valid) errors.push(`${path}.optimize_prompt_modes 必须是 standard / fast 数组`);
+  }
 }
 
 /** 参考图输入约束。 */

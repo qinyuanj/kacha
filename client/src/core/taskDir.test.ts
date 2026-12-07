@@ -95,7 +95,7 @@ describe("图片格式识别", () => {
 describe("能力表摘要", () => {
   it("能力表摘要基于生效表的 JSON", async () => {
     // 固定摘要来自现有内置表，独立期望值；不重算实现的 JSON 序列化。
-    expect(await tableDigest(BUILTIN_TABLE)).toBe("acd705f26927fc3224cd28f8591610701814752964c7e51d314883907db50088");
+    expect(await tableDigest(BUILTIN_TABLE)).toBe("c3e6bc32230d58ca9fdc8bc77aa7dae6290d32a435635e1808e8a0e8a4223d97");
   });
 });
 

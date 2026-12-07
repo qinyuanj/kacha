@@ -3,7 +3,8 @@ import type { Board, BoardEdge, BoardNode, TaskNode } from "./board";
 import { BUILTIN_TABLE, type CapabilityTable } from "./capabilities";
 import { imagePortSlots } from "./graph";
 import { buildConfirmItems } from "./submission";
-import { CHAIN_TRANSPARENT_WARNING, layerSplitReferenceText, sendPlanOf, taskView, type TaskFacts } from "./taskView";
+import { CHAIN_TRANSPARENT_WARNING, layerSplitReferenceText, requestPreviewOf, sendPlanOf, taskView, type TaskFacts } from "./taskView";
+import { RAW_PROMPT_OPTIONS } from "./sendPlan";
 
 const QWEN_PRO = "qwen-image-3.0-pro";
 
@@ -509,5 +510,82 @@ describe("组合约束的原因顺序", () => {
   it("自定义尺寸越界的原因保留像素值", () => {
     const b = ready({ size_spec: { tier: null, ratio: null, width: 1, height: 1 } }, [], "猫");
     expect(view(b).reasons).toEqual([{ kind: "sizeUnsupported", category: "error", text: "自定义尺寸 1×1 超出模型范围" }]);
+  });
+});
+
+describe("实验 B/C 视图与实际请求体预览（requestPreviewOf）", () => {
+  const PRO = "doubao-seedream-5-0-pro-260628";
+  const FIVE = "doubao-seedream-5-5-261028";
+  const resultNode = (id: string): BoardNode => ({
+    id,
+    type: "result",
+    pos: [0, 200],
+    size: [100, 100],
+    extra: {},
+    task_id: `task-${id}`,
+    file: "result.png",
+    path: `2026-09-16/task-${id}/result.png`,
+    layer_count: 0,
+    record: { model: "m", prompt: "", negative_prompt: "", size_spec: { tier: "1K", ratio: "1:1", width: null, height: null }, submitted_at: "" },
+  });
+
+  it("关闭参考图说明与链式规则后，sendPlanOf 与 requestPreviewOf 均输出原始裸提示词且不带 background: opaque", () => {
+    const b = board(
+      [prompt("p", "把角色衣服改成黑色风衣"), resultNode("x"), task("t", { model: FIVE, size_spec: { tier: "2K", ratio: "1:1", width: null, height: null }, prompt_options: RAW_PROMPT_OPTIONS, output_options: { output_format: "png", response_format: "url", watermark: true } })],
+      [edge("p", "t", "positive"), edge("x", "t", "image:0")],
+    );
+    expect(sendPlanOf(b, BUILTIN_TABLE, "t")?.text).toBe("把角色衣服改成黑色风衣");
+    const preview = requestPreviewOf(b, BUILTIN_TABLE, "t");
+    expect(preview).toEqual({
+      path: "/v1/images/generations",
+      error: null,
+      body: {
+        model: FIVE,
+        prompt: "把角色衣服改成黑色风衣",
+        size: "2048x2048",
+        output_format: "png",
+        response_format: "url",
+        watermark: true,
+        optimize_prompt_options: { mode: "standard" },
+        image: ["图1（result.png）"],
+      },
+    });
+  });
+
+  it("关闭链式默认不透明时，透明背景不再提示打断链式不透明默认值；Seedream 5.0 pro 透明背景同样拦下 JPEG", () => {
+    const b = board(
+      [prompt("p", "改色"), resultNode("x"), task("t", { model: PRO, size_spec: { tier: "2K", ratio: "1:1", width: null, height: null }, transparent_background: true, prompt_options: RAW_PROMPT_OPTIONS })],
+      [edge("p", "t", "positive"), edge("x", "t", "image:0")],
+    );
+    const v = view(b, BUILTIN_TABLE, { ...UNKNOWN, alphaByNode: new Map([["x", true]]) });
+    expect(v.warnings).not.toContain(CHAIN_TRANSPARENT_WARNING);
+
+    const proJpeg = ready({ model: PRO, size_spec: { tier: "2K", ratio: "1:1", width: null, height: null }, transparent_background: true, output_options: { output_format: "jpeg", response_format: "url", watermark: false } }, ["r1"]);
+    expect(view(proJpeg, BUILTIN_TABLE, { ...UNKNOWN, alphaByNode: new Map([["r1", true]]) }).reasons.some((r) => r.kind === "transparentNeedsPng")).toBe(true);
+  });
+
+  it("requestPreviewOf 覆盖叠加图占位、拆分图层尺寸、非法尺寸、网关校验失败与未知模型", () => {
+    const overlayBoard = ready({ model: QWEN_PRO }, ["r1"], "改区域1");
+    overlayBoard.edges[1] = { ...overlayBoard.edges[1], region: REGION };
+    const overlayPreview = requestPreviewOf(overlayBoard, BUILTIN_TABLE, "t");
+    expect(overlayPreview?.body?.image).toEqual(["图1（r1.png）", "图2（图1 的叠加图）"]);
+
+    const splitBoard = ready({ model: FIVE, layer_decomposition: true, size_spec: { tier: "4K", ratio: "1:1", width: null, height: null } }, ["r1"], "");
+    expect(requestPreviewOf(splitBoard, BUILTIN_TABLE, "t")?.body).toMatchObject({ layer_decomposition: true, size: "auto" });
+
+    const badSize = ready({ size_spec: { tier: "4K", ratio: "1:1", width: null, height: null } }, [], "猫");
+    expect(requestPreviewOf(badSize, BUILTIN_TABLE, "t")?.error).toContain("尺寸");
+
+    const badTransparent = ready({ model: FIVE, size_spec: { tier: "2K", ratio: "1:1", width: null, height: null }, transparent_background: true, output_options: { output_format: "jpeg", response_format: "url", watermark: false } }, ["r1"]);
+    expect(requestPreviewOf(badTransparent, BUILTIN_TABLE, "t")?.error).toContain("PNG");
+
+    expect(requestPreviewOf(ready({ model: "nope" }), BUILTIN_TABLE, "t")).toBeNull();
+
+    // 结果图层作为输入时，占位标签标出图层序号
+    const layerBoard = board(
+      [prompt("p", "改色"), resultNode("x"), task("t", { model: FIVE, size_spec: { tier: "2K", ratio: "1:1", width: null, height: null } })],
+      [edge("p", "t", "positive"), { ...edge("x", "t", "image:0"), source_layer: 2 }],
+    );
+    expect(requestPreviewOf(layerBoard, BUILTIN_TABLE, "t")?.body?.image).toEqual(["图1（result.png 图层2）"]);
   });
 });

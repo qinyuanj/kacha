@@ -1,8 +1,9 @@
 // 画板编辑：画板变更的唯一负责方（ADR 0014）。编辑(画板, 画板变更, 环境) → 新画板 + 撤销步 + 提示 + 建议选中。
 // 同步、纯：弹确认框、选文件、读图片宽高与 sha 等副作用由界面先做完，把事实放进变更；时钟不进来，撤销步由 sessions 落账。
 // 规则都在这里：变更属于哪一类、撤销步描述与归并键（由变更种类决定）、后置管线（图片端口同步 → 自动宽高比）、运行期锁定。
-import type { OutputOptions } from "./gateway";
-import { DEFAULT_OUTPUT_OPTIONS, isLayerSize, outputOptions } from "./gateway";
+import type { OptimizePromptMode, OutputOptions } from "./gateway";
+import { DEFAULT_OUTPUT_OPTIONS, defaultOptimizePromptMode, isLayerSize, isOptimizePromptMode, outputOptions, sameOutputOptionsValue, supportedOptimizePromptModes } from "./gateway";
+import { isDefaultPromptOptions, resolvePromptOptions, type PromptOptions } from "./sendPlan";
 import { syncAutoRatios } from "./autoRatio";
 import { taskCount, type Board, type BoardEdge, type PortRef, type PromptNode, type Region, type TaskNode } from "./board";
 import { findModel, type CapabilityTable } from "./capabilities";
@@ -86,6 +87,8 @@ export type BoardChange =
   /** 拆分图层的输出张数；范围由能力表该工作流约束，这里只挡非正整数。 */
   | { kind: "setLayerMaxImages"; taskId: string; count: number }
   | { kind: "setOutputOptions"; taskId: string; options: OutputOptions }
+  | { kind: "setPromptOptions"; taskId: string; options: PromptOptions }
+  | { kind: "setOptimizePromptMode"; taskId: string; mode: OptimizePromptMode }
   /** 份数：正整数；可选范围（不超过并发上限）由控件约束，核心不按页面设置改写。 */
   | { kind: "setCount"; taskId: string; count: number }
   | { kind: "setTaskFlag"; taskId: string; flag: "layer_decomposition" | "transparent_background" | "layer_text_recognition"; value: boolean }
@@ -361,8 +364,7 @@ function sizeDraft(board: Board, change: ChangeOf<"setTier" | "setRatio">, env: 
 }
 
 function sameOutputOptions(a: OutputOptions | undefined, b: OutputOptions): boolean {
-  const cur = a ?? DEFAULT_OUTPUT_OPTIONS;
-  return cur.output_format === b.output_format && cur.response_format === b.response_format && cur.watermark === b.watermark;
+  return sameOutputOptionsValue(a ?? DEFAULT_OUTPUT_OPTIONS, b);
 }
 
 function layerDraft(board: Board, change: ChangeOf<"setLayerSize" | "setLayerMaxImages">): Draft {
@@ -379,6 +381,50 @@ function layerDraft(board: Board, change: ChangeOf<"setLayerSize" | "setLayerMax
 function outputOptionsDraft(board: Board, change: ChangeOf<"setOutputOptions">): Draft {
   const next = outputOptions(change.options);
   return { board: mapTask(board, change.taskId, (t) => (sameOutputOptions(t.output_options, next) ? t : { ...t, output_options: next })), step: { label: "修改输出选项" } };
+}
+
+function samePromptOptions(a: PromptOptions | undefined, b: PromptOptions): boolean {
+  const cur = resolvePromptOptions(a);
+  return (
+    cur.reference_note === b.reference_note &&
+    cur.chain_phrase === b.chain_phrase &&
+    cur.region_phrases === b.region_phrases &&
+    cur.chained_opaque_background === b.chained_opaque_background &&
+    cur.normalize_image_ref === b.normalize_image_ref
+  );
+}
+
+function withPromptOptions(task: TaskNode, next: PromptOptions): TaskNode {
+  if (samePromptOptions(task.prompt_options, next)) return task;
+  if (!isDefaultPromptOptions(next)) return { ...task, prompt_options: next };
+  const { prompt_options: _dropped, ...rest } = task;
+  return rest;
+}
+
+function promptOptionsDraft(board: Board, change: ChangeOf<"setPromptOptions">): Draft {
+  const next = resolvePromptOptions(change.options);
+  return { board: mapTask(board, change.taskId, (t) => withPromptOptions(t, next)), step: { label: "修改提示词组装" } };
+}
+
+function withOptimizePromptMode(task: TaskNode, mode: OptimizePromptMode, table: CapabilityTable): TaskNode {
+  const model = findModel(table, task.model);
+  const supported = supportedOptimizePromptModes(model);
+  const fallback = defaultOptimizePromptMode(model);
+  if (!fallback || !supported.includes(mode)) return task;
+  const current = task.optimize_prompt_mode ?? fallback;
+  if (current === mode) {
+    if (mode !== fallback || task.optimize_prompt_mode === undefined) return task;
+    const { optimize_prompt_mode: _dropped, ...rest } = task;
+    return rest;
+  }
+  if (mode !== fallback) return { ...task, optimize_prompt_mode: mode };
+  const { optimize_prompt_mode: _dropped, ...rest } = task;
+  return rest;
+}
+
+function optimizePromptModeDraft(board: Board, change: ChangeOf<"setOptimizePromptMode">, env: EditEnv): Draft {
+  if (!isOptimizePromptMode(change.mode)) return { board };
+  return { board: mapTask(board, change.taskId, (t) => withOptimizePromptMode(t, change.mode, env.table)), step: { label: "修改提示词优化" } };
 }
 
 /** 画板开关的中文说法：撤销步与界面同一个词。 */
@@ -469,6 +515,8 @@ const HANDLERS: DraftHandlers = {
   setLayerSize: layerDraft,
   setLayerMaxImages: layerDraft,
   setOutputOptions: outputOptionsDraft,
+  setPromptOptions: promptOptionsDraft,
+  setOptimizePromptMode: optimizePromptModeDraft,
   setCount: countDraft,
   setTaskFlag: countDraft,
   setModel: modelDraft,

@@ -340,3 +340,45 @@ describe("画板任务身份查找", () => {
     expect(findTask(board, "missing")).toBeUndefined();
   });
 });
+
+describe("任务节点的 prompt_options 与 optimize_prompt_mode 持久化与校验", () => {
+  it("合法值读写往返保持，局部缺省字段补 true，不落入 extra", () => {
+    const raw = JSON.parse(serializeBoard(sample()));
+    raw.nodes[2].prompt_options = { reference_note: false, chain_phrase: false };
+    raw.nodes[2].optimize_prompt_mode = "fast";
+    const parsed = parseBoard(JSON.stringify(raw));
+    if (parsed.kind !== "ok") throw new Error("应为可读");
+    const task = parsed.board.nodes[2];
+    expect(task.type === "task" && task.prompt_options).toEqual({
+      reference_note: false,
+      chain_phrase: false,
+      region_phrases: true,
+      chained_opaque_background: true,
+      normalize_image_ref: true,
+    });
+    expect(task.type === "task" && task.optimize_prompt_mode).toBe("fast");
+    expect(task.type === "task" && task.extra).toEqual({});
+    const round = parseBoard(serializeBoard(parsed.board));
+    expect(round).toEqual(parsed);
+  });
+
+  it("非法 prompt_options 或 optimize_prompt_mode 视为损坏并指出字段名", () => {
+    const badObj = JSON.parse(serializeBoard(sample()));
+    badObj.nodes[2].prompt_options = "raw";
+    const r1 = parseBoard(JSON.stringify(badObj));
+    expect(r1.kind).toBe("corrupt");
+    if (r1.kind === "corrupt") expect(r1.reason).toContain("prompt_options");
+
+    const badBool = JSON.parse(serializeBoard(sample()));
+    badBool.nodes[2].prompt_options = { reference_note: "no" };
+    const r2 = parseBoard(JSON.stringify(badBool));
+    expect(r2.kind).toBe("corrupt");
+    if (r2.kind === "corrupt") expect(r2.reason).toContain("prompt_options.reference_note");
+
+    const badOpt = JSON.parse(serializeBoard(sample()));
+    badOpt.nodes[2].optimize_prompt_mode = "ultra";
+    const r3 = parseBoard(JSON.stringify(badOpt));
+    expect(r3.kind).toBe("corrupt");
+    if (r3.kind === "corrupt") expect(r3.reason).toContain("optimize_prompt_mode");
+  });
+});

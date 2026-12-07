@@ -1,7 +1,8 @@
 // 画板文件：数据根/画板/<标题>.ugcboard.json。
 // 任务目录是真源、画板只是视图；本模块只负责文件格式的读写、版本与未知字段保留、文件名派生。
 import policy from "../../../contracts/board-policy.json" with { type: "json" };
-import { isLayerSize, LAYER_SIZES_TEXT, type LayerSize, type OutputOptions } from "./gateway";
+import { isLayerSize, isOptimizePromptMode, LAYER_SIZES_TEXT, OPTIMIZE_PROMPT_MODES, type LayerSize, type OptimizePromptMode, type OutputOptions } from "./gateway";
+import type { PromptOptions } from "./sendPlan";
 import type { AutoRatio, SizeSpec } from "./size";
 
 /** 2：旧画板的阶段（顶层 stages）与定稿（结果节点 final）自 1.7.0 移除，读入照常接受、写回一律不再包含。旧版本照常读入，写回一律写本版本。 */
@@ -49,8 +50,12 @@ export interface TaskNode extends NodeBase {
   image_ports: number;
   layer_decomposition: boolean;
   transparent_background: boolean;
-  /** 缺省沿用 url/png/false；仅适用于 Flash。 */
+  /** 缺省沿用 url/png/false；适用于 Seedream 全系与支持水印的模型。 */
   output_options?: OutputOptions;
+  /** 发送提示词组装与链式默认选项（实验 B）；缺省全部开启。 */
+  prompt_options?: PromptOptions;
+  /** Seedream 提示词优化模式（实验 C）；缺省取模型默认。 */
+  optimize_prompt_mode?: OptimizePromptMode;
   layer_size?: import("./gateway").LayerSize;
   /** 拆分图层的输出张数（正整数）；范围由能力表该工作流决定，画板不按模型改写。 */
   layer_max_images?: number;
@@ -220,7 +225,7 @@ function autoRatio(raw: unknown): AutoRatio | null {
 const NODE_KEYS = {
   prompt: ["id", "type", "pos", "size", "text"],
   reference: ["id", "type", "pos", "size", "path", "sha256", "display_name", "source_board"],
-  task: ["id", "type", "pos", "size", "model", "size_spec", "image_ports", "layer_decomposition", "transparent_background", "output_options", "layer_size", "layer_max_images", "layer_text_recognition", "count", "last_submitted"],
+  task: ["id", "type", "pos", "size", "model", "size_spec", "image_ports", "layer_decomposition", "transparent_background", "output_options", "prompt_options", "optimize_prompt_mode", "layer_size", "layer_max_images", "layer_text_recognition", "count", "last_submitted"],
   result: ["id", "type", "pos", "size", "task_id", "file", "path", "layer_count", "record", "final"],
 } as const;
 
@@ -240,6 +245,27 @@ function outputOptionsOf(raw: unknown): OutputOptions {
   const format = need<OutputOptions["output_format"]>(o.output_format === "png" || o.output_format === "jpeg", o.output_format, "output_options.output_format 必须是 png / jpeg");
   const response = need<OutputOptions["response_format"]>(o.response_format === "url" || o.response_format === "b64_json", o.response_format, "output_options.response_format 必须是 url / b64_json");
   return { output_format: format, response_format: response, watermark: need<boolean>(typeof o.watermark === "boolean", o.watermark, "output_options.watermark 必须是布尔值") };
+}
+
+/** 提示词组装与链式默认选项：四个布尔开关，允许旧文件局部缺省（缺省即 true），但类型错误视为损坏。 */
+function optBool(o: Json, key: string): boolean {
+  if (o[key] === undefined) return true;
+  return need<boolean>(typeof o[key] === "boolean", o[key], `prompt_options.${key} 必须是布尔值`);
+}
+
+function promptOptionsOf(raw: unknown): PromptOptions {
+  const o = need<Json>(isObject(raw), raw, "prompt_options 必须是对象");
+  return {
+    reference_note: optBool(o, "reference_note"),
+    chain_phrase: optBool(o, "chain_phrase"),
+    region_phrases: optBool(o, "region_phrases"),
+    chained_opaque_background: optBool(o, "chained_opaque_background"),
+    normalize_image_ref: optBool(o, "normalize_image_ref"),
+  };
+}
+
+function optimizePromptModeOf(raw: unknown): OptimizePromptMode {
+  return need<OptimizePromptMode>(isOptimizePromptMode(raw), raw, `optimize_prompt_mode 必须是 ${OPTIMIZE_PROMPT_MODES.join(" / ")}`);
 }
 
 function parseNode(raw: unknown): BoardNode {
@@ -279,6 +305,8 @@ function parseTaskNode(o: Json, base: NodeBase): TaskNode {
     ...(o.layer_text_recognition === undefined ? {} : { layer_text_recognition: bool(o, "layer_text_recognition") }),
     transparent_background: bool(o, "transparent_background"),
     ...(o.output_options === undefined ? {} : { output_options: outputOptionsOf(o.output_options) }),
+    ...(o.prompt_options === undefined ? {} : { prompt_options: promptOptionsOf(o.prompt_options) }),
+    ...(o.optimize_prompt_mode === undefined ? {} : { optimize_prompt_mode: optimizePromptModeOf(o.optimize_prompt_mode) }),
     ...(o.count === undefined ? {} : { count: need<number>(Number.isInteger(o.count) && (o.count as number) >= 1, o.count, "count 必须是正整数") }),
     last_submitted: nullableObj(o, "last_submitted"),
   };

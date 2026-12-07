@@ -85,13 +85,19 @@ function copyNodesShortcut(e: KeyboardEvent, opts: Options): void {
   void opts.port.media.copyText(nodeMarker(clip.nodes.length)).catch(() => opts.toast(PASTE_TEXT.markerUnwritable));
 }
 
+function hasSelectedText(): boolean {
+  return (window.getSelection()?.toString() ?? "").length > 0;
+}
+
 /**
  * 复制：Ctrl+C 的语义只看选区（#98 / #130），判定在 copySelection（纯逻辑），这里只执行。
  *
+ * 用户已在卡片内选中只读文本（如实际发送载荷 JSON）时，把 Ctrl+C 让给浏览器原生文本复制。
  * 单选一张参考图或结果图 → 复制图片；其余选区 → 复制节点标记。两条路各写各的：
  * 复制图片不写标记，复制节点不写图片，粘贴时不会互相误判（ADR 0021）。
  */
 function copyShortcut(e: KeyboardEvent, opts: Options): void {
+  if (hasSelectedText()) return;
   const outcome = copyOutcome(opts.boardRef.current, [...opts.selectedRef.current]);
   if (outcome.kind === "nothing") return;
   if (outcome.kind === "image") return copyImageShortcut(e, outcome.path, outcome.format, opts);

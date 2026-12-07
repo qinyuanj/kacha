@@ -229,6 +229,9 @@
   width: 28px;
   color: var(--text-2);
 }
+.field-label.wide {
+  width: auto;
+}
 .field select {
   flex: 1;
   min-width: 0;
@@ -241,6 +244,107 @@
 }
 .toggles .disabled {
   color: var(--text-3);
+}
+.send-inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+.send-checkbox-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.send-assembly,
+.debug-details {
+  margin-top: 6px;
+  margin-bottom: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.send-assembly .toggles label,
+.debug-controls .toggles label {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  line-height: 1.35;
+}
+.send-assembly .toggles input[type="checkbox"],
+.debug-controls .toggles input[type="checkbox"] {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+.send-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-bottom: 4px;
+  font-size: 11px;
+  color: var(--text-2);
+}
+.send-section-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.prompt-preview-body {
+  margin-top: 4px;
+  padding: 6px 8px;
+  max-height: 130px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-1);
+  background: var(--surface-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  user-select: text;
+}
+.prompt-preview-negative {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+  color: var(--text-2);
+}
+.debug-toggle {
+  padding: 0;
+  color: var(--text-2);
+}
+.debug-details-body {
+  margin-top: 6px;
+}
+.debug-controls {
+  margin-bottom: 6px;
+}
+.request-preview {
+  margin-top: 4px;
+}
+.request-preview-body {
+  margin: 0;
+  padding: 6px 8px;
+  max-height: 150px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-1);
+  background: var(--surface-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  user-select: text;
+}
+.send-params-summary {
+  margin-top: 4px;
 }
 .popover {
   position: absolute;
@@ -633,6 +737,9 @@ body[data-port-drag="ok"] * {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.task-summary-meta {
+  margin-top: 2px;
 }
 .port-hint {
   color: var(--text-3);
