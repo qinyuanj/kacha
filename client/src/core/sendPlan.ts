@@ -30,9 +30,59 @@ export interface SendPlan {
   referenceProblems: ReferenceProblems;
 }
 
+/**
+ * 发送提示词组装与链式默认值（实验 B）：全部显式暴露到画布上，由用户直接开关。
+ * 缺省全开，与历史行为一致；关闭后对应自动拼接 / 链式默认不透明不再注入。
+ */
+export interface PromptOptions {
+  /** 参考图说明前缀（单图 singleImageNote / 多图 referenceNote）。 */
+  reference_note: boolean;
+  /** 链式编辑一致性句（「保持未编辑区域完全不变。」）。 */
+  chain_phrase: boolean;
+  /** 区域固定句与「区域N」指代改写（高亮叠加 / 坐标区域提示）。 */
+  region_phrases: boolean;
+  /** 链式编辑默认 background: "opaque"（未开透明背景时）。 */
+  chained_opaque_background: boolean;
+  /** Flash / 5.5 将英文 Image N 改写为「图N」（officialReferences）。 */
+  normalize_image_ref: boolean;
+}
+
+export const DEFAULT_PROMPT_OPTIONS: PromptOptions = {
+  reference_note: true,
+  chain_phrase: true,
+  region_phrases: true,
+  chained_opaque_background: true,
+  normalize_image_ref: true,
+};
+
+export const RAW_PROMPT_OPTIONS: PromptOptions = {
+  reference_note: false,
+  chain_phrase: false,
+  region_phrases: false,
+  chained_opaque_background: false,
+  normalize_image_ref: false,
+};
+
+export function resolvePromptOptions(value?: Partial<PromptOptions>): PromptOptions {
+  return {
+    reference_note: value?.reference_note ?? true,
+    chain_phrase: value?.chain_phrase ?? true,
+    region_phrases: value?.region_phrases ?? true,
+    chained_opaque_background: value?.chained_opaque_background ?? true,
+    normalize_image_ref: value?.normalize_image_ref ?? true,
+  };
+}
+
+export function isDefaultPromptOptions(value?: Partial<PromptOptions>): boolean {
+  const o = resolvePromptOptions(value);
+  return o.reference_note && o.chain_phrase && o.region_phrases && o.chained_opaque_background && o.normalize_image_ref;
+}
+
 export interface PlanOptions {
   /** 链式编辑：本轮输入来自上一轮输出（画板判定见 graph.chainedEdit），发送文本自动带上多轮一致性固定句。 */
   chained?: boolean;
+  /** 显式控制各类自动拼接的前后缀；缺省全部开启。 */
+  promptOptions?: Partial<PromptOptions>;
 }
 
 /**
@@ -45,8 +95,8 @@ function chainPhrase(language: PromptLanguage): string {
 
 /** 按提示词决定发什么：发送文本、负向去向与引用问题。 */
 /** 固定句：区域标注、坐标、以及链式编辑的一致性句（#177）。 */
-function planPhrases(model: ModelCapability, slots: SlotRef[], language: ReturnType<typeof promptLanguage>, chained: boolean): string[] {
-  const base = [...overlayPhrases(model, slots, language), ...coordinatePhrases(slots, language)];
+function planPhrases(model: ModelCapability, slots: SlotRef[], language: ReturnType<typeof promptLanguage>, chained: boolean, includeRegionPhrases: boolean): string[] {
+  const base = includeRegionPhrases ? [...overlayPhrases(model, slots, language), ...coordinatePhrases(slots, language)] : [];
   return chained ? [...base, chainPhrase(language)] : base;
 }
 
@@ -66,17 +116,19 @@ export function planSend(model: ModelCapability, slots: SlotRef[], prompt: strin
   const language = promptLanguage(prompt);
   const workflow = workflowFor(slots.length);
   const negativeInlined = !isSupported(model.workflows[workflow].supports_negative_prompt);
-  const rewritten = rewriteRegionRefs(rewriteImageRefs(prompt, imageRefMap(slots)), regionNames(slots, language));
-  const withNote = slots.length === 0 ? rewritten : `${planNote(model, slots, language)}\n${rewritten}`;
-  const phrases = planPhrases(model, slots, language, options.chained === true);
+  const opts = resolvePromptOptions(options.promptOptions);
+  const imageRewritten = rewriteImageRefs(prompt, imageRefMap(slots));
+  const rewritten = opts.region_phrases ? rewriteRegionRefs(imageRewritten, regionNames(slots, language)) : imageRewritten;
+  const withNote = slots.length === 0 || !opts.reference_note ? rewritten : `${planNote(model, slots, language)}\n${rewritten}`;
+  const phrases = planPhrases(model, slots, language, options.chained === true && opts.chain_phrase, opts.region_phrases);
   const text = `${withNote}${negativeSuffix(negativeInlined, negativePrompt, language)}${phrases.length ? `\n${phrases.join("\n")}` : ""}`;
   return {
-    text: officialReferences(text, model),
+    text: opts.normalize_image_ref ? officialReferences(text, model) : text,
     nativeNegativePrompt: !negativeInlined && negativePrompt ? negativePrompt : null,
     workflow,
     negativeInlined,
     referenceCount: slots.length,
-    referenceProblems: referenceProblemsOf(model, slots, prompt),
+    referenceProblems: referenceProblemsOf(model, slots, prompt, opts.region_phrases),
   };
 }
 
@@ -85,7 +137,8 @@ export function planSend(model: ModelCapability, slots: SlotRef[], prompt: strin
  * 全部按用户序号判断：区域叠加图没有用户序号，不参与黄检查，也不能被用户引用；固定句按发送序号书写，换回用户序号再算引用。
  */
 /** 固定句按发送序号书写，换回用户序号再算引用；没有用户序号（区域叠加图）的不算。 */
-function injectedReferences(model: ModelCapability | undefined, slots: SlotRef[], language: ReturnType<typeof promptLanguage>): number[] {
+function injectedReferences(model: ModelCapability | undefined, slots: SlotRef[], language: ReturnType<typeof promptLanguage>, includeRegionPhrases: boolean): number[] {
+  if (!includeRegionPhrases) return [];
   const map = imageRefMap(slots);
   const phrases = model ? overlayPhrases(model, slots, language) : [];
   return [...referencedIndexes(phrases)].flatMap((s) => {
@@ -129,13 +182,13 @@ function invalidRegionTexts(slots: SlotRef[]): string[] {
     .map((s) => `图${s.userPort} 的区域坐标无效，需要0–1范围内的非空矩形`);
 }
 
-export function referenceProblemsOf(model: ModelCapability | undefined, slots: SlotRef[], prompt: string): ReferenceProblems {
+export function referenceProblemsOf(model: ModelCapability | undefined, slots: SlotRef[], prompt: string, includeRegionPhrases = true): ReferenceProblems {
   const language = promptLanguage(prompt);
   const count = imageRefMap(slots).length;
-  const referenced = new Set([...referencedIndexes([prompt]), ...injectedReferences(model, slots, language)]);
+  const referenced = new Set([...referencedIndexes([prompt]), ...injectedReferences(model, slots, language, includeRegionPhrases)]);
   const unreferenced = count === 1 ? [] : Array.from({ length: count }, (_, i) => i + 1).filter((n) => !referenced.has(n));
   return {
-    issues: [...outOfRangeTexts(model, prompt, count), ...regionIssuesOf(slots, prompt, language), ...invalidRegionTexts(slots)],
+    issues: [...outOfRangeTexts(model, prompt, count), ...(includeRegionPhrases ? regionIssuesOf(slots, prompt, language) : []), ...invalidRegionTexts(slots)],
     warnings: unreferenced.map((n) => `图${n} 已连接，尚未说明它的用途。可在提示词中点击参考图插入引用，并描述如何使用它。`),
     unreferenced,
   };

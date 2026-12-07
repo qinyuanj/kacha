@@ -7,7 +7,7 @@ import { ERROR_CATEGORY_LABELS, fetchResultImage, GatewayError, generate, isFlas
 import { chainedEdit, chainedSubmission, imagePortSlots, imageSources, imageRuleViolations, referencePolicy, workflowOf } from "./graph";
 import type { RunResult } from "./layout";
 import { firstRegionOf, slotsFromReferences } from "./region";
-import { planSend } from "./sendPlan";
+import { planSend, resolvePromptOptions } from "./sendPlan";
 import { isAutoRatio, resolveSize } from "./size";
 import { snapshotOf } from "./submission";
 import { layerSplitReferenceText, missingImageText, submissionBlockers } from "./taskView";
@@ -237,7 +237,7 @@ export async function prepareJob(
   const slots = imagePortSlots(board, table, taskNodeId);
   // 链式编辑：本轮的输入里有上一轮结果时，背景默认不透明，发送文本自动要求保持未编辑区域不变（#177）。
   const chained = chainedEdit(board, taskNodeId);
-  const send = planSend(model, slots, snapshot.prompt, snapshot.negative_prompt, { chained });
+  const send = planSend(model, slots, snapshot.prompt, snapshot.negative_prompt, { chained, promptOptions: task.prompt_options });
   validateSubmissionInputs(board, table, taskNodeId, sources.length, slots.length, flashLayers);
   const sourceBytes = await readSourceImages(deps, sources, model, flashLayers);
   const references = await prepareReferences(deps, slots, snapshot, sourceBytes, model);
@@ -256,6 +256,8 @@ export async function prepareJob(
     layerDecomposition: snapshot.layer_decomposition,
     ...layerOptions(flashLayers, task.layer_size, task.layer_max_images, task.layer_text_recognition),
     ...(snapshot.output_options ? { outputOptions: snapshot.output_options } : {}),
+    ...(snapshot.prompt_options ? { promptOptions: snapshot.prompt_options } : {}),
+    ...(snapshot.optimize_prompt_mode ? { optimizePromptMode: snapshot.optimize_prompt_mode } : {}),
     transparentBackground: snapshot.transparent_background,
     capabilityFormatVersion: table.format_version,
     capabilityTableSha256: args.tableSha256,
@@ -299,13 +301,30 @@ function jobOf(taskNodeId: string, plan: SubmissionPlan, model: ModelCapability,
     taskNodeId,
     taskId: plan.taskId,
     plan,
-    input: { model, text: plan.send.text, nativeNegativePrompt: plan.send.nativeNegativePrompt, size: plan.size, references: [], outputOptions: plan.outputOptions, transparentBackground: plan.transparentBackground, chainedEdit: chained, layerDecomposition: plan.layerDecomposition, layerSize: plan.layerSize, layerMaxImages: plan.layerMaxImages, textRecognition: plan.layerTextRecognition },
+    input: {
+      model,
+      text: plan.send.text,
+      nativeNegativePrompt: plan.send.nativeNegativePrompt,
+      size: plan.size,
+      references: [],
+      outputOptions: plan.outputOptions,
+      optimizePromptMode: plan.optimizePromptMode,
+      transparentBackground: plan.transparentBackground,
+      chainedEdit: chained,
+      chainedOpaqueBackground: resolvePromptOptions(plan.promptOptions).chained_opaque_background,
+      layerDecomposition: plan.layerDecomposition,
+      layerSize: plan.layerSize,
+      layerMaxImages: plan.layerMaxImages,
+      textRecognition: plan.layerTextRecognition,
+    },
     record: {
       model: plan.model,
       prompt: plan.prompt,
       negative_prompt: plan.negativePrompt,
       size_spec: plan.sizeSpec,
       ...(plan.outputOptions ? { output_options: plan.outputOptions } : {}),
+      ...(plan.promptOptions ? { prompt_options: plan.promptOptions } : {}),
+      ...(plan.optimizePromptMode ? { optimize_prompt_mode: plan.optimizePromptMode } : {}),
       submitted_at: plan.submittedAt.toISOString(),
     },
   };
@@ -367,7 +386,12 @@ export async function prepareRegenerate(
   // 固定句也要按当前能力表模板重建。
   // 链式与否按那次提交的参考图来源判断：重新生成不看画板当前内容。
   const chained = chainedSubmission(previous.references);
-  const send = layerSend(planSend(model, slotsFromReferences(previous.references), previous.prompt, previous.negative_prompt, { chained }), previous.layer_decomposition, previous.prompt, previous.negative_prompt);
+  const send = layerSend(
+    planSend(model, slotsFromReferences(previous.references), previous.prompt, previous.negative_prompt, { chained, promptOptions: previous.prompt_options }),
+    previous.layer_decomposition,
+    previous.prompt,
+    previous.negative_prompt,
+  );
   if (isFlashShape(model) && send.referenceProblems.issues.length) throw new LocalError(send.referenceProblems.issues.join("；"));
 
   // 自动宽高比（仅重新生成，生成变体始终按那次提交）：按节点当前的分辨率档与算出的宽高比；换算不出时仍按上次提交。
@@ -386,6 +410,8 @@ export async function prepareRegenerate(
     layerDecomposition: previous.layer_decomposition,
     ...layerOptions(previous.layer_decomposition, previous.layer_size, previous.layer_max_images, previous.layer_text_recognition),
     ...(previous.output_options ? { outputOptions: previous.output_options } : {}),
+    ...(previous.prompt_options ? { promptOptions: previous.prompt_options } : {}),
+    ...(previous.optimize_prompt_mode ? { optimizePromptMode: previous.optimize_prompt_mode } : {}),
     transparentBackground: previous.transparent_background,
     capabilityFormatVersion: args.table.format_version,
     capabilityTableSha256: args.tableSha256,

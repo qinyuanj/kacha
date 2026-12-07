@@ -3,6 +3,7 @@ import type { Board, BoardEdge, BoardNode, ResultNode, TaskNode } from "./board"
 import { BUILTIN_TABLE } from "./capabilities";
 import type { FetchLike } from "./gateway";
 import { addResultNode } from "./layout";
+import { RAW_PROMPT_OPTIONS } from "./sendPlan";
 import { createRunner } from "./runner";
 import { settle } from "./testing/runnerHarness";
 import { memoryTaskFs } from "./testing/memoryTaskFs";
@@ -232,6 +233,48 @@ describe("Flash 普通任务", () => {
     task.output_options = { output_format: "png", response_format: "url", watermark: false };
     const again = await regen(d, { board: prepared.board, table: BUILTIN_TABLE, tableSha256: "x", userRoot: "/root", taskNodeId: "t" });
     expect(again.job.input.outputOptions).toEqual({ output_format: "jpeg", response_format: "b64_json", watermark: true });
+  });
+
+  it("实验 B/C：裸发提示词、Seedream 5.0 pro 水印与 5.5 关闭提示词优化透传网关、落 task.json 并在重新生成时保持", async () => {
+    const pngLatin1 = Array.from(PNG, (b) => String.fromCharCode(b)).join("");
+    const { d, files, requests } = deps((url) =>
+      url.endsWith("/images/generations")
+        ? { status: 200, body: JSON.stringify({ data: [{ url: "http://img.test/out.png" }] }) }
+        : { status: 200, body: pngLatin1 },
+    );
+    const b = board(true);
+    const task = b.nodes.find((n) => n.type === "task") as TaskNode;
+    task.model = "doubao-seedream-5-0-pro-260628";
+    task.size_spec = { tier: "2K", ratio: "1:1", width: null, height: null };
+    task.prompt_options = RAW_PROMPT_OPTIONS;
+    task.output_options = { output_format: "jpeg", response_format: "url", watermark: true };
+    task.optimize_prompt_mode = "fast";
+
+    const prepared = await prepare(d, { board: b, table: BUILTIN_TABLE, tableSha256: "x", userRoot: "/root", taskNodeId: "t" });
+    const written = await writeJob(d, "/root", prepared.job);
+    const taskJson = JSON.parse(new TextDecoder().decode(files.get(`/root/${written.relDir}/task.json`)));
+    expect(taskJson).toMatchObject({
+      send_text: "一只橘猫",
+      prompt_options: RAW_PROMPT_OPTIONS,
+      output_options: { output_format: "jpeg", response_format: "url", watermark: true },
+      optimize_prompt_mode: "fast",
+    });
+
+    await executeJob(d, { job: written, userRoot: "/root", baseUrl: "http://gw", apiKey: "sk-test" });
+    const sentBody = JSON.parse(requests[0].init.body!);
+    expect(sentBody).toMatchObject({
+      model: "doubao-seedream-5-0-pro-260628",
+      prompt: "一只橘猫",
+      output_format: "jpeg",
+      watermark: true,
+      optimize_prompt_options: { mode: "fast" },
+    });
+
+    const again = await regen(d, { board: prepared.board, table: BUILTIN_TABLE, tableSha256: "x", userRoot: "/root", taskNodeId: "t" });
+    expect(again.job.input.text).toBe("一只橘猫");
+    expect(again.job.input.outputOptions).toEqual({ output_format: "jpeg", response_format: "url", watermark: true });
+    expect(again.job.input.optimizePromptMode).toBe("fast");
+    expect(again.job.input.chainedOpaqueBackground).toBe(false);
   });
 });
 

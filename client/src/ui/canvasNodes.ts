@@ -5,6 +5,7 @@ import type { Board, BoardNode, PromptNode, ReferenceNode, ResultNode, TaskNode 
 import { findModel, type CapabilityTable, type InputImageRule } from "../core/capabilities";
 import { menuItems, type MenuFacts } from "../core/contextMenu";
 import {
+  chainedEdit,
   firstRegionOfEdge,
   hasDownstreamRecords,
   imageEdges,
@@ -21,7 +22,7 @@ import { effectiveRegionRender, type PortSlot } from "../core/region";
 import type { TaskStatus } from "../core/run";
 import { nodeCopyDetail, nodeSummary, summaryTone, type NodeRunState } from "../core/runner";
 import { defaultTaskModel, type Discovery } from "../core/settings";
-import { taskView } from "../core/taskView";
+import { requestPreviewOf, sendPlanOf, taskView } from "../core/taskView";
 import type { ImageInfo } from "../shell/port";
 import type { ImagePortInfo, ImageSlotInfo, PromptReferenceGuideTask } from "./nodes";
 
@@ -201,6 +202,9 @@ function taskNodeOf(input: IndexedCanvasInput, n: TaskNode): Node {
       view,
       locked: input.locked.has(n.id),
       workflow: workflowOf(input.board, n.id),
+      chained: chainedEdit(input.board, n.id),
+      sendPlan: sendPlanOf(input.board, input.table, n.id),
+      requestPreview: requestPreviewOf(input.board, input.table, n.id),
       slots,
       regionRender: render,
       hasPositive: input.board.edges.some((e) => e.to[0] === n.id && e.to[1] === "positive"),

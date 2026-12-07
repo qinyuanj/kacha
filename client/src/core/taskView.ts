@@ -3,11 +3,11 @@
 // 换模型绝不自动删线或改设置，只报告原因。
 import { findTask, runCopies, type Board, type BoardEdge, type TaskNode } from "./board";
 import { findModel, isRetiredModel, isSupported, layerMaxImagesRuleOf, LITE_RETIRED_HINT, textRecognitionSupported, transparentRuleOf, workflowFor, type CapabilityTable, type LayerMaxImagesRule, type ModelCapability, type SizeRule, type WorkflowName } from "./capabilities";
-import { isFlashShape, isLayerSize, isRequestShapeImplemented, LAYER_SIZES_TEXT } from "./gateway";
+import { buildGenerationRequest, isFlashShape, isLayerSize, isRequestShapeImplemented, isSeedreamShape, LAYER_SIZES_TEXT, TEXT_TO_IMAGE_PATH } from "./gateway";
 import { chainedEdit, imageEdges, imageKey, imagePortSlots, imageSources, promptText, referencePolicy, workflowOf } from "./graph";
 import { MAX_REGIONS } from "./overlay";
-import { effectiveRegionRender, expandImageEdges } from "./region";
-import { planSend, promptLanguage, referenceProblemsOf, type ReferenceProblems, type SendPlan } from "./sendPlan";
+import { effectiveRegionRender, expandImageEdges, type PortSlot } from "./region";
+import { planSend, promptLanguage, referenceProblemsOf, resolvePromptOptions, type ReferenceProblems, type SendPlan } from "./sendPlan";
 import { availableModels, modelAvailabilityIssue, type Discovery } from "./settings";
 import { isAutoRatio, ratioRangeText, ratioValue, resolveSize, sizeTiersOf, withinRatioRange, type SizeSpec } from "./size";
 
@@ -212,10 +212,11 @@ function taskWarnings(board: Board, task: TaskNode, model: ModelCapability | und
   const edgeCount = imageEdges(board, taskId).length;
   const englishUnverified = !!model && edgeCount > 0 && promptLanguage(promptText(board, taskId, "positive")) === "en" && model.reference_phrasing.en_verified === "untested";
   const copies = runCopies(task, concurrency);
+  const chainedOpaque = resolvePromptOptions(task.prompt_options).chained_opaque_background;
   return [
     ...(englishUnverified ? ["该模型英文序号未验证"] : []),
     ...(copies.actual < copies.set ? [`份数 ${copies.set}，本次按 ${copies.actual}`] : []),
-    ...(task.transparent_background && chainedEdit(board, taskId) ? [CHAIN_TRANSPARENT_WARNING] : []),
+    ...(task.transparent_background && chainedEdit(board, taskId) && chainedOpaque ? [CHAIN_TRANSPARENT_WARNING] : []),
   ];
 }
 
@@ -266,9 +267,9 @@ function transparentBlock(board: Board, model: ModelCapability | undefined, task
   return alpha === true ? null : { kind: "transparentNoAlpha", text: alpha === false ? "该图不带透明通道" : "参考图透明通道尚未确认", hint: alpha === false ? "该图不带透明通道" : "透明通道尚未确认" };
 }
 
-/** 透明背景输出必须为 PNG：Flash 形态与原生 RGBA 形态都只出 PNG，其余形态沿用既有行为。 */
+/** 透明背景输出必须为 PNG：Seedream 全系与原生 RGBA 形态都只出 PNG，其余形态沿用既有行为。 */
 function transparentNeedsPng(model: ModelCapability, task: TaskNode, workflow: WorkflowName): { kind: ReasonKind; text: string; hint: string } | null {
-  const pngOnly = isFlashShape(model) || transparentRuleOf(model, workflow) === "native";
+  const pngOnly = isSeedreamShape(model) || transparentRuleOf(model, workflow) === "native";
   if (!pngOnly || task.output_options?.output_format !== "jpeg") return null;
   return { kind: "transparentNeedsPng", text: "透明背景输出必须为 PNG", hint: "输出必须为 PNG" };
 }
@@ -278,8 +279,78 @@ export function sendPlanOf(board: Board, table: CapabilityTable, taskId: string)
   const task = findTask(board, taskId);
   const model = task && findModel(table, task.model);
   if (!model) return null;
-  const plan = planSend(model, imagePortSlots(board, table, taskId), promptText(board, taskId, "positive"), promptText(board, taskId, "negative"), { chained: chainedEdit(board, taskId) });
+  const plan = planSend(model, imagePortSlots(board, table, taskId), promptText(board, taskId, "positive"), promptText(board, taskId, "negative"), {
+    chained: chainedEdit(board, taskId),
+    promptOptions: task.prompt_options,
+  });
   return isFlashShape(model) && task.layer_decomposition && !promptText(board, taskId, "positive").trim() && !promptText(board, taskId, "negative").trim() ? { ...plan, text: "" } : plan;
+}
+
+/** 实际请求体预览（除 image base64 外与 buildGenerationRequest 完全同源）。 */
+export interface RequestPreview {
+  path: string;
+  body: Record<string, unknown> | null;
+  error: string | null;
+}
+
+function slotImageLabel(board: Board, slot: PortSlot): string {
+  if (slot.kind === "overlay") return `图${slot.port}（图${slot.userPort} 的叠加图）`;
+  const src = board.nodes.find((n) => n.id === slot.edge.from[0]);
+  if (src?.type === "reference") return `图${slot.port}（${src.display_name}）`;
+  if (src?.type === "result") {
+    const layer = slot.edge.source_layer !== null ? ` 图层${slot.edge.source_layer}` : "";
+    return `图${slot.port}（${src.file}${layer}）`;
+  }
+  return `图${slot.port}（?）`;
+}
+
+function previewSize(board: Board, model: ModelCapability, task: TaskNode): { width: number; height: number } | null {
+  if (isFlashShape(model) && task.layer_decomposition) return { width: 1024, height: 1024 };
+  return resolveSize(model.workflows[workflowOf(board, task.id)].size_rule, task.size_spec);
+}
+
+function buildPreviewBody(
+  board: Board,
+  model: ModelCapability,
+  task: TaskNode,
+  send: SendPlan,
+  size: { width: number; height: number },
+  slots: PortSlot[],
+): RequestPreview {
+  const placeholder = { mediaType: "image/png", bytes: new Uint8Array([0]), ...(task.transparent_background ? { hasAlpha: true } : {}) };
+  try {
+    const req = buildGenerationRequest({
+      model,
+      text: send.text,
+      nativeNegativePrompt: send.nativeNegativePrompt,
+      size,
+      references: slots.map(() => placeholder),
+      transparentBackground: task.transparent_background,
+      chainedEdit: chainedEdit(board, task.id),
+      chainedOpaqueBackground: resolvePromptOptions(task.prompt_options).chained_opaque_background,
+      outputOptions: task.output_options,
+      optimizePromptMode: task.optimize_prompt_mode,
+      layerDecomposition: task.layer_decomposition,
+      layerSize: task.layer_size,
+      layerMaxImages: task.layer_max_images,
+      textRecognition: task.layer_text_recognition,
+    });
+    const labels = slots.map((s) => slotImageLabel(board, s));
+    return { path: req.path, body: labels.length ? { ...req.body, image: labels } : req.body, error: null };
+  } catch (e) {
+    return { path: TEXT_TO_IMAGE_PATH, body: null, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** 按与提交完全相同的发送计划与请求构造逻辑生成实际请求体预览；image 字段替换为可读占位。 */
+export function requestPreviewOf(board: Board, table: CapabilityTable, taskId: string): RequestPreview | null {
+  const task = findTask(board, taskId);
+  const model = task && findModel(table, task.model);
+  const send = task ? sendPlanOf(board, table, taskId) : null;
+  if (!task || !model || !send) return null;
+  const size = previewSize(board, model, task);
+  if (!size) return { path: TEXT_TO_IMAGE_PATH, body: null, error: "当前尺寸不在模型范围内，无法构造请求体" };
+  return buildPreviewBody(board, model, task, send, size, imagePortSlots(board, table, taskId));
 }
 
 /** 「图N」「区域N」的引用越界与未引用，取自发送计划；没有发送计划（模型缺失）时按无固定句算。 */

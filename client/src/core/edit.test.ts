@@ -3,7 +3,8 @@ import { newBoard, type Board, type BoardEdge, type BoardNode, type PromptNode, 
 import { BUILTIN_TABLE } from "./capabilities";
 import { continueEditingChange, editBoard, type BoardChange, type EditEnv } from "./edit";
 import { cardDropConnection } from "./dragCreate";
-import type { LayerSize } from "./gateway";
+import type { LayerSize, OptimizePromptMode } from "./gateway";
+import { DEFAULT_PROMPT_OPTIONS, RAW_PROMPT_OPTIONS } from "./sendPlan";
 import { emptyHistory, MERGE_PAUSE_MS, recordChange, redo, undo } from "./history";
 import { copySelection, LOCKED_HINT, PASTE_OFFSET } from "./iterate";
 import type { RunResult } from "./layout";
@@ -233,6 +234,34 @@ describe("用户变更：结果画板、撤销步、建议选中", () => {
     expect(taskOf(out.board).output_options).toEqual(options);
     expect(out.step).toEqual({ label: "修改输出选项" });
     expect(editBoard(out.board, { kind: "setOutputOptions", taskId: "t", options: { ...options } }, env())).toEqual({ board: out.board, step: null });
+  });
+
+  it("提示词组装与提示词优化：切到非默认才落字段，切回默认清掉字段，同值或非法值不构成撤销步", () => {
+    const b = board([task("t", { model: "doubao-seedream-5-5-261028" })]);
+    expect(editBoard(b, { kind: "setPromptOptions", taskId: "t", options: DEFAULT_PROMPT_OPTIONS }, env())).toEqual({ board: b, step: null });
+    const raw = editBoard(b, { kind: "setPromptOptions", taskId: "t", options: RAW_PROMPT_OPTIONS }, env());
+    expect(taskOf(raw.board).prompt_options).toEqual(RAW_PROMPT_OPTIONS);
+    expect(raw.step).toEqual({ label: "修改提示词组装" });
+    expect(editBoard(raw.board, { kind: "setPromptOptions", taskId: "t", options: RAW_PROMPT_OPTIONS }, env())).toEqual({ board: raw.board, step: null });
+    const reset = editBoard(raw.board, { kind: "setPromptOptions", taskId: "t", options: DEFAULT_PROMPT_OPTIONS }, env());
+    expect(taskOf(reset.board).prompt_options).toBeUndefined();
+    expect(reset.step).toEqual({ label: "修改提示词组装" });
+
+    // Seedream 5.0 pro 支持 standard / fast（默认 standard）：设 standard 不变；设 fast 落盘；设回 standard 清除；5.5 不支持 fast 被忽略
+    const proBoard = board([task("t", { model: "doubao-seedream-5-0-pro-260628" })]);
+    expect(editBoard(proBoard, { kind: "setOptimizePromptMode", taskId: "t", mode: "standard" }, env())).toEqual({ board: proBoard, step: null });
+    expect(editBoard(proBoard, { kind: "setOptimizePromptMode", taskId: "t", mode: "invalid" as OptimizePromptMode }, env())).toEqual({ board: proBoard, step: null });
+    expect(editBoard(b, { kind: "setOptimizePromptMode", taskId: "t", mode: "fast" }, env())).toEqual({ board: b, step: null });
+    const fast = editBoard(proBoard, { kind: "setOptimizePromptMode", taskId: "t", mode: "fast" }, env());
+    expect(taskOf(fast.board).optimize_prompt_mode).toBe("fast");
+    expect(fast.step).toEqual({ label: "修改提示词优化" });
+    const back = editBoard(fast.board, { kind: "setOptimizePromptMode", taskId: "t", mode: "standard" }, env());
+    expect(taskOf(back.board).optimize_prompt_mode).toBeUndefined();
+
+    // 换模型后如果节点带着等于新模型默认值的冗余 optimize_prompt_mode，显式选默认值会清掉冗余键
+    const stale = board([task("t", { model: "doubao-seedream-5-0-pro-260628", optimize_prompt_mode: "standard" })]);
+    const cleaned = editBoard(stale, { kind: "setOptimizePromptMode", taskId: "t", mode: "standard" }, env());
+    expect(taskOf(cleaned.board).optimize_prompt_mode).toBeUndefined();
   });
 
   it("份数：新建任务默认为 1；修改份数构成一个撤销步，不改别的参数", () => {

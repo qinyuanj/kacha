@@ -60,6 +60,21 @@ describe("结果节点悬浮信息", () => {
     const node = result({ record: { ...result().record, submitted_at: "昨天" } });
     expect(resultHoverInfo({ node, modelName: "m", image: undefined, missing: false, formatTime: time })).toContainEqual({ label: "时间", text: "昨天" });
   });
+
+  it("记录了实验 B/C 参数时在悬浮信息里列出参数摘要", () => {
+    const node = result({
+      record: {
+        ...result().record,
+        output_options: { output_format: "jpeg", response_format: "url", watermark: true },
+        optimize_prompt_mode: "fast",
+        prompt_options: { reference_note: false, chain_phrase: false, region_phrases: false, chained_opaque_background: false, normalize_image_ref: false },
+      },
+    });
+    expect(resultHoverInfo({ node, modelName: "Seedream 5.0 pro", image: undefined, missing: false, formatTime: time })).toContainEqual({
+      label: "参数",
+      text: "JPEG · AI 水印 · 润色：快速 · 只发原词",
+    });
+  });
 });
 
 describe("参考图节点悬浮信息", () => {
@@ -93,6 +108,13 @@ describe("任务节点悬浮信息", () => {
     expect(taskHoverInfo({ ...base, ratioNote: "自动（16:9 · 图1）" })[1]).toMatchObject({ label: "尺寸", text: "2K · 自动（16:9 · 图1）" });
     expect(taskSizeText({ tier: "2K", ratio: "16:9", width: null, height: null }, null)).toBe("2K · 16:9");
     expect(taskSizeText({ tier: null, ratio: null, width: 800, height: 600 }, null)).toBe("800×600");
+  });
+
+  it("给了参数摘要时在尺寸行后列出白话参数", () => {
+    expect(taskHoverInfo({ ...base, paramsSummary: "JPEG · AI 水印 · 润色：快速 · 只发原词" })[2]).toEqual({
+      label: "参数",
+      text: "JPEG · AI 水印 · 润色：快速 · 只发原词",
+    });
   });
 
   it("模型、尺寸；不可运行原因两类都列，错误标红、未就绪不标红，提示标黄", () => {

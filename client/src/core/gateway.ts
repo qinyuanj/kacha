@@ -199,10 +199,63 @@ export interface OutputOptions {
 
 export const DEFAULT_OUTPUT_OPTIONS: OutputOptions = { output_format: "png", response_format: "url", watermark: false };
 
+/** 模型在能力表 fixed_params 里声明的默认输出选项；未声明字段沿用 DEFAULT_OUTPUT_OPTIONS。 */
+export function defaultOutputOptions(model: ModelCapability | null | undefined): OutputOptions {
+  const fixed = model?.fixed_params;
+  const output_format = fixed?.output_format === "jpeg" ? "jpeg" : DEFAULT_OUTPUT_OPTIONS.output_format;
+  const watermark = typeof fixed?.watermark === "boolean" ? fixed.watermark : DEFAULT_OUTPUT_OPTIONS.watermark;
+  return { output_format, response_format: DEFAULT_OUTPUT_OPTIONS.response_format, watermark };
+}
+
+/** 按模型请求形态归一输出选项：非 Flash 的 5.0 pro 固定 url，非 Seedream（如 Qwen）只采纳 watermark。 */
+export function effectiveOutputOptions(model: ModelCapability | null | undefined, value?: OutputOptions): OutputOptions {
+  const base = defaultOutputOptions(model);
+  if (!value) return base;
+  const parsed = outputOptions(value);
+  if (isFlashShape(model)) return parsed;
+  if (isSeedreamShape(model)) return { output_format: parsed.output_format, response_format: "url", watermark: parsed.watermark };
+  return { ...base, watermark: parsed.watermark };
+}
+
+export function sameOutputOptionsValue(a: OutputOptions, b: OutputOptions): boolean {
+  return a.output_format === b.output_format && a.response_format === b.response_format && a.watermark === b.watermark;
+}
+
 export function outputOptions(value?: OutputOptions): OutputOptions {
   const options = value ?? DEFAULT_OUTPUT_OPTIONS;
   if (!["png", "jpeg"].includes(options.output_format) || !["url", "b64_json"].includes(options.response_format) || typeof options.watermark !== "boolean") throw new GatewayError("config", "输出选项无效");
   return { ...options };
+}
+
+/** Seedream 提示词优化模式（optimize_prompt_options.mode）；官方仅支持 standard / fast，无关闭模式。 */
+export const OPTIMIZE_PROMPT_MODES = ["standard", "fast"] as const;
+export type OptimizePromptMode = (typeof OPTIMIZE_PROMPT_MODES)[number];
+
+export function isOptimizePromptMode(value: unknown): value is OptimizePromptMode {
+  return (OPTIMIZE_PROMPT_MODES as readonly unknown[]).includes(value);
+}
+
+/** 该模型支持的提示词优化模式列表（取能力表 optimize_prompt_modes，缺省从 fixed_params 推导）。 */
+export function supportedOptimizePromptModes(model: ModelCapability | null | undefined): readonly OptimizePromptMode[] {
+  if (!model) return [];
+  if (model.optimize_prompt_modes) return model.optimize_prompt_modes;
+  const opt = model.fixed_params?.optimize_prompt_options as { mode?: unknown } | undefined;
+  return isOptimizePromptMode(opt?.mode) ? [opt.mode] : [];
+}
+
+/** 模型默认的提示词优化模式；不支持该参数的模型返回 null。 */
+export function defaultOptimizePromptMode(model: ModelCapability | null | undefined): OptimizePromptMode | null {
+  const opt = model?.fixed_params?.optimize_prompt_options as { mode?: unknown } | undefined;
+  if (isOptimizePromptMode(opt?.mode)) return opt.mode;
+  return supportedOptimizePromptModes(model)[0] ?? null;
+}
+
+export function effectiveOptimizePromptMode(model: ModelCapability, mode?: OptimizePromptMode): OptimizePromptMode | null {
+  const supported = supportedOptimizePromptModes(model);
+  const fallback = defaultOptimizePromptMode(model);
+  if (supported.length === 0 || mode === undefined) return fallback;
+  if (!isOptimizePromptMode(mode)) throw new GatewayError("config", "提示词优化模式无效");
+  return supported.includes(mode) ? mode : fallback;
 }
 
 export interface GenerationInput {
@@ -218,7 +271,11 @@ export interface GenerationInput {
   transparentBackground?: boolean;
   /** 链式编辑：本轮的输入来自上一轮输出（画板判定见 graph.chainedEdit）。 */
   chainedEdit?: boolean;
+  /** 链式编辑时是否自动发送 background: "opaque"；缺省 true（既有行为）。 */
+  chainedOpaqueBackground?: boolean;
   outputOptions?: OutputOptions;
+  /** Seedream 提示词优化模式（off = 不传 optimize_prompt_options）；缺省取模型默认。 */
+  optimizePromptMode?: OptimizePromptMode;
   layerDecomposition?: boolean;
   layerSize?: LayerSize;
   /** 拆分图层的输出张数；缺省用能力表该工作流的 default。未声明范围的工作流忽略它。 */
@@ -239,8 +296,10 @@ export type BackgroundMode = "transparent" | "opaque";
  * 由任务视图提示「之后的一致性可能下降」，不在这里静默改回；否则链式轮默认 opaque
  * （官方建议多轮编辑用不带透明通道的 RGB 图）。单轮生成不发 background，行为不变。
  */
-export function backgroundMode(input: Pick<GenerationInput, "transparentBackground" | "chainedEdit">): BackgroundMode | null {
+export function backgroundMode(input: Pick<GenerationInput, "transparentBackground" | "chainedEdit" | "chainedOpaqueBackground" | "layerDecomposition">): BackgroundMode | null {
+  if (input.layerDecomposition) return null;
   if (input.transparentBackground) return "transparent";
+  if (input.chainedOpaqueBackground === false) return null;
   return input.chainedEdit ? "opaque" : null;
 }
 
@@ -267,6 +326,7 @@ const buildQwenImagesGenerations: RequestShape["build"] = (input) => {
   const native = nativeNegativePrompt ? { negative_prompt: nativeNegativePrompt } : {};
   const body: Record<string, unknown> = { model: model.model_id, prompt: text, ...native };
   Object.assign(body, { n: 1, size: `${size.width}x${size.height}` }, model.fixed_params);
+  if (input.outputOptions !== undefined) body.watermark = outputOptions(input.outputOptions).watermark;
   if (references.length) body.image = references.map(dataUrl);
   return { path: TEXT_TO_IMAGE_PATH, body };
 };
@@ -277,12 +337,18 @@ const buildQwenImagesGenerations: RequestShape["build"] = (input) => {
  */
 const buildSeedreamImagesGenerations: RequestShape["build"] = (input) => {
   const { model, text, size, references } = input;
+  const { optimize_prompt_options: fixedOptimize, ...fixed } = model.fixed_params;
+  const opts = input.outputOptions ? outputOptions(input.outputOptions) : null;
+  const optimizeMode = effectiveOptimizePromptMode(model, input.optimizePromptMode);
+  const sendOptimize = optimizeMode !== null && (optimizeMode !== defaultOptimizePromptMode(model) || fixedOptimize !== undefined);
   const body: Record<string, unknown> = {
     model: model.model_id,
     prompt: text,
     size: `${size.width}x${size.height}`,
     response_format: "url",
-    ...model.fixed_params,
+    ...fixed,
+    ...(opts ? { output_format: opts.output_format, watermark: opts.watermark } : {}),
+    ...(sendOptimize ? { optimize_prompt_options: { mode: optimizeMode } } : {}),
   };
   const background = backgroundMode(input);
   // 透明背景只对能力表支持的模型发；opaque 是本形状的常规字段，链式编辑按需带上。
@@ -371,6 +437,7 @@ function layerTextRecognitionOn(input: GenerationInput): boolean {
 
 /** Flash 请求体：拆分时 size 走图层尺寸，其余按像素尺寸拼；prompt 在拆分且为空时省略。 */
 function flashRequestBody(input: GenerationInput, options: ReturnType<typeof outputOptions>, background: BackgroundMode | null, maxImages: number | undefined, textRecognition: boolean) {
+  const optimizeMode = effectiveOptimizePromptMode(input.model, input.optimizePromptMode);
   return {
     model: input.model.model_id,
     ...(input.text.trim() || !input.layerDecomposition ? { prompt: input.text } : {}),
@@ -379,7 +446,7 @@ function flashRequestBody(input: GenerationInput, options: ReturnType<typeof out
     ...(textRecognition ? { layer_decomposition_options: { text_recognition: true } } : {}),
     ...(maxImages === undefined ? {} : { max_images: maxImages }),
     ...options,
-    optimize_prompt_options: { mode: "standard" },
+    ...(optimizeMode ? { optimize_prompt_options: { mode: optimizeMode } } : {}),
     ...(background ? { background } : {}),
     ...(input.references.length ? { image: input.references.map(dataUrl) } : {}),
   };
@@ -396,10 +463,22 @@ const buildFlashImagesGenerations: RequestShape["build"] = (input) => {
 };
 
 const FLASH_SHAPE = "seedream_flash_images_generations";
+const SEEDREAM_PRO_SHAPE = "seedream_images_generations";
 
 /** 模型是否走 Flash 请求形态（参考图、透明背景、图层拆分等 Flash 专有规则都以此为准）。 */
 export function isFlashShape(model: ModelCapability | null | undefined): model is ModelCapability {
   return model?.request_shape === FLASH_SHAPE;
+}
+
+/** 模型是否走 Seedream 请求形态（5.0 Flash / 5.5 / 5.0 pro），支持输出格式、水印与提示词优化参数。 */
+export function isSeedreamShape(model: ModelCapability | null | undefined): model is ModelCapability {
+  return model?.request_shape === FLASH_SHAPE || model?.request_shape === SEEDREAM_PRO_SHAPE;
+}
+
+/** 模型请求体是否包含 watermark 字段（Seedream 全系与 Qwen）。 */
+export function supportsWatermarkParam(model: ModelCapability | null | undefined): boolean {
+  if (!model) return false;
+  return typeof model.fixed_params.watermark === "boolean" || isSeedreamShape(model);
 }
 
 /** 按能力表 request_shape 选择请求形态。 */

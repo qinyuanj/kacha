@@ -1,0 +1,350 @@
+// 生成任务节点的发送设置与调试详情：
+// 主面板只保留美术看得懂的白话项（保存格式、AI 水印、提示词润色，以及仅在实际生效时出现的提示词补充开关与纯文本预览）；
+// 底层协议与工程细节（url/b64_json、background: opaque、英文 Image N 转写、原始请求 JSON 与复制）统一收进默认折叠的「调试详情」。
+import { useEffect, useState } from "react";
+import type { TaskNode } from "../core/board";
+import type { ModelCapability } from "../core/capabilities";
+import type { BoardChange } from "../core/edit";
+import {
+  defaultOptimizePromptMode,
+  effectiveOutputOptions,
+  isFlashShape,
+  isSeedreamShape,
+  supportedOptimizePromptModes,
+  supportsWatermarkParam,
+  type OptimizePromptMode,
+} from "../core/gateway";
+import {
+  DEFAULT_PROMPT_OPTIONS,
+  resolvePromptOptions,
+  type PromptOptions,
+  type SendPlan,
+} from "../core/sendPlan";
+import {
+  activePromptToggles,
+  areActivePromptTogglesOff,
+  hasCustomDebugOptions,
+  optimizePromptOptionLabel,
+  rawPromptOptionsFor,
+} from "../core/sendSummary";
+import type { RequestPreview } from "../core/taskView";
+
+interface RequestParamsProps {
+  node: TaskNode;
+  model: ModelCapability | undefined;
+  locked: boolean;
+  apply: (change: BoardChange) => void;
+}
+
+/** 主面板白话模型参数：按模型实际能力露出保存格式（PNG / JPEG）、AI 水印与提示词润色（仅多档可选模型显示）。 */
+export function TaskRequestParams({ node, model, locked, apply }: RequestParamsProps) {
+  if (!model || !supportsWatermarkParam(model)) return null;
+  const output = effectiveOutputOptions(model, node.output_options);
+  const seedream = isSeedreamShape(model);
+  const optModes = supportedOptimizePromptModes(model);
+  const defaultOpt = defaultOptimizePromptMode(model);
+  const optimizeMode = node.optimize_prompt_mode && optModes.includes(node.optimize_prompt_mode) ? node.optimize_prompt_mode : defaultOpt;
+  const updateOutput = (patch: Partial<typeof output>) =>
+    apply({ kind: "setOutputOptions", taskId: node.id, options: { ...output, ...patch } });
+
+  return (
+    <div className="send-params nodrag">
+      <div className="field">
+        {seedream && (
+          <label className="send-inline-field">
+            <span className="field-label wide">保存格式</span>
+            <select
+              aria-label="保存格式"
+              value={output.output_format}
+              disabled={locked}
+              onChange={(e) => updateOutput({ output_format: e.target.value as "png" | "jpeg" })}
+            >
+              <option value="png">PNG</option>
+              <option value="jpeg">JPEG</option>
+            </select>
+          </label>
+        )}
+        <label className="send-checkbox-inline">
+          <input
+            type="checkbox"
+            checked={output.watermark}
+            disabled={locked}
+            onChange={(e) => updateOutput({ watermark: e.target.checked })}
+          />
+          AI 水印
+        </label>
+      </div>
+      {optModes.length > 1 && defaultOpt && optimizeMode && (
+        <div className="field">
+          <span className="field-label wide">提示词润色</span>
+          <select
+            aria-label="提示词润色"
+            value={optimizeMode}
+            disabled={locked}
+            onChange={(e) => apply({ kind: "setOptimizePromptMode", taskId: node.id, mode: e.target.value as OptimizePromptMode })}
+          >
+            {optModes.map((mode) => (
+              <option key={mode} value={mode}>
+                {optimizePromptOptionLabel(mode, defaultOpt)}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface PromptAssemblyProps {
+  node: TaskNode;
+  model: ModelCapability | undefined;
+  locked: boolean;
+  chained: boolean;
+  imageCount: number;
+  hasRegions: boolean;
+  sendPlan: SendPlan | null;
+  previewOpen: boolean;
+  onTogglePreview: () => void;
+  apply: (change: BoardChange) => void;
+}
+
+/** 纯文本提示词预览：不展示任何 JSON 字段或接口路径，只呈现实际发出的提示词文本。 */
+function PromptPlainPreview({ sendPlan }: { sendPlan: SendPlan | null }) {
+  if (!sendPlan) return <div className="prompt-preview-body muted small">模型不可用，无法预览提示词</div>;
+  return (
+    <div className="prompt-preview-body nowheel">
+      <div>{sendPlan.text || <span className="muted">（无提示词）</span>}</div>
+      {sendPlan.nativeNegativePrompt && (
+        <div className="prompt-preview-negative">负向：{sendPlan.nativeNegativePrompt}</div>
+      )}
+    </div>
+  );
+}
+
+/** 主面板提示词补充：只在有参考图 / 链式编辑 / 区域框选实际生效时出现；提供白话开关、只发原词与纯文本预览。 */
+export function TaskPromptAssembly({
+  node,
+  model,
+  locked,
+  chained,
+  imageCount,
+  hasRegions,
+  sendPlan,
+  previewOpen,
+  onTogglePreview,
+  apply,
+}: PromptAssemblyProps) {
+  const ctx = { hasImages: imageCount > 0, chained, hasRegions };
+  const toggles = activePromptToggles(ctx);
+  if (toggles.length === 0) return null;
+
+  const opts = resolvePromptOptions(node.prompt_options);
+  const allOff = areActivePromptTogglesOff(opts, ctx);
+  const toggle = (key: keyof PromptOptions, value: boolean) =>
+    apply({ kind: "setPromptOptions", taskId: node.id, options: { ...opts, [key]: value } });
+
+  return (
+    <div className="send-assembly nodrag">
+      <div className="send-section-head">
+        <span>提示词补充</span>
+        <span className="send-section-meta">
+          <button type="button" className="link small" aria-expanded={previewOpen} onClick={onTogglePreview}>
+            {previewOpen ? "收起预览" : "预览文本"}
+          </button>
+          <button
+            type="button"
+            className="link small"
+            disabled={locked}
+            onClick={() => apply({ kind: "setPromptOptions", taskId: node.id, options: allOff ? DEFAULT_PROMPT_OPTIONS : rawPromptOptionsFor(model) })}
+          >
+            {allOff ? "恢复默认" : "只发原词"}
+          </button>
+        </span>
+      </div>
+      <div className="toggles">
+        {toggles.map((item) => (
+          <label key={item.key}>
+            <input
+              type="checkbox"
+              checked={opts[item.key]}
+              disabled={locked}
+              onChange={(e) => toggle(item.key, e.target.checked)}
+            />
+            <span>{item.label}</span>
+          </label>
+        ))}
+      </div>
+      {previewOpen && <PromptPlainPreview sendPlan={sendPlan} />}
+    </div>
+  );
+}
+
+/** 实时展示实际发给网关的请求体 JSON（与 buildGenerationRequest 同源），仅在「调试详情」展开后显示。 */
+export function RequestPayloadPreview({
+  preview,
+  onCopy,
+}: {
+  preview: RequestPreview | null | undefined;
+  onCopy?: (json: string) => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const json = preview?.body ? JSON.stringify(preview.body, null, 2) : null;
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  if (!preview) return null;
+  const copy = () => {
+    if (!json || !onCopy) return;
+    onCopy(json);
+    setCopied(true);
+  };
+  return (
+    <div className="request-preview nodrag">
+      <div className="send-section-head">
+        <span className="mono muted small">POST {preview.path}</span>
+        {json && onCopy && (
+          <button type="button" className="link small" onClick={copy}>
+            {copied ? "已复制" : "复制 JSON"}
+          </button>
+        )}
+      </div>
+      {json ? (
+        <pre className="request-preview-body nowheel">{json}</pre>
+      ) : (
+        <div className="muted small">{preview.error ?? "无法构造请求体"}</div>
+      )}
+    </div>
+  );
+}
+
+/** 弹窗内复用：把原始请求体 JSON 收进默认折叠的「调试详情」，主视图只留纯文本发送文本。 */
+export function CollapsiblePayloadPreview({
+  preview,
+  onCopy,
+}: {
+  preview: RequestPreview | null | undefined;
+  onCopy?: (json: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  if (!preview) return null;
+  return (
+    <div className="debug-details">
+      <button type="button" className="link small debug-toggle" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        {open ? "▾ 调试详情" : "▸ 调试详情"}
+      </button>
+      {open && <RequestPayloadPreview preview={preview} onCopy={onCopy} />}
+    </div>
+  );
+}
+
+interface DebugDetailsProps {
+  node: TaskNode;
+  model: ModelCapability | undefined;
+  locked: boolean;
+  chained: boolean;
+  preview: RequestPreview | null;
+  open: boolean;
+  onToggle: () => void;
+  onCopy?: (json: string) => void;
+  apply: (change: BoardChange) => void;
+}
+
+/** 调试详情内的底层协议与工程开关：仅按模型能力与当前生效条件露出。 */
+function DebugProtocolControls({
+  node,
+  model,
+  locked,
+  chained,
+  apply,
+}: Pick<DebugDetailsProps, "node" | "model" | "locked" | "chained" | "apply">) {
+  const flash = isFlashShape(model);
+  const showOpaque = isSeedreamShape(model) && chained && !node.transparent_background && !node.layer_decomposition;
+  if (!model || (!flash && !showOpaque)) return null;
+
+  const output = effectiveOutputOptions(model, node.output_options);
+  const opts = resolvePromptOptions(node.prompt_options);
+  const togglePrompt = (key: keyof PromptOptions, value: boolean) =>
+    apply({ kind: "setPromptOptions", taskId: node.id, options: { ...opts, [key]: value } });
+
+  return (
+    <div className="debug-controls">
+      {flash && (
+        <div className="field">
+          <span className="field-label wide">返回格式</span>
+          <select
+            aria-label="返回格式"
+            value={output.response_format}
+            disabled={locked}
+            onChange={(e) =>
+              apply({
+                kind: "setOutputOptions",
+                taskId: node.id,
+                options: { ...output, response_format: e.target.value as "url" | "b64_json" },
+              })
+            }
+          >
+            <option value="url">url</option>
+            <option value="b64_json">b64_json</option>
+          </select>
+        </div>
+      )}
+      <div className="toggles">
+        {showOpaque && (
+          <label>
+            <input
+              type="checkbox"
+              checked={opts.chained_opaque_background}
+              disabled={locked}
+              onChange={(e) => togglePrompt("chained_opaque_background", e.target.checked)}
+            />
+            <span>background: opaque</span>
+          </label>
+        )}
+        {flash && (
+          <label>
+            <input
+              type="checkbox"
+              checked={opts.normalize_image_ref}
+              disabled={locked}
+              onChange={(e) => togglePrompt("normalize_image_ref", e.target.checked)}
+            />
+            <span>英文 Image N 转「图N」</span>
+          </label>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** 画布任务卡片底部的默认折叠「调试详情」：收容协议参数、转写开关与实时请求 JSON。 */
+export function TaskDebugDetails({
+  node,
+  model,
+  locked,
+  chained,
+  preview,
+  open,
+  onToggle,
+  onCopy,
+  apply,
+}: DebugDetailsProps) {
+  const hasProtocol = isFlashShape(model) || (isSeedreamShape(model) && chained && !node.transparent_background && !node.layer_decomposition);
+  if (!hasProtocol && !preview) return null;
+  const customized = hasCustomDebugOptions(node, model, chained);
+  return (
+    <div className="debug-details nodrag">
+      <button type="button" className="link small debug-toggle" aria-expanded={open} onClick={onToggle}>
+        {open ? "▾ 调试详情" : "▸ 调试详情"}
+        {customized && <span className="muted"> · 已调整</span>}
+      </button>
+      {open && (
+        <div className="debug-details-body">
+          <DebugProtocolControls node={node} model={model} locked={locked} chained={chained} apply={apply} />
+          <RequestPayloadPreview preview={preview} onCopy={onCopy} />
+        </div>
+      )}
+    </div>
+  );
+}

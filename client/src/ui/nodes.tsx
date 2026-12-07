@@ -30,14 +30,17 @@ import { actionHoverInfo, CANCELLED_HINT, portThumbHoverInfo, referenceHoverInfo
 import type { TaskStatus } from "../core/run";
 import type { SummaryTone } from "../core/runner";
 import { inputImageAdviceAll } from "../core/fitImage";
-import { DEFAULT_OUTPUT_OPTIONS, isFlashShape, isLayerSize, LAYER_SIZES } from "../core/gateway";
+import { isFlashShape, isLayerSize, LAYER_SIZES } from "../core/gateway";
 import { IMAGE_PORT_PREFIX, type TaskPorts } from "../core/graph";
 import { imageMinSize } from "../core/nodeSize";
 import { regionCss } from "../core/overlay";
 import { resolveFromRoot } from "../core/paths";
 import { autoRatioLabel, isAutoRatio, ratiosForSizeTier, ratioText, sizeTiersOf, type SizeSpec } from "../core/size";
 import { AUTO_RATIO, commitRatioDraft, ratioComboClass, ratioComboText, ratioFocusText, ratioPickChanges, ratioPresetLabel, ratioPresetSelected } from "./ratioCombo";
-import type { TaskView } from "../core/taskView";
+import type { SendPlan } from "../core/sendPlan";
+import { taskParamsSummary } from "../core/sendSummary";
+import type { RequestPreview, TaskView } from "../core/taskView";
+import { TaskDebugDetails, TaskPromptAssembly, TaskRequestParams } from "./TaskSendDetails";
 import { useBoardActions, useImageInfo } from "./context";
 import { useShell } from "./shell";
 import { HoverButton, HoverSpan, useHover } from "./hoverInfo";
@@ -97,6 +100,12 @@ export type TaskFlowNode = Node<
     /** 排队 / 执行中：参数与连线锁定。 */
     locked: boolean;
     workflow: WorkflowName;
+    /** 本轮图片输入含上游结果节点（链式编辑）。 */
+    chained: boolean;
+    /** 与实际提交同源的发送计划（用于卡片内纯文本提示词预览）。 */
+    sendPlan: SendPlan | null;
+    /** 与实际提交同源的请求载荷预览（image 为占位说明，收在调试详情内）。 */
+    requestPreview: RequestPreview | null;
     /** 展开后的端口槽（含区域叠加锁定行）。 */
     slots: ImageSlotInfo[];
     /** 当前模型生效的区域渲染方式；null = 不支持区域指示。 */
@@ -787,11 +796,13 @@ function CountField({ count, limit, disabled, onPick }: { count: number; limit: 
 export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskFlowNode>) {
   const port = useShell();
   const { table, apply, availableModels, concurrency, editRegion, previewNode, perform } = useBoardActions();
-  const { node, ports, view, locked, workflow, slots, regionRender, hasPositive, status, summary, expanded, run } = data;
+  const { node, ports, view, locked, workflow, chained, sendPlan, requestPreview, slots, regionRender, hasPositive, status, summary, expanded, run } = data;
   const filledImages = slots.filter((s) => s.kind === "image").length;
-  const outputOptions = node.output_options ?? DEFAULT_OUTPUT_OPTIONS;
+  const hasRegions = slots.some((s) => s.kind === "overlay" || s.rects.length > 0);
   const { reasons, warnings, unreferenced, toggles } = view;
   const [infoOpen, setInfoOpen] = useState(false);
+  const [promptPreviewOpen, setPromptPreviewOpen] = useState(false);
+  const [debugOpen, setDebugOpen] = useState(false);
   const infoButtonRef = useRef<HTMLButtonElement>(null);
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const updateInternals = useUpdateNodeInternals();
@@ -838,8 +849,9 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
     };
   }, [dragFrom, node.id, apply]);
 
-  // 端口数量、顺序或展开状态变化后，React Flow 需要重新测量 Handle 位置。
-  const portSignature = `${expanded}|${ports.negative}|${ports.imageSlots}|${hasPositive}|${slots.map((s) => `${s.kind}:${s.port}:${s.userPort}:${s.label}`).join(",")}`;
+  // 端口数量、顺序、展开状态或上方参数区形态（含提示词补充开关与纯文本预览）变化后，React Flow 需要重新测量 Handle 位置。
+  const previewLen = promptPreviewOpen ? (sendPlan?.text.length ?? 0) : -1;
+  const portSignature = `${expanded}|${node.model}|${node.layer_decomposition}|${ports.layerDecomposition}|${ports.transparentBackground}|${ports.negative}|${ports.imageSlots}|${hasPositive}|${chained}|${hasRegions}|${previewLen}|${slots.map((s) => `${s.kind}:${s.port}:${s.userPort}:${s.label}`).join(",")}`;
   useEffect(() => updateInternals(node.id), [portSignature, node.id, updateInternals]);
 
   const tiers = rule ? sizeTiersOf(rule) : [];
@@ -856,7 +868,10 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
   /** 宽高比：选「自动」转为跟随参考图（当场重算），选具体值转为手动；两者都是一个撤销步。 */
   const setRatio = (next: string) => apply({ kind: "setRatio", taskId: node.id, ratio: next === AUTO_RATIO ? null : next });
   const ratioNote = rule && node.size_spec.ratio !== null ? (isAuto ? autoRatioLabel(rule, node.size_spec) : ratioText(rule, node.size_spec.ratio)) : null;
-  const hover = useHover(taskHoverInfo({ modelName: modelLabel, sizeSpec: node.size_spec, ratioNote, reasons, warnings, status }));
+  const paramsSummary = taskParamsSummary(node, model, { hasImages: filledImages > 0, chained, hasRegions });
+  const hover = useHover(taskHoverInfo({ modelName: modelLabel, sizeSpec: node.size_spec, ratioNote, paramsSummary, reasons, warnings, status }));
+  const sendSummary = expanded ? null : paramsSummary;
+  const copyPayload = (json: string) => void port.media.copyText(json).catch(() => {});
   const target = { kind: "node", nodeId: node.id } as const;
 
   return (
@@ -889,12 +904,7 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
               ⓘ
             </HoverButton>
           </div>
-          {isFlashShape(model) && (
-            <div className="field nodrag">
-              <label>输出格式 <select aria-label="输出格式" value={outputOptions.output_format} disabled={locked} onChange={(e) => apply({ kind: "setOutputOptions", taskId: node.id, options: { ...outputOptions, output_format: e.target.value as "png" | "jpeg" } })}><option value="png">PNG</option><option value="jpeg">JPEG</option></select></label>
-              <label><input type="checkbox" checked={outputOptions.watermark} disabled={locked} onChange={(e) => apply({ kind: "setOutputOptions", taskId: node.id, options: { ...outputOptions, watermark: e.target.checked } })} />水印</label>
-            </div>
-          )}
+          <TaskRequestParams node={node} model={model} locked={locked} apply={apply} />
           {infoOpen && <ModelInfo modelId={node.model} onClose={() => setInfoOpen(false)} triggerRef={infoButtonRef} />}
 
           {(ports.layerDecomposition || ports.transparentBackground) && (
@@ -935,10 +945,23 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
               )}
             </div>
           )}
+          <TaskPromptAssembly
+            node={node}
+            model={model}
+            locked={locked}
+            chained={chained}
+            imageCount={filledImages}
+            hasRegions={hasRegions}
+            sendPlan={sendPlan}
+            previewOpen={promptPreviewOpen}
+            onTogglePreview={() => setPromptPreviewOpen((v) => !v)}
+            apply={apply}
+          />
         </>
       ) : (
         <div className="task-summary">
           <div>{modelLabel}</div>
+          {sendSummary && <div className="task-summary-meta muted small">{sendSummary}</div>}
         </div>
       )}
 
@@ -1080,6 +1103,19 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
         )}
       </div>
 
+      {expanded && (
+        <TaskDebugDetails
+          node={node}
+          model={model}
+          locked={locked}
+          chained={chained}
+          preview={requestPreview}
+          open={debugOpen}
+          onToggle={() => setDebugOpen((v) => !v)}
+          onCopy={copyPayload}
+          apply={apply}
+        />
+      )}
       {expanded && reasons.length > 0 && (
         <ul className={hasError ? "error-list" : "hint-list"}>
           {reasons.map((r) => (

@@ -5,10 +5,10 @@ import type { FittedRecord } from "./fitImage";
 import type { Board, LayerRecord, RegionRender } from "./board";
 
 export type { LayerRecord };
-import type { ReferenceImage, OutputOptions } from "./gateway";
+import type { OptimizePromptMode, ReferenceImage, OutputOptions } from "./gateway";
 import { validLayerBox, validTextRecognition } from "./gateway";
 import { joinPath } from "./paths";
-import type { SendPlan } from "./sendPlan";
+import type { PromptOptions, SendPlan } from "./sendPlan";
 import type { SizeSpec } from "./size";
 
 export interface TaskFs {
@@ -127,6 +127,8 @@ export interface SubmissionPlan {
   layerTextRecognition?: boolean;
   transparentBackground: boolean;
   outputOptions?: OutputOptions;
+  promptOptions?: PromptOptions;
+  optimizePromptMode?: OptimizePromptMode;
   capabilityFormatVersion: number;
   capabilityTableSha256: string;
   /** 按参考图序号排列；叠加图紧随其原图。bytes 是发给模型的快照；fitted = 按模型规则处理过。 */
@@ -170,8 +172,21 @@ export interface TaskRecord {
   layer_text_recognition?: boolean;
   transparent_background: boolean;
   output_options?: OutputOptions;
+  prompt_options?: PromptOptions;
+  optimize_prompt_mode?: OptimizePromptMode;
   /** 按发送序号排列。 */
   references: TaskRecordReference[];
+}
+
+function optionalRecordFields(plan: SubmissionPlan): Partial<TaskRecord> {
+  return {
+    ...(plan.layerSize ? { layer_size: plan.layerSize } : {}),
+    ...(plan.layerMaxImages === undefined ? {} : { layer_max_images: plan.layerMaxImages }),
+    ...(plan.layerTextRecognition ? { layer_text_recognition: true } : {}),
+    ...(plan.outputOptions ? { output_options: plan.outputOptions } : {}),
+    ...(plan.promptOptions ? { prompt_options: plan.promptOptions } : {}),
+    ...(plan.optimizePromptMode ? { optimize_prompt_mode: plan.optimizePromptMode } : {}),
+  };
 }
 
 /** 写参考图快照 reference-N.ext 与 task.json；返回任务目录（相对数据根，正斜杠）与发给网关的参考图。 */
@@ -201,10 +216,7 @@ export async function writeSubmission(fs: Pick<TaskFs, "writeNewFile">, userRoot
     size_spec: plan.sizeSpec,
     size: plan.size,
     layer_decomposition: plan.layerDecomposition,
-    ...(plan.layerSize ? { layer_size: plan.layerSize } : {}),
-    ...(plan.layerMaxImages === undefined ? {} : { layer_max_images: plan.layerMaxImages }),
-    ...(plan.layerTextRecognition ? { layer_text_recognition: true } : {}),
-    ...(plan.outputOptions ? { output_options: plan.outputOptions } : {}),
+    ...optionalRecordFields(plan),
     transparent_background: plan.transparentBackground,
     references,
   };

@@ -26,10 +26,12 @@ initial.edges = [
 
 const port = createFakePort();
 
+const allModels = { source: "live" as const, ids: BUILTIN_TABLE.models.map((m) => m.model_id), fetchedAt: "2026-11-26T09:00:00Z" };
+
 function Harness() {
   const [board, setBoard] = useState<Board>(initial);
   const apply = (change: BoardChange): EditResult | null => {
-    const result = editBoard(board, change, { table: BUILTIN_TABLE, discovery: { source: "none" }, locked: new Set(), imageSize: () => [1024, 1024], newId: () => "result-1" });
+    const result = editBoard(board, change, { table: BUILTIN_TABLE, discovery: allModels, locked: new Set(), imageSize: () => [1024, 1024], newId: () => "result-1" });
     setBoard(result.board);
     return result;
   };
@@ -41,7 +43,7 @@ function Harness() {
     createElement(ReactFlowProvider, null, createElement(ShellProvider, { port, children: createElement(BoardCanvas, {
       board, boardFile: "repro.json", table: BUILTIN_TABLE, userRoot: "/~", apply, check: () => null,
       locked: new Set<string>(), onUndo: () => {}, onRedo: () => {}, undoLabel: null, redoLabel: null,
-      toast: () => {}, discovery: { source: "none" }, concurrency: 2, runNodes: new Map(), handled: new Set<string>(),
+      toast: () => {}, discovery: allModels, concurrency: 2, runNodes: new Map(), handled: new Set<string>(),
       onRun: () => {}, onCancelTask: () => {}, onRegenerate: () => {}, onViewSendText: () => {}, toolbarSlot: null, focus: null, theme: "light",
     }) })),
   );

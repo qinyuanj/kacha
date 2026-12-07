@@ -6,6 +6,7 @@ import type { BoardEdge, ReferenceNode, ResultNode } from "./board";
 import type { MenuItem } from "./contextMenu";
 import { imagePortIndex } from "./graph";
 import type { TaskStatus } from "./run";
+import { recordParamsSummary } from "./sendSummary";
 import type { SizeSpec } from "./size";
 import type { UnrunnableReason } from "./taskView";
 
@@ -38,6 +39,10 @@ export function sizeSpecText(spec: SizeSpec): string {
   return spec.tier !== null ? `${spec.tier} · ${spec.ratio ?? "?"}` : `${spec.width ?? "?"}×${spec.height ?? "?"}`;
 }
 
+function paramsLines(summary: string | null | undefined): HoverLine[] {
+  return summary ? [line("参数", summary)] : [];
+}
+
 export function resultHoverInfo({
   node,
   modelName,
@@ -62,6 +67,7 @@ export function resultHoverInfo({
     line("模型", modelName),
     line("提示词", record.prompt, { clamp: PROMPT_CLAMP_LINES }),
     line("尺寸", sizeSpecText(record.size_spec)),
+    ...paramsLines(recordParamsSummary(record)),
     line("时间", Number.isNaN(time.getTime()) ? record.submitted_at : formatTime(time)),
     line("任务", node.task_id, { mono: true }),
     ...alphaLines(image),
@@ -122,6 +128,7 @@ export function taskHoverInfo({
   modelName,
   sizeSpec,
   ratioNote = null,
+  paramsSummary = null,
   reasons,
   warnings,
   status,
@@ -130,6 +137,8 @@ export function taskHoverInfo({
   sizeSpec: SizeSpec;
   /** 宽高比的显示文本（自动状态为「自动（16:9 · 图1）」）；缺省按 size_spec 原样。 */
   ratioNote?: string | null;
+  /** 白话参数摘要（保存格式、AI 水印、提示词润色、只发原词等）；无非默认参数时可空。 */
+  paramsSummary?: string | null;
   /** 不可运行原因（取自生成任务视图）：错误标红，未就绪不标红。 */
   reasons: UnrunnableReason[];
   warnings: string[];
@@ -138,6 +147,7 @@ export function taskHoverInfo({
   return [
     line("模型", modelName),
     line("尺寸", taskSizeText(sizeSpec, ratioNote)),
+    ...paramsLines(paramsSummary),
     ...(status ? statusLines(status) : []),
     ...reasons.map((r) => line(null, r.text, r.category === "error" ? { tone: "error" } : {})),
     ...warnings.map((w) => line(null, w, { tone: "warn" })),

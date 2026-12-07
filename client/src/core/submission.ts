@@ -1,13 +1,14 @@
 // 提交前的纯函数：脏判据快照、运行范围、二次确认清单。
-import type { OutputOptions } from "./gateway";
-import { isFlashShape, outputOptions } from "./gateway";
+import type { OptimizePromptMode, OutputOptions } from "./gateway";
+import { defaultOptimizePromptMode, defaultOutputOptions, effectiveOutputOptions, isFlashShape, outputOptions, sameOutputOptionsValue, supportedOptimizePromptModes, supportsWatermarkParam } from "./gateway";
 import { findTask, copyTaskIds, runCopies, type Board, type Region, type TaskNode } from "./board";
 import { findModel, type CapabilityTable } from "./capabilities";
-import { imageEdges, imageKey, imageSources, promptText } from "./graph";
-import type { SendPlan } from "./sendPlan";
+import { chainedEdit, imageEdges, imageKey, imageSources, promptText } from "./graph";
+import { isDefaultPromptOptions, resolvePromptOptions, type PromptOptions, type SendPlan } from "./sendPlan";
+import { taskParamsSummary } from "./sendSummary";
 import type { SizeSpec } from "./size";
 import { readOutcome, type TaskFs, type TaskOutcome } from "./taskDir";
-import { sendPlanOf, taskView, type TaskFacts, type UnrunnableReason } from "./taskView";
+import { requestPreviewOf, sendPlanOf, taskView, type RequestPreview, type TaskFacts, type UnrunnableReason } from "./taskView";
 import { groupCopies } from "./nodeCopies";
 import type { CopiesByNode, NodeRunState } from "./runner";
 
@@ -24,14 +25,37 @@ export interface Snapshot {
   layer_decomposition: boolean;
   transparent_background: boolean;
   output_options?: OutputOptions;
+  prompt_options?: PromptOptions;
+  optimize_prompt_mode?: OptimizePromptMode;
   layer_size?: import("./gateway").LayerSize;
   images: SnapshotImage[];
+}
+
+function snapshotOutputOptions(task: TaskNode, model: ReturnType<typeof findModel>): { output_options?: OutputOptions } {
+  if (isFlashShape(model)) return { output_options: outputOptions(task.output_options) };
+  if (!model || !supportsWatermarkParam(model) || !task.output_options) return {};
+  const effective = effectiveOutputOptions(model, task.output_options);
+  return sameOutputOptionsValue(effective, defaultOutputOptions(model)) ? {} : { output_options: effective };
+}
+
+function snapshotExperimentOptions(task: TaskNode, model: ReturnType<typeof findModel>): Pick<Snapshot, "prompt_options" | "optimize_prompt_mode"> {
+  const promptOpts = !isDefaultPromptOptions(task.prompt_options) ? { prompt_options: resolvePromptOptions(task.prompt_options) } : {};
+  const supported = supportedOptimizePromptModes(model);
+  const optMode =
+    supported.length > 1 &&
+    task.optimize_prompt_mode !== undefined &&
+    supported.includes(task.optimize_prompt_mode) &&
+    task.optimize_prompt_mode !== defaultOptimizePromptMode(model)
+      ? { optimize_prompt_mode: task.optimize_prompt_mode }
+      : {};
+  return { ...promptOpts, ...optMode };
 }
 
 export function snapshotOf(board: Board, table: CapabilityTable, taskId: string): Snapshot | null {
   const task = findTask(board, taskId);
   if (!task) return null;
-  const flash = isFlashShape(findModel(table, task.model));
+  const model = findModel(table, task.model);
+  const flash = isFlashShape(model);
   const images = imageEdges(board, taskId).flatMap((e): SnapshotImage[] => {
     const src = board.nodes.find((n) => n.id === e.from[0]);
     if (src?.type === "reference") return [{ kind: "reference", path: src.path, sha256: src.sha256, region: e.region }];
@@ -45,7 +69,8 @@ export function snapshotOf(board: Board, table: CapabilityTable, taskId: string)
     size_spec: { tier: task.size_spec.tier, ratio: task.size_spec.ratio, width: task.size_spec.width, height: task.size_spec.height },
     layer_decomposition: task.layer_decomposition,
     ...(task.layer_decomposition && flash ? { layer_size: task.layer_size ?? "auto" } : {}),
-    ...(flash ? { output_options: outputOptions(task.output_options) } : {}),
+    ...snapshotOutputOptions(task, model),
+    ...snapshotExperimentOptions(task, model),
     transparent_background: task.transparent_background,
     images,
   };
@@ -61,7 +86,7 @@ function canonical(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
-const SNAPSHOT_KEYS: (keyof Snapshot)[] = ["prompt", "negative_prompt", "model", "size_spec", "layer_decomposition", "layer_size", "transparent_background", "output_options", "images"];
+const SNAPSHOT_KEYS: (keyof Snapshot)[] = ["prompt", "negative_prompt", "model", "size_spec", "layer_decomposition", "layer_size", "transparent_background", "output_options", "prompt_options", "optimize_prompt_mode", "images"];
 
 export function isDirty(board: Board, table: CapabilityTable, taskId: string): boolean {
   const task = findTask(board, taskId);
@@ -183,6 +208,10 @@ export interface ConfirmItem {
   firstLine: string;
   /** 当前会发给模型的内容；模型不在能力表内时为 null（任务本就标红、不可运行）。 */
   send: SendPlan | null;
+  /** 白话参数摘要（保存格式、AI 水印、提示词润色、只发原词等）；无摘要时为 null。 */
+  paramsSummary?: string | null;
+  /** 与实际发送同源的请求体 JSON 预览（image 为占位说明）。 */
+  requestPreview?: RequestPreview | null;
   /** 生成任务视图的不可运行原因（两类都拦）；非空 = 不可勾选。 */
   reasons: UnrunnableReason[];
   /** 生成任务视图的警告：仅提示，不阻断。 */
@@ -229,12 +258,21 @@ export function buildConfirmItems(board: Board, table: CapabilityTable, taskIds:
     const view = taskView(board, table, taskId, facts);
     if (!task || !view) return [];
     const prompt = promptText(board, taskId, "positive");
+    const model = findModel(table, task.model);
+    const edges = imageEdges(board, taskId);
+    const paramsSummary = taskParamsSummary(task, model, {
+      hasImages: edges.length > 0,
+      chained: chainedEdit(board, taskId),
+      hasRegions: edges.some((e) => (e.region?.rects.length ?? 0) > 0),
+    });
     return [
       {
         taskId,
-        modelName: findModel(table, task.model)?.display_name ?? task.model,
+        modelName: model?.display_name ?? task.model,
         firstLine: prompt.split("\n").find((line) => line.trim())?.trim() ?? "",
         send: sendPlanOf(board, table, taskId),
+        paramsSummary,
+        requestPreview: requestPreviewOf(board, table, taskId),
         reasons: view.reasons,
         warnings: view.warnings,
       },
