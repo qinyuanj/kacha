@@ -46,7 +46,7 @@ test("真实浏览器：精简工具栏与画板菜单键盘链路", async ({ pa
   await page.keyboard.press("ArrowDown");
   await expect(newTask).toBeFocused();
   await page.keyboard.press("End");
-  await expect(page.getByRole("menuitem", { name: "添加参考图…" })).toBeFocused();
+  await expect(page.getByRole("menuitem", { name: "粘贴" })).toBeFocused();
   await page.keyboard.press("Home");
   await expect(newPrompt).toBeFocused();
   await page.keyboard.press("Enter");

@@ -37,7 +37,7 @@ export function PreviewHeader(props: {
       )}
       {solo !== null && <span className="badge">单层：图层{solo + 1}</span>}
       {outlineCount > 0 && !editing && (
-        <label className="small" title="本次编辑框选的修改区域（只读描边，来自产出任务的提交快照）">
+        <label className="small" title="本次编辑框选的修改区域（只读）">
           <input type="checkbox" checked={showOutlines} onChange={(e) => props.onShowOutlines(e.target.checked)} />
           区域轮廓
         </label>

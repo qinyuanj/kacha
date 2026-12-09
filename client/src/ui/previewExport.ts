@@ -15,7 +15,7 @@ export const exportFailedText = (reason: string) => `导出失败：${reason}`;
 export const exportOneText = "已开始下载";
 
 /** 全部图层导出完成的提示。 */
-export const exportAllText = "已保存：底图、全部图层与 layers.json（zip）";
+export const exportAllText = "已保存：底图、全部图层与图层清单（zip）";
 
 /** 跑一次导出：成功给提示，失败给失败提示。 */
 async function runExport(

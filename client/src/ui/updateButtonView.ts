@@ -1,11 +1,11 @@
 // 单一版本入口的样子（#269）：文案固定为当前安装版本，颜色与状态由更新阶段决定。
 //
 // 纯逻辑，不碰 DOM。候选版本只出现在状态说明里，不替换按钮上的当前版本。
-// 绿 = 已是最新；红 = 可推进或正在推进更新；其余阶段普通色。
+// 主强调蓝 = 可推进或正在推进更新；其余阶段（含已是最新）保持中性色。
 import { updateText, type UpdateSnapshot } from "../core/update";
 
 /** 版本入口的色调。 */
-export type UpdateButtonTone = "neutral" | "latest" | "action";
+export type UpdateButtonTone = "neutral" | "action";
 
 /** 版本入口此刻的样子。 */
 export interface UpdateButtonView {
@@ -24,7 +24,7 @@ const TONE: Record<UpdateSnapshot["phase"], UpdateButtonTone> = {
   disabled: "neutral",
   idle: "neutral",
   checking: "neutral",
-  up_to_date: "latest",
+  up_to_date: "neutral",
   available: "action",
   downloading: "action",
   ready: "action",

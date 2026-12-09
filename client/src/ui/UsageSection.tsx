@@ -16,7 +16,7 @@ function UsageSummary({ usage }: { usage: Usage }) {
     <>
       <div className="muted small form-hint">{usageBreakdown(usage)}</div>
       <div className="muted small form-hint" data-testid="usage-note">
-        用量按文件长度累加：导入画板包时内容相同的文件共用一份磁盘空间，这里会重复计入，实际占用可能更小；清理也不一定释放显示的全部字节。
+        统计按文件大小累加，实际磁盘占用可能略小。
       </div>
       <div className="muted small form-hint" data-testid="usage-dates">
         {usageByDate(usage)}
@@ -44,7 +44,7 @@ function UnreferencedRow({ usage, busy, onClean }: { usage: Usage; busy: boolean
           {unreadableNotice(usage.unreadable_board)}
         </div>
       )}
-      <div className="muted small form-hint">这里只清理没有任何画板引用的任务目录；操作前请先备份数据根。</div>
+      <div className="muted small form-hint">操作前请先备份数据根。</div>
     </>
   );
 }

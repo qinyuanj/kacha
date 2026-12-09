@@ -43,8 +43,7 @@ export function DataRootSection({ actions }: { actions: DataRootActions }) {
 		<>
 			<RootRow root={root} busy={busy} onMove={move} />
 			<div className="muted small form-hint">
-				画板、任务目录、导入参考图与设置会整份复制到新位置并逐字节校验，成功后才切换；
-				失败或中途取消时数据仍在原位置。API 密钥随同一份数据搬迁，换位置不改变本机画板身份。
+				现有画板、任务目录与设置会完整复制到新位置，确认无误后再切换；失败或取消时原数据不受影响。
 			</div>
 			{message !== null && <div className="muted small form-hint" data-testid="data-root-message">{message}</div>}
 		</>

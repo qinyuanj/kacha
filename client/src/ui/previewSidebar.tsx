@@ -110,8 +110,8 @@ export function LayerSidebar(props: {
         <button disabled={busy} onClick={props.onExportBase}>
           保存底图
         </button>
-        <button disabled={busy} onClick={props.onExportAll} title="选一个目录，写入底图、全部图层文件与 layers.json（重名自动加序号）">
-          保存全部图层 + layers.json
+        <button disabled={busy} onClick={props.onExportAll} title="选一个目录，保存底图、全部图层与图层清单（重名自动加序号）">
+          保存全部图层与清单
         </button>
       </div>
     </div>

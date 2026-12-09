@@ -21,6 +21,16 @@ export function nextPasteClip(clip: Clip): Clip {
   return { ...clip, nodes: clip.nodes.map((n) => ({ ...n, pos: [n.pos[0] + PASTE_OFFSET, n.pos[1] + PASTE_OFFSET] as [number, number] })) };
 }
 
+/** 把剪贴板节点整体平移，使 pasteClip 加上 PASTE_OFFSET 后包围盒左上角正好落在目标坐标 at。 */
+export function placeClipAt(clip: Clip, at: [number, number]): Clip {
+  if (!clip.nodes.length) return clip;
+  const minX = Math.min(...clip.nodes.map((n) => n.pos[0]));
+  const minY = Math.min(...clip.nodes.map((n) => n.pos[1]));
+  const dx = Math.round(at[0]) - minX - PASTE_OFFSET;
+  const dy = Math.round(at[1]) - minY - PASTE_OFFSET;
+  return { ...clip, nodes: clip.nodes.map((n) => ({ ...n, pos: [n.pos[0] + dx, n.pos[1] + dy] as [number, number] })) };
+}
+
 /** 键盘事件的形状：判定只读这些字段；preventDefault 由判定按原时机调用（KeyboardEvent 原样传进来即可）。 */
 interface ShortcutInput {
   key: string;

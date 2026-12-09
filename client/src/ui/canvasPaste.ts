@@ -7,7 +7,7 @@ import type { BoardChange } from "../core/edit";
 import type { ClipboardContent } from "../core/clipboardDispatch";
 import type { PasteContext } from "../core/pageInput";
 import { clipboardNoticeText, pasteRefusalText, PASTE_TEXT } from "./boardText";
-import { nextPasteClip, readClipboard, writeClipboard } from "./canvasKeyboard";
+import { nextPasteClip, placeClipAt, readClipboard, writeClipboard } from "./canvasKeyboard";
 import { applyPasteEffect, pasteEffect, type PasteSinks } from "./canvasPasteApply";
 import { decideClipboardPaste, pastePosition } from "./canvasPasteFacts";
 
@@ -33,6 +33,60 @@ interface Options {
   isEditableTarget: (target: EventTarget | null) => boolean;
   /** 读系统剪贴板（端口）：桌面壳直接读取原生快照，读不到时明确提示。 */
   readClipboard: () => Promise<ClipboardContent | null>;
+}
+
+export interface ExecuteCanvasPasteOptions {
+  /** 落点（画布坐标）。 */
+  at: [number, number];
+  readOnly: boolean;
+  modal: boolean;
+  textFocus: boolean;
+  /** true = 用户显式点击右键「粘贴」：普通文本不静默放行而给明确提示，节点按落点对齐。 */
+  explicit?: boolean;
+  readClipboard: () => Promise<ClipboardContent | null>;
+  apply: (change: BoardChange) => void;
+  toast: (message: string) => void;
+  importPastedImages: (files: File[], at: { x: number; y: number }) => void;
+}
+
+/** 读取系统剪贴板并执行一次画板粘贴（Ctrl+V 与空白处右键「粘贴」共用）。 */
+export async function executeCanvasPaste(opts: ExecuteCanvasPasteOptions): Promise<void> {
+  const snapshot = await opts.readClipboard().catch(() => null);
+  if (!snapshot) {
+    opts.toast(PASTE_TEXT.unavailable);
+    return;
+  }
+  const context: PasteContext = {
+    // board 恒为 true：画布只在有画板时挂载，「没有画板就放行」由登录页 / 空工作台不挂载兑现。
+    board: true,
+    readOnly: opts.readOnly,
+    modal: opts.modal,
+    textFocus: opts.textFocus,
+    hasNodeClip: (readClipboard()?.nodes.length ?? 0) > 0,
+    at: opts.at,
+  };
+  const action = decideClipboardPaste(snapshot, context);
+  if (opts.explicit && action.kind === "pass") {
+    opts.toast(PASTE_TEXT.unsupported);
+    return;
+  }
+  const readClip = () => {
+    const clip = readClipboard();
+    return clip && opts.explicit ? placeClipAt(clip, opts.at) : clip;
+  };
+  const effect = pasteEffect(action, {
+    images: () => snapshot.images,
+    readClipboard: readClip,
+    refuseText: pasteRefusalText,
+    noticeText: clipboardNoticeText,
+  });
+  const sinks: PasteSinks = {
+    toast: opts.toast,
+    importPastedImages: opts.importPastedImages,
+    apply: opts.apply,
+    writeClipboard: (clip) => writeClipboard(nextPasteClip(clip)),
+  };
+  applyPasteEffect(effect, sinks);
 }
 
 /** 页面级粘贴：剪贴板里是本应用的节点标记就粘节点，是图片就落成参考图，其余（文本、读不到的文件）放行或提示。 */
@@ -72,23 +126,6 @@ export function useCanvasPaste({
   }, [wrapper]);
 
   useEffect(() => {
-    /** 落地动作接到的界面能力：提示、落图、写画板、错开剪贴板。 */
-    const sinks: PasteSinks = {
-      toast,
-      importPastedImages,
-      apply,
-      writeClipboard: (clip) => writeClipboard(nextPasteClip(clip)),
-    };
-    /** 分派时要看的界面状态（与 #96 同一份）。 */
-    const context = (at: [number, number]): PasteContext => ({
-      // board 恒为 true：画布只在有画板时挂载，「没有画板就放行」由登录页 / 空工作台不挂载兑现。
-      board: true,
-      readOnly,
-      modal: modalOpen || dialogOpen.current,
-      textFocus: isEditableTarget(document.activeElement),
-      hasNodeClip: (readClipboard()?.nodes.length ?? 0) > 0,
-      at,
-    });
     /** 落点：最后一次指针位置换算成画布坐标，没进过画布就取视口中央。 */
     const landing = () =>
       pastePosition({
@@ -96,20 +133,6 @@ export function useCanvasPaste({
         center: centerPosition,
         toFlow: (client) => positionOf.current(client),
       });
-    /** 分派结局 → 落地动作 → 接上界面；返回是否吞掉这次粘贴。 */
-    const run = (action: Parameters<typeof pasteEffect>[0], images: () => File[]): boolean =>
-      applyPasteEffect(pasteEffect(action, { images, readClipboard, refuseText: pasteRefusalText, noticeText: clipboardNoticeText }), sinks);
-
-    /** 桌面壳的路：系统剪贴板要经 Go 读，是异步的（等主线程）。 */
-    const pasteFromNative = () => {
-      const at = landing();
-      void (async () => {
-        const snapshot = await readClipboardPort().catch(() => null);
-        if (!snapshot) { toast(PASTE_TEXT.unavailable); return; }
-        const action = decideClipboardPaste(snapshot, context(at));
-        run(action, () => snapshot.images);
-      })();
-    };
 
     const onPaste = (event: ClipboardEvent) => {
       if (modalOpen || dialogOpen.current) return;
@@ -118,7 +141,16 @@ export function useCanvasPaste({
       if (isEditableTarget(document.activeElement) && (event.clipboardData?.getData("text/plain") ?? "") !== "") return;
       // 原生读取是异步的，必须在事件返回前阻止 WebView 的默认粘贴。
       event.preventDefault();
-      pasteFromNative();
+      void executeCanvasPaste({
+        at: landing(),
+        readOnly,
+        modal: modalOpen || dialogOpen.current,
+        textFocus: isEditableTarget(document.activeElement),
+        readClipboard: readClipboardPort,
+        apply,
+        toast,
+        importPastedImages,
+      });
     };
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);

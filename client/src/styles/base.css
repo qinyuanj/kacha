@@ -134,7 +134,9 @@ input:disabled,
 textarea:disabled,
 select:disabled {
   color: var(--text-3);
-  background: var(--surface-sunken);
+  /* 只改底色，不能用 background 简写，否则会重置 select 的 background-repeat / background-position，
+   * 暗色下权重更高的 :root:not([data-theme="light"]) select 重新挂回箭头 SVG 后会平铺遮字。 */
+  background-color: var(--surface-sunken);
   cursor: default;
 }
 
@@ -247,4 +249,10 @@ progress::-moz-progress-bar {
 .icon-button:hover {
   color: var(--text-1);
   background: var(--control-hover);
+}
+/* 统一内联 SVG 图标基线与防压缩。 */
+.ui-icon {
+  display: inline-block;
+  vertical-align: middle;
+  flex-shrink: 0;
 }

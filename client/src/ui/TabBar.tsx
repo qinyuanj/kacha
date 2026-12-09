@@ -2,6 +2,7 @@
 // 判定在 ui/tabView.ts，这里只留接线与 DOM 摆放。
 import { useCallback, useState } from "react";
 import { ContextMenu } from "./ContextMenu";
+import { CloseIcon, PlusIcon } from "./icons";
 import { useShell } from "./shell";
 import type { Session } from "./useBoardSessions";
 import { canRename, renameDraftOf, renameKeyOf, tabClassOf, tabPackMenu, tabTitleOf } from "./tabView";
@@ -67,7 +68,7 @@ function TabItem(props: {
           props.onClose();
         }}
       >
-        ×
+        <CloseIcon size={12} />
       </button>
     </div>
   );
@@ -120,7 +121,7 @@ export function TabBar({ sessions, activeKey, onActivate, onClose, onRename, onC
         />
       ))}
       <button className="tab-new" title="新建画板" onClick={onCreate}>
-        ＋
+        <PlusIcon />
       </button>
       {menuSession && menu && (
         <TabMenu session={menuSession} at={menu.at} onExport={() => onExportPack(menuSession.key)} onClose={closeMenu} />

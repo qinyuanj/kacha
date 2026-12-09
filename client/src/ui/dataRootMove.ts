@@ -17,7 +17,7 @@ export interface DataRootActions {
 const CANCELLED = moveMessageOf({ kind: "cancelled" });
 
 export function confirmTextOf(target: string): string {
-	return `把本机数据迁到 ${target}？\n\n内容会整份复制并逐字节校验，成功后才切换；旧位置保留不动。`;
+	return `把本机数据迁到 ${target}？\n\n数据会完整复制到新位置，确认无误后再切换；旧位置会保留不动。`;
 }
 
 /** 界面状态里存的是绝对路径：换根之后它们要跟着搬到新位置，否则重启恢复会找不到画板。 */

@@ -49,7 +49,7 @@ async function click(el: HTMLButtonElement): Promise<void> {
 describe("精简后的画板工具栏", () => {
   it("只有撤销、重做、运行，从撤销开始，没有新建按钮或模型下拉", async () => {
     await show({ undoLabel: "移动 2 个节点", redoLabel: "新建提示词" });
-    expect(buttons().map((b) => b.getAttribute("aria-label") ?? b.textContent?.trim())).toEqual(["撤销", "重做", "▶ 运行"]);
+    expect(buttons().map((b) => b.getAttribute("aria-label") ?? b.textContent?.trim())).toEqual(["撤销", "重做", "运行"]);
     expect(container.querySelector("select")).toBeNull();
     expect(container.textContent).not.toContain("＋");
   });

@@ -3,6 +3,7 @@
 // 新建节点继续走右键、拖线、粘贴与文件拖入；文案与提示在 ui/boardToolbarText.ts。
 import { textHoverInfo } from "../core/hoverInfo";
 import { HoverButton } from "./hoverInfo";
+import { PlayIcon, RedoIcon, UndoIcon } from "./icons";
 import { redoHint, runHint, runSuffix, toolbarHint, undoHint } from "./boardToolbarText";
 
 interface Props {
@@ -34,10 +35,10 @@ export function BoardToolbar({
     <div className="board-toolbar-left" role="toolbar" aria-label="画板工具栏">
       <div className="toolbar-group">
         <HoverButton className="toolbar-icon" onClick={onUndo} disabled={disabled || !undoLabel} info={hint(undoHint(undoLabel))} aria-label="撤销">
-          ↶
+          <UndoIcon />
         </HoverButton>
         <HoverButton className="toolbar-icon" onClick={onRedo} disabled={disabled || !redoLabel} info={hint(redoHint(redoLabel))} aria-label="重做">
-          ↷
+          <RedoIcon />
         </HoverButton>
       </div>
       <div className="toolbar-group">
@@ -47,7 +48,7 @@ export function BoardToolbar({
           onClick={onRun}
           info={hint(runHint(generationUnavailable))}
         >
-          ▶ 运行{runSuffix(selectedCount, generationUnavailable)}
+          <PlayIcon /> 运行{runSuffix(selectedCount, generationUnavailable)}
         </HoverButton>
       </div>
     </div>

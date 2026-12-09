@@ -52,7 +52,7 @@ describe("画布工具栏接线", () => {
   it("portal 进槽位后只有撤销 / 重做 / 运行，没有模型下拉", async () => {
     await show(createFakePort(), { undoLabel: "移动 2 个节点", redoLabel: "新建提示词" });
     expect(slot.querySelector('[role="toolbar"][aria-label="画板工具栏"]')).not.toBeNull();
-    expect(buttons().map((b) => b.getAttribute("aria-label") ?? b.textContent?.trim())).toEqual(["撤销", "重做", "▶ 运行"]);
+    expect(buttons().map((b) => b.getAttribute("aria-label") ?? b.textContent?.trim())).toEqual(["撤销", "重做", "运行"]);
     expect(slot.querySelector("select")).toBeNull();
   });
 

@@ -12,7 +12,7 @@ describe("启动流程", () => {
       uiState: async () => null,
     });
     expect(r.table).toEqual(BUILTIN_TABLE);
-    expect(r.tableError).toContain("读取能力表覆盖文件失败");
+    expect(r.tableError).toContain("读取自定义模型配置失败");
   });
 
   it("读得到界面状态：解析出来", async () => {

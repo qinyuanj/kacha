@@ -59,30 +59,43 @@ function shortcutContextOf(e: KeyboardEvent, opts: Options) {
 /**
  * 复制图片（#130）：把这张图写进系统剪贴板。
  *
- * 立即拦掉原生复制，避免默认动作在异步写入完成后再覆盖一遍；失败只说一句话并指向「另存为…」，
- * 不改画板、不新增节点、不构成撤销步，也不碰应用内的节点剪贴板（ADR 0021 / 0023）。
+ * 失败只说一句话并指向「另存为…」，不改画板、不新增节点、不构成撤销步，
+ * 也不碰应用内的节点剪贴板（ADR 0021 / 0023）。
  */
-function copyImageShortcut(e: KeyboardEvent, path: string, format: string, opts: Options): void {
-  e.preventDefault();
-  const absPath = resolveFromRoot(opts.port.userRoot, path);
-  void opts.port.media
+function copyImageToClipboard(path: string, format: string, port: ShellPort, toast: (message: string) => void): void {
+  const absPath = resolveFromRoot(port.userRoot, path);
+  void port.media
     .copyImage(absPath, format)
     .then((result) => {
-      if (!result.ok) opts.toast(imageCopyFailureText(result.reason, result.detail));
+      if (!result.ok) toast(imageCopyFailureText(result.reason, result.detail));
     })
-    .catch((error) => opts.toast(imageCopyFailureText(errorText(error))));
+    .catch((error) => toast(imageCopyFailureText(errorText(error))));
 }
 
-/** 复制节点：写应用内剪贴板与系统剪贴板里的节点标记（#96）。 */
-function copyNodesShortcut(e: KeyboardEvent, opts: Options): void {
-  const clip = copySelection(opts.boardRef.current, [...opts.selectedRef.current]);
+/** 复制节点：写应用内剪贴板与系统剪贴板里的节点标记（#96）。返回是否写入了节点。 */
+function copyNodesToClipboard(board: Board, selectedIds: string[], port: ShellPort, toast: (message: string) => void): boolean {
+  const clip = copySelection(board, selectedIds);
   writeClipboard(clip);
-  if (!clip.nodes.length) return;
-  // 先拦掉浏览器的原生复制：默认复制动作在本处理器之后才写剪贴板，会把刚写好的标记冲掉。
-  e.preventDefault();
+  if (!clip.nodes.length) return false;
   // 同时向系统剪贴板写一段节点标记（#96）：Ctrl+V 靠它分辨该粘节点还是该落一张剪贴板里的图。
   // 写不进去时粘贴节点会失效，所以给一句话和一条可用的替代动作，而不是静默失败。
-  void opts.port.media.copyText(nodeMarker(clip.nodes.length)).catch(() => opts.toast(PASTE_TEXT.markerUnwritable));
+  void port.media.copyText(nodeMarker(clip.nodes.length)).catch(() => toast(PASTE_TEXT.markerUnwritable));
+  return true;
+}
+
+/**
+ * 执行一次画板复制（Ctrl+C 与右键菜单「复制」共用）：
+ * 单选一张参考图或结果图 → 复制图片；其余非空选区 → 复制节点并写系统标记。
+ * 返回 true 表示已处理（键盘通道据此拦掉浏览器原生复制）。
+ */
+export function executeCopySelection(board: Board, selectedIds: string[], port: ShellPort, toast: (message: string) => void): boolean {
+  const outcome = copyOutcome(board, selectedIds);
+  if (outcome.kind === "nothing") return false;
+  if (outcome.kind === "image") {
+    copyImageToClipboard(outcome.path, outcome.format, port, toast);
+    return true;
+  }
+  return copyNodesToClipboard(board, selectedIds, port, toast);
 }
 
 function hasSelectedText(): boolean {
@@ -93,15 +106,13 @@ function hasSelectedText(): boolean {
  * 复制：Ctrl+C 的语义只看选区（#98 / #130），判定在 copySelection（纯逻辑），这里只执行。
  *
  * 用户已在卡片内选中只读文本（如实际发送载荷 JSON）时，把 Ctrl+C 让给浏览器原生文本复制。
- * 单选一张参考图或结果图 → 复制图片；其余选区 → 复制节点标记。两条路各写各的：
- * 复制图片不写标记，复制节点不写图片，粘贴时不会互相误判（ADR 0021）。
+ * 立即拦掉原生复制，避免默认动作在异步写入完成后把刚写好的图片或标记冲掉。
  */
 function copyShortcut(e: KeyboardEvent, opts: Options): void {
   if (hasSelectedText()) return;
-  const outcome = copyOutcome(opts.boardRef.current, [...opts.selectedRef.current]);
-  if (outcome.kind === "nothing") return;
-  if (outcome.kind === "image") return copyImageShortcut(e, outcome.path, outcome.format, opts);
-  copyNodesShortcut(e, opts);
+  if (executeCopySelection(opts.boardRef.current, [...opts.selectedRef.current], opts.port, opts.toast)) {
+    e.preventDefault();
+  }
 }
 
 /** 执行一条命令：撤销 / 重做交给画板会话；复制按目标写图片，或写应用内节点剪贴板与系统标记。 */

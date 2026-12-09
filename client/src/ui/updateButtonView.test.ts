@@ -1,7 +1,7 @@
 // 单一版本入口的样子（#269）：文案固定为当前安装版本，颜色与状态由阶段决定。
 import { describe, expect, it } from "vitest";
 import { emptySnapshot, type UpdateSnapshot } from "../core/update";
-import { updateButtonView } from "./updateButtonView";
+import { updateButtonView, type UpdateButtonTone } from "./updateButtonView";
 
 /** 按阶段造一个真实快照；候选版本与当前版本故意不同，确保按钮不切换文案。 */
 const at = (phase: UpdateSnapshot["phase"], overrides: Partial<UpdateSnapshot> = {}): UpdateSnapshot => ({
@@ -10,13 +10,13 @@ const at = (phase: UpdateSnapshot["phase"], overrides: Partial<UpdateSnapshot> =
   ...overrides,
 });
 
-type Case = [UpdateSnapshot["phase"], "neutral" | "latest" | "action", string, Partial<UpdateSnapshot>?];
+type Case = [UpdateSnapshot["phase"], UpdateButtonTone, string, Partial<UpdateSnapshot>?];
 
 const cases: Case[] = [
   ["disabled", "neutral", "自动更新尚不可用"],
   ["idle", "neutral", "尚未检查更新"],
   ["checking", "neutral", "正在检查更新…"],
-  ["up_to_date", "latest", "已是最新版本"],
+  ["up_to_date", "neutral", "已是最新版本"],
   ["available", "action", "发现新版本 9.9.9，准备下载", { version: "9.9.9" }],
   ["downloading", "action", "正在下载 9.9.9（40%）", { version: "9.9.9", downloaded: 40, total: 100 }],
   ["ready", "action", "新版本 9.9.9 已下载并验签，可安装", { version: "9.9.9" }],

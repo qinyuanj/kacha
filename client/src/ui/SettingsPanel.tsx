@@ -2,6 +2,7 @@
 // 可见判定在 ui/settingsPanelView.ts（#137），这里只留接线与 DOM 摆放。
 import { useEffect, useRef, useState } from "react";
 import { useShell } from "./shell";
+import { CloseIcon } from "./icons";
 import { DataRootSection } from "./DataRootSection";
 import type { DataRootActions } from "./dataRootMove";
 import { DiagnosticsSection } from "./DiagnosticsSection";
@@ -47,7 +48,6 @@ function ConnectionRow({
   return (
     <>
       <div className="form-row">
-        <span className="form-row-label">连接测试</span>
         <button onClick={onTest} disabled={!canTest}>{testLabel}</button>
         {testResult && <span className={testResult.ok ? "ok-text" : "form-error"}>{connectionText(testResult)}</span>}
       </div>
@@ -76,7 +76,7 @@ function ConcurrencyRow({
         <input type="number" min={MIN_CONCURRENCY} max={MAX_CONCURRENCY} value={draft} onChange={(e) => onChange(e.target.value)} onBlur={onBlur} />
         <span className="form-row-hint">{concurrencyHint}</span>
       </label>
-      {highConcurrency && <div className="muted small form-hint">qwen 模型曾在 6 个以上并发时触发网关限流；限流时整条队列会暂停等待。</div>}
+      {highConcurrency && <div className="muted small form-hint">高并发可能触发网关限流，触发后队列会自动暂停等待。</div>}
     </>
   );
 }
@@ -176,7 +176,7 @@ export function SettingsPanel({ settings, onClose, dataRoot }: Props) {
         <div className="modal-head">
           <h2>高级设置</h2>
           {version && <span className="muted small">版本 {version}</span>}
-          <button ref={closeRef} className="icon-button" aria-label="关闭" onClick={onClose}>✕</button>
+          <button ref={closeRef} className="icon-button" aria-label="关闭" onClick={onClose}><CloseIcon /></button>
         </div>
         {settings.fileProblem && <div className="notice notice-warn">{settings.fileProblem}</div>}
 
@@ -190,7 +190,7 @@ export function SettingsPanel({ settings, onClose, dataRoot }: Props) {
             <input type="password" value={apiKeyDraft} onChange={(e) => setApiKeyDraft(e.target.value)} placeholder="粘贴团队网关 API 密钥" autoComplete="off" spellCheck={false} />
             <button onClick={() => void clearKey()} disabled={saving || !apiKeyDraft.trim()}>清除密钥</button>
           </label>
-          <div className="muted small form-hint">密钥保存在本机并受 Windows 系统保护，不写入设置文件或诊断；更换或清除密钥不会改变本机画板身份。</div>
+          <div className="muted small form-hint">密钥仅保存在本机并受系统保护，不会导出到设置或诊断包。</div>
         </div>
 
         <div className="settings-section">

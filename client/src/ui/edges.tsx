@@ -3,6 +3,7 @@ import { BaseEdge, EdgeLabelRenderer, getBezierPath, useReactFlow, type EdgeProp
 import { memo } from "react";
 import type { HoverInfo } from "../core/hoverInfo";
 import { HoverSpan } from "./hoverInfo";
+import { CloseIcon } from "./icons";
 
 const BoardEdgeView = memo(function BoardEdgeView({
   id,
@@ -36,7 +37,7 @@ const BoardEdgeView = memo(function BoardEdgeView({
             )}
             {showCut && (
               <button className="edge-cut" aria-label="断开连线" onClick={() => void flow.deleteElements({ edges: [{ id }] })}>
-                ×
+                <CloseIcon size={12} />
               </button>
             )}
           </div>

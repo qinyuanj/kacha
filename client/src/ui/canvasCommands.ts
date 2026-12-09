@@ -51,6 +51,10 @@ export interface CanvasCommandDeps {
   /** attachTo = 任务节点 id：只选一张，接到该任务的空图片端口。 */
   pickReferences: (at?: { x: number; y: number }, attachTo?: string) => void;
   saveNodeAs: (nodeId: string) => void | Promise<void>;
+  /** 复制选中的节点或单张图片（与 Ctrl+C 同一套语义）。 */
+  onCopy: (selectedIds: string[]) => void;
+  /** 从剪贴板粘贴图片或节点（at = 落点画布坐标，缺省 = 视口中央）。 */
+  onPaste: (at?: { x: number; y: number }) => void;
   /** 任务节点参数的原地展开切换：画布侧 = setExpandOverrides((o) => toggleExpanded(o, selectedRef.current, nodeId))。 */
   toggleExpand: (nodeId: string) => void;
   toast: (message: string) => void;
@@ -96,10 +100,12 @@ function onEdge(deps: CanvasCommandDeps, act: (deps: CanvasCommandDeps, edge: Bo
 const newPromptCommand: CommandFactory = (deps) => (_target, at) => deps.addPrompt(at);
 const newTaskCommand: CommandFactory = (deps) => (_target, at) => deps.addTask(at);
 const addReferencesCommand: CommandFactory = (deps) => (_target, at) => void deps.pickReferences(at);
+const pasteCommand: CommandFactory = (deps) => (_target, at) => deps.onPaste(at);
 const undoCommand: CommandFactory = (deps) => () => deps.onUndo();
 const redoCommand: CommandFactory = (deps) => () => deps.onRedo();
 
 const previewCommand: CommandFactory = (deps) => onNode(deps, (d, id) => d.actions.previewNode(id));
+const copyCommand: CommandFactory = (deps) => onSelection(deps, (d, ids) => d.onCopy(ids));
 const saveAsCommand: CommandFactory = (deps) => onNode(deps, (d, id) => void d.saveNodeAs(id));
 const continueEditingCommand: CommandFactory = (deps) => onNode(deps, (d, id) => d.actions.continueEditing(id));
 const addAsReferenceCommand: CommandFactory = (deps) => onNode(deps, (d, id) => d.actions.addAsReference(id));
@@ -128,9 +134,11 @@ export function canvasCommands(deps: CanvasCommandDeps): CanvasCommandTable {
     newPrompt: entry("newPrompt", newPromptCommand),
     newTask: entry("newTask", newTaskCommand),
     addReferences: entry("addReferences", addReferencesCommand),
+    paste: entry("paste", pasteCommand),
     undo: entry("undo", undoCommand),
     redo: entry("redo", redoCommand),
     preview: entry("preview", previewCommand),
+    copy: entry("copy", copyCommand),
     saveAs: entry("saveAs", saveAsCommand),
     continueEditing: entry("continueEditing", continueEditingCommand),
     addAsReference: entry("addAsReference", addAsReferenceCommand),

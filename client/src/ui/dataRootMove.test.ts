@@ -8,11 +8,12 @@ function actions(): DataRootActions {
 }
 
 describe("迁移一步", () => {
-	it("确认文案说清目标、校验与旧位置保留", () => {
+	it("确认文案说清目标、复制完成后再切换与旧位置保留", () => {
 		const text = confirmTextOf("D:\\新位置");
 		expect(text).toContain("D:\\新位置");
-		expect(text).toContain("校验");
-		expect(text).toContain("旧位置保留");
+		expect(text).toContain("复制");
+		expect(text).toContain("旧位置");
+		expect(text).not.toContain("逐字节校验");
 	});
 
 	it("没有界面状态可写时照样迁移完成，不因重映射失败而中断", async () => {

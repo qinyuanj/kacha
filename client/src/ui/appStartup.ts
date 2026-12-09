@@ -28,7 +28,7 @@ export interface StartupResult {
 export async function readStartup(reads: StartupReads): Promise<StartupResult> {
   let tableError: string | null = null;
   const override = await reads.capabilityOverride().catch((e) => {
-    tableError = `读取能力表覆盖文件失败：${e}`;
+    tableError = `读取自定义模型配置失败：${e}`;
     return null;
   });
   const effective = effectiveTable(override);

@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import type { DiagnosticsPackOutcome, FeedbackAttachment, FeedbackAuthStatus, FeedbackKind, FeedbackOutcome, FeedbackSpec } from '../shell/port';
 import { FEEDBACK_AUTH_REQUIRED, FEEDBACK_CATEGORIES, FEEDBACK_FAILURE_MESSAGES as FEEDBACK_MESSAGES, FEEDBACK_MAX_SCREENSHOT_BYTES as MAX_SCREENSHOT_BYTES, FEEDBACK_MAX_SCREENSHOTS as MAX_SCREENSHOTS, FEEDBACK_TOKEN_NOTICE, FEEDBACK_TOKEN_SCOPE, feedbackCategoryLabel } from '../core/feedback';
 import { useShell } from './shell';
+import { CloseIcon } from './icons';
 import { useFeedbackAuth } from './useFeedbackAuth';
 import { closeOnBackdrop, useModalFocus } from './useModalFocus';
 
@@ -36,14 +37,27 @@ function feedbackMessage(outcome: FeedbackOutcome): string {
   return FEEDBACK_MESSAGES[outcome.kind as Exclude<FeedbackKind, 'ok'>];
 }
 
+/** 将原始 userAgent 格式化为界面可读的简洁系统名；后端提交仍保留原始 spec.os。 */
+export function formatSystemLabel(userAgent: string): string {
+  if (/Windows|Win32|Win64/i.test(userAgent)) return 'Windows';
+  if (/Mac OS X|Macintosh|darwin/i.test(userAgent)) return 'macOS';
+  if (/Linux/i.test(userAgent)) return 'Linux';
+  return userAgent.trim() ? '桌面系统' : '未知系统';
+}
+
+/** 将版本与构建号格式化为简洁展示：两者相同时不重复括号。 */
+function formatVersionLabel(version: string, build: string): string {
+  return build && build !== version ? `${version}（${build}）` : version;
+}
+
 /** 失败后一键复制的是已脱敏的完整文字内容，附件只列摘要，不复制二进制。 */
 function feedbackClipboardText(spec: FeedbackSpec): string {
   return [
     `标题：${spec.title || '（无）'}`,
     `分类：${feedbackCategoryLabel(spec.category)}`,
     `正文：${spec.body}`,
-    `版本：${spec.version}（build ${spec.build || '未知'}）`,
-    `系统：${spec.os}`,
+    `版本：${formatVersionLabel(spec.version, spec.build)}`,
+    `系统：${formatSystemLabel(spec.os)}`,
     `当前画板：${spec.board_name || '（未打开画板）'}`,
     `提交者：${spec.contact ?? '匿名'}`,
     `截图：${spec.screenshots?.length ? spec.screenshots.map((a) => a.name).join('、') : '（无）'}`,
@@ -208,11 +222,11 @@ function FeedbackAuthRow(props: FeedbackAuthRowProps) {
   return (
     <div className='form-row feedback-auth'>
       {props.auth.authorized ? (
-        <span className='form-row-hint'>已完成 Gitea 一键授权；发送时由本机安全提供 token，无需粘贴。</span>
+        <span className='form-row-hint'>已完成授权，可直接提交反馈。</span>
       ) : (
         <>
           <button type='button' onClick={props.onStart} disabled={props.busy || props.auth.pending}>{props.auth.pending ? '等待授权…' : '一键授权 Gitea'}</button>
-          <span className='form-row-hint'>授权 token 只保存在本机，提交时直接向 Gitea 发起请求，不经过中继。</span>
+          <span className='form-row-hint'>授权凭据仅保存在本机，用于直接提交反馈。</span>
           {(props.message || props.auth.message) && <span className='form-error modal-foot-note' role='alert'>{props.message || props.auth.message}</span>}
           {props.url && <a href={props.url} target='_blank' rel='noreferrer'>打开授权页面</a>}
         </>
@@ -309,7 +323,7 @@ function FeedbackPreview(props: FeedbackPreviewProps) {
           <p className='feedback-line'>标题：{props.spec.title || '（无）'}</p>
           <p className='feedback-line'>分类：{feedbackCategoryLabel(props.spec.category)}</p>
           <p className='feedback-line'>正文：{props.spec.body}</p>
-          <p className='feedback-preview-meta'>自动元数据：版本 {props.spec.version}（build {props.spec.build || '未知'}）、系统 {props.spec.os}、当前画板 {props.spec.board_name || '（未打开画板）'}；只含画板名字，不含路径或密钥。</p>
+          <p className='feedback-preview-meta'>附带环境信息：版本 {formatVersionLabel(props.spec.version, props.spec.build)}、系统 {formatSystemLabel(props.spec.os)}、当前画板 {props.spec.board_name || '（未打开画板）'}；只含画板名字，不含路径或密钥。</p>
           <p className='feedback-token-notice'>{FEEDBACK_TOKEN_NOTICE}</p>
           <p className='feedback-token-scope'>{FEEDBACK_TOKEN_SCOPE}</p>
           <p className='feedback-line'>提交者：{props.spec.contact ?? '匿名'}</p>
@@ -411,7 +425,7 @@ export function FeedbackDialog({ version, build, boardName, onClose }: FeedbackD
       <div {...modalProps} className='modal' aria-labelledby='feedback-title' onPaste={(event) => void paste(event)}>
         <div className='modal-head'>
           <h2 id='feedback-title'>反馈</h2>
-          <button ref={closeRef} className='icon-button' aria-label='关闭反馈' disabled={sending} onClick={onClose}>✕</button>
+          <button ref={closeRef} className='icon-button' aria-label='关闭反馈' disabled={sending} onClick={onClose}><CloseIcon /></button>
         </div>
         {step === 'form' && <FeedbackForm title={title} setTitle={setTitle} category={category} setCategory={setCategory} body={body} setBody={setBody} contact={contact} setContact={setContact} screenshots={screenshots} setScreenshots={setScreenshots} diagnosticsPack={diagnosticsPack} attachmentError={attachmentError} diagnosticsAvailable={!!port.features.diagnostics} onPick={() => void pick()} onToggleDiagnostics={(pressed) => void toggle(pressed)} auth={authView.auth} authBusy={authView.busy} authUrl={authView.url} authMessage={authView.message} onAuthStart={authView.start} onClose={onClose} onPreview={() => setStep('preview')} />}
         {step === 'preview' && <FeedbackPreview title={title} setTitle={setTitle} category={category} setCategory={setCategory} body={body} setBody={setBody} spec={spec} attachmentSummary={attachmentSummary} sending={sending} onBack={() => setStep('form')} onClose={onClose} onSend={() => void send(spec)} />}

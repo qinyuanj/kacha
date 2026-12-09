@@ -252,7 +252,7 @@ describe("工具栏", () => {
     );
     const button = container.querySelector<HTMLButtonElement>("button[aria-label='高级设置']");
     expect(button).not.toBeNull();
-    expect(button?.textContent?.trim()).toBe("⚙");
+    expect(button?.querySelector("svg[aria-hidden='true']")).not.toBeNull();
     expect(button?.getAttribute("title")).toBe("高级设置");
     expect(button?.classList.contains("icon-button")).toBe(true);
     expect(button?.disabled).toBe(false);
