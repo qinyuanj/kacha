@@ -106,7 +106,7 @@ const PHASES: Array<{
   { phase: "disabled", tone: "neutral", status: "自动更新尚不可用" },
   { phase: "idle", tone: "neutral", status: "尚未检查更新" },
   { phase: "checking", tone: "neutral", status: "正在检查更新…" },
-  { phase: "up_to_date", tone: "latest", status: "已是最新版本" },
+  { phase: "up_to_date", tone: "neutral", status: "已是最新版本" },
   { phase: "available", tone: "action", status: "发现新版本 9.9.9，准备下载", snapshot: { version: "9.9.9" } },
   { phase: "downloading", tone: "action", status: "正在下载 9.9.9（40%）", snapshot: { version: "9.9.9", downloaded: 40, total: 100 }, visible: "正在下载 9.9.9（40%）" },
   { phase: "ready", tone: "action", status: "新版本 9.9.9 已下载并验签，可安装", snapshot: { version: "9.9.9", verified: true, installable: true }, visible: "新版本 9.9.9 已下载并验签，可安装" },

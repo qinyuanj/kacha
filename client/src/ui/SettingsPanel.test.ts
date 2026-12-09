@@ -90,7 +90,7 @@ describe("API 密钥管理（#152）", () => {
     await show(createFakePort(), settings({ apiKey: "sk-visible-only-in-input" }));
     expect(keyInput().type).toBe("password");
     expect(keyInput().value).toBe("sk-visible-only-in-input");
-    expect(container.textContent).toContain("Windows 系统保护");
+    expect(container.textContent).toContain("受系统保护");
     expect(container.textContent).not.toContain("sk-visible-only-in-input");
   });
 
@@ -234,7 +234,10 @@ describe("弹窗语义结构（#219）", () => {
       expect(label).toBeTruthy();
       return label!.closest(".settings-section");
     };
-    const sections = ["网关基础地址", "API 密钥", "连接测试", "并发上限", "数据位置"].map(sectionOf);
+    const sections = [
+      ...["网关基础地址", "API 密钥", "并发上限", "数据位置"].map(sectionOf),
+      buttonWithText("测试连接并刷新模型").closest(".settings-section"),
+    ];
     sections.forEach((section) => expect(section).not.toBeNull());
     // 五个字段分属五个不同分区：不是一整个大表单，也没有两段被并成一段。
     expect(new Set(sections).size).toBe(sections.length);

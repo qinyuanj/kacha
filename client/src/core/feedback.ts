@@ -26,8 +26,8 @@ export const FEEDBACK_FAILURE_MESSAGES = {
   unavailable: "反馈暂不可用",
 } as const;
 
-/** 预览只说明 token 的去向，不展示 token 值。 */
-export const FEEDBACK_TOKEN_NOTICE = "使用本机 Gitea 授权提交到 kacha-feedback";
+/** 预览只说明授权去向，不展示 token 值。 */
+export const FEEDBACK_TOKEN_NOTICE = "将使用本机 Gitea 授权提交此反馈";
 
 /** 预览/发送前必须已完成本机授权：缺授权时界面给出的明确提示（单一来源）。 */
 export const FEEDBACK_AUTH_REQUIRED = "请先完成 Gitea 一键授权再预览或发送";

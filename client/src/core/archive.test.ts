@@ -17,13 +17,14 @@ describe("归档画板的只读菜单", () => {
   const item = (action: BoardAction, separatorBefore = false): MenuItem => ({ action, label: action, disabledReason: null, ...(separatorBefore ? { separatorBefore } : {}) });
 
   /**
-   * 除预览与另存为之外的每一个动作。用 Record 而不是数组：少写一个动作、或多写一个已经不在
+   * 除预览、复制与另存为之外的每一个动作。用 Record 而不是数组：少写一个动作、或多写一个已经不在
    * BoardAction 里的动作，类型检查都会失败——这份枚举不能靠人记。
    */
-  const EDITING_ACTIONS: Record<Exclude<BoardAction, "preview" | "saveAs">, true> = {
+  const EDITING_ACTIONS: Record<Exclude<BoardAction, "preview" | "copy" | "saveAs">, true> = {
     newPrompt: true,
     newTask: true,
     addReferences: true,
+    paste: true,
     undo: true,
     redo: true,
     continueEditing: true,
@@ -40,19 +41,19 @@ describe("归档画板的只读菜单", () => {
     exportPack: true,
     importPack: true,
   };
-  const editingActions = Object.keys(EDITING_ACTIONS) as Exclude<BoardAction, "preview" | "saveAs">[];
+  const editingActions = Object.keys(EDITING_ACTIONS) as Exclude<BoardAction, "preview" | "copy" | "saveAs">[];
 
-  it("除预览与另存为之外的每一个动作都被过滤掉", () => {
+  it("除预览、复制与另存为之外的每一个动作都被过滤掉", () => {
     // 逐条单独过：混在一起分不清是被过滤掉还是顺序变了。
     for (const action of editingActions) expect(readOnlyMenu([item(action, true)])).toEqual([]);
     // 分隔线不改变结论。
     expect(readOnlyMenu(editingActions.map((action) => item(action, true)))).toEqual([]);
   });
 
-  it("预览与另存为保留，剩下的第一条不画分隔线", () => {
-    const items = [...editingActions.map((action) => item(action, true)), item("preview", true), item("saveAs")];
+  it("预览、复制与另存为保留，剩下的第一条不画分隔线", () => {
+    const items = [...editingActions.map((action) => item(action, true)), item("preview", true), item("copy"), item("saveAs")];
     const kept = readOnlyMenu(items);
-    expect(kept.map((i) => i.action)).toEqual(["preview", "saveAs"]);
+    expect(kept.map((i) => i.action)).toEqual(["preview", "copy", "saveAs"]);
     expect(kept[0].separatorBefore).toBeFalsy();
   });
 });

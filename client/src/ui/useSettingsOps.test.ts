@@ -14,9 +14,9 @@ import {
 } from "./useSettingsOps";
 
 describe("文件状态", () => {
-  it("newer：说明由更新版本写入", () => {
+  it("newer：说明由更新版本创建且不覆盖", () => {
     const text = fileProblemOf({ kind: "newer", version: 2, settings: DEFAULT_SETTINGS });
-    expect(text).toContain("format_version 2");
+    expect(text).toContain("更新版本");
     expect(text).toContain("不会覆盖");
   });
 
@@ -49,7 +49,7 @@ describe("状态", () => {
     const state = loadedState({ kind: "newer", version: 2, settings: DEFAULT_SETTINGS }, "sk-x", "persisted", null);
     expect(state.loaded).toBe(true);
     expect(state.file).toBe("newer");
-    expect(state.fileProblem).toContain("format_version 2");
+    expect(state.fileProblem).toContain("更新版本");
     expect(state.fileProblem).toContain("不会覆盖");
     expect(state.apiKey).toBe("sk-x");
   });

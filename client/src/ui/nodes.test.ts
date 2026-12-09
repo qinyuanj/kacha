@@ -167,7 +167,7 @@ describe("ModelInfo", () => {
     expect(text).toContain(model.model_id);
     expect(text).toContain("模型档位：经济");
     expect(text).toContain("参考图上限：10");
-    expect(text).toContain("待测（当前按不支持处理）：");
+    expect(text).toContain("暂不支持：");
     expect(container.querySelectorAll("li")).toHaveLength(1);
     expect(container.querySelector("li")!.textContent).toBe("原生蒙版");
   });
@@ -176,7 +176,7 @@ describe("ModelInfo", () => {
     const model: ModelCapability = { ...flash, tier: null, help_url: null, reference_phrasing: { en_verified: "supported" } };
     await show(inBoard(createElement(ModelInfo, { modelId: model.model_id, onClose: vi.fn() }), board({ table: tableOf(model) })));
     expect(container.textContent).toContain("模型档位：未上架");
-    expect(container.textContent).not.toContain("待测");
+    expect(container.textContent).not.toContain("暂不支持");
     expect(container.textContent).not.toContain("查看官方文档");
   });
 

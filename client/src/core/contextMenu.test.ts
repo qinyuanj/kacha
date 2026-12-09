@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Board, BoardEdge, BoardNode, TaskNode } from "./board";
 import { BUILTIN_TABLE } from "./capabilities";
-import { LOCKED_HINT, TASK_BUSY } from "./iterate";
+import { LOCKED_HINT } from "./iterate";
 import { clampMenuPosition, menuItems, selectionForMenu, type MenuFacts } from "./contextMenu";
 
 const SPEC_2K = { tier: "2K", ratio: "16:9", width: null, height: null };
@@ -18,23 +18,14 @@ function facts(patch: Partial<MenuFacts> = {}): MenuFacts {
 const summary = (items: ReturnType<typeof menuItems>) => items.flatMap((i) => [...(i.separatorBefore ? ["---"] : []), [i.action, i.label, i.disabledReason]]);
 
 describe("空白处菜单", () => {
-  it("给出新建三项与撤销 / 重做，撤销文案带上一步描述；导出画板包不在这里（属于标签页）", () => {
+  it("给出新建三项与粘贴；撤销 / 重做在顶部工具栏，导出画板包在标签页", () => {
     const items = menuItems({ kind: "pane" }, facts({ undoLabel: "移动 2 个节点", redoLabel: "新建提示词" }));
     expect(summary(items)).toEqual([
       ["newPrompt", "新建提示词", null],
       ["newTask", "新建生成任务", null],
       ["addReferences", "添加参考图…", null],
       "---",
-      ["undo", "撤销 移动 2 个节点", null],
-      ["redo", "重做 新建提示词", null],
-    ]);
-  });
-
-  it("无可撤销 / 可重做时两项置灰", () => {
-    const items = menuItems({ kind: "pane" }, facts());
-    expect(summary(items).slice(4, 6)).toEqual([
-      ["undo", "撤销", "没有可撤销的操作"],
-      ["redo", "重做", "没有可重做的操作"],
+      ["paste", "粘贴", null],
     ]);
   });
 });
@@ -80,10 +71,10 @@ function edge(from: string, fromPort: string, to: string, toPort: string, system
 }
 
 describe("图片节点菜单", () => {
-  it("参考图：放大预览 / 另存为 / 以此继续编辑 / 删除", () => {
+  it("参考图：复制 / 放大预览 / 另存为 / 删除", () => {
     const b = board([reference("r")]);
     expect(summary(menuItems({ kind: "node", nodeId: "r" }, facts({ board: b, selected: new Set(["r"]) })))).toEqual([
-      ["continueEditing", "以此继续编辑", null],
+      ["copy", "复制", null],
       "---",
       ["preview", "放大预览", null],
       ["saveAs", "另存为…", null],
@@ -92,12 +83,23 @@ describe("图片节点菜单", () => {
     ]);
   });
 
-  it("结果：另有加为参考图与生成变体，置灰原因同节点按钮", () => {
+  it("结果（父任务已删除）：不展示无效的加为参考图与生成变体", () => {
     const b = board([result("res")]);
     expect(summary(menuItems({ kind: "node", nodeId: "res" }, facts({ board: b, selected: new Set(["res"]) })))).toEqual([
-      ["continueEditing", "以此继续编辑", null],
-      ["addAsReference", "加为参考图", "先选一个生成任务"],
-      ["generateVariant", "生成变体", "父任务已删除"],
+      ["copy", "复制", null],
+      "---",
+      ["preview", "放大预览", null],
+      ["saveAs", "另存为…", null],
+      "---",
+      ["delete", "删除", null],
+    ]);
+  });
+
+  it("结果（父任务存在且空闲）：给出生成变体", () => {
+    const b = board([task("t"), result("res")], [edge("t", "result", "res", "in", true)]);
+    expect(summary(menuItems({ kind: "node", nodeId: "res" }, facts({ board: b, selected: new Set(["res"]) })))).toEqual([
+      ["copy", "复制", null],
+      ["generateVariant", "生成变体", null],
       "---",
       ["preview", "放大预览", null],
       ["saveAs", "另存为…", null],
@@ -116,49 +118,47 @@ describe("图片节点菜单", () => {
 describe("任务 / 提示词节点菜单", () => {
   const submitted = { task_id: "20260917-0001" };
 
-  it("空闲任务：运行在首且可用，取消置灰；没提交过时重新生成置灰", () => {
+  it("未提交过的空闲任务：运行 / 复制 / 删除（不展示不可用的重新生成与取消）", () => {
     const b = board([task("t")]);
     expect(summary(menuItems({ kind: "node", nodeId: "t" }, facts({ board: b, selected: new Set(["t"]) })))).toEqual([
       ["run", "运行", null],
-      ["regenerate", "重新生成", "还没有提交过"],
-      ["cancel", "取消", "任务不在排队 / 执行中"],
       "---",
-      ["toggleSettings", "展开", null],
-      ["viewSendText", "查看发送文本", null],
+      ["copy", "复制", null],
       "---",
       ["delete", "删除", null],
     ]);
   });
 
-  it("排队 / 执行中的任务：只有取消可用（删除走删除规则）", () => {
+  it("提交过的空闲任务：另给重新生成", () => {
+    const b = board([task("t", { last_submitted: submitted })]);
+    expect(summary(menuItems({ kind: "node", nodeId: "t" }, facts({ board: b, selected: new Set(["t"]) })))).toEqual([
+      ["run", "运行", null],
+      ["regenerate", "重新生成", null],
+      "---",
+      ["copy", "复制", null],
+      "---",
+      ["delete", "删除", null],
+    ]);
+  });
+
+  it("排队 / 执行中的任务：取消 / 复制 / 删除（不展示被锁的运行项）", () => {
     const b = board([task("t", { last_submitted: submitted })]);
     expect(summary(menuItems({ kind: "node", nodeId: "t" }, facts({ board: b, selected: new Set(["t"]), locked: new Set(["t"]) })))).toEqual([
-      ["run", "运行", TASK_BUSY],
-      ["regenerate", "重新生成", TASK_BUSY],
       ["cancel", "取消", null],
       "---",
-      ["toggleSettings", "展开", null],
-      ["viewSendText", "查看发送文本", TASK_BUSY],
+      ["copy", "复制", null],
       "---",
       ["delete", "删除", null],
     ]);
   });
 
-  it("已展开的任务：该项为收起", () => {
-    const b = board([task("t")]);
-    const items = menuItems({ kind: "node", nodeId: "t" }, facts({ board: b, selected: new Set(["t"]), expanded: new Set(["t"]) }));
-    expect(items.find((i) => i.action === "toggleSettings")?.label).toBe("收起");
-  });
-
-  it("提交过的空闲任务可重新生成", () => {
-    const b = board([task("t", { last_submitted: submitted })]);
-    const items = menuItems({ kind: "node", nodeId: "t" }, facts({ board: b, selected: new Set(["t"]) }));
-    expect(items.find((i) => i.action === "regenerate")?.disabledReason).toBeNull();
-  });
-
-  it("提示词：只有删除", () => {
+  it("提示词：复制 / 删除", () => {
     const b = board([{ id: "p", type: "prompt", pos: [0, 0], size: [240, 140], extra: {}, text: "" }]);
-    expect(summary(menuItems({ kind: "node", nodeId: "p" }, facts({ board: b, selected: new Set(["p"]) })))).toEqual([["delete", "删除", null]]);
+    expect(summary(menuItems({ kind: "node", nodeId: "p" }, facts({ board: b, selected: new Set(["p"]) })))).toEqual([
+      ["copy", "复制", null],
+      "---",
+      ["delete", "删除", null],
+    ]);
   });
 });
 
@@ -172,11 +172,13 @@ describe("右键与选区", () => {
     expect(selectionForMenu(selected, "b")).toBe(selected);
   });
 
-  it("多选：给以此继续编辑与删除", () => {
+  it("多选：给以此继续编辑、复制与删除", () => {
     const b = board([reference("r"), result("res"), task("t")]);
     const items = menuItems({ kind: "node", nodeId: "t" }, facts({ board: b, selected: new Set(["r", "res", "t"]) }));
     expect(summary(items)).toEqual([
       ["continueEditing", "以此继续编辑", null],
+      "---",
+      ["copy", "复制 3 个节点", null],
       "---",
       ["delete", "删除 3 个节点", null],
     ]);
@@ -189,14 +191,26 @@ describe("右键与选区", () => {
       ["continueEditing", "以此继续编辑", null],
       ["addAsReference", "加为参考图", null],
       "---",
+      ["copy", "复制 2 个节点", null],
+      "---",
       ["delete", "删除 2 个节点", null],
     ]);
   });
 
-  it("多选里没有图片节点：只给删除", () => {
+  it("多选时右键结果节点但未选任务：不展示加为参考图", () => {
+    const b = board([result("res"), reference("r")]);
+    const items = menuItems({ kind: "node", nodeId: "res" }, facts({ board: b, selected: new Set(["res", "r"]) }));
+    expect(items.find((i) => i.action === "addAsReference")).toBeUndefined();
+  });
+
+  it("多选里没有图片节点：给复制与删除", () => {
     const b = board([task("t1"), task("t2")]);
     const items = menuItems({ kind: "node", nodeId: "t1" }, facts({ board: b, selected: new Set(["t1", "t2"]) }));
-    expect(summary(items)).toEqual([["delete", "删除 2 个节点", null]]);
+    expect(summary(items)).toEqual([
+      ["copy", "复制 2 个节点", null],
+      "---",
+      ["delete", "删除 2 个节点", null],
+    ]);
   });
 });
 
@@ -261,7 +275,11 @@ describe("菜单目标身份边界", () => {
     const b = board([{ id: "u", type: "unknown", raw: { future: true } }, task("t")]);
     expect(menuItems({ kind: "node", nodeId: "missing" }, facts({ board: b }))).toEqual([]);
     expect(menuItems({ kind: "node", nodeId: "u" }, facts({ board: b, selected: new Set(["u"]) }))).toEqual([]);
-    expect(summary(menuItems({ kind: "node", nodeId: "u" }, facts({ board: b, selected: new Set(["u", "t"]) })))).toEqual([["delete", "删除 2 个节点", null]]);
+    expect(summary(menuItems({ kind: "node", nodeId: "u" }, facts({ board: b, selected: new Set(["u", "t"]) })))).toEqual([
+      ["copy", "复制 2 个节点", null],
+      "---",
+      ["delete", "删除 2 个节点", null],
+    ]);
   });
 
   it("图片线的目标不存在或不是任务时只给断开", () => {

@@ -192,6 +192,32 @@ test("浅色工作台的计算色是分层米色，深色关键色未被改动",
     node: "rgb(27, 32, 39)",
     canvas: "rgb(15, 18, 23)",
   });
+
+  // 暗色下禁用下拉框（如任务执行中）只改底色，不能把下拉箭头重置成平铺遮住文字。
+  await dialog.getByRole("button", { name: "关闭" }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.getByText("未命名画板", { exact: true }).click();
+  await expect(page.locator(".react-flow__node .node select").first()).toBeVisible();
+  const disabledSelect = await page.evaluate(() => {
+    const select = document.querySelector<HTMLSelectElement>(".react-flow__node .node select");
+    if (!select) throw new Error("找不到节点内下拉框");
+    const prev = select.disabled;
+    select.disabled = true;
+    try {
+      const style = getComputedStyle(select);
+      return {
+        backgroundColor: style.backgroundColor,
+        backgroundRepeat: style.backgroundRepeat,
+        backgroundImage: style.backgroundImage,
+      };
+    } finally {
+      select.disabled = prev;
+    }
+  });
+  expect(disabledSelect.backgroundColor).toBe("rgb(15, 19, 24)");
+  expect(disabledSelect.backgroundRepeat).toBe("no-repeat");
+  expect(disabledSelect.backgroundImage).toContain("data:image/svg+xml");
+
   expect(errors).toEqual([]);
 });
 

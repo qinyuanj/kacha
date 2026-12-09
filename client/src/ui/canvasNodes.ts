@@ -3,7 +3,8 @@
 import type { Node } from "@xyflow/react";
 import type { Board, BoardNode, PromptNode, ReferenceNode, ResultNode, TaskNode } from "../core/board";
 import { findModel, type CapabilityTable, type InputImageRule } from "../core/capabilities";
-import { menuItems, type MenuFacts } from "../core/contextMenu";
+import type { MenuFacts, MenuItem } from "../core/contextMenu";
+import { TASK_BUSY } from "../core/iterate";
 import {
   chainedEdit,
   firstRegionOfEdge,
@@ -193,6 +194,8 @@ function taskNodeOf(input: IndexedCanvasInput, n: TaskNode): Node {
   const runState = input.runStateOf(n.id);
   const summary = nodeSummary(runState);
   const slots: ImageSlotInfo[] = imagePortSlots(input.board, input.table, n.id).map((s) => slotOf(input, n.id, s));
+  const locked = input.locked.has(n.id);
+  const run: MenuItem = { action: "run", label: "运行", disabledReason: locked ? TASK_BUSY : null };
   return {
     ...baseNodeOf(input, n),
     type: "task",
@@ -200,7 +203,7 @@ function taskNodeOf(input: IndexedCanvasInput, n: TaskNode): Node {
       node: n,
       ports: taskPorts(input.board, input.table, n.id),
       view,
-      locked: input.locked.has(n.id),
+      locked,
       workflow: workflowOf(input.board, n.id),
       chained: chainedEdit(input.board, n.id),
       sendPlan: sendPlanOf(input.board, input.table, n.id),
@@ -211,7 +214,7 @@ function taskNodeOf(input: IndexedCanvasInput, n: TaskNode): Node {
       status: input.statusOf(n.id),
       summary: summary && runState ? { text: summary, detail: nodeCopyDetail(runState), tone: summaryTone(runState.counts) } : null,
       expanded: input.expanded.has(n.id),
-      run: menuItems({ kind: "node", nodeId: n.id }, input.menuFacts(new Set([n.id]))).find((i) => i.action === "run")!,
+      run,
     },
   };
 }

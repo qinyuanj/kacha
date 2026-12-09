@@ -40,7 +40,7 @@ export function settingsPanelView(input: {
     plainHttp: !urlError && isPlainHttp(input.baseUrl),
     readOnly: !mayOverwriteSettings(input.file),
     highConcurrency: concurrency > 5,
-    concurrencyHint: `1～${MAX_CONCURRENCY}，默认 ${DEFAULT_SETTINGS.concurrency}；按页面各自计算，同一密钥开多个页面时互不共享`,
+    concurrencyHint: `1～${MAX_CONCURRENCY}，默认 ${DEFAULT_SETTINGS.concurrency}`,
     canTest,
     testLabel: input.testing ? "测试中…" : "测试连接并刷新模型",
     canSave: !input.saving && !urlError && mayOverwriteSettings(input.file),

@@ -73,7 +73,7 @@ function ConfigWarnings({ tableError, settingsFileProblem, settingsOpen, onDismi
     <>
       {tableError && (
         <div className="bar bar-warn">
-          <span>{tableError}（已使用内置能力表）</span>
+          <span>{tableError}（已改用默认模型配置）</span>
           <button onClick={onDismissTableError}>知道了</button>
         </div>
       )}

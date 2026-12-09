@@ -22,7 +22,7 @@ export function RunIndicator({ active, activity, titleOf, onJump, onCancelCopy, 
   // 取消全部排队 = 所有还没执行的份（读图中、排队、退避）；执行中的不受影响。
   const cancellable = activity.pending - activity.running;
   const extras = [
-    activity.backoff > 0 ? `退避 ${activity.backoff}` : "",
+    activity.backoff > 0 ? `等待重试 ${activity.backoff}` : "",
     activity.reading > 0 ? `读图 ${activity.reading}` : "",
   ].filter((text) => text !== "");
   return (

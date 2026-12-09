@@ -51,6 +51,8 @@ function makeSpies() {
     onCancelTask: vi.fn(),
     onRegenerate: vi.fn(),
     onViewSendText: vi.fn(),
+    onCopy: vi.fn(),
+    onPaste: vi.fn(),
     addPrompt: vi.fn(),
     addTask: vi.fn(),
     pickReferences: vi.fn(),
@@ -104,6 +106,8 @@ function harness(options: HarnessOptions = {}) {
     onCancelTask: spies.onCancelTask,
     onRegenerate: spies.onRegenerate,
     onViewSendText: spies.onViewSendText,
+    onCopy: spies.onCopy,
+    onPaste: spies.onPaste,
     addPrompt: spies.addPrompt,
     addTask: spies.addTask,
     pickReferences: spies.pickReferences,
@@ -127,6 +131,7 @@ const NOT_ON_CANVAS: readonly BoardAction[] = ["exportPack", "importPack"];
 /** 只认节点目标的动作。 */
 const NODE_ONLY: readonly BoardAction[] = [
   "preview",
+  "copy",
   "saveAs",
   "continueEditing",
   "addAsReference",
@@ -152,9 +157,12 @@ const CASES: { action: BoardAction; target: MenuTarget; at?: { x: number; y: num
   { action: "newPrompt", target: PANE, called: ["addPrompt", undefined] },
   { action: "newTask", target: PANE, at: AT, called: ["addTask", AT] },
   { action: "addReferences", target: PANE, at: AT, called: ["pickReferences", AT] },
+  { action: "paste", target: PANE, at: AT, called: ["onPaste", AT] },
+  { action: "paste", target: PANE, called: ["onPaste", undefined] },
   { action: "undo", target: PANE, called: ["onUndo"] },
   { action: "redo", target: PANE, called: ["onRedo"] },
   { action: "preview", target: NODE, called: ["previewNode", "img"] },
+  { action: "copy", target: NODE, called: ["onCopy", ["img", "res"]] },
   { action: "saveAs", target: NODE, called: ["saveNodeAs", "img"] },
   { action: "continueEditing", target: NODE, called: ["continueEditing", "img"] },
   { action: "addAsReference", target: NODE, called: ["addAsReference", "img"] },
@@ -235,7 +243,7 @@ describe("动作分派", () => {
 
 describe("归档画板只读", () => {
   // 只读时仍可用的动作：手写期望值。core/archive 的白名单一变，这里的反例就会报错。
-  const VIEW_ONLY: readonly BoardAction[] = ["preview", "saveAs"];
+  const VIEW_ONLY: readonly BoardAction[] = ["preview", "copy", "saveAs"];
 
   it.each(ALL_ACTIONS.filter((action) => !VIEW_ONLY.includes(action) && !NOT_ON_CANVAS.includes(action)))("只读时 %s 只提示只读", (action) => {
     const { commands, spies } = harness({ readOnly: true });
@@ -244,13 +252,15 @@ describe("归档画板只读", () => {
     expect(calledIn(spies)).toEqual(["toast"]);
   });
 
-  it("只读时放大预览与另存为照常执行", () => {
+  it("只读时放大预览、复制与另存为照常执行", () => {
     const { commands, spies } = harness({ readOnly: true });
     commands.preview?.(NODE);
+    commands.copy?.(NODE);
     commands.saveAs?.(NODE);
     expect(spies.previewNode).toHaveBeenCalledWith("img");
+    expect(spies.onCopy).toHaveBeenCalledWith(["img", "res"]);
     expect(spies.saveNodeAs).toHaveBeenCalledWith("img");
-    expect(calledIn(spies)).toEqual(["previewNode", "saveNodeAs"]);
+    expect(calledIn(spies)).toEqual(["onCopy", "previewNode", "saveNodeAs"]);
   });
 
   it("只读前置先于目标判定：只读画板上连线动作也只提示只读", () => {

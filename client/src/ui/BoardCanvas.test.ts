@@ -16,12 +16,12 @@ import { menuItems, type BoardAction, type MenuFacts, type MenuItem } from "../c
 import type { BoardChange, EditResult } from "../core/edit";
 import { countLabel } from "../core/history";
 import { edgeHoverInfo } from "../core/hoverInfo";
-import { LOCKED_HINT, TASK_BUSY } from "../core/iterate";
+import { LOCKED_HINT } from "../core/iterate";
 import { MAX_PASTE_BYTES, isNodeMarker, nodeMarker, PASTE_NAME_PREFIX } from "../core/pageInput";
 import type { ClipboardContent } from "../core/clipboardDispatch";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
 import { BoardCanvas } from "./BoardCanvas";
-import { ARCHIVE_TEXT, DELETE_TASK_TEXT, IMPORT_TEXT, SAVE_TEXT } from "./boardText";
+import { ARCHIVE_TEXT, DELETE_TASK_TEXT, IMPORT_TEXT, PASTE_TEXT, SAVE_TEXT } from "./boardText";
 import { writeClipboard } from "./canvasKeyboard";
 import { HOVER_DELAY_MS } from "./hoverInfo";
 import { ShellProvider } from "./shell";
@@ -439,7 +439,7 @@ describe("工具栏（portal 进 toolbarSlot）", () => {
     // portal：渲染在槽里，不在画布根的子树里。
     expect(container.querySelector('[aria-label="画板工具栏"]')).toBeNull();
     expect(slot.querySelector("select")).toBeNull();
-    expect([...slot.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent?.trim())).toEqual(["撤销", "重做", "▶ 运行"]);
+    expect([...slot.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent?.trim())).toEqual(["撤销", "重做", "运行"]);
   });
 
   it("没有槽位时不出工具栏", async () => {
@@ -456,7 +456,7 @@ describe("工具栏（portal 进 toolbarSlot）", () => {
     expect(harness.onRedo).toHaveBeenCalledTimes(1);
     await selectNodes(["p1", "r1"]);
     // 文案在生产侧 BoardToolbar / PreviewDialog（本票未改动的既有组件），这里手抄同源字面量。
-    await act(async () => buttonByText(slot, "▶ 运行选中").click());
+    await act(async () => buttonByText(slot, "运行选中").click());
     expect(harness.onRun).toHaveBeenCalledWith(["p1", "r1"]);
   });
 
@@ -518,7 +518,7 @@ describe("上下文菜单", () => {
     expect(menuEl()).toBeNull();
   });
 
-  it("节点右键菜单：另存为与删除接到对应动作，展开切任务参数", async () => {
+  it("节点右键菜单：另存为、复制与删除接到对应动作", async () => {
     const harness = await renderCanvas();
     await openNodeMenu("r1", 20, 20);
     expect(selectedOf("r1")).toBe(true);
@@ -529,35 +529,25 @@ describe("上下文菜单", () => {
     expect(saveCopyAs).toHaveBeenCalledWith("/~/reference/r1.png");
     expect(harness.toast).toHaveBeenCalledWith(SAVE_TEXT.started);
 
+    const copyImage = vi.spyOn(port.media, "copyImage");
+    await openNodeMenu("r1", 20, 20);
+    await act(async () => menuItemButton(referenceMenu, "copy").click());
+    await flush();
+    expect(copyImage).toHaveBeenCalledWith("/~/reference/r1.png", "png");
+
     await openNodeMenu("r1", 20, 20);
     await act(async () => buttonByText(menuEl()!, "删除").click());
     expect(xyflow.flow.deleteElements).toHaveBeenCalledWith({ nodes: [{ id: "r1" }] });
-
-    // 任务节点的参数默认跟随选中展开：右键（= 选中）之后菜单给的是「收起」。
-    await openNodeMenu("t1", 20, 20);
-    expect((flowNodeOf("t1").data as { expanded?: boolean }).expanded).toBe(true);
-    // 任务节点的「收起 / 展开」条目由 core/contextMenu 按展开态给。
-    const taskMenu = menuItems({ kind: "node", nodeId: "t1" }, menuFactsOf(harness.props.board, { selected: new Set(["t1"]), expanded: new Set(["t1"]) }));
-    await act(async () => menuItemButton(taskMenu, "toggleSettings").click());
-    expect((flowNodeOf("t1").data as { expanded?: boolean }).expanded).toBe(false);
   });
 
-  it("锁定任务节点：菜单按 core/contextMenu 的置灰表置灰，原因经悬浮浮层显示", async () => {
+  it("锁定任务节点：菜单只给取消、复制与删除", async () => {
     const harness = await renderCanvas({ locked: new Set(["t1"]) });
     await openNodeMenu("t1", 20, 20);
-    // 期望表由 core/contextMenu 同一个函数算：锁定没接进菜单事实里的话，条目会全亮，这里立刻现形。
     const expected = menuItems({ kind: "node", nodeId: "t1" }, menuFactsOf(harness.props.board, { selected: new Set(["t1"]), locked: new Set(["t1"]), expanded: new Set(["t1"]) }));
     expect(menuItemLabels()).toEqual(expected.map((i) => i.label));
     expect(menuItemDisabledStates()).toEqual(expected.map((i) => i.disabledReason !== null));
-    // 排队 / 执行中的任务：运行、重新生成、查看发送文本置灰，原因都是 TASK_BUSY。
-    const busy = expected.filter((i) => i.disabledReason === TASK_BUSY).map((i) => i.action);
-    expect(busy).toContain("run");
-    expect(busy).toContain("viewSendText");
-    // 删除不置灰：删运行中的任务走「先取消再删除」的确认，不是禁用。
-    expect(expected.find((i) => i.action === "delete")?.disabledReason).toBeNull();
-    // 置灰原因对用户可见：悬浮到「运行」上，浮层写的就是那个原因。
-    const runItem = [...menuEl()!.querySelectorAll('[role="menuitem"]')].find((b) => (b.textContent ?? "").trim() === expected.find((i) => i.action === "run")!.label)!;
-    expect(await hoverInfoText(runItem)).toBe(TASK_BUSY);
+    expect(expected.map((i) => i.action)).toEqual(["cancel", "copy", "delete"]);
+    expect(expected.every((i) => i.disabledReason === null)).toBe(true);
   });
 
   it("锁定任务的连线：断开置灰，原因来自 core/iterate 的锁定提示", async () => {
@@ -571,16 +561,38 @@ describe("上下文菜单", () => {
     expect(await hoverInfoText(disconnect)).toBe(LOCKED_HINT);
   });
 
-  it("空白处右键：无可撤销 / 可重做时两项置灰，原因对用户可见", async () => {
+  it("空白处右键：给出新建三项与粘贴且全部可用", async () => {
     await renderCanvas();
     await openPaneMenu(10, 10);
     const expected = menuItems({ kind: "pane" }, menuFactsOf(sampleBoard()));
     expect(menuItemLabels()).toEqual(expected.map((i) => i.label));
-    expect(menuItemDisabledStates()).toEqual(expected.map((i) => i.disabledReason !== null));
-    const undo = expected.find((i) => i.action === "undo")!;
-    expect(undo.disabledReason).not.toBeNull();
-    const undoButton = [...menuEl()!.querySelectorAll('[role="menuitem"]')].find((b) => (b.textContent ?? "").trim() === undo.label)!;
-    expect(await hoverInfoText(undoButton)).toBe(undo.disabledReason);
+    expect(menuItemDisabledStates()).toEqual([false, false, false, false]);
+  });
+
+  it("空白处右键粘贴：支持粘贴节点到点击处，剪贴板纯文本给明确提示", async () => {
+    const { apply, toast } = await renderCanvas();
+    // 先把 p1 放进应用内剪贴板，并让系统剪贴板返回节点标记。
+    const p1 = sampleBoard().nodes.find((n) => n.id === "p1")!;
+    if (p1.type !== "prompt") throw new Error("expected prompt");
+    writeClipboard({ nodes: [p1], edges: [] });
+    port.media.readClipboard = vi.fn(async () => ({ kind: "mark" as const, text: nodeMarker(1), images: [], reason: null, readFailureCount: 0 }));
+
+    await openPaneMenu(200, 150);
+    await act(async () => buttonByText(menuEl()!, "粘贴").click());
+    await flush();
+    const pasteCall = editChanges(apply).find((c) => c.kind === "paste");
+    expect(pasteCall).toBeDefined();
+    if (pasteCall?.kind === "paste") {
+      // placeClipAt 会预先减去 PASTE_OFFSET(40)，使 pasteClip 加回后落在点击处 (200, 150)。
+      expect(pasteCall.clip.nodes[0].pos).toEqual([160, 110]);
+    }
+
+    // 剪贴板里是普通纯文本时，显式点击右键「粘贴」不静默无反应，给出明确提示。
+    port.media.readClipboard = vi.fn(async () => ({ kind: "text" as const, text: "hello", images: [], reason: null, readFailureCount: 0 }));
+    await openPaneMenu(200, 150);
+    await act(async () => buttonByText(menuEl()!, "粘贴").click());
+    await flush();
+    expect(toast).toHaveBeenCalledWith(PASTE_TEXT.unsupported);
   });
 
   it("多选右键：菜单按整组选区给条目", async () => {
@@ -590,6 +602,7 @@ describe("上下文菜单", () => {
       flowProps().onSelectionContextMenu!(contextMenuEvent(20, 20), [flowNodeOf("p1"), flowNodeOf("r1")]);
     });
     expect(menuItemLabels()).toEqual(menuItems({ kind: "node", nodeId: "p1" }, menuFactsOf(sampleBoard(), { selected: new Set(["p1", "r1"]) })).map((i) => i.label));
+    expect(menuItemLabels()).toContain(countLabel("复制", 2));
     expect(menuItemLabels()).toContain(countLabel("删除", 2));
   });
 
@@ -734,10 +747,10 @@ describe("图片节点悬浮、保留入口与只读悬浮信息", () => {
     expect(container.querySelector(".action-bar")).toBeNull();
     expect(container.querySelector('[role="toolbar"]')).toBeNull();
 
-    // 右键菜单仍打开，迭代动作、预览与另存为仍是用户可见入口；文案独立手抄，防止菜单自己证明自己。
+    // 右键菜单仍打开，复制、预览与另存为仍是用户可见入口；文案独立手抄，防止菜单自己证明自己。
     await openNodeMenu("r1", 20, 20);
     const labels = menuItemLabels();
-    for (const label of ["以此继续编辑", "放大预览", "另存为…"]) expect(labels).toContain(label);
+    for (const label of ["复制", "放大预览", "另存为…"]) expect(labels).toContain(label);
     const expected = menuItems({ kind: "node", nodeId: "r1" }, menuFactsOf(harness.props.board, { selected: new Set(["r1"]) }));
 
     // 右键预览是真入口：弹窗打开后 Delete 交给弹窗，不落到背后的画板。

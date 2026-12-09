@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
 import { ShellProvider } from "./shell";
-import { FeedbackDialog, feedbackBoardName, redactFeedbackText } from "./FeedbackDialog";
+import { FeedbackDialog, feedbackBoardName, formatSystemLabel, redactFeedbackText } from "./FeedbackDialog";
 import { FEEDBACK_AUTH_REQUIRED, FEEDBACK_TOKEN_NOTICE, FEEDBACK_TOKEN_SCOPE } from "../core/feedback";
 import type { FeedbackAttachment, FeedbackOutcome, FeedbackSpec } from "../shell/port";
 
@@ -98,15 +98,20 @@ describe("反馈对话框（#206）", () => {
     expect(port.calls.feedback).toHaveLength(0);
   });
 
-  it("预览显示版本、构建、系统、仅名字的画板名与脱敏正文", async () => {
+  it("预览显示版本、构建、简洁系统名、仅名字的画板名与脱敏正文", async () => {
     expect(feedbackBoardName("C:\\Users\\demo\\boards\\测试画板.ugcboard.json")).toBe("测试画板");
     expect(feedbackBoardName("")).toBe("");
+    expect(formatSystemLabel("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).toBe("Windows");
+    expect(formatSystemLabel("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")).toBe("macOS");
     await show(createFakePort());
     await setInput("正文", "打开 C:/secret/项目 时失败，密钥 sk-abcdef");
     await click("预览");
     expect(container.textContent).toContain("1.8.0");
     expect(container.textContent).toContain("42");
-    expect(container.textContent).toContain(navigator.userAgent);
+    expect(container.textContent).toContain(formatSystemLabel(navigator.userAgent));
+    expect(container.textContent).not.toContain("Mozilla/");
+    expect(container.textContent).not.toContain("自动元数据");
+    expect(container.textContent).not.toContain("build ");
     expect(container.textContent).toContain("项目 A");
     expect(container.textContent).not.toContain("/tmp/boards/");
     // 脱敏只属于「将要提交」那一块：可编辑正文里是用户原文，不能拿整页文本判定。
@@ -415,7 +420,7 @@ describe("Gitea 一键授权（#242）", () => {
     await setInput("正文", "未授权正文");
     expect(findButton("一键授权 Gitea")).not.toBeUndefined();
     expect(findButton("预览")!.disabled).toBe(true);
-    expect(container.textContent).toContain("授权 token 只保存在本机，提交时直接向 Gitea 发起请求，不经过中继。");
+    expect(container.textContent).toContain("授权凭据仅保存在本机，用于直接提交反馈。");
     expect(container.textContent).not.toContain("交给中继");
     expect(container.textContent).toContain(FEEDBACK_AUTH_REQUIRED);
     expect(port.calls.feedback).toHaveLength(0);
@@ -475,7 +480,7 @@ describe("Gitea 一键授权（#242）", () => {
     await show(createFakePort());
     await setInput("正文", "权限说明");
     await click("预览");
-    expect(container.textContent).toContain("使用本机 Gitea 授权提交到 kacha-feedback");
+    expect(container.textContent).toContain(FEEDBACK_TOKEN_NOTICE);
     expect(container.textContent).toContain("建 issue");
     expect(container.textContent).toContain("评论");
     expect(container.textContent).toContain("打标签");

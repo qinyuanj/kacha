@@ -28,6 +28,7 @@ import {
   rawPromptOptionsFor,
 } from "../core/sendSummary";
 import type { RequestPreview } from "../core/taskView";
+import { ChevronDownIcon, ChevronRightIcon } from "./icons";
 
 interface RequestParamsProps {
   node: TaskNode;
@@ -232,7 +233,7 @@ export function CollapsiblePayloadPreview({
   return (
     <div className="debug-details">
       <button type="button" className="link small debug-toggle" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        {open ? "▾ 调试详情" : "▸ 调试详情"}
+        {open ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />} 调试详情
       </button>
       {open && <RequestPayloadPreview preview={preview} onCopy={onCopy} />}
     </div>
@@ -336,7 +337,7 @@ export function TaskDebugDetails({
   return (
     <div className="debug-details nodrag">
       <button type="button" className="link small debug-toggle" aria-expanded={open} onClick={onToggle}>
-        {open ? "▾ 调试详情" : "▸ 调试详情"}
+        {open ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />} 调试详情
         {customized && <span className="muted"> · 已调整</span>}
       </button>
       {open && (

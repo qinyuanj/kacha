@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { BoardListEntry, BoardListing } from "../shell/types";
 import { errorText } from "../core/errors";
 import { useShell } from "./shell";
+import { CloseIcon } from "./icons";
 import { ARCHIVE_TEXT, MANAGE_BOARDS_TEXT, OVER_SLOTS_TEXT, slotsUsageText } from "./boardText";
 import { boardGroups, boardRow, listDescription, listTitle, overSlots, slotsFull } from "./boardListView";
 import { BoardRow, type RowActions } from "./boardListRow";
@@ -180,7 +181,7 @@ function DeleteConfirm({
         <div className="modal-head">
           <h2>删除画板「{title}」？</h2>
           <button className="icon-button" aria-label="关闭" onClick={onCancel} disabled={busy}>
-            ✕
+            <CloseIcon />
           </button>
         </div>
         <ul className="delete-notes">
@@ -230,7 +231,7 @@ function ArchiveConfirm({
         <div className="modal-head">
           <h2>归档画板「{title}」？</h2>
           <button className="icon-button" aria-label="关闭" onClick={onCancel} disabled={busy}>
-            ✕
+            <CloseIcon />
           </button>
         </div>
         <p className="archive-confirm-text">{ARCHIVE_TEXT.confirm}</p>
@@ -316,7 +317,7 @@ export function BoardListDialog({ openPaths, onOpen, onDelete, onExport, onClose
         <div className="modal-head">
           <h2>{title}</h2>
           <button className="icon-button" aria-label="关闭" onClick={onClose}>
-            ✕
+            <CloseIcon />
           </button>
         </div>
         <p className="muted">{listDescription(manage)}</p>

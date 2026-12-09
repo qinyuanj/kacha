@@ -44,6 +44,7 @@ import { TaskDebugDetails, TaskPromptAssembly, TaskRequestParams } from "./TaskS
 import { useBoardActions, useImageInfo } from "./context";
 import { useShell } from "./shell";
 import { HoverButton, HoverSpan, useHover } from "./hoverInfo";
+import { ChevronDownIcon, ChevronRightIcon, GripIcon, InfoIcon, PlayIcon, RegionIcon } from "./icons";
 import { Port } from "./ports";
 import type { Rect01 } from "./rects";
 import { usePopoverDismiss } from "./useModalFocus";
@@ -157,7 +158,7 @@ function MissingImage({ nodeId, name }: { nodeId: string; name: string }) {
       <div>图片缺失</div>
       <div className="mono small">{name}</div>
       <div className="relocate">
-        <HoverButton onClick={() => relocate(nodeId, "search")} info={textHoverInfo("在数据根内按任务编号 / 文件哈希查找，不扫描整个磁盘")}>
+        <HoverButton onClick={() => relocate(nodeId, "search")} info={textHoverInfo("在数据目录中快速查找对应原图")}>
           重新定位
         </HoverButton>
         <button onClick={() => relocate(nodeId, "pick")}>选文件…</button>
@@ -345,7 +346,7 @@ export const PromptNodeView = memo(function PromptNodeView({ data, width, height
           <HoverButton className="primary" onClick={fork} info={textHoverInfo("旧文本留在新提示词节点并连着已执行的任务；新文本留在这里（Enter）")}>
             断开并分叉
           </HoverButton>
-          <HoverButton onClick={noFork} info={textHoverInfo("保持连线，下游任务全部变脏")}>
+          <HoverButton onClick={noFork} info={textHoverInfo("保持连线，下游任务需重新运行")}>
             不断开
           </HoverButton>
           <HoverButton onClick={cancelEdit} info={textHoverInfo("放弃这次修改（Esc）")}>
@@ -459,7 +460,7 @@ export function ModelInfo({ modelId, onClose, triggerRef }: { modelId: string; o
       <div>参考图上限：{model.workflows.image_edit.max_references}</div>
       {untested.length > 0 && (
         <>
-          <div>待测（当前按不支持处理）：</div>
+          <div>暂不支持：</div>
           <ul>
             {untested.map((u) => (
               <li key={u}>{u}</li>
@@ -701,7 +702,7 @@ export function RatioCombo({
           setOpen((v) => !v);
         }}
       >
-        ▾
+        <ChevronDownIcon size={12} />
       </button>
       <RatioPresets ratios={ratios} spec={spec} autoText={shown} open={open} disabled={disabled} onPick={pick} />
       {hint !== null && (
@@ -884,7 +885,7 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
           info={textHoverInfo(expanded ? "收起参数" : "展开参数")}
           onClick={() => perform("toggleSettings", target)}
         >
-          {expanded ? "▾" : "▸"}
+          {expanded ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
         </HoverButton>
         <span>
           生成任务<span className="muted">{workflow === "image_edit" ? " · 图片编辑" : " · 文生图"}</span>
@@ -901,7 +902,7 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
               <ModelOptions table={table} available={availableModels} />
             </select>
             <HoverButton ref={infoButtonRef} className="icon" aria-label="模型说明" info={textHoverInfo("模型说明")} onClick={() => setInfoOpen((v) => !v)} disabled={!model}>
-              ⓘ
+              <InfoIcon />
             </HoverButton>
           </div>
           <TaskRequestParams node={node} model={model} locked={locked} apply={apply} />
@@ -929,7 +930,7 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
                     onChange={(e) => apply({ kind: "setTaskFlag", taskId: node.id, flag: "layer_text_recognition", value: e.target.checked })}
                   />
                   文字识别
-                  {!node.layer_decomposition && <span className="muted">（{ports.layerDecomposition ? "需先打开拆分图层" : "等拆分图层验证后可用"}）</span>}
+                  {!node.layer_decomposition && <span className="muted">（{ports.layerDecomposition ? "需先打开拆分图层" : "暂不可用"}）</span>}
                 </label>
               )}
               {ports.transparentBackground && (
@@ -971,7 +972,7 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
           <select aria-label="图层尺寸" value={node.layer_size ?? "auto"} disabled={locked} onChange={(e) => isLayerSize(e.target.value) && apply({ kind: "setLayerSize", taskId: node.id, size: e.target.value })}>
             {LAYER_SIZES.map((s) => <option key={s} value={s}>{s === "auto" ? "自动" : s}</option>)}
           </select>
-          <span className="muted small" title="auto：921600–4624220 像素保持原尺寸，较小放到 1K，较大缩到 2K">底图跟随输入，图层跟随元素</span>
+          <span className="muted small" title="auto：适中尺寸保持原样，过小升至 1K，过大缩至 2K">底图跟随输入，图层跟随元素</span>
           {layerMaxImages && (
             <LayerCountInput
               value={node.layer_max_images}
@@ -1085,12 +1086,12 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={() => editRegion(node.id, slot.edgeRef!)}
                 >
-                  ▭{slot.rects.length > 0 && <span className="port-region-count">{slot.rects.length}</span>}
+                  <RegionIcon />{slot.rects.length > 0 && <span className="port-region-count">{slot.rects.length}</span>}
                 </HoverButton>
               )}
               {!locked && (
                 <HoverSpan className="grip" info={textHoverInfo("拖动调整参考图顺序")}>
-                  ⋮⋮
+                  <GripIcon />
                 </HoverSpan>
               )}
             </PortRow>
@@ -1133,7 +1134,7 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
       {expanded && status?.kind === "cancelled" && status.gatewayMayContinue && <div className="muted small">{CANCELLED_HINT}</div>}
       <div className="task-actions nodrag">
         <HoverButton className="primary" disabled={run.disabledReason !== null} info={actionHoverInfo(run)} onClick={() => perform(run.action, target)}>
-          ▶ {run.label}
+          <PlayIcon /> {run.label}
         </HoverButton>
       </div>
       <Port kind="image" type="source" position={Position.Right} id="result" isConnectable={false} />

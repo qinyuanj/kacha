@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, type KeyboardEvent } from "react";
 import { NOTICE_PREFIX, THANKS_PREFIX, parseChangelog, visibleReleases, type ChangelogDocument } from "../core/changelog";
 import changelogText from "../../../docs/release/changelog.md?raw";
+import { CloseIcon } from "./icons";
 import { closeOnBackdrop, useModalFocus } from "./useModalFocus";
 
 // 格式错误只让弹窗显示提示，不让整个页面在加载时崩溃；日常验证由守护测试抓。
@@ -41,7 +42,7 @@ export function ChangelogDialog({ currentVersion, onClose }: { currentVersion: s
       >
         <div className="modal-head">
           <h2 id="changelog-title">更新内容</h2>
-          <button ref={closeRef} className="icon-button" aria-label="关闭" onClick={onClose}>✕</button>
+          <button ref={closeRef} className="icon-button" aria-label="关闭" onClick={onClose}><CloseIcon /></button>
         </div>
         {doc.thanks && <p className="changelog-thanks">{THANKS_PREFIX}{doc.thanks}</p>}
         <div ref={contentRef} className="changelog-releases" tabIndex={0} aria-label="各版本更新说明">

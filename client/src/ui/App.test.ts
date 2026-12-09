@@ -331,8 +331,12 @@ describe("工作台", () => {
     });
     const preview = [...container.querySelectorAll("button")].find((button) => button.textContent === "预览");
     await act(async () => preview?.click());
-    expect(container.textContent).toContain("build 1.9.9");
-    expect(container.textContent).not.toContain("build 未知");
+    expect(container.textContent).toContain("版本 1.9.9");
+    expect(container.textContent).not.toContain("build ");
+    expect(container.textContent).not.toContain("未知");
+    const send = [...container.querySelectorAll("button")].find((button) => button.textContent === "确认发送");
+    await act(async () => send?.click());
+    expect(port.calls.feedback[0]?.build).toBe("1.9.9");
   });
 
   it("反馈能力关闭：入口标暂不可用，打开后发送给出不可用并可重试", async () => {

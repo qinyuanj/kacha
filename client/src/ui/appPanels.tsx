@@ -6,6 +6,7 @@ import { BoardListDialog } from "./BoardListDialog";
 import { UNAVAILABLE_TEXT } from "../core/uiText";
 import { BoardToolbar } from "./BoardToolbar";
 import { ContextMenu } from "./ContextMenu";
+import { ChevronDownIcon, SettingsIcon } from "./icons";
 import { RunIndicator } from "./RunIndicator";
 import { TabBar } from "./TabBar";
 import { ThemeSwitch } from "./ThemeSwitch";
@@ -164,7 +165,7 @@ export function AppToolbar({
           className="topbar-button board-list-toggle"
           aria-haspopup="dialog"
           aria-expanded={boardListOpen}
-          title="列出本机存储已有画板并打开"
+          title="打开已有画板"
           onClick={(e) => onOpenList(e.currentTarget)}
         >
           画板列表
@@ -180,7 +181,7 @@ export function AppToolbar({
             onTogglePackMenu({ x: r.left, y: r.bottom + 2 });
           }}
         >
-          画板包 ▾
+          画板包 <ChevronDownIcon />
         </button>
         {version && <UpdateToolbarControl {...update} version={version} onOpenChangelog={onOpenChangelog} />}
         <button className="topbar-button" onClick={onOpenFeedback} aria-haspopup="dialog" title={feedbackAvailable ? "提交反馈" : "反馈暂不可用，点击重试"}>
@@ -197,7 +198,7 @@ export function AppToolbar({
           onClick={onOpenSettings}
           disabled={!settingsLoaded}
         >
-          ⚙
+          <SettingsIcon />
         </button>
       </div>
     </div>
@@ -276,7 +277,7 @@ export function AppWorkspace({
   if (active.status === "newer") {
     return (
       <div className="empty">
-        该画板由更新版本的工具保存（format_version {active.version}），本版本无法打开；文件未做任何改动。
+        该画板由更新版本创建，当前版本无法打开；原文件未被改动。
         <div className="mono muted">{active.path}</div>
       </div>
     );

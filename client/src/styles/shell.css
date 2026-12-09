@@ -268,7 +268,7 @@
  * 状态色只由各自的 tone 类（如 .topbar-update-*）叠加，不再另起一套盒子。 */
 
 /* ---- 单一版本入口（#269） ----
- * 版本号入口常驻；状态色只由按钮本体的 topbar-update-latest / -action 叠加。
+ * 版本号入口常驻；仅在有更新可推进或进行中时叠加 topbar-update-action 强调色，其余阶段（含已是最新）保持中性。
  * 进度与失败原因用普通文字，不靠红色表达失败。 */
 .update-notice {
   flex-shrink: 0;
@@ -292,14 +292,10 @@
   border-color: var(--accent);
   color: var(--accent);
 }
-/* 版本入口跟着阶段变色（#269）：绿 = 已是最新，红 = 可推进或正在推进，中性 = 其余阶段。 */
-.topbar-update-btn.topbar-update-latest {
-  border-color: var(--success);
-  color: var(--success);
-}
+/* 版本入口跟着阶段变色（#269）：主强调蓝 = 可推进或正在推进更新，其余阶段（含已是最新）保持中性。 */
 .topbar-update-btn.topbar-update-action {
-  border-color: var(--danger);
-  color: var(--danger);
+  border-color: var(--accent);
+  color: var(--accent);
   font-weight: 600;
 }
 .topbar-update-status {

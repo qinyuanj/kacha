@@ -55,7 +55,7 @@ describe("顶栏运行指示", () => {
 
   it("执行、排队、退避各自计数", async () => {
     await render([task("a", "running"), task("b", "waiting")], { busy: true, pending: 3, reading: 0, waiting: 1, running: 1, backoff: 1, boards: ["A"] });
-    expect(summary()).toBe("执行 1 · 排队 1 · 退避 1");
+    expect(summary()).toBe("执行 1 · 排队 1 · 等待重试 1");
   });
 
   it("只有执行中的份时「取消全部排队」不可点；有排队或退避时可点", async () => {

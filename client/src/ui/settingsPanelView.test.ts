@@ -32,8 +32,10 @@ describe("高级设置面板", () => {
     expect(settingsPanelView({ ...base, file: "corrupt" }).canSave).toBe(true);
   });
 
-  it("并发超过 5：给限流提示", () => {
-    expect(settingsPanelView({ ...base, concurrencyDraft: "6" }).highConcurrency).toBe(true);
+  it("并发超过 5：给限流提示，范围说明简洁不含多页面措辞", () => {
+    const view = settingsPanelView({ ...base, concurrencyDraft: "6" });
+    expect(view.highConcurrency).toBe(true);
+    expect(view.concurrencyHint).toBe("1～10，默认 4");
     expect(settingsPanelView({ ...base, concurrencyDraft: "5" }).highConcurrency).toBe(false);
   });
 

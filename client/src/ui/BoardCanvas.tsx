@@ -49,7 +49,7 @@ import {
 } from "./canvasFrame";
 import { canvasNodes } from "./canvasNodes";
 import { CanvasOverlays } from "./canvasOverlays";
-import { useCanvasPaste } from "./canvasPaste";
+import { executeCanvasPaste, useCanvasPaste } from "./canvasPaste";
 import { canvasClassName, posOf } from "./canvasPoint";
 import { canvasThemeProps } from "./canvasTheme";
 import { CanvasToolbar } from "./canvasToolbar";
@@ -61,7 +61,7 @@ import { edgeTypes } from "./edges";
 import { HoverProvider, useHoverLayer } from "./hoverInfo";
 import { nodeTypes } from "./nodes";
 import { DragContext } from "./ports";
-import { useBoardKeyboard } from "./useBoardKeyboard";
+import { executeCopySelection, useBoardKeyboard } from "./useBoardKeyboard";
 import { useCanvasApply } from "./useCanvasApply";
 import { useCanvasData } from "./useCanvasData";
 import { imageImportPorts, useCanvasDrop } from "./useCanvasDrop";
@@ -262,6 +262,19 @@ export function BoardCanvas({
   const commandDeps: CanvasCommandDeps = {
     apply, flow, selectedRef, lockedRef, actions, onUndo, onRedo, onRun, onCancelTask, onRegenerate, onViewSendText,
     addPrompt, addTask, pickReferences, saveNodeAs, toast, readOnly,
+    onCopy: (ids) => void executeCopySelection(boardRef.current, ids, port, toast),
+    onPaste: (at) =>
+      void executeCanvasPaste({
+        at: posOf(at ?? center()),
+        readOnly,
+        modal: false,
+        textFocus: false,
+        explicit: true,
+        readClipboard: port.media.readClipboard,
+        apply,
+        toast,
+        importPastedImages: pasteImages,
+      }),
     toggleExpand: (nodeId) => setExpandOverrides((o) => toggleExpanded(o, selectedRef.current, nodeId)),
   };
   const commands = canvasCommands(commandDeps);
