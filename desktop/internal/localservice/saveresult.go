@@ -15,7 +15,7 @@ func saveResultFilters(name string) []mygo.FileFilter {
 	if isVideoExt(ext) {
 		return []mygo.FileFilter{{Name: "视频", Extensions: []string{strings.ToLower(ext)}}}
 	}
-	return []mygo.FileFilter{{Name: "图片、视频或结果包", Extensions: []string{"png", "jpg", "jpeg", "webp", "gif", "mp4", "zip"}}}
+	return []mygo.FileFilter{{Name: "图片、视频或结果包", Extensions: []string{"png", "jpg", "jpeg", "webp", "gif", "mp4", "mov", "webm", "zip"}}}
 }
 
 func (s *Service) SaveResult(path string) (Outcome, error) {

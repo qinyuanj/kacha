@@ -105,6 +105,7 @@ func (r *refs) addNode(node any) {
 		r.addPath(obj["path"])
 	case "result":
 		r.addPath(obj["path"])
+		r.addPath(obj["poster"])
 		r.addTaskID(obj["task_id"])
 	case "task":
 		r.addTaskNode(obj)

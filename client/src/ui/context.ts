@@ -88,10 +88,25 @@ export function useMissingImages(images: readonly NodeImage[], imageInfos: Reado
   }, [images, imageInfos]);
 }
 
+const fileRecheckListeners = new Set<() => void>();
+
+/** 视频等非图片资产重新定位后触发一次存在性复查（同路径修复时 signature 不变也能清掉缺失占位）。 */
+export function notifyFileRelocated(): void {
+  for (const fn of fileRecheckListeners) fn();
+}
+
 /** 非图片结果（如视频）按文件存在性判活，旁路 inspectImage 避免将合法媒体误判为缺图。 */
 export function useMissingFiles(files: readonly NodeImage[]): ReadonlySet<string> {
   const port = useShell();
   const [missing, setMissing] = useState<ReadonlySet<string>>(() => new Set());
+  const [rev, setRev] = useState(0);
+  useEffect(() => {
+    const bump = () => setRev((n) => n + 1);
+    fileRecheckListeners.add(bump);
+    return () => {
+      fileRecheckListeners.delete(bump);
+    };
+  }, []);
   const signature = JSON.stringify(files);
   useEffect(() => {
     if (files.length === 0) {
@@ -107,7 +122,7 @@ export function useMissingFiles(files: readonly NodeImage[]): ReadonlySet<string
     return () => {
       alive = false;
     };
-  }, [signature]);
+  }, [signature, rev]);
   return missing;
 }
 

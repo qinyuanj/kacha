@@ -11,7 +11,7 @@ import {
   type DataRootStatus, type DataRootStore, type DiagnosticsOutcome, type DiagnosticsPackOutcome,
   type FeedbackAuthStart, type FeedbackAuthStatus, type FeedbackOutcome, type FeedbackSpec,
   type FileStore, type ImageCopyResult, type ImageInfo, type MediaStore, type MetaStore,
-  type PackStore, type PortFailureKind, type ShellPort, type UiStore, type UpdatePort, type UsagePort,
+  type PackStore, type PickedVideo, type PortFailureKind, type ShellPort, type UiStore, type UpdatePort, type UsagePort,
 } from "../port";
 
 export interface FakeBoard { path: string; main: string | null; bak?: string | null; version: string | null; archived?: boolean; bytes?: number | null }
@@ -31,6 +31,7 @@ export interface FakePortOptions {
   clipboard?: ClipboardContent | null;
   copyImage?: ImageCopyResult | ((absPath: string, format?: string) => ImageCopyResult);
   pickImages?: File[][];
+  pickVideos?: (PickedVideo | null)[];
   pickPackFiles?: (File | null)[];
   imports?: FakeImportOutcome[];
   writeFailures?: Map<string, PortFailureKind>;
@@ -67,6 +68,7 @@ export interface FakeCalls {
   copyImage: { path: string; format?: string }[];
   copyText: string[];
   pickImages: { multiple: boolean; files: File[] }[];
+  pickVideo: (PickedVideo | null)[];
   pickPackFile: (File | null)[];
   saveCopyAs: string[];
   openTaskDir: string[];
@@ -109,11 +111,12 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
   const filesMap = new Map<string, Uint8Array>(Object.entries(options.files ?? {}));
   const extraDirs = new Set(options.dirs ?? []);
   const pickImages = [...(options.pickImages ?? [])];
+  const pickVideos = [...(options.pickVideos ?? [])];
   const pickPacks = [...(options.pickPackFiles ?? [])];
   const imports = [...(options.imports ?? [])];
   const calls: FakeCalls = {
     write: [], read: [], rename: [], remove: [], archive: [], unarchive: [], import: [],
-    updateCheck: 0, updateInstall: 0, copyImage: [], copyText: [], pickImages: [], pickPackFile: [],
+    updateCheck: 0, updateInstall: 0, copyImage: [], copyText: [], pickImages: [], pickVideo: [], pickPackFile: [],
     saveCopyAs: [], openTaskDir: [], log: [], uploadReference: [], inspectImage: [], list: 0, uiStateWrites: [],
     exportDiagnostics: 0, feedback: [], diagnosticsPack: 0, nativeTheme: [], downloadToFile: [],
   };
@@ -204,6 +207,7 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
   const media: MediaStore = {
     imageUrl: (p) => `fake://file${p}`, thumbUrl: (p) => `fake://thumb${p}`,
     pickImages: async (multiple) => { const next = pickImages.shift() ?? []; calls.pickImages.push({ multiple, files: next }); return next; },
+    pickVideo: async () => { const next = pickVideos.shift() ?? null; calls.pickVideo.push(next); return next; },
     pickPackFile: async () => { const next = pickPacks.shift() ?? null; calls.pickPackFile.push(next); return next; },
     uploadReference: async (file) => { calls.uploadReference.push(file); return { path: `导入参考图/${file.name}`, sha256: `sha-${file.name}` }; },
     copyText: async (text) => { calls.copyText.push(text); },

@@ -369,6 +369,9 @@ function MissingVideo({ nodeId, name }: { nodeId: string; name: string }) {
         <HoverButton onClick={() => relocate(nodeId, "search")} info={textHoverInfo("在数据目录中快速查找对应视频")}>
           重新定位
         </HoverButton>
+        <HoverButton onClick={() => relocate(nodeId, "pick")} info={textHoverInfo("手动选择本机视频文件导入并替换")}>
+          选文件…
+        </HoverButton>
       </div>
     </div>
   );

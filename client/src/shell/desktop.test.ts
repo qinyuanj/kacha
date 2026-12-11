@@ -30,6 +30,7 @@ describe("port / bridge / boot", () => {
     await b.info();
     await b.setTheme?.("dark");
     await b.local.readBoard("a");
+    await b.local.pickVideo();
     await b.local.openTaskDir("C:/data/2026-12-11/t1/result.mp4");
     await b.clipboard.read();
     await b.pack.exportPack("t", { texts: [], task_dirs: [], files: [], omitted: [] }, true);
@@ -44,7 +45,7 @@ describe("port / bridge / boot", () => {
     await b.feedback.authStatus();
     await b.dataRoot.status();
     const names = runtime.call.mock.calls.map((c) => c[0]);
-    expect(names).toEqual(expect.arrayContaining(["Shell.Info", "Shell.SetTheme", "Local.ReadBoard", "Local.OpenTaskDir", "Clipboard.Read", "Pack.Export", "Gateway.ReadApiKey", "Gateway.DownloadToFile", "Gateway.CancelDownload", "Usage.Usage", "Update.Check", "Diagnostics.Export", "Diagnostics.Bundle", "Diagnostics.Log", "Feedback.AuthStatus", "Storage.Status"]));
+    expect(names).toEqual(expect.arrayContaining(["Shell.Info", "Shell.SetTheme", "Local.ReadBoard", "Local.PickVideo", "Local.OpenTaskDir", "Clipboard.Read", "Pack.Export", "Gateway.ReadApiKey", "Gateway.DownloadToFile", "Gateway.CancelDownload", "Usage.Usage", "Update.Check", "Diagnostics.Export", "Diagnostics.Bundle", "Diagnostics.Log", "Feedback.AuthStatus", "Storage.Status"]));
     runtime.call.mockRejectedValueOnce(new Error("ignore"));
     b.diagnostics.log("system", {});
   });
@@ -106,6 +107,11 @@ describe("desktopStores / desktopClipboard / createDesktopPort", () => {
     expect(port.media.imageUrl("C:/data/a.png")).toBe("http://kacha.localhost/a.png");
     expect(port.media.thumbUrl("C:/data/a.png")).toBe("http://kacha.localhost/a.png");
     expect((await port.media.pickImages(true)).length).toBe(1);
+    expect(await port.media.pickVideo()).toEqual({ path: "导入参考图/v.mp4", name: "v.mp4", sha256: "sha-v" });
+    vi.mocked(bridge.local.pickVideo).mockResolvedValueOnce({ ok: false, kind: "cancelled", message: "已取消", version: "", path: "", name: "", sha256: "" });
+    expect(await port.media.pickVideo()).toBeNull();
+    vi.mocked(bridge.local.pickVideo).mockResolvedValueOnce({ ok: false, kind: "invalid", message: "不支持的视频格式", version: "", path: "", name: "", sha256: "" });
+    await expect(port.media.pickVideo()).rejects.toMatchObject({ kind: "invalid" });
     const refFile = new File([PNG_1X1], "x.png", { type: "image/png" });
     expect((await port.media.uploadReference(refFile)).path).toContain("导入参考图/");
     // uploadReference 去重与非 alreadyExists 错误

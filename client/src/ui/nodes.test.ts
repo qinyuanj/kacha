@@ -223,13 +223,16 @@ describe("nodes 节点组件契约", () => {
     expect(container.querySelector(".video-poster-placeholder svg")).not.toBeNull();
     expect(container.textContent).toContain("8s");
 
-    // 4. 视频缺失：显示视频缺失与重新定位按钮（无选文件按钮）
+    // 4. 视频缺失：显示视频缺失、按身份重新定位与手动选文件按钮
     await renderNode(videoWithPoster, true);
     expect(container.textContent).toContain("视频缺失");
-    expect(container.textContent).not.toContain("选文件");
     const relocBtn = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("重新定位")) as HTMLButtonElement;
+    const pickBtn = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("选文件")) as HTMLButtonElement;
+    expect(pickBtn).toBeTruthy();
     await act(async () => relocBtn.click());
     expect(relocate).toHaveBeenCalledWith("vid1", "search");
+    await act(async () => pickBtn.click());
+    expect(relocate).toHaveBeenCalledWith("vid1", "pick");
     expect(port.calls.inspectImage).toEqual([]);
   });
 });

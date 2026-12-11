@@ -2,7 +2,7 @@ import {
   PortError, portFailureOf, type BrowserOptions, type ClipboardContent, type DiagnosticsOutcome,
   type DiagnosticsPackOutcome, type FeedbackAuthStart, type FeedbackAuthStatus, type FeedbackOutcome,
   type FeedbackSpec, type ImageCopyFailure, type ImageCopyResult, type ImageInfo, type LogKind,
-  type MediaStore, type RecycleEntry, type SaveCopyOutcome, type ShellFeatures, type ShellPort,
+  type MediaStore, type PickedVideo, type RecycleEntry, type SaveCopyOutcome, type ShellFeatures, type ShellPort,
   type UpdatePort, type UsageCandidate,
 } from "./port";
 import type { PackEntryFact, PackExportSpec } from "../core/boardPack";
@@ -36,6 +36,7 @@ export interface DesktopInfo {
   features: { update?: boolean };
 }
 export interface DesktopPickedImage { name: string; data: string }
+export interface DesktopPickedVideoOutcome extends DesktopOutcome { path: string; name: string; sha256: string }
 export interface DesktopLocalBridge {
   readBoard(path: string): Promise<{ main: string | null; bak: string | null; version: string | null }>;
   writeBoard(path: string, text: string, options: { version?: string; create_only?: boolean }): Promise<DesktopOutcome>;
@@ -47,6 +48,7 @@ export interface DesktopLocalBridge {
   unarchiveBoard(from: string, to: string): Promise<DesktopOutcome>;
   readFile(path: string): Promise<string>;
   pickImages(multiple: boolean): Promise<DesktopPickedImage[]>;
+  pickVideo(): Promise<DesktopPickedVideoOutcome>;
   writeNewFileBase64(path: string, data: string): Promise<DesktopOutcome>;
   saveCopyAs(path: string): Promise<DesktopOutcome>;
   saveResult(path: string): Promise<DesktopOutcome>;
@@ -196,6 +198,13 @@ async function pickLocalImages(local: DesktopLocalBridge, multiple: boolean): Pr
   });
 }
 
+async function pickLocalVideo(local: DesktopLocalBridge): Promise<PickedVideo | null> {
+  const outcome = await localRun(() => local.pickVideo());
+  if (outcome.kind === "cancelled") return null;
+  if (!outcome.ok) checked(outcome);
+  return { path: outcome.path, name: outcome.name, sha256: outcome.sha256 };
+}
+
 async function saveThroughLocal(fn: () => Promise<DesktopOutcome>): Promise<SaveCopyOutcome> {
   const outcome = await localRun(fn);
   if (outcome.kind === "cancelled") return { kind: "cancelled" };
@@ -265,6 +274,7 @@ export async function createDesktopPort(bridge: DesktopBridge): Promise<DesktopS
     ...desktopMediaStore(info.user_data_root),
     pickPackFile: () => desktopPack.pickPackFile(),
     pickImages: (multiple) => pickLocalImages(local, multiple),
+    pickVideo: () => pickLocalVideo(local),
     uploadReference: (file) => uploadReference(local, info.user_data_root, file),
     readClipboard: async (): Promise<ClipboardContent | null> => clipboardContentOf(await localRun(() => clipboard.read())),
     copyText: (text) => copyText(clipboard, text),

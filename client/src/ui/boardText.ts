@@ -142,7 +142,7 @@ export const DELETE_TASK_TEXT = {
 /** 缺图节点重新定位的提示：根目录内没找到（可改手动选文件）、找到了却读不了。 */
 export const RELOCATE_TEXT = {
   missing: (name: string) => `在数据根内没有找到 ${name}，可改为手动选择文件`,
-  videoMissing: (name: string) => `在数据根内没有找到 ${name}`,
+  videoMissing: (name: string) => `在数据根内没有找到 ${name}，可改为手动选择视频文件`,
   unreadable: (name: string, reason: string) => `无法读取 ${name}：${reason}`,
 } as const;
 

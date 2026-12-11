@@ -142,3 +142,22 @@ func TestImportRejectsUnsafeCorruptNewerCancelAndSlotsFull(t *testing.T) {
 		t.Fatalf("slotsFull err = %v", err)
 	}
 }
+
+func TestImportMissingVideoReportsFileMissing(t *testing.T) {
+	root := t.TempDir()
+	boardJSON := `{"format_version":2,"title":"视频缺失","nodes":[{"id":"v1","type":"result","media_type":"video","path":"2026-12-11/20261211T120000Z-vid00001/result.mp4","poster":"2026-12-11/20261211T120000Z-vid00001/poster.jpg"}],"edges":[]}`
+	pack := makePack(t, map[string]string{
+		"manifest.json":          manifestJSON(2, []string{"画板/视频缺失.ugcboard.json"}, nil),
+		"画板/视频缺失.ugcboard.json": boardJSON,
+	})
+	rep, err := New(root).Import(pack)
+	if err != nil {
+		t.Fatalf("import missing video: %v", err)
+	}
+	if len(rep.Missing) != 1 || rep.Missing[0] != "2026-12-11/20261211T120000Z-vid00001/result.mp4" {
+		t.Fatalf("missing = %+v", rep.Missing)
+	}
+	if strings.Contains(rep.Message, "图片缺失") || !strings.Contains(rep.Message, "文件缺失") {
+		t.Fatalf("missing video message should not say 图片缺失, got %q", rep.Message)
+	}
+}

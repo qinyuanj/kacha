@@ -32,7 +32,7 @@ type ImageFacts = { width: number; height: number; has_alpha?: boolean } | null 
 
 const line = (label: string | null, text: string, extra: Partial<HoverLine> = {}): HoverLine => ({ label, text, ...extra });
 const missingLine = (path: string) => line(null, `图片缺失：${path}，可重新定位或选文件`, { tone: "error" });
-const missingVideoLine = (path: string) => line(null, `视频缺失：${path}，可重新定位`, { tone: "error" });
+const missingVideoLine = (path: string) => line(null, `视频缺失：${path}，可重新定位或选文件`, { tone: "error" });
 const alphaLines = (image: ImageFacts) => (image?.has_alpha ? [line("透明", "带透明通道")] : []);
 /** 发送时的自动处理说明（不标黄）在前，不可修复的警告在后。 */
 const adviceLines = (notes: string[], warnings: string[]) => [...notes.map((n) => line(null, n)), ...warnings.map((w) => line(null, w, { tone: "warn" as const }))];

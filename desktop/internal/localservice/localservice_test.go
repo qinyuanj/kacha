@@ -2,15 +2,19 @@ package localservice
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"image"
 	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/qinyuanj/kacha/desktop/internal/dataroot"
 	"github.com/qinyuanj/kacha/desktop/internal/localstore"
 )
 
@@ -181,5 +185,143 @@ func TestLocalServiceVideoSaveAndOpenTaskDir(t *testing.T) {
 	// OpenTaskDir rejects path escaping data root
 	if _, err := svc.OpenTaskDir(filepath.Join(filepath.Dir(root), "escape.mp4")); err == nil {
 		t.Fatal("expected OpenTaskDir outside root to fail")
+	}
+
+	// 大写扩展名 .MP4 以及 .mov / .webm 的过滤器与默认名
+	for _, tc := range []struct {
+		name    string
+		wantExt string
+	}{
+		{"CLIP.MP4", "mp4"},
+		{"clip.mov", "mov"},
+		{"clip.webm", "webm"},
+	} {
+		src := filepath.Join(taskDir, tc.name)
+		_ = os.WriteFile(src, videoBytes, 0o644)
+		var gotCopyOpts, gotResultOpts mygo.SaveDialogOptions
+		outCopy := filepath.Join(t.TempDir(), "copy-"+tc.name)
+		saveDialog = func(opts mygo.SaveDialogOptions) (string, error) {
+			gotCopyOpts = opts
+			return outCopy, nil
+		}
+		if o, err := svc.SaveCopyAs(src); err != nil || !o.OK {
+			t.Fatalf("SaveCopyAs(%s) = %+v, %v", tc.name, o, err)
+		}
+		if gotCopyOpts.DefaultPath != tc.name || len(gotCopyOpts.Filters) == 0 || gotCopyOpts.Filters[0].Name != "视频" || gotCopyOpts.Filters[0].Extensions[0] != tc.wantExt {
+			t.Fatalf("SaveCopyAs(%s) opts = %+v", tc.name, gotCopyOpts)
+		}
+		outRes := filepath.Join(t.TempDir(), "res-"+tc.name)
+		saveDialog = func(opts mygo.SaveDialogOptions) (string, error) {
+			gotResultOpts = opts
+			return outRes, nil
+		}
+		if o, err := svc.SaveResult(src); err != nil || !o.OK {
+			t.Fatalf("SaveResult(%s) = %+v, %v", tc.name, o, err)
+		}
+		if gotResultOpts.DefaultPath != tc.name || len(gotResultOpts.Filters) == 0 || gotResultOpts.Filters[0].Name != "视频" || gotResultOpts.Filters[0].Extensions[0] != tc.wantExt {
+			t.Fatalf("SaveResult(%s) opts = %+v", tc.name, gotResultOpts)
+		}
+	}
+
+	// 取消与缺失视频提示不再误称为「图片」
+	saveDialog = func(mygo.SaveDialogOptions) (string, error) { return "", nil }
+	if o, err := svc.SaveResult(videoPath); err != nil || o.OK || o.Kind != "cancelled" {
+		t.Fatalf("SaveResult(cancel) = %+v, %v", o, err)
+	}
+	saveDialog = func(mygo.SaveDialogOptions) (string, error) { return filepath.Join(t.TempDir(), "miss.mp4"), nil }
+	for _, fn := range []struct {
+		label string
+		call  func(string) (Outcome, error)
+	}{
+		{"SaveCopyAs", svc.SaveCopyAs},
+		{"SaveResult", svc.SaveResult},
+	} {
+		o, err := fn.call(filepath.Join(taskDir, "absent.mp4"))
+		if err != nil || o.OK || o.Kind != localstore.KindMissing {
+			t.Fatalf("%s(missing mp4) = %+v, %v", fn.label, o, err)
+		}
+		if !strings.Contains(o.Message, "视频") || strings.Contains(o.Message, "图片") {
+			t.Fatalf("%s(missing mp4) message = %q", fn.label, o.Message)
+		}
+	}
+}
+
+func TestLocalServicePickVideo(t *testing.T) {
+	root := t.TempDir()
+	roots := dataroot.NewRoots(root)
+	svc := New(localstore.NewFollowing(roots))
+
+	origPick := pickVideoDialog
+	t.Cleanup(func() { pickVideoDialog = origPick })
+
+	mp4Bytes := []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 2, 0, 'i', 's', 'o', 'm', 'm', 'p', '4', '1'}
+	sum := sha256.Sum256(mp4Bytes)
+	wantHash := hex.EncodeToString(sum[:])
+
+	// 1. 取消返回 cancelled，并验证打开对话框使用视频扩展名过滤
+	var capturedOpts mygo.OpenDialogOptions
+	pickVideoDialog = func(opts mygo.OpenDialogOptions) ([]string, error) {
+		capturedOpts = opts
+		return nil, nil
+	}
+	if o, err := svc.PickVideo(); err != nil || o.OK || o.Kind != "cancelled" {
+		t.Fatalf("PickVideo cancel = %+v, %v", o, err)
+	}
+	if capturedOpts.Multiple || len(capturedOpts.Filters) != 1 || capturedOpts.Filters[0].Name != "视频" {
+		t.Fatalf("PickVideo dialog opts = %+v", capturedOpts)
+	}
+
+	// 2. 选择外部 mp4：流式导入到 导入参考图/<sha256>.mp4，再次选择同文件直接去重复用
+	extDir := t.TempDir()
+	extMP4 := filepath.Join(extDir, "take1.mp4")
+	_ = os.WriteFile(extMP4, mp4Bytes, 0o644)
+	pickVideoDialog = func(mygo.OpenDialogOptions) ([]string, error) { return []string{extMP4}, nil }
+	o, err := svc.PickVideo()
+	if err != nil || !o.OK || o.SHA256 != wantHash || o.Name != "take1.mp4" {
+		t.Fatalf("PickVideo external = %+v, %v", o, err)
+	}
+	wantRel := "导入参考图/" + wantHash + ".mp4"
+	if o.Path != wantRel {
+		t.Fatalf("PickVideo external path = %q, want %q", o.Path, wantRel)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(wantRel))); err != nil || !bytes.Equal(got, mp4Bytes) {
+		t.Fatalf("imported video mismatch: err=%v", err)
+	}
+	if o2, err := svc.PickVideo(); err != nil || !o2.OK || o2.Path != wantRel {
+		t.Fatalf("PickVideo dedup second pick = %+v, %v", o2, err)
+	}
+
+	// 3. 选择已在数据根任务目录内的视频：直接复用相对路径，不复制
+	taskDir := filepath.Join(root, "2026-12-11", "20261211T120000Z-vid00001")
+	_ = os.MkdirAll(taskDir, 0o755)
+	inRootVideo := filepath.Join(taskDir, "result.mp4")
+	_ = os.WriteFile(inRootVideo, mp4Bytes, 0o644)
+	pickVideoDialog = func(mygo.OpenDialogOptions) ([]string, error) { return []string{inRootVideo}, nil }
+	o3, err := svc.PickVideo()
+	if err != nil || !o3.OK || o3.Path != "2026-12-11/20261211T120000Z-vid00001/result.mp4" {
+		t.Fatalf("PickVideo in-root reuse = %+v, %v", o3, err)
+	}
+
+	// 4. 拒绝无效扩展名、空文件与非视频容器头
+	badExt := filepath.Join(extDir, "note.txt")
+	_ = os.WriteFile(badExt, mp4Bytes, 0o644)
+	pickVideoDialog = func(mygo.OpenDialogOptions) ([]string, error) { return []string{badExt}, nil }
+	if o, err := svc.PickVideo(); err != nil || o.OK || o.Kind != localstore.KindInvalid {
+		t.Fatalf("PickVideo bad ext = %+v, %v", o, err)
+	}
+
+	fakeMP4 := filepath.Join(extDir, "fake.mp4")
+	_ = os.WriteFile(fakeMP4, []byte("not a video at all"), 0o644)
+	pickVideoDialog = func(mygo.OpenDialogOptions) ([]string, error) { return []string{fakeMP4}, nil }
+	if o, err := svc.PickVideo(); err != nil || o.OK || o.Kind != localstore.KindInvalid {
+		t.Fatalf("PickVideo fake header = %+v, %v", o, err)
+	}
+
+	// 5. 数据根迁移中拒绝外部导入
+	roots.BeginMove()
+	defer roots.EndMove()
+	pickVideoDialog = func(mygo.OpenDialogOptions) ([]string, error) { return []string{extMP4}, nil }
+	if o, err := svc.PickVideo(); err != nil || o.OK || o.Kind != localstore.KindMoving {
+		t.Fatalf("PickVideo moving = %+v, %v", o, err)
 	}
 }
