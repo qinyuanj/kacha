@@ -130,14 +130,18 @@ function categoryForStatus(status: number): GatewayErrorCategory {
   return status >= 500 ? "server" : "rejected";
 }
 
-function joinEndpoint(baseUrl: string, path: string): string {
-  const cleanBase = baseUrl.replace(/\/+$/, "");
-  return path.startsWith("/") ? `${cleanBase}${path}` : `${cleanBase}/${path}`;
+function resolveVideoEndpoint(config: GatewayConfig, path: string): string {
+  const base = config.baseUrl.trim().replace(/\/+$/, "");
+  if (!base) throw new GatewayError("config", "未配置网关基础地址，请在高级设置中填写");
+  if (!config.apiKey) throw new GatewayError("config", "未配置 API 密钥，请在高级设置中填写");
+  return path.startsWith("/") ? `${base}${path}` : `${base}/${path}`;
 }
 
-function parseJsonSafe(text: string): unknown {
+async function readJsonBody(response: FetchResponse): Promise<unknown> {
+  const raw = await response.text().catch(() => "");
+  if (!raw) return undefined;
   try {
-    return JSON.parse(text);
+    return JSON.parse(raw);
   } catch {
     return undefined;
   }
@@ -150,11 +154,6 @@ function formatHttpError(response: FetchResponse, parsed: unknown, apiKey: strin
   const reason = code && !msg.includes(code) ? [code, msg].filter(Boolean).join("：") : msg;
   const detail = reason ? `HTTP ${response.status}：${reason}` : `HTTP ${response.status}`;
   return new GatewayError(categoryForStatus(response.status), redactSecret(detail, apiKey), response.status, requestId);
-}
-
-function requireConfig(config: GatewayConfig): void {
-  if (!config.baseUrl.trim()) throw new GatewayError("config", "未配置网关基础地址，请在高级设置中填写");
-  if (!config.apiKey) throw new GatewayError("config", "未配置 API 密钥，请在高级设置中填写");
 }
 
 function buildHeaders(config: GatewayConfig, body: unknown, extra?: Record<string, string>): Record<string, string> {
@@ -170,10 +169,10 @@ async function sendVideoJson(
   body?: unknown,
   extraHeaders?: Record<string, string>,
 ): Promise<{ body: object; requestId: string | null }> {
-  requireConfig(config);
+  const url = resolveVideoEndpoint(config, path);
   let response: FetchResponse;
   try {
-    response = await config.fetch(joinEndpoint(config.baseUrl, path), {
+    response = await config.fetch(url, {
       method,
       headers: buildHeaders(config, body, extraHeaders),
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -183,7 +182,7 @@ async function sendVideoJson(
     throw new GatewayError("network", redactSecret(`无法连接网关：${raw}`, config.apiKey));
   }
   const requestId = response.headers.get("X-Oneapi-Request-Id");
-  const parsed = parseJsonSafe(await response.text().catch(() => ""));
+  const parsed = await readJsonBody(response);
   if (response.status >= 400) throw formatHttpError(response, parsed, config.apiKey, requestId);
   if (typeof parsed !== "object" || parsed === null) {
     throw new GatewayError("invalid_response", "网关返回了无法解析的响应", response.status, requestId);
