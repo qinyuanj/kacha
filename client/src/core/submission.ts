@@ -8,10 +8,12 @@ import { chainedEdit, imageEdges, imageKey, imageSources, isKeyframePort, keyfra
 import { isDefaultPromptOptions, resolvePromptOptions, type PromptOptions, type SendPlan } from "./sendPlan";
 import { taskParamsSummary } from "./sendSummary";
 import type { SizeSpec } from "./size";
-import { readOutcome, type TaskFs, type TaskOutcome } from "./taskDir";
+import { readRemoteTask } from "./remoteTask";
+import { readOutcome, taskFilePath, type TaskFs, type TaskOutcome } from "./taskDir";
 import { requestPreviewOf, sendPlanOf, taskView, type RequestPreview, type TaskFacts, type UnrunnableReason } from "./taskView";
 import { groupCopies } from "./nodeCopies";
-import type { CopiesByNode, NodeRunState } from "./runner";
+import type { CopiesByNode, NodeRunState, ResumeRequest } from "./runner";
+import { VIDEO_RESULT_FILE } from "./videoRun";
 
 export type SnapshotImage =
   | { kind: "reference"; path: string; sha256: string; region: Region | null; port?: KeyframePort }
@@ -150,31 +152,69 @@ export interface InterruptedEvent {
   to_status: "interrupted";
 }
 
+type StoredStatusFs = Pick<TaskFs, "readFile"> & {
+  /** 检查成片文件是否存在（避免已落盘 result.mp4 的任务被重复续查）。 */
+  isFile?(absPath: string): Promise<boolean>;
+};
+
+type CandidateResult =
+  | { kind: "status"; nodeId: string; taskId: string; status: StoredStatus }
+  | { kind: "resumable"; task: ResumeRequest }
+  | { kind: "skip" };
+
+async function hasVideoResultFile(fs: StoredStatusFs, userRoot: string, taskId: string): Promise<boolean> {
+  if (!fs.isFile) return false;
+  const path = taskFilePath(userRoot, taskId, VIDEO_RESULT_FILE);
+  return path ? fs.isFile(path).catch(() => false) : false;
+}
+
+async function inspectCandidate(
+  fs: StoredStatusFs,
+  userRoot: string,
+  nodeId: string,
+  taskId: string,
+  total: number,
+): Promise<CandidateResult> {
+  const outcome = await readOutcome(fs, userRoot, taskId);
+  if (outcome) return { kind: "status", nodeId, taskId, status: outcome };
+  const remote = await readRemoteTask(fs, userRoot, taskId);
+  if (!remote) return { kind: "status", nodeId, taskId, status: { kind: "interrupted" } };
+  if (await hasVideoResultFile(fs, userRoot, taskId)) return { kind: "skip" };
+  return { kind: "resumable", task: { taskNodeId: nodeId, taskId, remote, total } };
+}
+
 /**
- * 已存状态（#128）：对已中断的候选份逐份读任务目录的结局记录——失败 / 已取消按记录，没有记录 = 已中断，
- * 按任务节点聚合为各份明细与计数摘要（与运行器快照同形），并为每份已中断产出一条 running → interrupted 的日志事件。
- * 读结局的缓存归调用方（经 fs 注入）。
+ * 已存状态（#128 / #285）：对无结果且本次运行未经手的候选份逐份检查任务目录：
+ * - 有结局记录（outcome.json）→ 按失败 / 已取消展示；
+ * - 无结局但有 remote.json 且尚无 result.mp4 → 归入 resumable 交运行器自动续查（绝不误判已中断）；
+ * - 无结局也无 remote.json → 推导为已中断，并产出 running → interrupted 日志事件。
  */
 export async function storedStatuses(
-  fs: Pick<TaskFs, "readFile">,
+  fs: StoredStatusFs,
   board: Board,
   handled: ReadonlySet<string>,
   userRoot: string,
   boardFile: string,
-): Promise<{ statuses: Map<string, NodeRunState>; interruptedEvents: InterruptedEvent[] }> {
+): Promise<{ statuses: Map<string, NodeRunState>; interruptedEvents: InterruptedEvent[]; resumable: ResumeRequest[] }> {
   const interruptedEvents: InterruptedEvent[] = [];
-  const copies = await Promise.all(
-    interruptedCandidates(board, handled).map(async ([nodeId, taskId]) => {
-      const outcome = await readOutcome(fs, userRoot, taskId);
-      return { nodeId, taskId, status: (outcome ?? { kind: "interrupted" }) as StoredStatus };
-    }),
-  );
-  for (const { nodeId, taskId, status } of copies)
-    if (status.kind === "interrupted") interruptedEvents.push({ task_id: taskId, board_file: boardFile, task_node_id: nodeId, from_status: "running", to_status: "interrupted" });
-  // 份数按最近一次提交的各份总数（含已有结果的份）。
+  const resumable: ResumeRequest[] = [];
   const total = (nodeId: string) => submittedTaskIds(findTask(board, nodeId)?.last_submitted ?? null).length;
-  const statuses = groupCopies(copies.map(({ nodeId, taskId, status }) => ({ taskNodeId: nodeId, total: total(nodeId), copy: { taskId, status } })));
-  return { statuses, interruptedEvents };
+  const inspected = await Promise.all(
+    interruptedCandidates(board, handled).map(([nodeId, taskId]) => inspectCandidate(fs, userRoot, nodeId, taskId, total(nodeId))),
+  );
+  const statusEntries: { taskNodeId: string; total: number; copy: { taskId: string; status: StoredStatus } }[] = [];
+  for (const item of inspected) {
+    if (item.kind === "resumable") {
+      resumable.push(item.task);
+      continue;
+    }
+    if (item.kind !== "status") continue;
+    statusEntries.push({ taskNodeId: item.nodeId, total: total(item.nodeId), copy: { taskId: item.taskId, status: item.status } });
+    if (item.status.kind === "interrupted") {
+      interruptedEvents.push({ task_id: item.taskId, board_file: boardFile, task_node_id: item.nodeId, from_status: "running", to_status: "interrupted" });
+    }
+  }
+  return { statuses: groupCopies(statusEntries), interruptedEvents, resumable };
 }
 
 /** 已中断日志的去重：本次运行里每个 task_id 只记一次（跨画板共用，一个应用实例一份）。 */

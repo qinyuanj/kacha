@@ -7,7 +7,7 @@ import type { NodeImage } from "../core/graph";
 import type { NodeRunState } from "../core/runner";
 import { createInterruptedLog, interruptedCandidates, storedStatuses } from "../core/submission";
 import type { TaskFs } from "../core/taskDir";
-import type { ImageInfo } from "../shell/port";
+import type { ImageInfo, ShellPort } from "../shell/port";
 import { useShell } from "./shell";
 import { useRequiredContext } from "./shell";
 import { CACHE_CAPACITY, createImageInfoCache, setBounded } from "./imageInfoCache";
@@ -132,13 +132,21 @@ export function cachedReadFs(
 
 const interruptedLog = createInterruptedLog();
 
+/** 读结局 / remote.json 与检查视频成片存在性的统一端口封装。 */
+export function storedStatusFs(port: Pick<ShellPort, "core" | "files">) {
+  return {
+    ...cachedReadFs(port.core.taskFs),
+    isFile: (abs: string) => port.files.isFile(abs).catch(() => false),
+  };
+}
+
 export function useStoredStatuses(board: Board, boardFile: string, userRoot: string, handled: ReadonlySet<string>): ReadonlyMap<string, NodeRunState> {
   const port = useShell();
   const [statuses, setStatuses] = useState<ReadonlyMap<string, NodeRunState>>(new Map());
   const signature = JSON.stringify([userRoot, boardFile, interruptedCandidates(board, handled)]);
   useEffect(() => {
     let alive = true;
-    void storedStatuses(cachedReadFs(port.core.taskFs), board, handled, userRoot, boardFile).then(({ statuses, interruptedEvents }) => {
+    void storedStatuses(storedStatusFs(port), board, handled, userRoot, boardFile).then(({ statuses, interruptedEvents }) => {
       for (const event of interruptedLog.take(interruptedEvents)) port.ui.log("task", { ...event });
       if (alive) setStatuses(statuses);
     }, () => {

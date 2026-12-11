@@ -11,7 +11,8 @@ import { planSend, resolvePromptOptions } from "./sendPlan";
 import { isAutoRatio, resolveSize } from "./size";
 import { snapshotOf } from "./submission";
 import { layerSplitReferenceText, missingImageText, submissionBlockers } from "./taskView";
-import { LocalError, newTaskId, readSubmission, taskDirOfTaskId, saveLayers, saveResult, sniffImage, writeSubmission, type LayerRecord, type ReferenceSource, type SubmissionPlan, type TaskFailure, type TaskFs } from "./taskDir";
+import { LocalError, newTaskId, readSubmission, readTaskRecord, taskDirOfTaskId, saveLayers, saveResult, sniffImage, writeSubmission, type LayerRecord, type ReferenceSource, type SubmissionPlan, type TaskFailure, type TaskFs, type TaskRecord } from "./taskDir";
+import type { RemoteTaskRecord } from "./remoteTask";
 import { CancelledError, errorText } from "./errors";
 import { defaultVideoParams, videoModeOf } from "./video";
 import type { VideoPosterExtractor } from "./videoPoster";
@@ -434,7 +435,7 @@ function regenerationContext(board: Board, taskNodeId: string, sourceTaskId: str
   const task = board.nodes.find((n) => n.id === taskNodeId);
   const last = task?.type === "task" ? task.last_submitted : null;
   const fromTaskId = sourceTaskId ?? last?.task_id;
-  if (!last || typeof fromTaskId !== "string" || !taskDirOfTaskId(fromTaskId)) throw new LocalError("任务节点没有可重新生成的提交");
+  if ((sourceTaskId === undefined && !last) || typeof fromTaskId !== "string" || !taskDirOfTaskId(fromTaskId)) throw new LocalError("任务节点没有可重新生成的提交");
 
   return { task, last, fromTaskId };
 }
@@ -455,7 +456,7 @@ function prepareVideoRegenerate(
     table: CapabilityTable;
     tableSha256: string;
     taskNodeId: string;
-    last: NonNullable<TaskNode["last_submitted"]>;
+    last: TaskNode["last_submitted"];
     fromTaskId?: string;
     model: ModelCapability & { video: VideoCapability };
     previous: Awaited<ReturnType<typeof readSubmission>>["record"];
@@ -471,10 +472,7 @@ function prepareVideoRegenerate(
     ...(ref.port ? { port: ref.port } : {}),
     ...(ref.region ? { region: ref.region } : {}),
   }));
-  const isKeyframe = video.mode === "keyframe";
-  const slots = isKeyframe ? [] : slotsFromReferences(previous.references);
-  const keyframeCount = isKeyframe ? previous.references.filter((r) => r.port === "first_frame" || r.port === "last_frame").length : 0;
-  const send = planSend(model, slots, previous.prompt, previous.negative_prompt, { videoMode: video.mode, keyframeCount });
+  const send = videoSendPlanFromRecord(model, previous, video);
   const sized = videoNominalSize(model.video, video, references.length > 0);
   const submittedAt = args.submittedAt ?? deps.now();
   const taskId = newTaskId(submittedAt);
@@ -493,8 +491,60 @@ function prepareVideoRegenerate(
     capabilityTableSha256: args.tableSha256,
     references,
   };
-  const lastSubmitted = args.fromTaskId !== undefined ? undefined : { ...args.last, task_id: taskId, size_spec: sized.sizeSpec };
+  const lastSubmitted = args.fromTaskId !== undefined ? undefined : { ...args.last!, task_id: taskId, size_spec: sized.sizeSpec };
   return { job: jobOf(args.taskNodeId, plan, model, false), lastSubmitted };
+}
+
+function videoSendPlanFromRecord(
+  model: ModelCapability & { video: VideoCapability },
+  previous: TaskRecord,
+  video: ReturnType<typeof defaultVideoParams>,
+) {
+  const isKeyframe = video.mode === "keyframe";
+  const slots = isKeyframe ? [] : slotsFromReferences(previous.references);
+  const keyframeCount = isKeyframe ? previous.references.filter((r) => r.port === "first_frame" || r.port === "last_frame").length : 0;
+  return planSend(model, slots, previous.prompt, previous.negative_prompt, { videoMode: video.mode, keyframeCount });
+}
+
+function resumeSubmittedAt(previous: TaskRecord, remote: RemoteTaskRecord): Date {
+  const fromRecord = new Date(previous.submitted_at);
+  if (!Number.isNaN(fromRecord.getTime())) return fromRecord;
+  const fromRemote = new Date(remote.submitted_at);
+  return Number.isNaN(fromRemote.getTime()) ? new Date(0) : fromRemote;
+}
+
+/**
+ * 跨会话续查准备（#285）：只读已有任务目录的 task.json（不读参考图快照、不写磁盘），
+ * 还原成可直接交由 executeVideoJob 轮询与落盘的 WrittenJob。
+ */
+export async function prepareResumeJob(
+  deps: Pick<TaskFs, "readFile">,
+  args: { table: CapabilityTable; userRoot: string; taskNodeId: string; taskId: string; remote: RemoteTaskRecord },
+): Promise<WrittenJob> {
+  const relDir = taskDirOfTaskId(args.taskId);
+  if (!relDir) throw new LocalError(`续查任务的任务编号无效：${args.taskId}`);
+  const previous = await readTaskRecord(deps, args.userRoot, args.taskId);
+  const modelId = previous.model || args.remote.model;
+  const model = findModel(args.table, modelId);
+  if (!model || !isVideoModel(model)) throw new LocalError(`续查任务的视频模型 ${modelId} 已不在能力表内`);
+  const video = previous.video ?? defaultVideoParams(model.video);
+  const plan: SubmissionPlan = {
+    taskId: args.taskId,
+    submittedAt: resumeSubmittedAt(previous, args.remote),
+    model: model.model_id,
+    prompt: previous.prompt,
+    negativePrompt: previous.negative_prompt,
+    send: videoSendPlanFromRecord(model, previous, video),
+    sizeSpec: previous.size_spec,
+    size: previous.size,
+    layerDecomposition: false,
+    transparentBackground: false,
+    video,
+    capabilityFormatVersion: previous.capability_format_version,
+    capabilityTableSha256: previous.capability_table_sha256,
+    references: [],
+  };
+  return { ...jobOf(args.taskNodeId, plan, model, false), relDir };
 }
 
 /**
@@ -557,7 +607,7 @@ export async function prepareRegenerate(
     references,
   };
   await validateTransparency(deps, plan, model);
-  const lastSubmitted = args.fromTaskId !== undefined ? undefined : { ...last, task_id: taskId, size_spec: sized.sizeSpec };
+  const lastSubmitted = args.fromTaskId !== undefined ? undefined : { ...last!, task_id: taskId, size_spec: sized.sizeSpec };
   return { job: jobOf(taskNodeId, plan, model, chained), lastSubmitted };
 }
 

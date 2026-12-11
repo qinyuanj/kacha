@@ -276,11 +276,8 @@ function parseTaskRecord(bytes: Uint8Array): TaskRecord {
   return raw as unknown as TaskRecord;
 }
 
-/**
- * 读回一次提交：任务记录与全部参考图快照（references 与 record.references 同序），与 writeSubmission 对称。
- * 只校验重新生成必需的字段；未知字段忽略，fitted / region 缺省即旧口径。
- */
-export async function readSubmission(fs: Pick<TaskFs, "readFile">, userRoot: string, taskId: string): Promise<{ record: TaskRecord; references: Uint8Array[] }> {
+/** 只读任务目录的 task.json（不读参考图快照）；供跨会话续查等仅需任务元数据的场景复用。 */
+export async function readTaskRecord(fs: Pick<TaskFs, "readFile">, userRoot: string, taskId: string): Promise<TaskRecord> {
   const dir = taskDirOfTaskId(taskId);
   if (!dir) throw new LocalError(`上次任务的任务编号无效：${taskId}`);
   let bytes: Uint8Array;
@@ -289,7 +286,16 @@ export async function readSubmission(fs: Pick<TaskFs, "readFile">, userRoot: str
   } catch (e) {
     throw readError("上次任务的任务记录", e);
   }
-  const record = parseTaskRecord(bytes);
+  return parseTaskRecord(bytes);
+}
+
+/**
+ * 读回一次提交：任务记录与全部参考图快照（references 与 record.references 同序），与 writeSubmission 对称。
+ * 只校验重新生成必需的字段；未知字段忽略，fitted / region 缺省即旧口径。
+ */
+export async function readSubmission(fs: Pick<TaskFs, "readFile">, userRoot: string, taskId: string): Promise<{ record: TaskRecord; references: Uint8Array[] }> {
+  const record = await readTaskRecord(fs, userRoot, taskId);
+  const dir = taskDirOfTaskId(taskId)!;
   const references: Uint8Array[] = [];
   for (const [i, ref] of record.references.entries()) {
     try {

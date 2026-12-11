@@ -6,7 +6,7 @@ import type { CapabilityTable } from "./capabilities";
 import type { BoardChange } from "./edit";
 import { GatewayError, isFlashShape } from "./gateway";
 import type { RemoteTaskRecord } from "./remoteTask";
-import { CancelledError, executeJob, failureOf, prepareJob, prepareRegenerate, writeJob, type Prepared, type PreparedJob, type RunDeps, type TaskStatus, type WrittenJob } from "./run";
+import { CancelledError, executeJob, failureOf, prepareJob, prepareRegenerate, prepareResumeJob, writeJob, type Prepared, type PreparedJob, type RunDeps, type TaskStatus, type WrittenJob } from "./run";
 import { groupCopies, type NodeCopyEntry } from "./nodeCopies";
 import { tableDigest, writeOutcome, type TaskOutcome } from "./taskDir";
 import { errorText } from "./errors";
@@ -184,14 +184,25 @@ export type RegenerateRequest = { kind: "regenerate"; copies?: number } | { kind
 /** 任务节点 id → 本次实际份数（调用方经 core 的 runCopies / copiesByNode 算出，提交时固化）；缺省为 1。 */
 export type CopiesByNode = Readonly<Record<string, number>>;
 
+/** 跨会话续查请求：已有 remote.json 且尚无成片与结局记录的异步视频任务（#285）。 */
+export interface ResumeRequest {
+  taskNodeId: string;
+  taskId: string;
+  remote: RemoteTaskRecord;
+  /** 本次提交展开的总份数（缺省为 1）。 */
+  total?: number;
+}
+
 export interface Runner {
   /** 按顺序读参考图并入队，每个节点按 copies 展开为输入相同的若干个生成任务；board 是二次确认时的画板。
    *  返回本地提交失败的说明（不含密钥与提示词）。 */
   submit(target: RunTarget, board: Board, taskNodeIds: string[], copies?: CopiesByNode): Promise<string[]>;
   /** 重新生成 / 生成变体（见 RegenerateRequest，缺省为重新生成一份）；board 是当前画板。返回本地失败说明：多份失败时为「N 份失败：首份原因」。 */
   regenerate(target: RunTarget, board: Board, taskNodeId: string, request?: RegenerateRequest): Promise<string | null>;
+  /** 跨会话自动续查（#285）：以已有 remote.json 纳入全局队列恢复轮询，绝不重复向网关 POST 创建。 */
+  resume(target: RunTarget, board: Board, tasks: readonly ResumeRequest[]): Promise<string[]>;
   cancel(filter: CancelFilter): void;
-  /** 关闭画板：取消该画板的任务并遗忘它的状态与经手过的任务编号。 */
+  /** 关闭画板：分离已有 remote.json 的异步任务（不写结局、不发远端取消），取消其余未落远端编号的任务并释放内存态。 */
   closeBoard(boardKey: string): void;
   /** 更新准备的提交守护（ADR 0016）：挂上后 submit / regenerate 一律拒绝，
    *  包含已经在等能力表摘要的异步间隙；传 null 解除。 */
@@ -380,12 +391,28 @@ class RunnerImpl implements Runner {
     this.submissionGuard = guard;
   }
 
+  /** 会话分离：仅停止本地轮询 / 下载并释放并发槽位，绝不写 outcome.json、绝不发远端取消（#285）。 */
+  private detachJob(job: Job) {
+    job.controller.abort();
+    const was = job.phase;
+    this.removeJob(job);
+    if (was === "backoff" && ![...this.jobs].some((j) => j.phase === "backoff")) this.pausedUntil = 0;
+    if (job.prepared) {
+      this.logTransition(job, was === "waiting" ? "queued" : was, "detached", { remote_task_id: job.remoteTask?.remote_task_id });
+    }
+  }
+
   closeBoard(boardKey: string) {
     this.closed.add(boardKey);
-    this.cancel({ kind: "board", boardKey });
+    for (const job of [...this.jobs]) {
+      if (job.target.boardKey !== boardKey) continue;
+      job.submission.cancelled = true;
+      if (job.remoteTask) this.detachJob(job);
+      else this.cancelJob(job);
+    }
     this.finished.delete(boardKey);
     this.handled.delete(boardKey);
-    this.publish();
+    this.pump();
   }
 
   private now() {
@@ -403,11 +430,14 @@ class RunnerImpl implements Runner {
   }
 
   /** 记下一份的终态（按任务编号；读图失败时没有编号）。 */
+  private recordFinished(boardKey: string, taskNodeId: string, total: number, taskId: string | null, status: TaskStatus) {
+    let list = this.finished.get(boardKey);
+    if (!list) this.finished.set(boardKey, (list = []));
+    list.push({ taskNodeId, total, copy: { taskId, status } });
+  }
+
   private setFinished(job: Job, status: TaskStatus) {
-    const key = job.target.boardKey;
-    let list = this.finished.get(key);
-    if (!list) this.finished.set(key, (list = []));
-    list.push({ taskNodeId: job.taskNodeId, total: job.total, copy: { taskId: job.prepared?.taskId ?? null, status } });
+    this.recordFinished(job.target.boardKey, job.taskNodeId, job.total, job.prepared?.taskId ?? null, status);
   }
 
   /** 重新运行前清掉该节点上次的终态（每次提交每个节点一次，见 expand）。 */
@@ -506,6 +536,7 @@ class RunnerImpl implements Runner {
       signal: job.controller.signal,
       onDownload: (r) => this.logDownload(written, r),
       video: {
+        existingRemote: job.remoteTask,
         onRemoteTask: (remote) => {
           job.remoteTask = remote;
           this.ports.log("task", { ...taskFields(job), from_status: "running", to_status: "running", remote_task_id: remote.remote_task_id });
@@ -623,6 +654,18 @@ class RunnerImpl implements Runner {
     return true;
   }
 
+  private markHandled(boardKey: string, taskId: string) {
+    let h = this.handled.get(boardKey);
+    if (!h) this.handled.set(boardKey, (h = new Set()));
+    h.add(taskId);
+  }
+
+  private alreadyTracked(boardKey: string, board: Board, taskId: string): boolean {
+    if (this.handled.get(boardKey)?.has(taskId)) return true;
+    if ([...this.jobs].some((j) => j.prepared?.taskId === taskId)) return true;
+    return board.nodes.some((n) => n.type === "result" && n.task_id === taskId);
+  }
+
   /** 读参考图并入队；读的期间被取消、关画板或挂上提交守护则撤掉不入队。返回本地失败说明。 */
   private async enqueue(job: Job, stopped: () => boolean, prepare: () => Promise<Prepared>): Promise<string | null> {
     const { target } = job;
@@ -632,9 +675,7 @@ class RunnerImpl implements Runner {
       job.prepared = prepared.job;
       job.lastSubmitted = prepared.lastSubmitted;
       job.phase = "waiting";
-      let h = this.handled.get(target.boardKey);
-      if (!h) this.handled.set(target.boardKey, (h = new Set()));
-      h.add(prepared.job.taskId);
+      this.markHandled(target.boardKey, prepared.job.taskId);
       this.waiting.push(job);
       this.logTransition(job, null, "queued");
       this.pump();
@@ -648,6 +689,15 @@ class RunnerImpl implements Runner {
     }
   }
 
+  private notifyRemoteCancel(job: Job) {
+    if (!job.remoteTask) return;
+    void cancelVideoTask(
+      { baseUrl: job.target.baseUrl, apiKey: job.target.apiKey, fetch: this.deps.fetch },
+      job.remoteTask,
+      job.prepared?.input.model,
+    ).catch(() => undefined);
+  }
+
   private cancelJob(job: Job) {
     job.controller.abort();
     const was = job.phase;
@@ -655,23 +705,18 @@ class RunnerImpl implements Runner {
     // 暂停是这一份在等重试：最后一份退避的份没了，队列立刻恢复派发，不连累其他任务。
     if (was === "backoff" && ![...this.jobs].some((j) => j.phase === "backoff")) this.pausedUntil = 0;
     if (was === "reading") return;
-    if (was === "waiting") {
+    if (was === "waiting" && !job.written) {
       // 从未派发：画板与任务目录都没动过，不留痕迹。
       this.logTransition(job, "queued", "cancelled", { gateway_may_continue: false });
       return;
     }
-    // 执行中：请求可能已发出；限流退避中：网关没接这次请求。
-    const cancelled = { kind: "cancelled" as const, gatewayMayContinue: was === "running" && job.written !== undefined };
-    this.logTransition(job, was, "cancelled", { gateway_may_continue: cancelled.gatewayMayContinue });
+    // 执行中或已落盘远端任务（含排队中的续查任务）：立即落 cancelled 结局并尽力异步通知远端。
+    const gatewayMayContinue = (was === "running" || job.remoteTask !== undefined) && job.written !== undefined;
+    const cancelled = { kind: "cancelled" as const, gatewayMayContinue };
+    this.logTransition(job, was === "waiting" ? "queued" : was, "cancelled", { gateway_may_continue: cancelled.gatewayMayContinue });
     this.setFinished(job, cancelled);
     this.recordOutcome(job, cancelled);
-    if (was === "running" && job.remoteTask) {
-      void cancelVideoTask(
-        { baseUrl: job.target.baseUrl, apiKey: job.target.apiKey, fetch: this.deps.fetch },
-        job.remoteTask,
-        job.prepared?.input.model,
-      ).catch(() => undefined);
-    }
+    if (was === "running" || job.remoteTask !== undefined) this.notifyRemoteCancel(job);
   }
 
   cancel(filter: CancelFilter) {
@@ -721,6 +766,67 @@ class RunnerImpl implements Runner {
     // 与运行一样汇总本地失败：多份给份数与首份原因，一份只给原因。
     if (problems.length > 1) return `${problems.length} 份失败：${problems[0]}`;
     return problems[0] ?? null;
+  }
+
+  private async resumeOne(target: RunTarget, req: ResumeRequest, submission: Job["submission"], stopped: () => boolean): Promise<string | null> {
+    try {
+      const written = await prepareResumeJob(this.deps, {
+        table: target.table,
+        userRoot: target.userRoot,
+        taskNodeId: req.taskNodeId,
+        taskId: req.taskId,
+        remote: req.remote,
+      });
+      if (this.closed.has(target.boardKey)) return null;
+      if (stopped()) {
+        this.handled.get(target.boardKey)?.delete(req.taskId);
+        return null;
+      }
+      const job: Job = {
+        target,
+        taskNodeId: req.taskNodeId,
+        phase: "waiting",
+        submission,
+        total: req.total ?? 1,
+        prepared: written,
+        written,
+        remoteTask: req.remote,
+        retries: 0,
+        startedAt: 0,
+        controller: new AbortController(),
+      };
+      this.jobs.add(job);
+      this.waiting.push(job);
+      this.logTransition(job, null, "queued", { resumed: true, remote_task_id: req.remote.remote_task_id });
+      this.pump();
+      return null;
+    } catch (e) {
+      if (stopped() || this.closed.has(target.boardKey)) return null;
+      this.recordFinished(target.boardKey, req.taskNodeId, req.total ?? 1, req.taskId, failureOf(e));
+      this.publish();
+      return errorText(e);
+    }
+  }
+
+  async resume(target: RunTarget, board: Board, tasks: readonly ResumeRequest[]): Promise<string[]> {
+    const problems: string[] = [];
+    if (tasks.length === 0 || this.closed.has(target.boardKey)) return problems;
+    if (this.submissionGuard) {
+      this.submissionGuard();
+      return problems;
+    }
+    const generation = this.submissionGeneration;
+    const stopped = () => generation !== this.submissionGeneration;
+    const submission = { cancelled: false };
+    for (const req of tasks) {
+      if (submission.cancelled || this.closed.has(target.boardKey) || stopped()) break;
+      if (this.alreadyTracked(target.boardKey, board, req.taskId)) continue;
+      // 同步占坑，防止异步读 task.json 期间被同一画板重入触发重复续查。
+      this.markHandled(target.boardKey, req.taskId);
+      const problem = await this.resumeOne(target, req, submission, stopped);
+      if (problem) problems.push(problem);
+    }
+    return problems;
   }
 }
 
