@@ -9,7 +9,7 @@ import { createInterruptedLog, interruptedCandidates, storedStatuses } from "../
 import type { TaskFs } from "../core/taskDir";
 import type { ImageInfo } from "../shell/port";
 import { useShell } from "./shell";
-import { useRequiredContext } from "./requiredContext";
+import { useRequiredContext } from "./shell";
 import { CACHE_CAPACITY, createImageInfoCache, setBounded } from "./imageInfoCache";
 
 export interface BoardActions {

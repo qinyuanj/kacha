@@ -4,7 +4,7 @@ import { useCallback, useRef, useState, type ComponentProps } from "react";
 import { AppBoardList, AppPackMenu, AppToolbar, AppTopBar, AppWorkspace } from "./appPanels";
 import { AppNotices } from "./appNotices";
 import type { AppView } from "./appView";
-import type { UpdateStatusView } from "./updateStatusView";
+import type { UpdateStatusView } from "./updateView";
 import type { ThemeControl } from "./useTheme";
 import type { UpdateControl } from "./useUpdate";
 import type { Session } from "./useBoardSessions";

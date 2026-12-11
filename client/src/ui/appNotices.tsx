@@ -2,7 +2,7 @@
 import type { Board } from "../core/board";
 import type { SizeTier } from "../core/boardSize";
 import { ArchivedBar, SaveFailureBar, UpdateStatusBar, UsageLimitBar } from "./appBars";
-import type { UpdateStatusView } from "./updateStatusView";
+import type { UpdateStatusView } from "./updateView";
 
 /** 保存失败的画板：说明与操作按钮。 */
 export interface SaveFailure {

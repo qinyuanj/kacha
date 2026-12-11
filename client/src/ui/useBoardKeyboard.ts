@@ -9,7 +9,7 @@ import { resolveFromRoot } from "../core/paths";
 import type { ShellPort } from "../shell/port";
 import { PASTE_TEXT } from "./boardText";
 import { copyOutcome } from "./copySelection";
-import { imageCopyFailureText } from "./copyText";
+import { imageCopyFailureText } from "./copySelection";
 import { isMenuShortcut, shortcutCommand, writeClipboard, type ShortcutCommand } from "./canvasKeyboard";
 
 interface Options {

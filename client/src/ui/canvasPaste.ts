@@ -9,7 +9,7 @@ import type { PasteContext } from "../core/pageInput";
 import { clipboardNoticeText, pasteRefusalText, PASTE_TEXT } from "./boardText";
 import { nextPasteClip, placeClipAt, readClipboard, writeClipboard } from "./canvasKeyboard";
 import { applyPasteEffect, pasteEffect, type PasteSinks } from "./canvasPasteApply";
-import { decideClipboardPaste, pastePosition } from "./canvasPasteFacts";
+import { decideClipboardPaste, pastePosition } from "./canvasPasteApply";
 
 interface Options {
   /** 画布根元素：粘贴落点跟着它上面的指针位置。 */

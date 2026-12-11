@@ -3,9 +3,9 @@
 // 分档在 ui/usageLimitNotice.ts（#137），这里只管取数与轮询。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useShell } from "./shell";
-import { usageNoticeOf, type UsageLimitNotice } from "./usageLimitNotice";
+import { usageNoticeOf, type UsageLimitNotice } from "./usageView";
 
-export type { UsageLimitNotice } from "./usageLimitNotice";
+export type { UsageLimitNotice } from "./usageView";
 
 /** 用量统计要扫一遍数据根，不必频繁：生成在持续增长用量，十分钟一次足够及时。 */
 const REFRESH_INTERVAL_MS = 10 * 60 * 1000;

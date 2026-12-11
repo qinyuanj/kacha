@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { errorText } from "../core/errors";
 import { useShell } from "./shell";
-import { limitDraftOf, parseLimitDraft } from "./usageLimitInput";
+import { limitDraftOf, parseLimitDraft } from "./usageView";
 
 interface Props {
   limitBytes: number | null;

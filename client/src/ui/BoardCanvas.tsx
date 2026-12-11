@@ -26,7 +26,6 @@ import type { EffectiveTheme } from "../core/theme";
 import { canvasBoardActions } from "./canvasBoardActions";
 import { canvasCommands, canvasDragCreate, type CanvasCommandDeps } from "./canvasCommands";
 import { addImportedReferences, importImages, importPastedImages } from "./canvasDrop";
-import { canvasEdges } from "./canvasEdges";
 import { flowBookkeeping, flowHandlers } from "./canvasFlowHandlers";
 import {
   blockNativeContextMenu,
@@ -50,8 +49,7 @@ import {
 import { canvasNodes } from "./canvasNodes";
 import { CanvasOverlays } from "./canvasOverlays";
 import { executeCanvasPaste, useCanvasPaste } from "./canvasPaste";
-import { canvasClassName, posOf } from "./canvasPoint";
-import { canvasThemeProps } from "./canvasTheme";
+import { canvasClassName, canvasEdges, canvasThemeProps, posOf } from "./canvasPoint";
 import { CanvasToolbar } from "./canvasToolbar";
 import { BoardContext, primeImageInfo, type BoardActions } from "./context";
 import { useShell } from "./shell";

@@ -16,7 +16,7 @@ import {
   type SettingsPorts,
 } from "../core/settings";
 import type { ThemeChoice } from "../core/theme";
-import { settingsFileProblem } from "./settingsText";
+import { settingsFileProblem } from "./settingsPanelView";
 
 /** 连接测试的结果。 */
 export type ConnectionResult = { ok: true; count: number } | { ok: false; message: string };

@@ -6,7 +6,7 @@ import { errorText } from "../core/errors";
 import { useShell } from "./shell";
 import { formatBytes } from "./boardText";
 import { canClean, unreadableNotice, unreferencedSummary, usageBreakdown, usageByDate } from "./usageView";
-import { cleanUnreferenced } from "./usageClean";
+import { cleanUnreferenced } from "./usageView";
 import { UsageLimitRow } from "./UsageLimitRow";
 import { UsageRecycle } from "./UsageRecycle";
 

@@ -10,7 +10,7 @@ import { CloseIcon } from "./icons";
 import { ARCHIVE_TEXT, MANAGE_BOARDS_TEXT, OVER_SLOTS_TEXT, slotsUsageText } from "./boardText";
 import { boardGroups, boardRow, listDescription, listTitle, overSlots, slotsFull } from "./boardListView";
 import { BoardRow, type RowActions } from "./boardListRow";
-import { runArchivedAction, runConfirm, type PendingAction } from "./boardListActions";
+import { runArchivedAction, runConfirm, type PendingAction } from "./boardListView";
 
 interface Props {
   /** 本页已打开的画板路径：列表里标注，不重复开。 */

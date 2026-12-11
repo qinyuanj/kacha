@@ -8,7 +8,7 @@ import { emptySnapshot, type UpdateSnapshot } from "../core/update";
 import type { ThemeControl } from "./useTheme";
 import type { UpdateControl } from "./useUpdate";
 import { IDLE_AUTO_VIEW, type AutoInstallView } from "../core/updateAutoInstall";
-import { updateStatusView } from "./updateStatusView";
+import { updateStatusView } from "./updateView";
 import { AppPackMenu, AppToolbar, AppTopBar } from "./appPanels";
 import { AppShell } from "./appShell";
 import type { AppView } from "./appView";

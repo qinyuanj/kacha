@@ -1,7 +1,7 @@
 // 顶栏主题切换入口（#265）：单个按钮在当前档位与另一档之间直接切换。
 import type { ReactElement } from "react";
 import type { ThemeChoice } from "../core/theme";
-import { THEME_LABELS } from "./themeText";
+import { THEME_LABELS } from "./useTheme";
 
 function ThemeIcon({ choice }: { choice: ThemeChoice }): ReactElement {
   if (choice === "light") {

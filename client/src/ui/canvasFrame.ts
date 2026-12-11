@@ -15,7 +15,7 @@ import { dragKind, type DragFrom, type DragState } from "../core/ports";
 import type { CSSProperties } from "react";
 import type { SaveCopyOutcome } from "../shell/port";
 import { SAVE_TEXT } from "./boardText";
-import { canvasFlowProps } from "./canvasFlowProps";
+import { canvasFlowProps } from "./canvasPoint";
 import { edgeIdOf } from "./canvasPoint";
 import type { CanvasMenuState, MenuOpenEvent } from "./useCanvasOverlaysState";
 

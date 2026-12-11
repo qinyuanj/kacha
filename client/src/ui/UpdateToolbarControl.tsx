@@ -5,8 +5,8 @@
 // 读状态 / 排程与安装流程在 ui/useUpdate.ts，空闲自动安装在 core/updateAutoInstall.ts；
 // 工作台负责把那一份接线递给这里，这里只留 DOM。
 import { useShell } from "./shell";
-import { updateButtonView } from "./updateButtonView";
-import { updateSectionView } from "./updateSectionView";
+import { updateButtonView } from "./updateView";
+import { updateSectionView } from "./updateView";
 import type { UpdateControl } from "./useUpdate";
 import type { UpdatePhase } from "../core/update";
 
