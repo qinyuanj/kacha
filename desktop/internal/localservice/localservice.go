@@ -18,6 +18,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"github.com/qinyuanj/kacha/desktop/internal/localstore"
+	"github.com/qinyuanj/kacha/desktop/internal/videomedia"
 )
 
 const maxScanPixels = 1 << 20
@@ -175,12 +176,7 @@ func (s *Service) WriteNewFileBase64(path, data string) (Outcome, error) {
 var saveDialog = func(opts mygo.SaveDialogOptions) (string, error) { return mygo.Dialog.Save(opts) }
 
 func isVideoExt(ext string) bool {
-	switch strings.ToLower(strings.TrimPrefix(ext, ".")) {
-	case "mp4", "mov", "webm", "mkv":
-		return true
-	default:
-		return false
-	}
+	return videomedia.IsVideoExt(ext)
 }
 
 func saveCopyFilter(ext string) mygo.FileFilter {

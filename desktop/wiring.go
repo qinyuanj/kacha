@@ -21,6 +21,7 @@ import (
 	"github.com/qinyuanj/kacha/desktop/internal/storage"
 	"github.com/qinyuanj/kacha/desktop/internal/updateservice"
 	"github.com/qinyuanj/kacha/desktop/internal/usageservice"
+	"github.com/qinyuanj/kacha/desktop/internal/videomedia"
 )
 
 func bindServices(shell *shellapp.Shell, roots *dataroot.Roots) {
@@ -91,7 +92,9 @@ func statePath() string {
 const assetScheme = "kacha"
 
 func init() {
-	_ = mime.AddExtensionType(".mp4", "video/mp4")
+	for ext, mimeType := range videomedia.MIMETypes() {
+		_ = mime.AddExtensionType(ext, mimeType)
+	}
 }
 
 func assetProtocolHandler(roots *dataroot.Roots) http.Handler {

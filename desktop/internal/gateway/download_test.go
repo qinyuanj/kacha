@@ -533,3 +533,36 @@ func TestDownloadToFileContextCancelAndTimeout(t *testing.T) {
 	}
 	assertNoTempFiles(t, filepath.Dir(targetTimeout))
 }
+
+func TestDownloadToFileDefaultCeilingCannotBeBypassed(t *testing.T) {
+	root := t.TempDir()
+	svc := NewFollowing(dataroot.NewRoots(root))
+
+	// When s.maxDownloadBytes is unset (0), DefaultMaxDownloadBytes is the hard ceiling.
+	gotLimit, err := svc.effectiveMaxDownloadBytes(DefaultMaxDownloadBytes + (10 << 20))
+	if err != nil || gotLimit != DefaultMaxDownloadBytes {
+		t.Fatalf("effectiveMaxDownloadBytes(over default) = (%d, %v), want (%d, nil)", gotLimit, err, DefaultMaxDownloadBytes)
+	}
+	if _, err := svc.effectiveMaxDownloadBytes(-1); err == nil {
+		t.Fatal("effectiveMaxDownloadBytes(-1) expected error")
+	}
+
+	// Server declaring Content-Length > DefaultMaxDownloadBytes must be rejected even if req.MaxBytes is larger.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("Content-Length", "536870913") // 512 MiB + 1 byte
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	target := filepath.Join(root, "2026-12-11", "20261211T120008Z-00000001", "result.mp4")
+	out := svc.DownloadToFile(DownloadRequest{
+		URL:        srv.URL + "/huge.mp4",
+		TargetPath: target,
+		MaxBytes:   DefaultMaxDownloadBytes + (64 << 20),
+	})
+	if out.OK || out.Kind != "tooLarge" {
+		t.Fatalf("default ceiling bypass = %+v, want tooLarge", out)
+	}
+	assertNoTempFiles(t, filepath.Dir(target))
+}

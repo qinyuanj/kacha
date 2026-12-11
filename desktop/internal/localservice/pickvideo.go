@@ -1,7 +1,6 @@
 package localservice
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -15,13 +14,12 @@ import (
 	"github.com/qinyuanj/kacha/desktop/internal/localstore"
 	"github.com/qinyuanj/kacha/desktop/internal/pathguard"
 	"github.com/qinyuanj/kacha/desktop/internal/taskref"
+	"github.com/qinyuanj/kacha/desktop/internal/videomedia"
 )
 
 const importedReferencesDir = "导入参考图"
 
 var (
-	videoExtensions = []string{"mp4", "mov", "webm", "mkv"}
-	ebmlMagicBytes  = []byte{0x1a, 0x45, 0xdf, 0xa3}
 	pickVideoDialog = func(opts mygo.OpenDialogOptions) ([]string, error) { return mygo.Dialog.Open(opts) }
 )
 
@@ -35,7 +33,7 @@ type PickedVideoOutcome struct {
 func (s *Service) PickVideo() (PickedVideoOutcome, error) {
 	paths, err := pickVideoDialog(mygo.OpenDialogOptions{
 		Title:    "选择视频文件",
-		Filters:  []mygo.FileFilter{{Name: "视频", Extensions: videoExtensions}},
+		Filters:  []mygo.FileFilter{{Name: "视频", Extensions: videomedia.Extensions()}},
 		Multiple: false,
 	})
 	if err != nil {
@@ -87,7 +85,7 @@ func validatePickedVideo(cleanPath, base, ext string) *PickedVideoOutcome {
 		out := pickedVideoFail(localstore.KindInvalid, "选中的视频文件不可用："+base)
 		return &out
 	}
-	ok, err := hasVideoContainerHeader(cleanPath)
+	ok, err := videomedia.HasVideoContainerHeader(cleanPath)
 	if err != nil {
 		out := pickedVideoFail(localstore.KindFailed, "读取视频文件失败："+err.Error())
 		return &out
@@ -111,27 +109,6 @@ func statVideoError(err error, base string) PickedVideoOutcome {
 
 func pickedVideoFail(kind, message string) PickedVideoOutcome {
 	return PickedVideoOutcome{Outcome: Outcome{OK: false, Kind: kind, Message: message}}
-}
-
-func hasVideoContainerHeader(path string) (bool, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = f.Close() }()
-	buf := make([]byte, 64)
-	n, err := f.Read(buf)
-	if err != nil && err != io.EOF {
-		return false, err
-	}
-	head := buf[:n]
-	if len(head) >= 12 && string(head[4:8]) == "ftyp" {
-		return true, nil
-	}
-	if len(head) >= 4 && bytes.HasPrefix(head, ebmlMagicBytes) {
-		return true, nil
-	}
-	return false, nil
 }
 
 func reusableRootVideoRel(root, cleanPath string) (string, bool) {

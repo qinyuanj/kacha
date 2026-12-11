@@ -134,8 +134,8 @@ func (s *Service) effectiveMaxDownloadBytes(requested int64) (int64, error) {
 		ceiling = DefaultMaxDownloadBytes
 	}
 	if requested > 0 {
-		if s.maxDownloadBytes > 0 && requested > s.maxDownloadBytes {
-			return s.maxDownloadBytes, nil
+		if requested > ceiling {
+			return ceiling, nil
 		}
 		return requested, nil
 	}

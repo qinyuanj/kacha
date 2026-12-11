@@ -195,6 +195,7 @@ func TestLocalServiceVideoSaveAndOpenTaskDir(t *testing.T) {
 		{"CLIP.MP4", "mp4"},
 		{"clip.mov", "mov"},
 		{"clip.webm", "webm"},
+		{"clip.mkv", "mkv"},
 	} {
 		src := filepath.Join(taskDir, tc.name)
 		_ = os.WriteFile(src, videoBytes, 0o644)
@@ -315,6 +316,14 @@ func TestLocalServicePickVideo(t *testing.T) {
 	pickVideoDialog = func(mygo.OpenDialogOptions) ([]string, error) { return []string{fakeMP4}, nil }
 	if o, err := svc.PickVideo(); err != nil || o.OK || o.Kind != localstore.KindInvalid {
 		t.Fatalf("PickVideo fake header = %+v, %v", o, err)
+	}
+
+	// HEIC 图片伪装成 .mp4 必须被拒绝
+	heicAsMP4 := filepath.Join(extDir, "photo.mp4")
+	_ = os.WriteFile(heicAsMP4, []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c', 0, 0, 0, 0, 'm', 'i', 'f', '1', 'h', 'e', 'i', 'c'}, 0o644)
+	pickVideoDialog = func(mygo.OpenDialogOptions) ([]string, error) { return []string{heicAsMP4}, nil }
+	if o, err := svc.PickVideo(); err != nil || o.OK || o.Kind != localstore.KindInvalid {
+		t.Fatalf("PickVideo heic disguised as mp4 = %+v, %v", o, err)
 	}
 
 	// 5. 数据根迁移中拒绝外部导入

@@ -8,14 +8,17 @@ import (
 
 	"github.com/qinyuanj/kacha/desktop/internal/localstore"
 	"github.com/qinyuanj/kacha/desktop/internal/resultsave"
+	"github.com/qinyuanj/kacha/desktop/internal/videomedia"
 )
 
 func saveResultFilters(name string) []mygo.FileFilter {
 	ext := strings.TrimPrefix(filepath.Ext(name), ".")
-	if isVideoExt(ext) {
+	if videomedia.IsVideoExt(ext) {
 		return []mygo.FileFilter{{Name: "视频", Extensions: []string{strings.ToLower(ext)}}}
 	}
-	return []mygo.FileFilter{{Name: "图片、视频或结果包", Extensions: []string{"png", "jpg", "jpeg", "webp", "gif", "mp4", "mov", "webm", "zip"}}}
+	exts := append([]string{"png", "jpg", "jpeg", "webp", "gif"}, videomedia.Extensions()...)
+	exts = append(exts, "zip")
+	return []mygo.FileFilter{{Name: "图片、视频或结果包", Extensions: exts}}
 }
 
 func (s *Service) SaveResult(path string) (Outcome, error) {

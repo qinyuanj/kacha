@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/qinyuanj/kacha/desktop/internal/pathguard"
+	"github.com/qinyuanj/kacha/desktop/internal/videomedia"
 )
 
 const (
@@ -38,17 +39,8 @@ type zipItem struct {
 	path string
 }
 
-func isVideoExt(ext string) bool {
-	switch strings.ToLower(strings.TrimPrefix(ext, ".")) {
-	case "mp4", "mov", "webm", "mkv":
-		return true
-	default:
-		return false
-	}
-}
-
 func resultNoun(path string) string {
-	if isVideoExt(filepath.Ext(path)) {
+	if videomedia.IsVideoPath(path) {
 		return "结果视频"
 	}
 	return "结果图片"
@@ -69,7 +61,7 @@ func SaveResult(root, src, target string) *Error {
 	if info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return missingf("%s读不出来：%s", noun, filepath.Base(src))
 	}
-	if isVideoExt(filepath.Ext(src)) {
+	if videomedia.IsVideoPath(src) {
 		return copyTo(src, target)
 	}
 	layers, failure := layerItems(src)
@@ -84,7 +76,7 @@ func SaveResult(root, src, target string) *Error {
 }
 
 func SuggestedName(root, src string) string {
-	if !isVideoExt(filepath.Ext(src)) && pathguard.Inside(root, src) {
+	if !videomedia.IsVideoPath(src) && pathguard.Inside(root, src) {
 		if layers, failure := layerItems(src); failure == nil && len(layers) > 0 {
 			return filepath.Base(filepath.Dir(src)) + ".zip"
 		}

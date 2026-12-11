@@ -16,6 +16,7 @@ import (
 	"github.com/qinyuanj/kacha/desktop/internal/localstore"
 	"github.com/qinyuanj/kacha/desktop/internal/pathguard"
 	"github.com/qinyuanj/kacha/desktop/internal/taskref"
+	"github.com/qinyuanj/kacha/desktop/internal/videomedia"
 )
 
 const (
@@ -609,8 +610,7 @@ func summarize(outcomes []Outcome, units []unit, boards []string, bytes int64, m
 
 func hasVideoPath(paths []string) bool {
 	for _, p := range paths {
-		switch strings.ToLower(path.Ext(p)) {
-		case ".mp4", ".mov", ".webm", ".mkv":
+		if videomedia.IsVideoExt(path.Ext(p)) {
 			return true
 		}
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -165,5 +166,17 @@ func TestAssetProtocolVideoRange(t *testing.T) {
 	handler.ServeHTTP(missRec, httptest.NewRequest(http.MethodGet, "/2026-12-11/missing/result.mp4", nil))
 	if missRec.Code != http.StatusNotFound {
 		t.Fatalf("missing GET status = %d, want 404", missRec.Code)
+	}
+
+	// 6. Multi-container video MIME registrations (.mp4, .mov, .webm, .mkv)
+	for ext, wantPrefix := range map[string]string{
+		".mp4":  "video/mp4",
+		".mov":  "video/quicktime",
+		".webm": "video/webm",
+		".mkv":  "video/x-matroska",
+	} {
+		if got := mime.TypeByExtension(ext); !strings.HasPrefix(got, wantPrefix) {
+			t.Fatalf("mime.TypeByExtension(%q) = %q, want prefix %q", ext, got, wantPrefix)
+		}
 	}
 }
