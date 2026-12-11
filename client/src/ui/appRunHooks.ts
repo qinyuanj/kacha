@@ -1,11 +1,14 @@
 // 工作台的运行相关接线（#137）：从 src/App.tsx 拆出的 hook，让 App 只留界面。
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef } from "react";
+import { isArchivedPath } from "../core/archive";
 import type { Board } from "../core/board";
 import type { CapabilityTable } from "../core/capabilities";
 import type { Runner, RunTarget } from "../core/runner";
-import type { ConfirmItem } from "../core/submission";
+import { interruptedCandidates, storedStatuses, type ConfirmItem } from "../core/submission";
 import type { Discovery } from "../core/settings";
+import { storedStatusFs } from "./context";
 import { useShell } from "./shell";
+import type { Session } from "./useBoardSessions";
 import { confirmItemsOf, copySendText, openRunConfirm, regenerate as regenerateAction, startRun } from "./appActions";
 
 /** 运行与确认需要的上下文。 */
@@ -225,4 +228,48 @@ function useRunActions(options: {
   const text = useTextActions({ activeKey, userRoot, boards, ctx, toast, setSendText });
   const regen = useRegenerateActions({ activeKey, userRoot, apiKey, boards, runner, ctx, targetOf, toast, openSettings });
   return { openRun: open.openRun, viewSendText: text.viewSendText, copyText: text.copyText, doRegenerate: regen.doRegenerate };
+}
+
+type OkSession = Extract<Session, { status: "ok" }>;
+
+function resumableSessions(sessions: readonly Session[], userRoot: string | null): OkSession[] {
+  if (!userRoot) return [];
+  return sessions.filter((s): s is OkSession => s.status === "ok" && !isArchivedPath(userRoot, s.path));
+}
+
+/** 扫描已打开的非归档画板：发现存在 remote.json 但无成片与结局的任务时自动纳入运行器续查（#285）。 */
+export function useResumeVideoTasks(options: {
+  sessions: readonly Session[];
+  userRoot: string | null;
+  enabled: boolean;
+  runner: Runner;
+  targetOf(boardKey: string): RunTarget;
+}): void {
+  const { sessions, userRoot, enabled, runner, targetOf } = options;
+  const port = useShell();
+  const open = resumableSessions(sessions, userRoot);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const targetRef = useRef(targetOf);
+  targetRef.current = targetOf;
+  const signature = enabled
+    ? JSON.stringify([userRoot, open.map((s) => [s.key, interruptedCandidates(s.board, new Set())])])
+    : "";
+  useEffect(() => {
+    if (!enabled || !userRoot || !signature) return;
+    let alive = true;
+    const fs = storedStatusFs(port);
+    for (const s of openRef.current) {
+      const handled = runner.getSnapshot().board(s.key).handled;
+      if (interruptedCandidates(s.board, handled).length === 0) continue;
+      const boardFile = s.path.slice(s.path.lastIndexOf("/") + 1);
+      void storedStatuses(fs, s.board, handled, userRoot, boardFile).then(({ resumable }) => {
+        if (!alive || resumable.length === 0) return;
+        void runner.resume(targetRef.current(s.key), s.board, resumable);
+      }, () => undefined);
+    }
+    return () => {
+      alive = false;
+    };
+  }, [enabled, userRoot, signature, runner, port]);
 }

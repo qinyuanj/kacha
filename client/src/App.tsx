@@ -10,7 +10,7 @@ import { useRunner } from "./ui/useRunner";
 import { useSettings } from "./ui/useSettings";
 import { useAppTheme } from "./ui/useTheme";
 import { useBoardPack } from "./ui/useBoardPack";
-import { useRunCallbacks } from "./ui/appRunHooks";
+import { useResumeVideoTasks, useRunCallbacks } from "./ui/appRunHooks";
 import { useBoardSessions } from "./ui/useBoardSessions";
 import { errorText } from "./core/errors";
 import { useShell } from "./ui/shell";
@@ -148,6 +148,14 @@ export function App({ version }: AppProps) {
     openSettings: () => store.setSettingsOpen(true),
     setConfirm: (c) => store.setConfirm(c),
     setSendText: (item) => store.setSendText(item),
+  });
+
+  useResumeVideoTasks({
+    sessions,
+    userRoot,
+    enabled: settings.loaded && state.metadataReady && Boolean(settings.apiKey),
+    runner,
+    targetOf,
   });
 
   const cancelTask = useCallback((taskNodeId: string) => cancelTaskOn(runner, activeKey, taskNodeId), [runner, activeKey]);
