@@ -21,6 +21,7 @@ import {
 import { createDesktopPack } from "./desktopPack";
 import { imageCodec } from "./imageCodec";
 import { composeOverlay } from "./overlay";
+import { createDesktopVideoPosterExtractor } from "./videoPoster";
 import { createGatewayPorts } from "./desktopGateway";
 import { DEFAULT_SETTINGS } from "../core/settings";
 
@@ -288,7 +289,9 @@ export async function createDesktopPort(bridge: DesktopBridge): Promise<DesktopS
       taskFs: { writeNewFile: files.writeNewFile, readFile: files.readFile },
       runDeps: {
         imageCodec, composeOverlay, writeNewFile: files.writeNewFile, readFile: files.readFile, isFile: files.isFile,
-        fetch: gatewayPorts.fetch, downloadToFile: gatewayPorts.downloadToFile, now: () => new Date(),
+        fetch: gatewayPorts.fetch, downloadToFile: gatewayPorts.downloadToFile,
+        extractVideoPoster: createDesktopVideoPosterExtractor(info.user_data_root),
+        now: () => new Date(),
         schedule: (ms, fn) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
       },
       relocateFs: { listDir: files.listDir, isFile: files.isFile, sha256: files.sha256 },

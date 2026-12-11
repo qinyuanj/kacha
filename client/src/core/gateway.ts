@@ -189,6 +189,8 @@ export interface ReferenceImage {
   bytes: Uint8Array;
   /** 运行器对实际参考图快照解码后确认；未知不能作为透明背景输入。 */
   hasAlpha?: boolean;
+  /** 视频关键帧端口角色；非关键帧参考图省略。 */
+  port?: "first_frame" | "last_frame";
 }
 
 export interface OutputOptions {
@@ -318,7 +320,11 @@ interface RequestShape {
   parse(body: unknown): GeneratedImage[];
 }
 
-const dataUrl = (r: ReferenceImage) => `data:${r.mediaType};base64,${toBase64(r.bytes)}`;
+export function encodeDataUrl(mediaType: string, bytes: Uint8Array): string {
+  return `data:${mediaType};base64,${toBase64(bytes)}`;
+}
+
+const dataUrl = (r: ReferenceImage) => encodeDataUrl(r.mediaType, r.bytes);
 
 /** qwen 系列：文生图与图片编辑统一走 generations 顶层字段，参考图按序进入 image。 */
 const buildQwenImagesGenerations: RequestShape["build"] = (input) => {
@@ -508,9 +514,11 @@ function endpoint(baseUrl: string, path: string): string {
   return `${baseUrl.trim().replace(/\/+$/, "")}${path}`;
 }
 
-function redact(text: string, apiKey: string): string {
+export function redactSecret(text: string, apiKey: string): string {
   return apiKey ? text.split(apiKey).join("[REDACTED]") : text;
 }
+
+const redact = redactSecret;
 
 /** 未配置时直接给出可执行的提示，不必等网络层报错。 */
 function requireGatewayConfig(config: GatewayConfig): void {
@@ -518,8 +526,8 @@ function requireGatewayConfig(config: GatewayConfig): void {
   if (!config.apiKey) throw new GatewayError("config", "未配置 API 密钥，请在高级设置中填写");
 }
 
-function requestHeaders(config: GatewayConfig, body: unknown): Record<string, string> {
-  const headers: Record<string, string> = { Accept: "application/json", Authorization: `Bearer ${config.apiKey}` };
+function requestHeaders(config: GatewayConfig, body: unknown, extraHeaders?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { Accept: "application/json", ...extraHeaders, Authorization: `Bearer ${config.apiKey}` };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   return headers;
 }
@@ -544,9 +552,15 @@ function httpFailure(response: FetchResponse, parsed: unknown, config: GatewayCo
   return new GatewayError(categoryForStatus(response.status), redact(detail, config.apiKey), response.status, requestId);
 }
 
-async function send(config: GatewayConfig, method: string, path: string, body?: unknown): Promise<{ body: object; requestId: string | null }> {
+export async function sendGatewayJson(
+  config: GatewayConfig,
+  method: string,
+  path: string,
+  body?: unknown,
+  extraHeaders?: Record<string, string>,
+): Promise<{ body: object; requestId: string | null }> {
   requireGatewayConfig(config);
-  const headers = requestHeaders(config, body);
+  const headers = requestHeaders(config, body, extraHeaders);
   let response: FetchResponse;
   try {
     response = await config.fetch(endpoint(config.baseUrl, path), { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -564,6 +578,8 @@ async function send(config: GatewayConfig, method: string, path: string, body?: 
   }
   return { body: parsed, requestId };
 }
+
+const send = sendGatewayJson;
 
 /** 连接测试与模型发现：GET /v1/models 的 data[].id。 */
 export async function listModels(config: GatewayConfig): Promise<string[]> {
