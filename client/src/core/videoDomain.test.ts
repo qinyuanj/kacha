@@ -868,10 +868,24 @@ describe("视频输入模式互斥端口、切模式确认与发送计划（#282
     ctx.run({ kind: "setCount", taskId: ctx.taskId, count: 1 });
     const cleanItems = buildConfirmItems(ctx.board, ctx.table, [ctx.taskId], { ...facts, concurrency: 4 });
     expect(cleanItems[0].warnings).toEqual([]);
-    // 当前 #284 尚未接入 happywan_video_async 请求形态，默认按 requestShapeMissing 阻断
-    expect(cleanItems[0].reasons.map((r) => r.kind)).toEqual(["requestShapeMissing"]);
-    expect(runDispatch(cleanItems).kind).toBe("toast");
-    // 请求形态就绪（无阻断、无警告）的单条视频任务仍进入二次确认而非静默直接提交
-    expect(runDispatch([{ ...cleanItems[0], reasons: [] }])).toEqual({ kind: "confirm" });
+    // happywan_video_async 已接入：无阻断、无警告的单条视频任务仍进入二次确认而非静默直接提交
+    expect(cleanItems[0].reasons).toEqual([]);
+    expect(runDispatch(cleanItems)).toEqual({ kind: "confirm" });
+
+    // 未接入的 request_shape 依然按 requestShapeMissing 阻断并返回 toast
+    const unimplementedTable = tableWithTestVideoModels([
+      makeTestVideoModelRaw({ model_id: "unimplemented-video-test", display_name: "未接入视频", request_shape: "future_video_shape" }),
+    ]);
+    const unimplementedBoard = {
+      ...ctx.board,
+      nodes: ctx.board.nodes.map((n) => (n.id === ctx.taskId && n.type === "task" ? { ...n, model: "unimplemented-video-test" } : n)),
+    };
+    const blockedItems = buildConfirmItems(unimplementedBoard, unimplementedTable, [ctx.taskId], {
+      ...facts,
+      concurrency: 4,
+      discovery: { ids: ["unimplemented-video-test"], source: "live", fetchedAt: "2026-04-16T00:00:00Z" },
+    });
+    expect(blockedItems[0].reasons.map((r) => r.kind)).toEqual(["requestShapeMissing"]);
+    expect(runDispatch(blockedItems).kind).toBe("toast");
   });
 });

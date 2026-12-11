@@ -5,10 +5,12 @@ import type { Board, TaskNode } from "./board";
 import type { CapabilityTable } from "./capabilities";
 import type { BoardChange } from "./edit";
 import { GatewayError, isFlashShape } from "./gateway";
+import type { RemoteTaskRecord } from "./remoteTask";
 import { CancelledError, executeJob, failureOf, prepareJob, prepareRegenerate, writeJob, type Prepared, type PreparedJob, type RunDeps, type TaskStatus, type WrittenJob } from "./run";
 import { groupCopies, type NodeCopyEntry } from "./nodeCopies";
 import { tableDigest, writeOutcome, type TaskOutcome } from "./taskDir";
 import { errorText } from "./errors";
+import { cancelVideoTask } from "./videoGateway";
 
 /** 第 1、2、3 次 429 后的等待；第 4 次按失败。 */
 export const BACKOFF_MS = [30_000, 60_000, 120_000];
@@ -217,6 +219,8 @@ interface Job {
   dispatched?: string[];
   /** 任务目录已写、提交记录已落地后的任务（429 重试不再写）。 */
   written?: WrittenJob;
+  /** 异步视频任务已落盘的远端任务记录（一旦存在，轮询失败不再退回全队列重试）。 */
+  remoteTask?: RemoteTaskRecord;
   /** 已自动重试的次数（仅 429）。 */
   retries: number;
   startedAt: number;
@@ -309,7 +313,7 @@ function withCopyTaskIds(job: Job): TaskNode["last_submitted"] {
 /** 任务迁移事件带画板文件名 + 任务节点 id。 */
 function taskFields(job: Job) {
   const p = job.prepared!;
-  return { task_id: p.taskId, board_file: job.target.boardFile, task_node_id: job.taskNodeId, model: p.plan.model, workflow: p.plan.send.workflow };
+  return { task_id: p.taskId, board_file: job.target.boardFile, task_node_id: job.taskNodeId, model: p.plan.model, workflow: p.plan.send.videoWorkflow ?? p.plan.send.workflow };
 }
 
 /** 快照：画板状态、运行指示与忙闲判断都从同一份任务集合算出。 */
@@ -492,7 +496,7 @@ class RunnerImpl implements Runner {
     }
   }
 
-  /** 调网关取结果；下载事件逐张记日志。 */
+  /** 调网关取结果；下载事件逐张记日志，视频任务记录远端编号、轮询重试与封面降级日志。 */
   private runGateway(job: Job, written: WrittenJob) {
     return executeJob(this.deps, {
       job: written,
@@ -501,6 +505,18 @@ class RunnerImpl implements Runner {
       apiKey: job.target.apiKey,
       signal: job.controller.signal,
       onDownload: (r) => this.logDownload(written, r),
+      video: {
+        onRemoteTask: (remote) => {
+          job.remoteTask = remote;
+          this.ports.log("task", { ...taskFields(job), from_status: "running", to_status: "running", remote_task_id: remote.remote_task_id });
+        },
+        onPollRetry: ({ attempt, waitMs, error }) => {
+          this.ports.log("rate_limit", { ...taskFields(job), attempt, wait_ms: waitMs, outcome: "retry", ...errorFields(error) });
+        },
+        onPosterWarning: (warning) => {
+          this.ports.log("download", { task_id: written.taskId, model: written.plan.model, ok: false, stage: "video_poster", message: warning });
+        },
+      },
     });
   }
 
@@ -510,10 +526,10 @@ class RunnerImpl implements Runner {
     this.ports.apply(job.target.boardKey, { kind: "runResult", result });
   }
 
-  /** 取消 / 已取消的错误不算失败；429 且非 Flash 退避重试，其余直接失败。 */
+  /** 取消 / 已取消的错误不算失败；429 且未创建远端异步任务且非 Flash 时退避重试，其余直接失败。 */
   private handleError(job: Job, e: unknown) {
     if (this.aborted(job) || e instanceof CancelledError) return;
-    if (e instanceof GatewayError && e.category === "rate_limited" && !isFlashShape(job.prepared?.input.model)) {
+    if (e instanceof GatewayError && e.category === "rate_limited" && !job.remoteTask && !isFlashShape(job.prepared?.input.model)) {
       this.rateLimited(job, e);
       return;
     }
@@ -649,6 +665,13 @@ class RunnerImpl implements Runner {
     this.logTransition(job, was, "cancelled", { gateway_may_continue: cancelled.gatewayMayContinue });
     this.setFinished(job, cancelled);
     this.recordOutcome(job, cancelled);
+    if (was === "running" && job.remoteTask) {
+      void cancelVideoTask(
+        { baseUrl: job.target.baseUrl, apiKey: job.target.apiKey, fetch: this.deps.fetch },
+        job.remoteTask,
+        job.prepared?.input.model,
+      ).catch(() => undefined);
+    }
   }
 
   cancel(filter: CancelFilter) {

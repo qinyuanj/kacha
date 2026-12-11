@@ -1,6 +1,7 @@
 // 内存壳端口替身：与桌面适配器同形，失败一律抛类型化 PortError。
 import type { ImportOptions, ImportResult } from "../../core/boardPack";
 import type { DownloadToFileLike, DownloadToFileRequest, DownloadToFileResult } from "../../core/run";
+import type { VideoPosterExtractor } from "../../core/videoPoster";
 import { sha256Hex } from "../../core/sha256";
 import type { ThemeChoice } from "../../core/theme";
 import { emptySnapshot, type UpdateSnapshot } from "../../core/update";
@@ -50,6 +51,7 @@ export interface FakePortOptions {
   feedbackSend?: (spec: FeedbackSpec) => Promise<FeedbackOutcome> | FeedbackOutcome;
   diagnosticsPackOutcome?: DiagnosticsPackOutcome;
   downloadToFile?: DownloadToFileLike;
+  extractVideoPoster?: VideoPosterExtractor;
 }
 
 export interface FakeCalls {
@@ -288,7 +290,11 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
 
   const core: CorePorts = {
     taskFs: { readFile: files.readFile, writeNewFile: files.writeNewFile },
-    runDeps: { readFile: files.readFile, writeNewFile: files.writeNewFile, fetch: async () => new Response(null, { status: 500 }), downloadToFile, now: () => new Date(0), schedule: (ms, fn) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); } },
+    runDeps: {
+      readFile: files.readFile, writeNewFile: files.writeNewFile, fetch: async () => new Response(null, { status: 500 }), downloadToFile,
+      ...(options.extractVideoPoster ? { extractVideoPoster: options.extractVideoPoster } : {}),
+      now: () => new Date(0), schedule: (ms, fn) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
+    },
     relocateFs: { listDir: files.listDir, isFile: files.isFile, sha256: files.sha256 },
     packFs: { isFile: files.isFile, sha256: files.sha256 },
     imageProbe: { inspectImage: files.inspectImage },

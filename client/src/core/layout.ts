@@ -1,6 +1,7 @@
 // 自动落位：任务右侧结果列自上而下累积；迭代动作新建的节点落在触发节点旁。
 // 只找就近空位，不推开、不重排，用户摆过的位置永远不动。
-import type { Board, ResultNode, ResultRecord } from "./board";
+import type { Board, ResultNode, ResultRecord, VideoResultMeta } from "./board";
+import type { MediaType } from "./capabilities";
 import { IMAGE_NODE_WIDTH, imageNodeSize, sizeSpecAspect } from "./nodeSize";
 import type { LayerRecord } from "./taskDir";
 
@@ -58,16 +59,40 @@ export interface NewResult {
   record: ResultRecord;
   /** 拆分图层（已按 z_index 升序落盘）；有则写进记录并作为 layer_count。 */
   layers?: LayerRecord[];
+  /** 产出媒体类型；缺省按图片结果处理，不写入节点 media_type 键以保持旧画板兼容。 */
+  mediaType?: MediaType;
+  /** 视频封面相对路径（相对数据根）；无封面时省略。 */
+  poster?: string;
+  /** 视频结果结构化元数据（仅视频结果）。 */
+  video?: VideoResultMeta;
 }
 
 /** 一次运行落盘的结果：节点 id 由画板编辑分配。 */
 export type RunResult = Omit<NewResult, "id">;
 
+function resolutionAspect(resolution: string | null | undefined): number | null {
+  if (!resolution) return null;
+  const m = /^(\d+)\s*[x×]\s*(\d+)$/i.exec(resolution.trim());
+  if (!m) return null;
+  const w = Number(m[1]);
+  const h = Number(m[2]);
+  return w > 0 && h > 0 ? h / w : null;
+}
+
 /** 加结果节点与系统连线；任务节点已被删除时原样返回。 */
 export function addResultNode(board: Board, result: NewResult): Board {
-  const size = imageNodeSize(IMAGE_NODE_WIDTH, sizeSpecAspect(result.record.size_spec));
+  const aspect = resolutionAspect(result.video?.resolution) ?? sizeSpecAspect(result.record.size_spec);
+  const size = imageNodeSize(IMAGE_NODE_WIDTH, aspect);
   const pos = placeResult(board, result.taskId, size);
   if (!pos) return board;
+  const videoFields =
+    result.mediaType === "video"
+      ? {
+          media_type: "video" as const,
+          ...(result.poster ? { poster: result.poster } : {}),
+          ...(result.video ? { video: result.video } : {}),
+        }
+      : {};
   const node: ResultNode = {
     id: result.id,
     type: "result",
@@ -78,6 +103,7 @@ export function addResultNode(board: Board, result: NewResult): Board {
     file: result.file,
     path: result.path,
     layer_count: result.layers?.length ?? 0,
+    ...videoFields,
     record: result.layers?.length ? { ...result.record, layers: result.layers } : result.record,
   };
   return {
