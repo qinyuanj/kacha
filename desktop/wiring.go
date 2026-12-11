@@ -1,6 +1,7 @@
 package main
 
 import (
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -89,10 +90,18 @@ func statePath() string {
 
 const assetScheme = "kacha"
 
-func registerAssetProtocol(roots *dataroot.Roots) error {
-	return mygo.Protocol.Handle(assetScheme, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func init() {
+	_ = mime.AddExtensionType(".mp4", "video/mp4")
+}
+
+func assetProtocolHandler(roots *dataroot.Roots) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mygo.FileServer(os.DirFS(roots.Current())).ServeHTTP(w, r)
-	}))
+	})
+}
+
+func registerAssetProtocol(roots *dataroot.Roots) error {
+	return mygo.Protocol.Handle(assetScheme, assetProtocolHandler(roots))
 }
 
 func defaultRoot(userData string) string { return filepath.Join(userData, "data") }

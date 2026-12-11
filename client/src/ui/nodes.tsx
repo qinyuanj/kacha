@@ -8,7 +8,7 @@ import type {
   RegionRender,
   TaskNode as TaskModel,
 } from "../core/board";
-import { taskCount } from "../core/board";
+import { isVideoResult, taskCount } from "../core/board";
 import {
   findModel,
   isVideoModel,
@@ -41,12 +41,13 @@ import { AUTO_RATIO, commitRatioDraft, ratioComboClass, ratioComboText, ratioFoc
 import type { SendPlan } from "../core/sendPlan";
 import { taskParamsSummary } from "../core/sendSummary";
 import type { RequestPreview, TaskView } from "../core/taskView";
+import { videoDurationLabel } from "../core/video";
 import { TaskDebugDetails, TaskPromptAssembly, TaskRequestParams } from "./TaskSendDetails";
 import { VideoParamsFields } from "./VideoParamsFields";
 import { useBoardActions, useImageInfo } from "./context";
 import { useShell } from "./shell";
 import { HoverButton, HoverSpan, useHover } from "./hoverInfo";
-import { ChevronDownIcon, ChevronRightIcon, GripIcon, InfoIcon, PlayIcon, RegionIcon } from "./icons";
+import { ChevronDownIcon, ChevronRightIcon, GripIcon, InfoIcon, PlayIcon, RegionIcon, VideoIcon } from "./icons";
 import { Port } from "./ports";
 import type { Rect01 } from "./previewLogic";
 import { usePopoverDismiss } from "./useModalFocus";
@@ -345,14 +346,109 @@ export const ReferenceNodeView = memo(function ReferenceNodeView({ data, selecte
   );
 });
 
+function MissingVideo({ nodeId, name }: { nodeId: string; name: string }) {
+  const { relocate } = useBoardActions();
+  return (
+    <div className="thumb thumb-missing nodrag" onClick={(e) => e.stopPropagation()}>
+      <div>视频缺失</div>
+      <div className="mono small">{name}</div>
+      <div className="relocate">
+        <HoverButton onClick={() => relocate(nodeId, "search")} info={textHoverInfo("在数据目录中快速查找对应视频")}>
+          重新定位
+        </HoverButton>
+      </div>
+    </div>
+  );
+}
+
+function VideoThumb({ nodeId, posterAbs, name }: { nodeId: string; posterAbs: string | null; name: string }) {
+  const port = useShell();
+  const { previewNode } = useBoardActions();
+  const [posterBroken, setPosterBroken] = useState(false);
+  useEffect(() => {
+    setPosterBroken(false);
+  }, [posterAbs]);
+  const showPoster = posterAbs !== null && !posterBroken;
+  return (
+    <div className="thumb video-thumb" onDoubleClick={() => previewNode(nodeId)}>
+      {showPoster ? (
+        <img
+          className="video-poster"
+          src={port.media.thumbUrl(posterAbs)}
+          alt={name}
+          draggable={false}
+          onError={() => setPosterBroken(true)}
+        />
+      ) : (
+        <div className="video-poster-placeholder">
+          <VideoIcon size={28} />
+          <span className="small muted">{name}</span>
+        </div>
+      )}
+      <button
+        type="button"
+        className="video-play-overlay nodrag"
+        aria-label="播放预览"
+        onClick={(e) => {
+          e.stopPropagation();
+          previewNode(nodeId);
+        }}
+      >
+        <PlayIcon size={18} />
+      </button>
+    </div>
+  );
+}
+
+function VideoResultNode({
+  node,
+  posterAbs,
+  missing,
+  selected,
+  width,
+  height,
+  hover,
+}: {
+  node: ResultModel;
+  posterAbs: string | null;
+  missing: boolean;
+  selected: boolean;
+  width: number | undefined;
+  height: number | undefined;
+  hover: ReturnType<typeof useHover>;
+}) {
+  const aspect = width && height ? height / width : null;
+  const duration = node.video?.duration_sec;
+  const badges = ["视频", ...(duration != null ? [videoDurationLabel(duration)] : [])];
+  return (
+    <div className="node node-image node-video" {...hover}>
+      {aspect !== null && !missing && <NodeResizer isVisible={selected} keepAspectRatio {...imageMinSize(aspect)} />}
+      {missing ? <MissingVideo nodeId={node.id} name={node.file} /> : <VideoThumb nodeId={node.id} posterAbs={posterAbs} name={node.file} />}
+      <div className="image-badges">
+        {badges.map((b) => (
+          <span key={b} className="badge">
+            {b}
+          </span>
+        ))}
+      </div>
+      <Port kind="image" type="target" position={Position.Left} id="in" isConnectable={false} />
+    </div>
+  );
+}
+
 export const ResultNodeView = memo(function ResultNodeView({ data, selected, width, height }: NodeProps<ResultFlowNode>) {
   const { userRoot, table } = useBoardActions();
   const { node, rules, missing } = data;
+  const video = isVideoResult(node);
   const abs = resolveFromRoot(userRoot, node.path);
-  const info = useImageInfo(abs);
+  const info = useImageInfo(video ? null : abs);
   const modelName = findModel(table, node.record.model)?.display_name ?? node.record.model;
-  const { warnings, notes } = inputImageAdviceAll(info, rules);
+  const { warnings, notes } = video ? { warnings: [], notes: [] } : inputImageAdviceAll(info, rules);
   const hover = useHover(resultHoverInfo({ node, modelName, image: info, missing, warnings, notes }));
+  if (video) {
+    const posterAbs = node.poster ? resolveFromRoot(userRoot, node.poster) : null;
+    return <VideoResultNode node={node} posterAbs={posterAbs} missing={missing} selected={selected} width={width} height={height} hover={hover} />;
+  }
   const badges = [
     ...(info?.has_alpha ? ["透明"] : []),
     ...(node.layer_count > 0 ? [`${node.layer_count} 图层`] : []),

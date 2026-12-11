@@ -1,5 +1,5 @@
 import type { ConnectionState, Edge, ReactFlowProps } from "@xyflow/react";
-import type { Board } from "../core/board";
+import { isVideoResult, type Board } from "../core/board";
 import type { CapabilityTable } from "../core/capabilities";
 import { menuItems, selectionForMenu, type BoardAction, type MenuFacts, type MenuItem, type MenuTarget } from "../core/contextMenu";
 import { readOnlyMenu } from "../core/archive";
@@ -89,9 +89,22 @@ export async function saveNodeAsOf(
   try {
     const outcome = await deps.save(resolveFromRoot(deps.userRoot, node.path));
     if (outcome.kind === "cancelled") return;
-    deps.toast(SAVE_TEXT.started);
+    deps.toast(node.type === "result" && isVideoResult(node) ? SAVE_TEXT.videoStarted : SAVE_TEXT.started);
   } catch (e) {
     deps.toast(SAVE_TEXT.failed(errorText(e)));
+  }
+}
+
+export async function openNodeTaskDirOf(
+  nodeId: string,
+  deps: { board: Board; userRoot: string; toast: (message: string) => void; openTaskDir: (absPath: string) => Promise<void> },
+): Promise<void> {
+  const node = deps.board.nodes.find((n) => n.id === nodeId);
+  if (node?.type !== "result") return;
+  try {
+    await deps.openTaskDir(resolveFromRoot(deps.userRoot, node.path));
+  } catch (e) {
+    deps.toast(SAVE_TEXT.openTaskDirFailed(errorText(e)));
   }
 }
 

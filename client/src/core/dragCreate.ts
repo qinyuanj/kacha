@@ -1,6 +1,6 @@
 // 拖线建节点：从端口拖线落空白建节点并接上；拖线落在任务节点卡片上接到下一个空端口。
 // 全部是纯函数；画布负责命中检测、文件对话框与写入画板（一次拖线 = 一个撤销步）。
-import type { Board, ReferenceNode, TaskNode } from "./board";
+import { isVideoResult, type Board, type ReferenceNode, type TaskNode } from "./board";
 import { findModel, type CapabilityTable } from "./capabilities";
 import type { MenuItem } from "./contextMenu";
 import { canConnect, connect, IMAGE_PORT_PREFIX, imageEdges, imagePortIndex, syncImagePorts, type Connection, type Verdict } from "./graph";
@@ -19,7 +19,7 @@ export function dragCreateItems(board: Board, from: DragFrom): MenuItem[] {
   if (!node) return [];
   if (from.type === "source") {
     if (from.handleId !== "out") return [];
-    if (node.type === "reference" || node.type === "result") return [{ action: "continueEditing", label: "以此继续编辑", disabledReason: null }];
+    if (node.type === "reference" || (node.type === "result" && !isVideoResult(node))) return [{ action: "continueEditing", label: "以此继续编辑", disabledReason: null }];
     if (node.type === "prompt") return [{ action: "newTask", label: "新建生成任务", disabledReason: null }];
     return [];
   }
