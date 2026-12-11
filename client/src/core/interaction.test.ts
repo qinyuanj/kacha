@@ -145,10 +145,12 @@ describe("交互、菜单、剪贴板、悬浮提示、主题与自动更新契�
     // nodeImages 旁路视频节点，不把 .mp4 送进 inspectImage
     expect(nodeImages(videoResult, "C:/data")).toEqual([]);
 
-    // 拒绝任何连线与拖线建节点
+    // 拒绝任何连线（含多参考图片端口、关键帧端口、提示词端口）与拖线建节点
     expect(canConnect(board, TABLE_WITH_VIDEO, { source: "v1", sourceHandle: "out", target: "t2", targetHandle: "image:0" })).toMatchObject({ ok: false });
+    expect(canConnect(board, TABLE_WITH_VIDEO, { source: "v1", sourceHandle: "out", target: "t1", targetHandle: "first_frame" })).toMatchObject({ ok: false });
     expect(canConnect(board, TABLE_WITH_VIDEO, { source: "v1", sourceHandle: "out", target: "t2", targetHandle: "positive" })).toMatchObject({ ok: false });
     expect(connectablePorts(board, { nodeId: "t2", handleId: "image:0", type: "target" }, (c) => canConnect(board, TABLE_WITH_VIDEO, c).ok).has("v1|out")).toBe(false);
+    expect(connectablePorts(board, { nodeId: "t1", handleId: "first_frame", type: "target" }, (c) => canConnect(board, TABLE_WITH_VIDEO, c).ok).has("v1|out")).toBe(false);
     expect(dragCreateItems(board, { nodeId: "v1", handleId: "out", type: "source" })).toEqual([]);
 
     // Ctrl+C 不把视频结果交给 copyImage

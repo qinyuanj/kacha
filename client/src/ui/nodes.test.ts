@@ -151,6 +151,8 @@ describe("nodes 节点组件契约", () => {
       perform: vi.fn(),
       setPromptDraft: vi.fn(),
       takePromptFocus: vi.fn(() => false),
+      switchModel: vi.fn(),
+      switchVideoMode: vi.fn(),
     };
     const renderNode = (node: ResultNode, missing = false) =>
       act(async () =>

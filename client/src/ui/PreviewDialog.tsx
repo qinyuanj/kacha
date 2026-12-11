@@ -179,7 +179,7 @@ function VideoPreviewDialog({ req, toast, onClose }: Props) {
         <PreviewHeader
           title={req.title}
           editing={null}
-          regionMode="draw"
+          regionMode="overlay"
           onRegionMode={() => {}}
           solo={null}
           showOutlines={false}
@@ -206,7 +206,7 @@ function VideoPreviewDialog({ req, toast, onClose }: Props) {
           targets={[]}
           rects={[]}
           selected={null}
-          regionMode="draw"
+          regionMode="overlay"
           first={0}
           onRemove={() => {}}
           onClear={() => {}}
