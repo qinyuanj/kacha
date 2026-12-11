@@ -184,17 +184,22 @@ func isVideoExt(ext string) bool {
 }
 
 func saveCopyFilter(ext string) mygo.FileFilter {
+	ext = strings.ToLower(strings.TrimPrefix(ext, "."))
 	if isVideoExt(ext) {
 		return mygo.FileFilter{Name: "视频", Extensions: []string{ext}}
 	}
 	return mygo.FileFilter{Name: "图片", Extensions: []string{ext}}
 }
 
-func missingSourceMessage(path string, unreadable bool) string {
-	noun := "源图片"
+func sourceNoun(path string) string {
 	if isVideoExt(filepath.Ext(path)) {
-		noun = "源视频"
+		return "源视频"
 	}
+	return "源图片"
+}
+
+func missingSourceMessage(path string, unreadable bool) string {
+	noun := sourceNoun(path)
 	if unreadable {
 		return noun + "读不出来：" + filepath.Base(path)
 	}
@@ -211,12 +216,15 @@ func (s *Service) SaveCopyAs(path string) (Outcome, error) {
 		if os.IsNotExist(err) {
 			return Outcome{OK: false, Kind: localstore.KindMissing, Message: missingSourceMessage(src, false)}, nil
 		}
+		if os.IsPermission(err) {
+			return Outcome{OK: false, Kind: localstore.KindFailed, Message: "没有权限读取" + sourceNoun(src) + "：" + filepath.Base(src)}, nil
+		}
 		return Outcome{}, err
 	}
 	if info.IsDir() {
 		return Outcome{OK: false, Kind: localstore.KindMissing, Message: missingSourceMessage(src, true)}, nil
 	}
-	ext := strings.TrimPrefix(filepath.Ext(path), ".")
+	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(path), "."))
 	if ext == "" {
 		ext = "png"
 	}
@@ -234,6 +242,9 @@ func (s *Service) SaveCopyAs(path string) (Outcome, error) {
 	if err := copyFileAtomic(src, target); err != nil {
 		if os.IsNotExist(err) {
 			return Outcome{OK: false, Kind: localstore.KindMissing, Message: missingSourceMessage(src, false)}, nil
+		}
+		if os.IsPermission(err) {
+			return Outcome{OK: false, Kind: localstore.KindFailed, Message: "没有权限写入目标位置：" + filepath.Base(target)}, nil
 		}
 		return Outcome{OK: false, Kind: localstore.KindFailed, Message: err.Error()}, nil
 	}

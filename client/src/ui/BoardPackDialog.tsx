@@ -64,7 +64,12 @@ function ConfirmExport({ state, onExport, onClose }: { state: Extract<PackDialog
       <div className="badge-warn pack-warning">包含完整提示词与任务记录，不脱敏；请只发给可信的人。</div>
       {state.plan.missing.length > 0 && (
         <>
-          <div>以下 {state.plan.missing.length} 张图片缺失，导出后在导入端仍为缺图占位：</div>
+          <div>
+            以下 {state.plan.missing.length}{" "}
+            {state.plan.missing.some((m) => /\.(mp4|mov|webm|mkv)$/i.test(m.path))
+              ? "个文件缺失，导出后在导入端仍为缺失占位："
+              : "张图片缺失，导出后在导入端仍为缺图占位："}
+          </div>
           <ul className="error-list">
             {state.plan.missing.map((m) => (
               <li key={m.nodeId} className="mono">

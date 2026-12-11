@@ -5,7 +5,7 @@ import type { OptimizePromptMode, OutputOptions } from "./gateway";
 import { DEFAULT_OUTPUT_OPTIONS, defaultOptimizePromptMode, isLayerSize, isOptimizePromptMode, outputOptions, sameOutputOptionsValue, supportedOptimizePromptModes } from "./gateway";
 import { isDefaultPromptOptions, resolvePromptOptions, type PromptOptions } from "./sendPlan";
 import { syncAutoRatios } from "./autoRatio";
-import { taskCount, type Board, type BoardEdge, type PortRef, type PromptNode, type Region, type TaskNode, type VideoParams } from "./board";
+import { isVideoResult, taskCount, type Board, type BoardEdge, type PortRef, type PromptNode, type Region, type TaskNode, type VideoParams } from "./board";
 import { findModel, isVideoModel, type CapabilityTable, type ModelCapability } from "./capabilities";
 import { defaultVideoParams, normalizeVideoParams } from "./video";
 import { modelSwitchConflict, videoModeSwitchConflict } from "./videoSwitch";
@@ -106,8 +106,8 @@ export type BoardChange =
   | { kind: "continueEditing"; sources: string[]; trigger: string; sourceLayer: number | null; at: Pos | null }
   /** 目标任务 = 选区里恰好一个生成任务。 */
   | { kind: "addAsReference"; resultId: string; selected: string[]; sourceLayer: number | null }
-  /** 缺图节点重新定位：picked = 用户手选的文件（参考图随之改显示名）；fileName 为新文件名。 */
-  | { kind: "relocate"; nodeId: string; path: string; sha256: string; fileName: string; picked: boolean }
+  /** 缺图 / 缺失视频节点重新定位：picked = 用户手选的文件（参考图随之改显示名）；fileName 为新文件名；poster 可选同步恢复视频封面路径。 */
+  | { kind: "relocate"; nodeId: string; path: string; sha256: string; fileName: string; picked: boolean; poster?: string }
   // ---- 视图变更 ----
   | { kind: "viewport"; viewport: Board["viewport"] }
   /** 工具栏的新建任务模型：偏好不是编辑。 */
@@ -307,15 +307,18 @@ function deleteDraft(board: Board, change: ChangeOf<"delete">): Draft {
   };
 }
 
-/** 换文件：参考图换了文件即换了身份（哈希变了，下游任务随之变脏）；结果的身份是 task_id + 文件名，只改路径。 */
+/** 换文件：参考图换了文件即换了身份（哈希变了，下游任务随之变脏）；结果的身份是 task_id + 文件名，只改路径（视频结果可选同步封面路径）。 */
 const relocated = (n: Board["nodes"][number], change: ChangeOf<"relocate">): Board["nodes"][number] => {
   if (n.id !== change.nodeId) return n;
   if (n.type === "reference") return { ...n, path: change.path, sha256: change.sha256, display_name: change.picked ? change.fileName : n.display_name };
-  return n.type === "result" ? { ...n, path: change.path } : n;
+  if (n.type !== "result") return n;
+  return change.poster !== undefined ? { ...n, path: change.path, poster: change.poster } : { ...n, path: change.path };
 };
 
 function relocateDraft(board: Board, change: ChangeOf<"relocate">): Draft {
-  return { board: mapNodes(board, (n) => relocated(n, change)), step: { label: "重新定位图片" } };
+  const target = board.nodes.find((n) => n.id === change.nodeId);
+  const label = target?.type === "result" && isVideoResult(target) ? "重新定位视频" : "重新定位图片";
+  return { board: mapNodes(board, (n) => relocated(n, change)), step: { label } };
 }
 
 // ---- 提示词与派生 ----

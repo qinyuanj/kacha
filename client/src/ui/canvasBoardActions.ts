@@ -9,14 +9,14 @@ import { modelSwitchConflict, videoModeSwitchConflict, type EdgeSwitchConflict }
 import { errorText } from "../core/errors";
 import type { ExpandOverrides } from "../core/expand";
 import { LOCKED_HINT, producerOf } from "../core/iterate";
-import { basename, resolveFromRoot, toRootRelative } from "../core/paths";
+import { basename, dirname, joinPath, resolveFromRoot, toRootRelative } from "../core/paths";
 import { findReferenceFile, findResultFile } from "../core/relocate";
 import { availableModels, type Discovery } from "../core/settings";
 import type { ImageInfo, ShellPort } from "../shell/port";
 import { RELOCATE_TEXT, REGION_TEXT, VARIANT_TEXT } from "./boardText";
 import { imageNodeOf, nodePreviewRequest, regionEditRequest, type ImageNode } from "./canvasPreview";
 import { posOf } from "./canvasPoint";
-import type { BoardActions } from "./context";
+import { notifyFileRelocated, type BoardActions } from "./context";
 import type { PreviewRequest } from "./PreviewDialog";
 
 /** 缺图节点重新定位的两条路：pick = 选本机文件，search = 在数据根内按身份找。 */
@@ -140,6 +140,44 @@ function relocateMissingText(node: ImageNode): string {
   return RELOCATE_TEXT.missing(node.display_name);
 }
 
+/** 若定位到的视频在任务目录内且同目录存在 poster.jpg，则顺带返回相对路径以恢复封面显示。 */
+async function findSiblingPoster(deps: CanvasBoardActionsDeps, videoAbsPath: string): Promise<string | undefined> {
+  const posterAbs = joinPath(dirname(videoAbsPath), "poster.jpg");
+  const exists = await deps.port.files.isFile(posterAbs).catch(() => false);
+  return exists ? toRootRelative(deps.userRoot, posterAbs) : undefined;
+}
+
+/** 选视频文件重定位：通过桌面端流式导入（或复用数据根内视频），不走图片上传与 inspectImage。 */
+async function relocateVideoByPick(deps: CanvasBoardActionsDeps, node: ImageNode): Promise<void> {
+  const logRelocate = relocateLog(deps, node, "pick");
+  const fallbackName = node.type === "result" ? node.file : node.display_name;
+  try {
+    const picked = await deps.port.media.pickVideo();
+    if (!picked) return;
+    const abs = resolveFromRoot(deps.userRoot, picked.path);
+    const ok = await deps.port.files.isFile(abs).catch(() => false);
+    if (!ok) {
+      logRelocate({ ok: false, reason: "unreadable" });
+      return deps.toast(RELOCATE_TEXT.unreadable(picked.name, "视频文件不可读"));
+    }
+    const poster = await findSiblingPoster(deps, abs);
+    deps.apply({
+      kind: "relocate",
+      nodeId: node.id,
+      path: picked.path,
+      sha256: picked.sha256,
+      fileName: picked.name,
+      picked: true,
+      ...(poster ? { poster } : {}),
+    });
+    notifyFileRelocated();
+    logRelocate({ ok: true });
+  } catch (e) {
+    logRelocate({ ok: false, reason: "unreadable" });
+    deps.toast(RELOCATE_TEXT.unreadable(fallbackName, errorText(e)));
+  }
+}
+
 /** 选文件重定位：本机文件先上传到当前数据根，再更新节点引用。 */
 async function relocateByPick(deps: CanvasBoardActionsDeps, node: ImageNode): Promise<void> {
   const logRelocate = relocateLog(deps, node, "pick");
@@ -176,7 +214,17 @@ async function relocateBySearch(deps: CanvasBoardActionsDeps, node: ImageNode): 
       logRelocate({ ok: false, reason: "unreadable" });
       return deps.toast(RELOCATE_TEXT.unreadable(basename(abs), "视频文件不可读"));
     }
-    deps.apply({ kind: "relocate", nodeId: node.id, path: toRootRelative(deps.userRoot, abs), sha256: "", fileName: basename(abs), picked: false });
+    const poster = await findSiblingPoster(deps, abs);
+    deps.apply({
+      kind: "relocate",
+      nodeId: node.id,
+      path: toRootRelative(deps.userRoot, abs),
+      sha256: "",
+      fileName: basename(abs),
+      picked: false,
+      ...(poster ? { poster } : {}),
+    });
+    notifyFileRelocated();
     logRelocate({ ok: true });
     return;
   }
@@ -191,13 +239,15 @@ async function relocateBySearch(deps: CanvasBoardActionsDeps, node: ImageNode): 
   }
 }
 
-/** 缺图节点重新定位：pick = 选文件，search = 在数据根内按身份找。 */
+/** 缺图 / 缺失视频节点重新定位：pick = 选文件，search = 在数据根内按身份找。 */
 function relocateAction(deps: CanvasBoardActionsDeps): BoardActions["relocate"] {
   return (nodeId, mode) =>
     void (async () => {
       const node = imageNodeOf(deps.boardRef.current, nodeId);
       if (!node) return;
-      if (mode === "pick" && !(node.type === "result" && isVideoResult(node))) return relocateByPick(deps, node);
+      if (mode === "pick") {
+        return node.type === "result" && isVideoResult(node) ? relocateVideoByPick(deps, node) : relocateByPick(deps, node);
+      }
       return relocateBySearch(deps, node);
     })();
 }

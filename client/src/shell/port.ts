@@ -111,11 +111,13 @@ export interface MetaStore {
 export type ImageCopyFailure = "decode" | "unavailable" | "unsupported" | "invalid" | "busy" | "failed";
 export type ImageCopyResult = { ok: true } | { ok: false; reason: ImageCopyFailure; detail?: string };
 export type SaveCopyOutcome = { kind: "saved" } | { kind: "cancelled" };
+export interface PickedVideo { path: string; name: string; sha256: string }
 
 export interface MediaStore {
   imageUrl(absPath: string): string;
   thumbUrl(absPath: string): string;
   pickImages(multiple: boolean): Promise<File[]>;
+  pickVideo(): Promise<PickedVideo | null>;
   pickPackFile(): Promise<File | null>;
   uploadReference(file: File): Promise<{ path: string; sha256: string }>;
   copyText(text: string): Promise<void>;

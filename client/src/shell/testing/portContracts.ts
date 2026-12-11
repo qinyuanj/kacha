@@ -23,6 +23,7 @@ export function makeBridge(overrides: Partial<DesktopBridge> = {}): DesktopBridg
     unarchiveBoard: vi.fn(async () => OK),
     readFile: vi.fn(async () => base64Of(PNG_1X1)),
     pickImages: vi.fn(async () => [{ name: "a.png", data: base64Of(PNG_1X1) }]),
+    pickVideo: vi.fn(async () => ({ ...OK, path: "导入参考图/v.mp4", name: "v.mp4", sha256: "sha-v" })),
     writeNewFileBase64: vi.fn(async () => OK),
     saveCopyAs: vi.fn(async () => OK),
     saveResult: vi.fn(async () => OK),
