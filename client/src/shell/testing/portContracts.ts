@@ -26,6 +26,7 @@ export function makeBridge(overrides: Partial<DesktopBridge> = {}): DesktopBridg
     writeNewFileBase64: vi.fn(async () => OK),
     saveCopyAs: vi.fn(async () => OK),
     saveResult: vi.fn(async () => OK),
+    openTaskDir: vi.fn(async () => OK),
     isFile: vi.fn(async () => true),
     listDir: vi.fn(async () => [{ name: "x.png", is_dir: false }]),
     fileSha256: vi.fn(async () => "sha1"),

@@ -10,6 +10,7 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -173,6 +174,33 @@ func (s *Service) WriteNewFileBase64(path, data string) (Outcome, error) {
 
 var saveDialog = func(opts mygo.SaveDialogOptions) (string, error) { return mygo.Dialog.Save(opts) }
 
+func isVideoExt(ext string) bool {
+	switch strings.ToLower(strings.TrimPrefix(ext, ".")) {
+	case "mp4", "mov", "webm", "mkv":
+		return true
+	default:
+		return false
+	}
+}
+
+func saveCopyFilter(ext string) mygo.FileFilter {
+	if isVideoExt(ext) {
+		return mygo.FileFilter{Name: "视频", Extensions: []string{ext}}
+	}
+	return mygo.FileFilter{Name: "图片", Extensions: []string{ext}}
+}
+
+func missingSourceMessage(path string, unreadable bool) string {
+	noun := "源图片"
+	if isVideoExt(filepath.Ext(path)) {
+		noun = "源视频"
+	}
+	if unreadable {
+		return noun + "读不出来：" + filepath.Base(path)
+	}
+	return noun + "不存在：" + filepath.Base(path)
+}
+
 func (s *Service) SaveCopyAs(path string) (Outcome, error) {
 	src, err := s.store.Resolve(path)
 	if err != nil {
@@ -181,12 +209,12 @@ func (s *Service) SaveCopyAs(path string) (Outcome, error) {
 	info, err := os.Stat(src)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return Outcome{OK: false, Kind: localstore.KindMissing, Message: "源图片不存在：" + filepath.Base(src)}, nil
+			return Outcome{OK: false, Kind: localstore.KindMissing, Message: missingSourceMessage(src, false)}, nil
 		}
 		return Outcome{}, err
 	}
 	if info.IsDir() {
-		return Outcome{OK: false, Kind: localstore.KindMissing, Message: "源图片读不出来：" + filepath.Base(src)}, nil
+		return Outcome{OK: false, Kind: localstore.KindMissing, Message: missingSourceMessage(src, true)}, nil
 	}
 	ext := strings.TrimPrefix(filepath.Ext(path), ".")
 	if ext == "" {
@@ -195,7 +223,7 @@ func (s *Service) SaveCopyAs(path string) (Outcome, error) {
 	target, err := saveDialog(mygo.SaveDialogOptions{
 		Title:       "另存为",
 		DefaultPath: filepath.Base(path),
-		Filters:     []mygo.FileFilter{{Name: "图片", Extensions: []string{ext}}},
+		Filters:     []mygo.FileFilter{saveCopyFilter(ext)},
 	})
 	if err != nil {
 		return Outcome{}, err
@@ -203,20 +231,22 @@ func (s *Service) SaveCopyAs(path string) (Outcome, error) {
 	if target == "" {
 		return Outcome{OK: false, Kind: "cancelled", Message: "已取消另存为"}, nil
 	}
-	data, err := s.store.ReadFile(path)
-	if err != nil {
+	if err := copyFileAtomic(src, target); err != nil {
 		if os.IsNotExist(err) {
-			return Outcome{OK: false, Kind: localstore.KindMissing, Message: "源图片不存在：" + filepath.Base(src)}, nil
+			return Outcome{OK: false, Kind: localstore.KindMissing, Message: missingSourceMessage(src, false)}, nil
 		}
-		return Outcome{}, err
-	}
-	if err := writeAtomicCopy(target, data); err != nil {
 		return Outcome{OK: false, Kind: localstore.KindFailed, Message: err.Error()}, nil
 	}
 	return Outcome{OK: true}, nil
 }
 
-func writeAtomicCopy(target string, data []byte) error {
+func copyFileAtomic(src, target string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+
 	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -233,7 +263,7 @@ func writeAtomicCopy(target string, data []byte) error {
 			_ = os.Remove(tmpName)
 		}
 	}()
-	if _, err := tmp.Write(data); err != nil {
+	if _, err := io.Copy(tmp, in); err != nil {
 		return err
 	}
 	if err := tmp.Sync(); err != nil {

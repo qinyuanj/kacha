@@ -49,6 +49,7 @@ export interface DesktopLocalBridge {
   writeNewFileBase64(path: string, data: string): Promise<DesktopOutcome>;
   saveCopyAs(path: string): Promise<DesktopOutcome>;
   saveResult(path: string): Promise<DesktopOutcome>;
+  openTaskDir(path: string): Promise<DesktopOutcome>;
   isFile(path: string): Promise<boolean>;
   listDir(path: string): Promise<{ name: string; is_dir: boolean }[]>;
   fileSha256(path: string): Promise<string>;
@@ -269,6 +270,7 @@ export async function createDesktopPort(bridge: DesktopBridge): Promise<DesktopS
     copyImage: (absPath, format = "") => copyImage(clipboard, absPath, format),
     saveCopyAs: (absPath) => saveThroughLocal(() => local.saveCopyAs(absPath)),
     downloadImage: (absPath) => saveThroughLocal(() => local.saveResult(absPath)),
+    openTaskDir: async (absPath) => { checked(await localRun(() => local.openTaskDir(absPath))); },
   };
 
   const port: ShellPort = {

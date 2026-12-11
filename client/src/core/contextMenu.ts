@@ -1,6 +1,6 @@
 // 画板上下文菜单：按右键对象给条目（动作 + 文案 + 置灰原因）。执行由画布按 action 分派到与节点按钮相同的逻辑；
 // 拖线建节点的多候选菜单复用同一组 action；节点按钮与放大预览也是现行入口。
-import type { Board, BoardEdge, BoardNode, TaskNode } from "./board";
+import { isVideoResult, type Board, type BoardEdge, type BoardNode, type TaskNode } from "./board";
 import { findModel, type CapabilityTable } from "./capabilities";
 import { imagePortIndex } from "./graph";
 import { countLabel } from "./history";
@@ -19,6 +19,8 @@ export type BoardAction =
   | "preview"
   | "copy"
   | "saveAs"
+  | "openTaskDir"
+  | "relocate"
   | "continueEditing"
   | "addAsReference"
   | "generateVariant"
@@ -98,6 +100,13 @@ function nodeMenuItems(nodeId: string, facts: MenuFacts): MenuItem[] {
     case "reference":
       return grouped([item("copy", "复制")], [item("preview", "放大预览"), item("saveAs", "另存为…")], [item("delete", "删除")]);
     case "result":
+      if (isVideoResult(node)) {
+        return grouped(
+          generateVariantIfApplicable(board, node.id, locked),
+          [item("preview", "播放预览"), item("saveAs", "另存为…"), item("openTaskDir", "打开所在任务目录"), item("relocate", "重新定位")],
+          [item("delete", "删除")],
+        );
+      }
       return grouped(
         [item("copy", "复制"), ...generateVariantIfApplicable(board, node.id, locked)],
         [item("preview", "放大预览"), item("saveAs", "另存为…")],
@@ -114,9 +123,10 @@ function nodeMenuItems(nodeId: string, facts: MenuFacts): MenuItem[] {
 
 function selectionMenuItems(node: BoardNode | undefined, facts: MenuFacts): MenuItem[] {
   const { board, selected } = facts;
-  const hasImage = board.nodes.some((n) => selected.has(n.id) && (n.type === "reference" || n.type === "result"));
+  const hasImage = board.nodes.some((n) => selected.has(n.id) && (n.type === "reference" || (n.type === "result" && !isVideoResult(n))));
+  const canAddRef = node?.type === "result" && !isVideoResult(node);
   return grouped(
-    [...(hasImage ? [item("continueEditing", "以此继续编辑")] : []), ...(node?.type === "result" ? addAsReferenceIfApplicable(facts) : [])],
+    [...(hasImage ? [item("continueEditing", "以此继续编辑")] : []), ...(canAddRef ? addAsReferenceIfApplicable(facts) : [])],
     [item("copy", countLabel("复制", selected.size))],
     [item("delete", countLabel("删除", selected.size))],
   );

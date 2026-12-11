@@ -160,9 +160,10 @@ export interface NodeImage {
   absPath: string;
 }
 
-/** 图片节点的全部图片文件：参考图是它本身；结果节点是底图，再按序跟结果记录里的各图层。其余节点没有图片。 */
+/** 图片节点的全部图片文件：参考图是它本身；图片结果节点是底图再跟各图层。视频结果与其余节点没有图片。 */
 export function nodeImages(node: BoardNode, userRoot: string): NodeImage[] {
   if (node.type !== "reference" && node.type !== "result") return [];
+  if (node.type === "result" && isVideoResult(node)) return [];
   const main = { key: imageKey(node.id, null), absPath: resolveFromRoot(userRoot, node.path) };
   if (node.type !== "result") return [main];
   return [main, ...(node.record.layers ?? []).map((layer, i) => ({ key: imageKey(node.id, i + 1), absPath: resolveFromRoot(userRoot, layerRelPath(node, layer.file)) }))];

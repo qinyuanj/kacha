@@ -84,6 +84,15 @@
 .ocr-text .badge { margin-left: 4px; }
 .preview-pick,
 .preview-export { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--border-subtle); }
+.preview-stage-video { background: var(--surface-sunken); touch-action: auto; }
+.preview-video { display: block; width: 100%; max-height: calc(100vh - 260px); border-radius: var(--radius-sm); background: #000; }
+.preview-video-meta { width: 250px; }
+.video-meta-list { margin: 0; display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.video-meta-row { display: flex; gap: 6px; align-items: baseline; }
+.video-meta-row dt { flex-shrink: 0; width: 44px; color: var(--text-2); }
+.video-meta-row dd { margin: 0; min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.video-meta-prompt { flex-direction: column; gap: 2px; }
+.video-meta-prompt dd { white-space: pre-wrap; max-height: 140px; overflow: auto; padding: 6px 8px; background: var(--surface-sunken); border: 1px solid var(--border-1); border-radius: var(--radius-sm); }
 .changelog-dialog { overflow: hidden; }
 .changelog-thanks { flex-shrink: 0; margin: 0; padding-bottom: 10px; border-bottom: 1px solid var(--border-1); color: var(--text-2); font-size: 12px; line-height: 1.6; }
 .changelog-releases { overflow-y: auto; overscroll-behavior: contain; min-height: 0; padding-right: 4px; line-height: 1.75; }

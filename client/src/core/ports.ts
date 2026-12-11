@@ -1,5 +1,5 @@
 // 端口与连线的视觉推导：拖线态合法端口集合、端口 / 连线的类型与类名。
-import type { Board, BoardEdge } from "./board";
+import { isVideoResult, type Board, type BoardEdge } from "./board";
 import { imageEdges, imagePortIndex, IMAGE_PORT_PREFIX, isKeyframePort, KEYFRAME_PORTS, type Connection } from "./graph";
 
 /** 端口 / 连线的类型色；系统连线另有灰虚线。 */
@@ -32,7 +32,7 @@ export function connectablePorts(board: Board, from: DragFrom, isValid: (c: Conn
     }
   } else {
     for (const n of board.nodes) {
-      if (n.type === "task" || n.type === "unknown") continue;
+      if (n.type === "task" || n.type === "unknown" || (n.type === "result" && isVideoResult(n))) continue;
       if (isValid({ source: n.id, sourceHandle: "out", target: from.nodeId, targetHandle: from.handleId })) keys.add(portKey(n.id, "out"));
     }
   }

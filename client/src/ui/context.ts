@@ -88,6 +88,29 @@ export function useMissingImages(images: readonly NodeImage[], imageInfos: Reado
   }, [images, imageInfos]);
 }
 
+/** 非图片结果（如视频）按文件存在性判活，旁路 inspectImage 避免将合法媒体误判为缺图。 */
+export function useMissingFiles(files: readonly NodeImage[]): ReadonlySet<string> {
+  const port = useShell();
+  const [missing, setMissing] = useState<ReadonlySet<string>>(() => new Set());
+  const signature = JSON.stringify(files);
+  useEffect(() => {
+    if (files.length === 0) {
+      setMissing((prev) => (prev.size === 0 ? prev : new Set()));
+      return;
+    }
+    let alive = true;
+    void Promise.all(
+      files.map(async ({ key, absPath }) => ((await port.files.isFile(absPath).catch(() => false)) ? null : key)),
+    ).then((keys) => {
+      if (alive) setMissing(new Set(keys.filter((k): k is string => k !== null)));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [signature]);
+  return missing;
+}
+
 const fileReads = new Map<string, Promise<Uint8Array>>();
 export function cachedReadFs(
   taskFs: Pick<TaskFs, "readFile">,

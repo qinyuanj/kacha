@@ -3,7 +3,11 @@ import { act, createElement, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BUILTIN_TABLE, findModel } from "../core/capabilities";
+import type { ResultNode } from "../core/board";
 import type { TaskStatus } from "../core/run";
+import { TEST_VIDEO_MODEL_ID as VIDEO_MODEL_ID, tableWithTestVideoModels } from "../core/testing/videoCapabilities";
+
+const TABLE_WITH_VIDEO = tableWithTestVideoModels();
 import { createFakePort } from "../shell/testing/fakePort";
 import { BoardContext } from "./context";
 import { ImageNode, LayerCountInput, ModelInfo, PromptNodeView, RatioCombo, ResultNodeView, StatusBadge } from "./nodes";
@@ -120,5 +124,112 @@ describe("nodes 节点组件契约", () => {
       li.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await act(async () => { li.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  });
+
+  it("视频结果节点：静态封面与角标、无 <video> 与无 out 端口、旁路 inspectImage、无封面降级与缺失定位", async () => {
+    const port = createFakePort({
+      userRoot: "/root",
+      files: {
+        "/root/2026-12-11/t1/result.mp4": new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]),
+        "/root/2026-12-11/t1/poster.jpg": new Uint8Array([0xff, 0xd8, 0xff]),
+      },
+    });
+    const previewNode = vi.fn();
+    const relocate = vi.fn();
+    const actions = {
+      table: TABLE_WITH_VIDEO,
+      userRoot: "/root",
+      availableModels: [],
+      concurrency: 2,
+      apply: vi.fn(),
+      continueEditing: vi.fn(),
+      addAsReference: vi.fn(),
+      generateVariant: vi.fn(),
+      relocate,
+      previewNode,
+      editRegion: vi.fn(),
+      perform: vi.fn(),
+      setPromptDraft: vi.fn(),
+      takePromptFocus: vi.fn(() => false),
+      switchModel: vi.fn(),
+      switchVideoMode: vi.fn(),
+    };
+    const renderNode = (node: ResultNode, missing = false) =>
+      act(async () =>
+        root.render(
+          createElement(ShellProvider, {
+            port,
+            children: createElement(BoardContext.Provider, {
+              value: actions,
+              children: createElement(ResultNodeView, {
+                id: node.id,
+                selected: false,
+                width: 240,
+                height: 160,
+                data: { node, rules: [], missing },
+              } as never),
+            }),
+          }),
+        ),
+      );
+
+    const videoWithPoster: ResultNode = {
+      id: "vid1",
+      type: "result",
+      pos: [0, 0],
+      size: [240, 160],
+      extra: {},
+      task_id: "t1",
+      file: "result.mp4",
+      path: "2026-12-11/t1/result.mp4",
+      layer_count: 0,
+      media_type: "video",
+      poster: "2026-12-11/t1/poster.jpg",
+      video: { duration_sec: 5, resolution: "720P", has_poster: true },
+      record: {
+        model: VIDEO_MODEL_ID,
+        prompt: "橘猫",
+        negative_prompt: "",
+        size_spec: { tier: "1K", ratio: "16:9", width: null, height: null },
+        submitted_at: "2026-12-11T12:00:00Z",
+      },
+    };
+
+    // 1. 有封面：只渲染静态 <img> + 时长与视频角标，无 <video>，无 out 端口，不调 inspectImage
+    await renderNode(videoWithPoster);
+    expect(container.querySelector("video")).toBeNull();
+    const posterImg = container.querySelector("img.video-poster") as HTMLImageElement | null;
+    expect(posterImg?.getAttribute("src")).toContain("poster.jpg");
+    expect(container.textContent).toContain("视频");
+    expect(container.textContent).toContain("5s");
+    expect(container.querySelector('[data-handle="in"]')).not.toBeNull();
+    expect(container.querySelector('[data-handle="out"]')).toBeNull();
+    expect(port.calls.inspectImage).toEqual([]);
+
+    const playBtn = container.querySelector('button[aria-label="播放预览"]') as HTMLButtonElement;
+    await act(async () => playBtn.click());
+    expect(previewNode).toHaveBeenCalledWith("vid1");
+
+    // 2. 封面加载失败：优雅降级为视频占位图标，仍可点击打开预览
+    await act(async () => { posterImg!.dispatchEvent(new Event("error")); });
+    expect(container.querySelector("img.video-poster")).toBeNull();
+    expect(container.querySelector(".video-poster-placeholder svg")).not.toBeNull();
+    await act(async () => (container.querySelector('button[aria-label="播放预览"]') as HTMLButtonElement).click());
+    expect(previewNode).toHaveBeenCalledTimes(2);
+
+    // 3. 无封面：直接展示占位图标，不报错
+    await renderNode({ ...videoWithPoster, poster: undefined, video: { duration_sec: 8, resolution: "1080P", has_poster: false } });
+    expect(container.querySelector("video")).toBeNull();
+    expect(container.querySelector(".video-poster-placeholder svg")).not.toBeNull();
+    expect(container.textContent).toContain("8s");
+
+    // 4. 视频缺失：显示视频缺失与重新定位按钮（无选文件按钮）
+    await renderNode(videoWithPoster, true);
+    expect(container.textContent).toContain("视频缺失");
+    expect(container.textContent).not.toContain("选文件");
+    const relocBtn = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("重新定位")) as HTMLButtonElement;
+    await act(async () => relocBtn.click());
+    expect(relocate).toHaveBeenCalledWith("vid1", "search");
+    expect(port.calls.inspectImage).toEqual([]);
   });
 });

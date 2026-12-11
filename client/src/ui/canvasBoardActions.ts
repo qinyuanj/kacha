@@ -2,7 +2,7 @@
 // 预览、区域编辑、变体与重新定位。每个动作一个模块顶层工厂函数，画布组件只把 ref、本地状态 setter
 // 与写入入口接进来；行为、文案与日志字段与拆分前逐字一致。
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
-import type { Board } from "../core/board";
+import { isVideoResult, type Board } from "../core/board";
 import type { CapabilityTable } from "../core/capabilities";
 import { continueEditingChange, type BoardChange, type EditResult } from "../core/edit";
 import { modelSwitchConflict, videoModeSwitchConflict, type EdgeSwitchConflict } from "../core/videoSwitch";
@@ -132,10 +132,12 @@ function relocateLog(deps: CanvasBoardActionsDeps, node: ImageNode, mode: Reloca
   return (outcome: RelocateOutcome): void => deps.port.ui.log("relocate", { board_file: deps.boardFile, node_id: node.id, node_type: node.type, mode, ...outcome });
 }
 
-/** 重新定位没找到时的提示：结果是文件名，参考图是显示名。 */
+/** 重新定位没找到时的提示：结果是文件名，参考图是显示名；视频结果不提示手选图片文件。 */
 function relocateMissingText(node: ImageNode): string {
-  const name = node.type === "result" ? node.file : node.display_name;
-  return RELOCATE_TEXT.missing(name);
+  if (node.type === "result") {
+    return isVideoResult(node) ? RELOCATE_TEXT.videoMissing(node.file) : RELOCATE_TEXT.missing(node.file);
+  }
+  return RELOCATE_TEXT.missing(node.display_name);
 }
 
 /** 选文件重定位：本机文件先上传到当前数据根，再更新节点引用。 */
@@ -168,6 +170,16 @@ async function relocateBySearch(deps: CanvasBoardActionsDeps, node: ImageNode): 
     logRelocate({ ok: false, reason: "not_found" });
     return deps.toast(relocateMissingText(node));
   }
+  if (node.type === "result" && isVideoResult(node)) {
+    const ok = await deps.port.files.isFile(abs).catch(() => false);
+    if (!ok) {
+      logRelocate({ ok: false, reason: "unreadable" });
+      return deps.toast(RELOCATE_TEXT.unreadable(basename(abs), "视频文件不可读"));
+    }
+    deps.apply({ kind: "relocate", nodeId: node.id, path: toRootRelative(deps.userRoot, abs), sha256: "", fileName: basename(abs), picked: false });
+    logRelocate({ ok: true });
+    return;
+  }
   try {
     const info = await deps.port.files.inspectImage(abs);
     deps.primeImageInfo(abs, info);
@@ -185,7 +197,7 @@ function relocateAction(deps: CanvasBoardActionsDeps): BoardActions["relocate"] 
     void (async () => {
       const node = imageNodeOf(deps.boardRef.current, nodeId);
       if (!node) return;
-      if (mode === "pick") return relocateByPick(deps, node);
+      if (mode === "pick" && !(node.type === "result" && isVideoResult(node))) return relocateByPick(deps, node);
       return relocateBySearch(deps, node);
     })();
 }

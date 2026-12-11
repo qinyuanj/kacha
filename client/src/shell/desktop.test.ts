@@ -30,6 +30,7 @@ describe("port / bridge / boot", () => {
     await b.info();
     await b.setTheme?.("dark");
     await b.local.readBoard("a");
+    await b.local.openTaskDir("C:/data/2026-12-11/t1/result.mp4");
     await b.clipboard.read();
     await b.pack.exportPack("t", { texts: [], task_dirs: [], files: [], omitted: [] }, true);
     await b.gateway.readApiKey();
@@ -43,7 +44,7 @@ describe("port / bridge / boot", () => {
     await b.feedback.authStatus();
     await b.dataRoot.status();
     const names = runtime.call.mock.calls.map((c) => c[0]);
-    expect(names).toEqual(expect.arrayContaining(["Shell.Info", "Shell.SetTheme", "Local.ReadBoard", "Clipboard.Read", "Pack.Export", "Gateway.ReadApiKey", "Gateway.DownloadToFile", "Gateway.CancelDownload", "Usage.Usage", "Update.Check", "Diagnostics.Export", "Diagnostics.Bundle", "Diagnostics.Log", "Feedback.AuthStatus", "Storage.Status"]));
+    expect(names).toEqual(expect.arrayContaining(["Shell.Info", "Shell.SetTheme", "Local.ReadBoard", "Local.OpenTaskDir", "Clipboard.Read", "Pack.Export", "Gateway.ReadApiKey", "Gateway.DownloadToFile", "Gateway.CancelDownload", "Usage.Usage", "Update.Check", "Diagnostics.Export", "Diagnostics.Bundle", "Diagnostics.Log", "Feedback.AuthStatus", "Storage.Status"]));
     runtime.call.mockRejectedValueOnce(new Error("ignore"));
     b.diagnostics.log("system", {});
   });
@@ -127,6 +128,9 @@ describe("desktopStores / desktopClipboard / createDesktopPort", () => {
     expect(await port.media.downloadImage("p")).toEqual({ kind: "cancelled" });
     vi.mocked(bridge.local.saveCopyAs).mockResolvedValueOnce({ ok: false, kind: "missing", message: "gone", version: "" });
     await expect(port.media.saveCopyAs("p")).rejects.toMatchObject({ kind: "missing" });
+    await port.media.openTaskDir("C:/data/2026-12-11/t1/result.mp4");
+    vi.mocked(bridge.local.openTaskDir).mockResolvedValueOnce({ ok: false, kind: "missing", message: "目录不存在", version: "" });
+    await expect(port.media.openTaskDir("C:/data/2026-12-11/missing/result.mp4")).rejects.toMatchObject({ kind: "missing" });
 
     // gateway + core
     expect(await port.core.settingsPorts.readApiKey()).toBe("sk-1");
