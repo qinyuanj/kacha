@@ -56,6 +56,8 @@ export function makeBridge(overrides: Partial<DesktopBridge> = {}): DesktopBridg
   };
   const gateway: DesktopGatewayBridge = {
     request: vi.fn(async () => ({ status: 200, headers: { "Content-Type": "application/json" }, body: '{"ok":true}' })),
+    downloadToFile: vi.fn(async () => ({ ok: true, kind: "", message: "", status: 200, bytes: 1024, format: "mp4" })),
+    cancelDownload: vi.fn(async () => true),
     readApiKey: vi.fn(async () => "sk-1"),
     writeApiKey: vi.fn(async () => undefined),
     deleteApiKey: vi.fn(async () => undefined),
@@ -156,6 +158,35 @@ export function fileStoreContract(name: string, createHarness: () => Promise<Fil
       expect(await port.files.readFile(filePath)).toEqual(bytes);
       expect(await port.files.isFile(filePath)).toBe(true);
       expect((await port.files.listDir(fileDir)).map((e) => e.name)).toContain(filePath.split("/").at(-1));
+    });
+  });
+}
+
+export interface DownloadToFileHarness {
+  port: ShellPort;
+  targetPath: string;
+}
+
+/** 真实桌面端口与内存替身共用：流式下载落盘到任务目录、不覆盖已有文件、支持信号取消。 */
+export function downloadToFileContract(name: string, createHarness: () => Promise<DownloadToFileHarness> | DownloadToFileHarness): void {
+  describe(`${name} 的流式下载共享契约`, () => {
+    it("成功落盘后 isFile 认得它，重复写入报 alreadyExists，预取消报 cancelled", async () => {
+      const { port, targetPath } = await createHarness();
+      const res = await port.core.runDeps.downloadToFile({ url: "https://cdn.example/video.mp4", targetPath });
+      expect(res.bytes).toBeGreaterThan(0);
+      expect(res.format).toBe("mp4");
+      expect(res.status).toBe(200);
+      expect(await port.files.isFile(targetPath)).toBe(true);
+
+      await expect(port.core.runDeps.downloadToFile({ url: "https://cdn.example/video.mp4", targetPath }))
+        .rejects.toMatchObject({ kind: "alreadyExists" });
+
+      const aborted = new AbortController();
+      aborted.abort();
+      const cancelledPath = targetPath.replace(/result\.mp4$/, "cancelled.mp4");
+      await expect(port.core.runDeps.downloadToFile({ url: "https://cdn.example/video.mp4", targetPath: cancelledPath, signal: aborted.signal }))
+        .rejects.toMatchObject({ kind: "cancelled" });
+      expect(await port.files.isFile(cancelledPath)).toBe(false);
     });
   });
 }

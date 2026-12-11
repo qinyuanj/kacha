@@ -1,5 +1,6 @@
 // 内存壳端口替身：与桌面适配器同形，失败一律抛类型化 PortError。
 import type { ImportOptions, ImportResult } from "../../core/boardPack";
+import type { DownloadToFileLike, DownloadToFileRequest, DownloadToFileResult } from "../../core/run";
 import { sha256Hex } from "../../core/sha256";
 import type { ThemeChoice } from "../../core/theme";
 import { emptySnapshot, type UpdateSnapshot } from "../../core/update";
@@ -48,6 +49,7 @@ export interface FakePortOptions {
   feedbackAuthStart?: FeedbackAuthStart;
   feedbackSend?: (spec: FeedbackSpec) => Promise<FeedbackOutcome> | FeedbackOutcome;
   diagnosticsPackOutcome?: DiagnosticsPackOutcome;
+  downloadToFile?: DownloadToFileLike;
 }
 
 export interface FakeCalls {
@@ -83,6 +85,7 @@ export interface FakeCalls {
   moveTargets?: string[];
   dataRootRoot?: string;
   nativeTheme: ThemeChoice[];
+  downloadToFile: DownloadToFileRequest[];
 }
 
 export type FakePort = ShellPort & { calls: FakeCalls };
@@ -109,7 +112,7 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
     write: [], read: [], rename: [], remove: [], archive: [], unarchive: [], import: [],
     updateCheck: 0, updateInstall: 0, copyImage: [], copyText: [], pickImages: [], pickPackFile: [],
     saveCopyAs: [], log: [], uploadReference: [], inspectImage: [], list: 0, uiStateWrites: [],
-    exportDiagnostics: 0, feedback: [], diagnosticsPack: 0, nativeTheme: [],
+    exportDiagnostics: 0, feedback: [], diagnosticsPack: 0, nativeTheme: [], downloadToFile: [],
   };
   const slots = options.slots ?? { used: 0, total: 20 };
 
@@ -270,9 +273,20 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
     },
   };
 
+  const FAKE_MP4 = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02, 0x00, 0x69, 0x73, 0x6f, 0x6d, 0x6d, 0x70, 0x34, 0x31]);
+  const downloadToFile: DownloadToFileLike = async (req: DownloadToFileRequest): Promise<DownloadToFileResult> => {
+    calls.downloadToFile.push(req);
+    if (req.signal?.aborted) throw fakeErr("cancelled", "已取消下载");
+    if (options.downloadToFile) return options.downloadToFile(req);
+    if (bytesOf(req.targetPath)) throw fakeErr("alreadyExists", "目标已存在，只新建不覆盖");
+    if (req.maxBytes !== undefined && req.maxBytes > 0 && FAKE_MP4.length > req.maxBytes) throw fakeErr("tooLarge", "视频体积超过上限");
+    filesMap.set(req.targetPath, FAKE_MP4);
+    return { bytes: FAKE_MP4.length, format: "mp4", status: 200 };
+  };
+
   const core: CorePorts = {
     taskFs: { readFile: files.readFile, writeNewFile: files.writeNewFile },
-    runDeps: { readFile: files.readFile, writeNewFile: files.writeNewFile, fetch: async () => new Response(null, { status: 500 }), now: () => new Date(0), schedule: (ms, fn) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); } },
+    runDeps: { readFile: files.readFile, writeNewFile: files.writeNewFile, fetch: async () => new Response(null, { status: 500 }), downloadToFile, now: () => new Date(0), schedule: (ms, fn) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); } },
     relocateFs: { listDir: files.listDir, isFile: files.isFile, sha256: files.sha256 },
     packFs: { isFile: files.isFile, sha256: files.sha256 },
     imageProbe: { inspectImage: files.inspectImage },

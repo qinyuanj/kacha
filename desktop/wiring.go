@@ -44,15 +44,24 @@ func bindServices(shell *shellapp.Shell, roots *dataroot.Roots) {
 		return collectDiagnosticSecrets(gw, feedbackAuth)
 	}))
 	storageSvc := storage.NewWithBusy(roots, statePath(), func() string {
+		return storageBusyReason(pack, gw)
+	})
+	mygo.BindAs("Storage", storageSvc)
+}
+
+func storageBusyReason(pack *packservice.Service, gw *gateway.Service) string {
+	if pack != nil {
 		if pack.Snapshot().Running {
 			return "正在导入画板包，请等它结束再迁移数据位置"
 		}
 		if pack.ExportSnapshot().Running {
 			return "正在导出画板包，请等它结束再迁移数据位置"
 		}
-		return ""
-	})
-	mygo.BindAs("Storage", storageSvc)
+	}
+	if gw != nil && gw.Downloading() {
+		return "正在下载生成结果，请等它结束再迁移数据位置"
+	}
+	return ""
 }
 
 func collectDiagnosticSecrets(gw *gateway.Service, feedbackAuth *feedbackauth.Service) []string {
