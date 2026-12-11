@@ -137,7 +137,7 @@ describe("单一版本入口（#269）", () => {
   }
 
   it("更新能力关闭也保留可点版本入口，状态为普通色", async () => {
-    const port = createFakePort({ missing: ["update"] });
+    const port = createFakePort({ updateDisabled: true });
     const opens = await show(port, ready());
     const entry = versionButton();
 

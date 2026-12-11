@@ -1,6 +1,6 @@
 // 用量上限提醒的分档（#137）：从 useUsageLimit 拆出的纯逻辑，便于单测。
 import type { SizeTier } from "../core/boardSize";
-import type { Usage } from "../shell/types";
+import type { Usage } from "../shell/port";
 
 export interface UsageLimitNotice {
   level: SizeTier;

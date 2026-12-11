@@ -3,7 +3,6 @@
 import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root as ReactRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { UNAVAILABLE_TEXT } from "../core/uiText";
 import { AppNotices, type AppNoticesProps } from "./appNotices";
 import { emptySnapshot, type UpdateSnapshot } from "../core/update";
 import type { ThemeControl } from "./useTheme";
@@ -152,7 +151,7 @@ describe("顶栏", () => {
 describe("画板包菜单", () => {
   it("没有画板：导出置灰", async () => {
     const onPick = vi.fn();
-    await act(async () => dom.render(createElement(AppPackMenu, { at: { x: 10, y: 20 }, importDisabledReason: null, exportDisabledReason: "没有打开的画板", onPick, onClose: vi.fn() })));
+    await act(async () => dom.render(createElement(AppPackMenu, { at: { x: 10, y: 20 }, exportDisabledReason: "没有打开的画板", onPick, onClose: vi.fn() })));
     const items = () => [...container.querySelectorAll('[role="menuitem"]')];
     const button = items().find((b) => b.textContent?.includes("导出画板包"));
     expect(button?.getAttribute("aria-disabled")).toBe("true");
@@ -160,17 +159,9 @@ describe("画板包菜单", () => {
     expect(onPick).not.toHaveBeenCalled();
   });
 
-  it("端口没有导入能力：导入标「尚不可用」并置灰", async () => {
-    await act(async () => dom.render(createElement(AppPackMenu, { at: { x: 10, y: 20 }, importDisabledReason: "画板包导入" + UNAVAILABLE_TEXT, exportDisabledReason: null, onPick: vi.fn(), onClose: vi.fn() })));
-    const importButton = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("导入画板包"));
-    expect(importButton?.textContent).toContain(UNAVAILABLE_TEXT);
-    // 置灰态用 aria-disabled 表示（与画布菜单同一口径）。
-    expect(importButton?.getAttribute("aria-disabled")).toBe("true");
-  });
-
   it("有画板：导出可用", async () => {
     const onPick = vi.fn();
-    await act(async () => dom.render(createElement(AppPackMenu, { at: { x: 10, y: 20 }, importDisabledReason: null, exportDisabledReason: null, onPick, onClose: vi.fn() })));
+    await act(async () => dom.render(createElement(AppPackMenu, { at: { x: 10, y: 20 }, exportDisabledReason: null, onPick, onClose: vi.fn() })));
     const exportButton = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("导出"));
     await act(async () => exportButton?.click());
     expect(onPick).toHaveBeenCalledWith("exportPack");
@@ -269,7 +260,7 @@ describe("工作台外壳的接线", () => {
   const viewOf = (patch: Partial<AppView> = {}): AppView => ({
     active: undefined, openState: "ok", activeArchived: false, archived: null, failures: [],
     undoLabel: null, redoLabel: null, boardNotice: null, exportDisabled: null,
-    importDisabled: null, titleOf: () => "a", ...patch,
+    titleOf: () => "a", ...patch,
   });
   const indicator = { active: [], activity: { busy: false, pending: 0, reading: 0, waiting: 0, running: 0, backoff: 0, boards: [] }, titleOf: () => "", onJump: vi.fn(), onCancelCopy: vi.fn(), onCancelWaiting: vi.fn() };
 
@@ -286,7 +277,7 @@ describe("工作台外壳的接线", () => {
     onPackMenuClose: vi.fn(), onDismissTableError: vi.fn(), onOpenSettings: vi.fn(), onManageBoards: vi.fn(),
     onDismissUsage: vi.fn(), onUnarchive: vi.fn(),
     onCopyArchived: vi.fn(), onDismissBoardNotice: vi.fn(), onReload: vi.fn(), onRetrySave: vi.fn(),
-    onExportFailure: vi.fn(), onCloseMissing: vi.fn(), onImportPack: vi.fn(), importDisabled: null,
+    onExportFailure: vi.fn(), onCloseMissing: vi.fn(), onImportPack: vi.fn(),
     onToolbarSlot: vi.fn(), ...patch,
   });
   const show = async (port: FakePort, patch: Partial<ComponentProps<typeof AppShell>> = {}): Promise<void> =>

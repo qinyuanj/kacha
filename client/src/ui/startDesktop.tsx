@@ -1,6 +1,6 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { selectShellPort } from "../shell/boot";
+import { selectShellPort } from "../shell/desktopBoot";
 import { errorText } from "../core/errors";
 import { applyMirroredTheme, themeStorage } from "../core/theme";
 import { Root } from "./Root";

@@ -73,17 +73,10 @@ describe("精简后的画板工具栏", () => {
     expect(byLabel("重做").getAttribute("aria-disabled")).toBe("true");
   });
 
-  it("运行按钮照旧可点；生成不可用时只拦运行", async () => {
+  it("运行按钮可点", async () => {
     const onRun = vi.fn();
     await show({ onRun, selectedCount: 2 });
     await click(runButton());
     expect(onRun).toHaveBeenCalledTimes(1);
-
-    const blocked = vi.fn();
-    await show({ onRun: blocked, generationUnavailable: true, undoLabel: "移动 2 个节点" });
-    expect(runButton().getAttribute("aria-disabled")).toBe("true");
-    await click(runButton());
-    expect(blocked).not.toHaveBeenCalled();
-    expect(byLabel("撤销").getAttribute("aria-disabled")).toBeNull();
   });
 });

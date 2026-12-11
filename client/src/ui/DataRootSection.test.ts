@@ -43,12 +43,7 @@ function message(): string {
 }
 
 describe("数据位置入口", () => {
-	it("没有 Storage 绑定时入口不出现", async () => {
-		await show(createFakePort({ missing: ["dataRoot"] }), actions());
-		expect(button()).toBeNull();
-	});
-
-	it("能力打开时显示当前数据根", async () => {
+	it("显示当前数据根", async () => {
 		await show(createFakePort({ userRoot: "C:\\data" }), actions());
 		expect(button()).not.toBeNull();
 		expect(container.textContent).toContain("C:\\data");

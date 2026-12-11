@@ -316,9 +316,7 @@ export function App({ version }: AppProps) {
     if (ready) void persistRef.current();
   }, [ready, uiSignature]);
 
-  // 导入与导出是两项能力（#131）：桌面壳能导入、还不能导出。
-  const packImportOff = port.features.packImport === false;
-  const view = appView({ sessions, activeKey, userRoot, packImportOff });
+  const view = appView({ sessions, activeKey, userRoot });
   // 用量上限提醒（#88）：只提醒，生成照常。
   const usageLimit = useUsageLimit(usageEnabled(state.metadataReady, userRoot));
   const usageNotice = usageNoticeOf(usageLimit.notice, state.usageDismissed);
@@ -426,9 +424,7 @@ export function App({ version }: AppProps) {
         onExportFailure={(key) => void pack.prepareExport(key)}
         onCloseMissing={(key) => void discardMissingBoard(key)}
         onImportPack={() => void pack.importPack()}
-        importDisabled={view.importDisabled}
         onOpenFeedback={() => setFeedbackOpen(true)}
-        feedbackAvailable={port.features.feedback}
         theme={theme}
         onToolbarSlot={setToolbarSlot}
       />

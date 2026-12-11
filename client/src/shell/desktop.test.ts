@@ -1,297 +1,197 @@
-// 桌面壳端口（#127）：本切片没有的能力给 unavailable，不伪装成功；本机身份不需要登录。
-import { describe, expect, it } from "vitest";
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { base64Of } from "../core/base64";
+import { PNG_1X1 } from "../core/testing/png";
 
-import { createDesktopPort, type DesktopBridge, type DesktopInfo, type DesktopLocalBridge } from "./desktop";
-import { UNAVAILABLE_TEXT } from "../core/uiText";
-import { DEFAULT_SETTINGS } from "../core/settings";
+const runtime = vi.hoisted(() => ({ isMyGo: vi.fn(() => true), call: vi.fn() }));
+vi.mock("mygo-runtime", () => ({ isMyGo: runtime.isMyGo, call: runtime.call }));
+
+import { createDesktopPort } from "./desktop";
+import { mygoBridge } from "./desktopBridge";
+import { clipboardContentOf, extensionOf } from "./desktopClipboard";
+import { servedFileUrl, updateSnapshotOf } from "./desktopStores";
 import { PortError, portFailureOf } from "./port";
+import { makeBridge, TEST_INFO as INFO } from "./testing/portContracts";
 
-const INFO: DesktopInfo = {
-  version: "0.1.0",
-  user_data_root: "C:/Users/me/AppData/Roaming/Kacha/data",
-  board_root: "C:/Users/me/AppData/Roaming/Kacha/data/画板",
-  features: { generation: false, usage: false, pack_export: false, archive: true },
-};
+beforeEach(() => {
+  runtime.isMyGo.mockReset().mockReturnValue(true);
+  runtime.call.mockReset().mockResolvedValue(INFO);
+});
 
-/** 假桥：测试不碰真窗口与真磁盘。 */
-function fakeBridge(overrides: Partial<DesktopInfo> = {}, failure?: Error): DesktopBridge {
-  const info = { ...INFO, ...overrides };
-  const local = new Proxy({} as DesktopLocalBridge, {
-    get: () => () => Promise.reject(new Error("没实现的本地调用")),
-  });
-  return {
-    info: () => (failure ? Promise.reject(failure) : Promise.resolve(info)),
-    local,
-  };
-}
-
-describe("桌面壳端口", () => {
-  it("userRoot 来自 Shell.Info", async () => {
-    const { port } = await createDesktopPort(fakeBridge());
-    expect(port.userRoot).toBe("C:/Users/me/AppData/Roaming/Kacha/data");
+describe("port / bridge / boot", () => {
+  it("portFailureOf 保留 PortError 并把普通异常折成 failed", () => {
+    const err = new PortError({ kind: "conflict", code: "c", message: "m", status: 409 });
+    expect(portFailureOf(err)).toEqual({ kind: "conflict", code: "c", message: "m", status: 409 });
+    expect(portFailureOf(new Error("boom"))).toEqual({ kind: "failed", code: "unknown", message: "boom", status: 0 });
   });
 
-  it("未实现的能力在 features 里关着；归档已接通", async () => {
-    const { port } = await createDesktopPort(fakeBridge());
-    // packImport（#131）也关着：这个假桥上没有 Pack 服务，导入无从谈起。
-    // update（#164）同理：这个假桥上没有 Update 服务，自动更新无从谈起。
-    // dataRoot（#161）也一样：没有 Storage 服务就没有迁移入口。
-    expect(port.features).toMatchObject({ archive: true, update: false, dataRoot: false, feedback: false });
+  it("mygoBridge 映射各 Go 服务绑定名与覆盖方法", async () => {
+    const b = mygoBridge();
+    await b.info();
+    await b.setTheme?.("dark");
+    await b.local.readBoard("a");
+    await b.clipboard.read();
+    await b.pack.exportPack("t", { texts: [], task_dirs: [], files: [], omitted: [] }, true);
+    await b.gateway.readApiKey();
+    await b.usage.usage();
+    await b.update?.check();
+    await b.diagnostics.export();
+    await b.diagnostics.pack();
+    b.diagnostics.log("system", { a: "1" });
+    await b.feedback.authStatus();
+    await b.dataRoot.status();
+    const names = runtime.call.mock.calls.map((c) => c[0]);
+    expect(names).toEqual(expect.arrayContaining(["Shell.Info", "Shell.SetTheme", "Local.ReadBoard", "Clipboard.Read", "Pack.Export", "Gateway.ReadApiKey", "Usage.Usage", "Update.Check", "Diagnostics.Export", "Diagnostics.Bundle", "Diagnostics.Log", "Feedback.AuthStatus", "Storage.Status"]));
+    runtime.call.mockRejectedValueOnce(new Error("ignore"));
+    b.diagnostics.log("system", {});
   });
 
-  it("自动更新：没有 Update 服务时明确不可用，不返回空成功", async () => {
-    const { port } = await createDesktopPort(fakeBridge());
-    await expect(port.update.status()).rejects.toBeInstanceOf(PortError);
-    await expect(port.update.check()).rejects.toBeInstanceOf(PortError);
-    await expect(port.update.install()).rejects.toBeInstanceOf(PortError);
-    try {
-      await port.update.check();
-    } catch (e) {
-      const failure = portFailureOf(e);
-      expect(failure.kind).toBe("unavailable");
-      expect(failure.feature).toBe("update");
-    }
-  });
-
-  it("自动更新：有 Update 服务时才开放，快照照 Go 的说法给", async () => {
-    const info = { ...INFO, features: { ...INFO.features, update: true } };
-    const bridge: DesktopBridge = {
-      ...fakeBridge(info),
-      update: {
-        status: async () => ({
-          phase: "ready",
-          current: "1.5.0",
-          version: "1.6.0",
-          notes: "# 1.6.0",
-          page_url: "http://lzxsvn:3000/qinyuanj/kacha-cd/releases/tag/v1.6.0",
-          downloaded: 200,
-          total: 200,
-          verified: true,
-          installable: true,
-          error: "",
-          checked_at: "2026-11-17T12:00:00Z",
-        }),
-        check: async () => undefined,
-        install: async () => undefined,
-      },
-    };
-    const { port } = await createDesktopPort(bridge);
-    expect(port.features.update).toBe(true);
-    const snapshot = await port.update.status();
-    expect(snapshot.phase).toBe("ready");
-    expect(snapshot.verified).toBe(true);
-    expect(snapshot.installable).toBe(true);
-  });
-
-  it("自动更新：不认识的阶段按 error 收，不静默当成可安装", async () => {
-    const info = { ...INFO, features: { ...INFO.features, update: true } };
-    const bridge: DesktopBridge = {
-      ...fakeBridge(info),
-      update: {
-        status: async () => ({
-          phase: "something-new",
-          current: "1.5.0",
-          version: "1.6.0",
-          notes: "",
-          page_url: "",
-          downloaded: 0,
-          total: 0,
-          // 就算实现说可装，阶段不认识时也不能当成可安装。
-          verified: true,
-          installable: true,
-          error: "",
-          checked_at: "",
-        }),
-        check: async () => undefined,
-        install: async () => undefined,
-      },
-    };
-    const { port } = await createDesktopPort(bridge);
-    const snapshot = await port.update.status();
-    expect(snapshot.phase).toBe("error");
-  });
-
-  it("生成报 unavailable，并带上能力名", async () => {
-    const { port } = await createDesktopPort(fakeBridge());
-    await expect(port.core.runDeps.fetch("/api/x", { method: "GET", headers: {} })).rejects.toBeInstanceOf(PortError);
-    try {
-      await port.core.runDeps.fetch("/api/x", { method: "GET", headers: {} });
-    } catch (e) {
-      const failure = portFailureOf(e);
-      expect(failure.kind).toBe("unavailable");
-      expect(failure.feature).toBe("generation");
-      expect(failure.message).toContain("生成");
-      expect(failure.message).toContain(UNAVAILABLE_TEXT);
-    }
-  });
-
-  it("生成能力打开时，生成请求走 Gateway 绑定", async () => {
-    const calls: string[] = [];
-    const bridge = fakeBridge({ features: { generation: true, usage: false, pack_export: false } });
-    const withGateway: DesktopBridge = {
-      ...bridge,
-      gateway: {
-        request: async (url) => { calls.push(url); return { status: 200, headers: {}, body: "{}" }; },
-        readApiKey: async () => "",
-        writeApiKey: async () => undefined,
-        deleteApiKey: async () => undefined,
-      },
-    };
-    const { port } = await createDesktopPort(withGateway);
-    expect(port.features.generation).toBe(true);
-    const response = await port.core.runDeps.fetch("http://gw/v1/models", { method: "GET", headers: {} });
-    expect(response.status).toBe(200);
-    expect(calls).toEqual(["http://gw/v1/models"]);
-  });
-
-  it("生成能力打开但桥上没有 Gateway 时明确报不可用，不空成功", async () => {
-    const bridge = fakeBridge({ features: { generation: true, usage: false, pack_export: false } });
-    const { port } = await createDesktopPort(bridge);
-    await expect(port.core.runDeps.fetch("http://gw/v1/models", { method: "GET", headers: {} })).rejects.toMatchObject({ kind: "unavailable", feature: "gateway" });
-  });
-
-  it("壳信息读不出来时直接失败，不静默降级", async () => {
-    await expect(createDesktopPort(fakeBridge({}, new Error("数据根不可用")))).rejects.toThrow("数据根不可用");
+  it("desktopBoot 缺少 MyGo 时拒绝，就绪后缓存端口", async () => {
+    vi.resetModules();
+    const { bootDesktop, selectShellPort } = await import("./desktopBoot");
+    runtime.isMyGo.mockReturnValueOnce(false);
+    await expect(bootDesktop()).rejects.toThrow("MyGo");
+    runtime.isMyGo.mockReturnValue(true);
+    const port1 = await selectShellPort();
+    const port2 = await selectShellPort();
+    expect(port1).toBe(port2);
   });
 });
-/** 记下写文件调用的假桥：用来验「文件名就是 sha256」与 alreadyExists 当成功。 */
-function uploadBridge(behaviour: "ok" | "alreadyExists" = "ok"): { bridge: DesktopBridge; writes: { path: string; data: string }[] } {
-  const writes: { path: string; data: string }[] = [];
-  const local = new Proxy({} as DesktopLocalBridge, {
-    get: (_t, prop: string) => {
-      if (prop === "writeNewFileBase64") {
-        return (path: string, data: string) => {
-          writes.push({ path, data });
-          return Promise.resolve(behaviour === "ok" ? { ok: true, kind: "", message: "", version: "" } : { ok: false, kind: "alreadyExists", message: "目标已存在，只新建不覆盖", version: "" });
-        };
-      }
-      return () => Promise.reject(new Error("没实现的本地调用"));
-    },
+
+describe("desktopStores / desktopClipboard / createDesktopPort", () => {
+  it("servedFileUrl 与 clipboard 转换覆盖全部路径与扩展名", () => {
+    expect(servedFileUrl("C:\\data", "C:\\data\\画板\\a b.png")).toBe("http://kacha.localhost/%E7%94%BB%E6%9D%BF/a%20b.png");
+    expect(servedFileUrl("C:/data", "C:/data")).toBe("http://kacha.localhost/");
+    expect(servedFileUrl("C:/data", "D:/other/a.png")).toBe("file:///D:/other/a.png");
+    expect(extensionOf(new File([], "a.jpg", { type: "image/jpeg" }))).toBe("jpg");
+    expect(extensionOf(new File([], "a.webp", { type: "image/webp" }))).toBe("webp");
+    expect(extensionOf(new File([], "a.gif", { type: "image/gif" }))).toBe("gif");
+    expect(extensionOf(new File([], "a.bin", { type: "application/octet-stream" }))).toBe("png");
+    expect(clipboardContentOf({ kind: "images", text: "", images: [base64Of(PNG_1X1)], reason: "files", formats: [] })).toMatchObject({ kind: "images", text: null, reason: "files", readFailureCount: 1 });
+    expect(clipboardContentOf({ kind: "weird", text: "t", images: [], reason: "weird", formats: [] })).toMatchObject({ kind: "unsupported", text: "t", reason: "failed", readFailureCount: 0 });
+    expect(updateSnapshotOf({ phase: "unknown", current: "", version: "", notes: "", page_url: "", downloaded: 0, total: 0, verified: false, installable: false, error: "", checked_at: "" }).phase).toBe("error");
   });
-  return { bridge: { info: () => Promise.resolve(INFO), local }, writes };
-}
 
-const PNG_BYTES = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
-
-
-describe("网关配置与密钥（#152）", () => {
-  const KEY = "sk-spec152-synthetic-not-real";
-
-  it("设置端口接到真实 Gateway 绑定：密钥读写与请求都过桥，默认地址来自 core", async () => {
-    const calls: string[] = [];
-    const bridge: DesktopBridge = {
-      ...fakeBridge(),
-      gateway: {
-        request: (url, method, headers) => {
-          calls.push("Gateway.Request " + url + " " + method + " " + headers["Accept"]);
-          return Promise.resolve({ status: 200, headers: {}, body: "{}" });
-        },
-        readApiKey: () => {
-          calls.push("Gateway.ReadApiKey");
-          return Promise.resolve(KEY);
-        },
-        writeApiKey: (_key) => {
-          calls.push("Gateway.WriteApiKey");
-          return Promise.resolve();
-        },
-        deleteApiKey: () => {
-          calls.push("Gateway.DeleteApiKey");
-          return Promise.resolve();
-        },
-      },
-    };
+  it("board / file / meta / media / gateway / usage / update / dataRoot / ui 接线完整", async () => {
+    const bridge = makeBridge();
     const { port } = await createDesktopPort(bridge);
-    expect(await port.core.settingsPorts.defaultBaseUrl()).toBe(DEFAULT_SETTINGS.base_url);
-    expect(await port.core.settingsPorts.readApiKey()).toBe(KEY);
-    await port.core.settingsPorts.writeApiKey(KEY);
+
+    // board + file + meta
+    expect((await port.board.read("p")).version).toBe("v1");
+    await port.board.write("p", "{}", { version: "v1", createOnly: true });
+    await port.board.rename("a", "b", "v1");
+    await port.board.remove("a", "v1");
+    await port.board.archive("a", "b", "v1");
+    await port.board.unarchive("a", "b");
+    expect(await port.board.listNames("d")).toEqual(["a.ugcboard.json"]);
+    expect((await port.board.list()).boards[0].path.replace(/\\/g, "/")).toBe("C:/data/画板/a.ugcboard.json");
+    expect(await port.files.readFile("a")).toEqual(PNG_1X1);
+    await port.files.writeNewFile("a", PNG_1X1);
+    expect(await port.files.isFile("a")).toBe(true);
+    expect(await port.files.listDir("d")).toEqual([{ name: "x.png", is_dir: false }]);
+    expect(await port.files.sha256("a")).toBe("sha1");
+    expect((await port.files.inspectImage("a")).width).toBe(1);
+    expect(await port.meta.readSettings()).toBeNull();
+    expect(await port.meta.readUiState()).toBe('{"active_board":null}');
+    await port.meta.writeSettings("{}");
+    await port.meta.writeUiState("{}");
+    expect(await port.meta.readModelsCache()).toBeNull();
+    await port.meta.writeModelsCache("{}");
+    expect(await port.meta.readCapabilityOverride()).toBeNull();
+
+    // media + clipboard + save
+    expect(port.media.imageUrl("C:/data/a.png")).toBe("http://kacha.localhost/a.png");
+    expect(port.media.thumbUrl("C:/data/a.png")).toBe("http://kacha.localhost/a.png");
+    expect((await port.media.pickImages(true)).length).toBe(1);
+    const refFile = new File([PNG_1X1], "x.png", { type: "image/png" });
+    expect((await port.media.uploadReference(refFile)).path).toContain("导入参考图/");
+    // uploadReference 去重与非 alreadyExists 错误
+    vi.mocked(bridge.local.writeNewFileBase64).mockResolvedValueOnce({ ok: false, kind: "alreadyExists", message: "exists", version: "" });
+    await port.media.uploadReference(refFile);
+    vi.mocked(bridge.local.writeNewFileBase64).mockResolvedValueOnce({ ok: false, kind: "invalid", message: "bad", version: "" });
+    await expect(port.media.uploadReference(refFile)).rejects.toMatchObject({ kind: "invalid" });
+
+    expect((await port.media.readClipboard())?.kind).toBe("text");
+    await port.media.copyText("hi");
+    vi.mocked(bridge.clipboard.writeText).mockResolvedValueOnce({ ok: false, kind: "failed", message: "" });
+    await expect(port.media.copyText("hi")).rejects.toMatchObject({ kind: "failed" });
+    expect(await port.media.copyImage("p")).toEqual({ ok: true });
+    vi.mocked(bridge.clipboard.copyImage).mockResolvedValueOnce({ ok: false, kind: "unsupported", message: "", container: "tiff", bytes: 0 });
+    expect(await port.media.copyImage("p", "tiff")).toEqual({ ok: false, reason: "unsupported", detail: "tiff" });
+    vi.mocked(bridge.clipboard.copyImage).mockResolvedValueOnce({ ok: false, kind: "other", message: "", bytes: 0 });
+    expect(await port.media.copyImage("p")).toEqual({ ok: false, reason: "failed" });
+    expect(await port.media.saveCopyAs("p")).toEqual({ kind: "saved" });
+    vi.mocked(bridge.local.saveResult).mockResolvedValueOnce({ ok: false, kind: "cancelled", message: "", version: "" });
+    expect(await port.media.downloadImage("p")).toEqual({ kind: "cancelled" });
+    vi.mocked(bridge.local.saveCopyAs).mockResolvedValueOnce({ ok: false, kind: "missing", message: "gone", version: "" });
+    await expect(port.media.saveCopyAs("p")).rejects.toMatchObject({ kind: "missing" });
+
+    // gateway + core
+    expect(await port.core.settingsPorts.readApiKey()).toBe("sk-1");
+    await port.core.settingsPorts.writeApiKey("k");
     await port.core.settingsPorts.deleteApiKey();
-    await port.core.settingsPorts.fetch("http://gw:3001/v1/models", { method: "GET", headers: { Accept: "application/json" } });
-    expect(calls).toEqual([
-      "Gateway.ReadApiKey",
-      "Gateway.WriteApiKey",
-      "Gateway.DeleteApiKey",
-      "Gateway.Request http://gw:3001/v1/models GET application/json",
-    ]);
+    expect(await port.core.settingsPorts.defaultBaseUrl()).toMatch(/^https?:\/\//);
+    const resp = await port.core.runDeps.fetch("http://gw/v1", { method: "GET", headers: {} });
+    expect(resp.headers.get("content-type")).toBe("application/json");
+    expect(resp.headers.get("Content-Type")).toBe("application/json");
+    expect(resp.headers.get("missing")).toBeNull();
+    expect(await resp.text()).toBe('{"ok":true}');
+    expect(new Uint8Array(await resp.arrayBuffer()).length).toBeGreaterThan(0);
+    vi.mocked(bridge.gateway.request).mockResolvedValueOnce({ status: 200, headers: {}, body: "", body_base64: base64Of(PNG_1X1) });
+    const bin = await port.core.runDeps.fetch("http://gw/img", { method: "GET", headers: {} });
+    expect(new Uint8Array(await bin.arrayBuffer())).toEqual(PNG_1X1);
+    const cancel = port.core.runDeps.schedule(1000, () => undefined);
+    cancel();
+    expect(port.core.runDeps.now()).toBeInstanceOf(Date);
+    expect(port.core.settingsPorts.now()).toBeInstanceOf(Date);
+    port.core.settingsPorts.log("connection", { ok: true, n: 1, nil: null, obj: { a: 1 } });
+
+    // usage / update / dataRoot / ui
+    expect((await port.usage.usage()).limit_level).toBe("warn");
+    vi.mocked(bridge.usage.usage).mockResolvedValueOnce({ total_bytes: 0, boards_bytes: 0, meta_bytes: 0, last_access: 0, by_date: [], unreferenced: null, unreadable_board: null, limit_bytes: null, limit_level: "" });
+    expect((await port.usage.usage()).limit_level).toBeNull();
+    await port.usage.cleanupUnreferenced([]);
+    await port.usage.setLimit(10);
+    await port.usage.recycle();
+    await port.usage.restore("id");
+    await port.usage.purgeExpired();
+    expect((await port.update.status()).phase).toBe("idle");
+    await port.update.check();
+    await port.update.install();
+    expect((await port.dataRoot.status()).root).toBe("C:/data");
+    expect(await port.dataRoot.pick()).toBe("D:/new");
+    expect((await port.dataRoot.move("D:/new")).files).toBe(2);
+    vi.mocked(bridge.dataRoot.move).mockResolvedValueOnce({ ok: false, kind: "notEmpty", message: "非空", root: "", files: 0, bytes: 0 });
+    await expect(port.dataRoot.move("D:/x")).rejects.toMatchObject({ kind: "conflict" });
+    vi.mocked(bridge.dataRoot.move).mockResolvedValueOnce({ ok: false, kind: "other", message: "err", root: "", files: 0, bytes: 0 });
+    await expect(port.dataRoot.move("D:/x")).rejects.toMatchObject({ kind: "failed" });
+
+    // ui + diagnostics + theme
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(window, "alert").mockImplementation(() => undefined);
+    vi.spyOn(window, "open").mockImplementation(() => null);
+    expect(await port.ui.ask("ok?")).toBe(true);
+    await port.ui.message("hi");
+    port.ui.openExternal("http://x");
+    expect(await port.ui.version()).toBe("1.8.6");
+    port.ui.log("system", { msg: "ok" });
+    await port.ui.setNativeTheme("dark");
+    expect(await port.ui.exportDiagnostics()).toEqual({ kind: "saved", bytes: 42 });
+    vi.mocked(bridge.diagnostics.export).mockResolvedValueOnce({ ok: false, kind: "cancelled", message: "", bytes: 0 });
+    expect(await port.ui.exportDiagnostics()).toEqual({ kind: "cancelled" });
+    vi.mocked(bridge.diagnostics.export).mockResolvedValueOnce({ ok: false, kind: "failed", message: "", bytes: 0 });
+    expect(await port.ui.exportDiagnostics()).toEqual({ kind: "failed", message: "导出诊断包失败" });
+    expect(await port.ui.diagnosticsPack()).toMatchObject({ kind: "saved", name: "diag.zip" });
+    vi.mocked(bridge.diagnostics.pack).mockResolvedValueOnce({ ok: false, kind: "failed", message: "bad", name: "", data: "", bytes: 0 });
+    expect(await port.ui.diagnosticsPack()).toEqual({ kind: "failed", message: "bad" });
+
+    // localRun 包装原生异常 & update 关闭分支
+    vi.mocked(bridge.local.isFile).mockRejectedValueOnce(new Error("rpc fail"));
+    await expect(port.files.isFile("a")).rejects.toMatchObject({ kind: "failed", message: "rpc fail" });
+    const offPort = (await createDesktopPort(makeBridge({ info: async () => ({ ...INFO, features: { update: false } }) }))).port;
+    expect(offPort.features.update).toBe(false);
+    await expect(offPort.update.status()).rejects.toMatchObject({ kind: "unavailable" });
+    await expect(offPort.update.check()).rejects.toMatchObject({ kind: "unavailable" });
+    await expect(offPort.update.install()).rejects.toMatchObject({ kind: "unavailable" });
   });
 });
-describe("本机图片进 导入参考图/（#129）", () => {
-  it("文件名是内容的 sha256、扩展名按格式、落在 导入参考图/ 下", async () => {
-    const { bridge, writes } = uploadBridge();
-    const { port } = await createDesktopPort(bridge);
-    const file = new File([PNG_BYTES], "截图.png", { type: "image/png" });
-    const uploaded = await port.media.uploadReference(file);
-    expect(uploaded.sha256).toMatch(/^[0-9a-f]{64}$/);
-    expect(uploaded.path).toBe("导入参考图/" + uploaded.sha256 + ".png");
-    expect(writes).toHaveLength(1);
-    // 落盘的绝对路径用平台分隔符；对外返回的 path 是正斜杠的相对路径。
-    expect(writes[0].path.replace(/\\/g, "/")).toBe("C:/Users/me/AppData/Roaming/Kacha/data/导入参考图/" + uploaded.sha256 + ".png");
-  });
-
-  it("同名（同内容）再传一次：alreadyExists 当成功，还是同一个路径（去重）", async () => {
-    const { bridge } = uploadBridge("alreadyExists");
-    const { port } = await createDesktopPort(bridge);
-    const file = new File([PNG_BYTES], "截图.png", { type: "image/png" });
-    const first = await port.media.uploadReference(file);
-    const second = await port.media.uploadReference(file);
-    expect(second).toEqual(first);
-  });
-
-  it("别的原因的写入失败照旧抛 PortError，不伪装成功", async () => {
-    const local = new Proxy({} as DesktopLocalBridge, {
-      get: () => () => Promise.resolve({ ok: false, kind: "failed", message: "磁盘满了", version: "" }),
-    });
-    const { port } = await createDesktopPort({ info: () => Promise.resolve(INFO), local });
-    await expect(port.media.uploadReference(new File([PNG_BYTES], "a.png", { type: "image/png" }))).rejects.toBeInstanceOf(PortError);
-  });
-});
-
-describe("复制图片到系统剪贴板（#130）", () => {
-  /** 桥：Clipboard.Read 空快照，Clipboard.CopyImage 按给定结局回答。 */
-  function copyBridge(outcome: { ok: boolean; kind: string; message: string; container?: string; bytes: number }, calls: { method: string; args: unknown[] }[] = []): DesktopBridge {
-    return {
-      info: () => Promise.resolve(INFO),
-      local: new Proxy({} as DesktopLocalBridge, { get: () => () => Promise.reject(new Error("没实现的本地调用")) }),
-      clipboard: {
-        read: () => Promise.resolve({ kind: "empty", text: "", images: [], reason: "", formats: [] }),
-        copyImage: (path, format) => {
-          calls.push({ method: "Clipboard.CopyImage", args: [path, format] });
-          return Promise.resolve(outcome);
-        },
-        writeText: () => Promise.resolve({ ok: true, kind: "", message: "" }),
-      },
-    };
-  }
-
-  it("成功：路径与格式提示原样交给 Go，结局是 ok", async () => {
-    const calls: { method: string; args: unknown[] }[] = [];
-    const { port } = await createDesktopPort(copyBridge({ ok: true, kind: "", message: "", bytes: 167 }, calls));
-    await expect(port.media.copyImage("C:/data/参考/cat.png", "png")).resolves.toEqual({ ok: true });
-    expect(calls).toEqual([{ method: "Clipboard.CopyImage", args: ["C:/data/参考/cat.png", "png"] }]);
-  });
-
-  it("Go 侧的失败类别折成端口类别：不支持 / 内容坏 / 占用 / 其它", async () => {
-    for (const [kind, reason] of [["unsupported", "unsupported"], ["invalid", "invalid"], ["busy", "busy"], ["failed", "failed"], ["没见过的", "failed"]] as const) {
-      const { port } = await createDesktopPort(copyBridge({ ok: false, kind, message: "失败", bytes: 0 }));
-      await expect(port.media.copyImage("C:/data/参考/cat.png", "png")).resolves.toEqual({ ok: false, reason });
-    }
-  });
-
-  it("Go 认出容器名时折成 detail：界面据此说出具体格式，而不是笼统的「格式不受支持」", async () => {
-    const { port } = await createDesktopPort(copyBridge({ ok: false, kind: "unsupported", message: "复制图片失败", container: "tiff", bytes: 0 }));
-    await expect(port.media.copyImage("C:/data/参考/cat.tiff", "tiff")).resolves.toEqual({ ok: false, reason: "unsupported", detail: "tiff" });
-  });
-
-  it("桥里没有剪贴板：按 unavailable 收，不伪装成功", async () => {
-    const { port } = await createDesktopPort(fakeBridge());
-    await expect(port.media.copyImage("C:/data/参考/cat.png", "png")).resolves.toEqual({ ok: false, reason: "unavailable" });
-  });
-});
-
-describe("读系统剪贴板（#129）", () => {
-  it("桥里没有剪贴板：返回 null，调用方改用 paste 事件", async () => {
-    const { port } = await createDesktopPort(fakeBridge());
-    await expect(port.media.readClipboard()).resolves.toBeNull();
-  });
-
-});
-

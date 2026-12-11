@@ -3,7 +3,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root as ReactRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BoardListing } from "../shell/types";
+import type { BoardListing } from "../shell/port";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
 import { ShellProvider } from "./shell";
 import { BoardListDialog } from "./BoardListDialog";

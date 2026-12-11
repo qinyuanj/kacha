@@ -234,23 +234,6 @@ describe("反馈对话框（#206）", () => {
     expect(container.textContent).toContain("采集失败");
     expect(failed.calls.feedback).toHaveLength(0);
   });
-  it("诊断能力关闭时不显示附带诊断包入口", async () => {
-    const port = createFakePort({ missing: ["diagnostics"] });
-    await show(port);
-    expect(findButton("附带脱敏诊断包")).toBeUndefined();
-    expect(findButton("取消附带脱敏诊断包")).toBeUndefined();
-  });
-
-  it("端口未配置时显示暂不可用并可重新发送", async () => {
-    const port = createFakePort({ missing: ["feedback"] });
-    await show(port);
-    await setInput("正文", "无法生成");
-    await click("预览");
-    await click("确认发送");
-    expect(container.textContent).toContain("反馈暂不可用");
-    await click("重试");
-    expect(port.calls.feedback).toHaveLength(2);
-  });
 });
 
 describe("反馈预览、结局与重试（#208）", () => {

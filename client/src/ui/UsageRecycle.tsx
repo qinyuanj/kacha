@@ -1,7 +1,7 @@
 // 回收区：用户自己查看、恢复与清理期满项；原位置与清理时间来自 Go（#159）。
 import { useCallback, useEffect, useState } from "react";
 import { errorText } from "../core/errors";
-import type { RecycleEntry } from "../shell/types";
+import type { RecycleEntry } from "../shell/port";
 import { formatBytes } from "./boardText";
 import { useShell } from "./shell";
 

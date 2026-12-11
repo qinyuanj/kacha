@@ -18,7 +18,6 @@ export function DiagnosticsSection() {
   const port = useShell();
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  if (!port.features.diagnostics) return null;
 
   const exportDiagnostics = async () => {
     setBusy(true);

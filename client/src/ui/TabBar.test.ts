@@ -4,30 +4,13 @@
 import { act, createElement } from "react";
 import { createRoot, type Root as ReactRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { UNAVAILABLE_TEXT } from "../core/uiText";
-
 import { emptyHistory } from "../core/history";
-import { createDesktopPort, type DesktopBridge, type DesktopInfo, type DesktopLocalBridge } from "../shell/desktop";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
 import { ShellProvider } from "./shell";
 import type { Session } from "./useBoardSessions";
 import { TabBar } from "./TabBar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-const INFO: DesktopInfo = {
-  version: "0.1.0",
-  user_data_root: "C:/Kacha/data",
-  board_root: "C:/Kacha/data/画板",
-  features: { generation: false, usage: false, pack_export: false },
-};
-
-function fakeBridge(): DesktopBridge {
-  const local = new Proxy({} as DesktopLocalBridge, {
-    get: () => () => Promise.reject(new Error("没实现的本地调用")),
-  });
-  return { info: () => Promise.resolve(INFO), local };
-}
 
 const SESSION = {
   key: "k",
@@ -57,7 +40,7 @@ afterEach(async () => {
 });
 
 /** 渲染标签栏并右键第一个标签，弹出菜单。 */
-async function openMenu(port: FakePort | Awaited<ReturnType<typeof createDesktopPort>>["port"]): Promise<void> {
+async function openMenu(port: FakePort): Promise<void> {
   await act(async () => {
     root.render(
       createElement(ShellProvider, { port, children: createElement(TabBar, { sessions: [SESSION], activeKey: "k", onActivate: () => undefined, onClose: () => undefined, onRename: () => undefined, onCreate: () => undefined, onExportPack: () => undefined }) }),
@@ -70,15 +53,7 @@ async function openMenu(port: FakePort | Awaited<ReturnType<typeof createDesktop
 }
 
 describe("标签页右键菜单", () => {
-  it("桌面壳：导出画板包标「尚不可用」并置灰", async () => {
-    const { port } = await createDesktopPort(fakeBridge());
-    await openMenu(port);
-    const item = container.querySelector('[role="menuitem"]') as HTMLElement;
-    expect(item.textContent).toContain(UNAVAILABLE_TEXT);
-    expect(item.getAttribute("aria-disabled")).toBe("true");
-  });
-
-  it("端口声明导出可用时：导出画板包照旧可用", async () => {
+  it("正常画板导出画板包可用", async () => {
     await openMenu(createFakePort());
     const item = container.querySelector('[role="menuitem"]') as HTMLElement;
     expect(item.textContent).toBe("导出画板包…");

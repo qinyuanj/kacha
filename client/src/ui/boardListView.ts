@@ -1,7 +1,7 @@
 // 画板列表对话框的可见判定（#137）：从 ui/BoardListDialog.tsx 拆出的纯逻辑，便于单测。
 import { BOARD_EXTENSION } from "../core/board";
 import { bySizeDescending, sizeTier, type SizeTier } from "../core/boardSize";
-import type { BoardListEntry, BoardListing } from "../shell/types";
+import type { BoardListEntry, BoardListing } from "../shell/port";
 
 /** 画板名（去掉扩展名）：列表里显示的是标题，不是文件名。 */
 const titleOf = (name: string) => name.slice(0, -BOARD_EXTENSION.length);

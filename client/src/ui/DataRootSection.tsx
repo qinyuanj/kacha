@@ -24,14 +24,11 @@ export function DataRootSection({ actions }: { actions: DataRootActions }) {
 	const [message, setMessage] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [root, setRoot] = useState<string | null>(null);
-	const enabled = port.features.dataRoot;
 	useEffect(() => {
-		if (!enabled) return;
 		let live = true;
 		void port.dataRoot.status().then((s) => { if (live) setRoot(s.root); }).catch(() => { if (live) setRoot(""); });
 		return () => { live = false; };
-	}, [enabled, port]);
-	if (!enabled) return null;
+	}, [port]);
 
 	const move = (): void => {
 		setBusy(true);

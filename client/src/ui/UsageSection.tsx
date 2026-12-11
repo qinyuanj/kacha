@@ -1,7 +1,7 @@
 // 用量与自助清理区块：真实字节统计、未引用预览、阈值与回收恢复均由壳端口提供。
 // 可见判定在 ui/usageView.ts（#137），这里只留接线与 DOM 摆放。
 import { useCallback, useEffect, useState } from "react";
-import type { Usage } from "../shell/types";
+import type { Usage } from "../shell/port";
 import { errorText } from "../core/errors";
 import { useShell } from "./shell";
 import { formatBytes } from "./boardText";

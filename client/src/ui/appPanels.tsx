@@ -3,7 +3,6 @@ import type { ComponentProps } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
 import { BoardCanvas } from "./BoardCanvas";
 import { BoardListDialog } from "./BoardListDialog";
-import { UNAVAILABLE_TEXT } from "../core/uiText";
 import { BoardToolbar } from "./BoardToolbar";
 import { ContextMenu } from "./ContextMenu";
 import { ChevronDownIcon, SettingsIcon } from "./icons";
@@ -124,7 +123,6 @@ export function AppToolbar({
   settingsLoaded,
   onOpenSettings,
   onOpenFeedback,
-  feedbackAvailable = true,
   update,
   theme,
 }: {
@@ -145,13 +143,8 @@ export function AppToolbar({
   onOpenChangelog(): void;
   settingsLoaded: boolean;
   onOpenSettings(): void;
-  /** 首屏反馈入口（#206）；能力关闭时仍保留入口文案并用重试打开对话框。 */
   onOpenFeedback(): void;
-  /** 端口的能力开关：关闭时入口明确标暂不可用，不假装可用。 */
-  feedbackAvailable?: boolean;
-  /** 更新入口的接线（#181）：首页版本号旁的那一份，与高级设置共用同一份快照与动作。 */
   update: UpdateControl;
-  /** 主题切换入口的接线（#221）：档位与切换动作来自 App。 */
   theme: ThemeControl;
 }) {
   return (
@@ -184,8 +177,8 @@ export function AppToolbar({
           画板包 <ChevronDownIcon />
         </button>
         {version && <UpdateToolbarControl {...update} version={version} onOpenChangelog={onOpenChangelog} />}
-        <button className="topbar-button" onClick={onOpenFeedback} aria-haspopup="dialog" title={feedbackAvailable ? "提交反馈" : "反馈暂不可用，点击重试"}>
-          {feedbackAvailable ? "反馈" : "反馈（暂不可用）"}
+        <button className="topbar-button" onClick={onOpenFeedback} aria-haspopup="dialog" title="提交反馈">
+          反馈
         </button>
         {/* 主题切换（#221）：常驻紧凑入口，点击即时生效，不进设置面板。 */}
         <ThemeSwitch choice={theme.choice} onChoose={theme.choose} />
@@ -208,14 +201,11 @@ export function AppToolbar({
 /** 画板包菜单：导入与导出。 */
 export function AppPackMenu({
   at,
-  importDisabledReason,
   exportDisabledReason,
   onPick,
   onClose,
 }: {
   at: { x: number; y: number };
-  /** 导入画板包的置灰原因（端口说这项能力还没有时非空）。 */
-  importDisabledReason: string | null;
   exportDisabledReason: string | null;
   onPick(action: "importPack" | "exportPack"): void;
   onClose(): void;
@@ -224,7 +214,7 @@ export function AppPackMenu({
     <ContextMenu
       at={at}
       items={[
-        { action: "importPack", label: importDisabledReason ? "导入画板包…（" + UNAVAILABLE_TEXT + "）" : "导入画板包…", disabledReason: importDisabledReason },
+        { action: "importPack", label: "导入画板包…", disabledReason: null },
         { action: "exportPack", label: "导出画板包…", disabledReason: exportDisabledReason },
       ]}
       onPick={(action) => onPick(action as "importPack" | "exportPack")}
@@ -240,17 +230,13 @@ export function AppWorkspace({
   ready,
   onCreate,
   onImportPack,
-  importDisabled,
   canvasProps,
 }: {
-  /** 当前画板会话；没有为 undefined。 */
   active: Session | undefined;
   userRoot: string | null;
   ready: boolean;
   onCreate(): void;
   onImportPack(): void;
-  /** 导入画板包的置灰原因（端口说这项能力还没有时非空）。 */
-  importDisabled: string | null;
   canvasProps: ComponentProps<typeof BoardCanvas>;
 }) {
   if (!active || !userRoot) {
@@ -263,8 +249,8 @@ export function AppWorkspace({
               <button className="primary" onClick={onCreate} disabled={!userRoot}>
                 新建画板
               </button>
-              <button onClick={onImportPack} disabled={!userRoot || importDisabled !== null} title={importDisabled ?? undefined}>
-                导入画板包…{importDisabled ? "（" + UNAVAILABLE_TEXT + "）" : ""}
+              <button onClick={onImportPack} disabled={!userRoot}>
+                导入画板包…
               </button>
             </div>
           </>

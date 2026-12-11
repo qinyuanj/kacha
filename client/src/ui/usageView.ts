@@ -1,6 +1,6 @@
 // 用量区块的可见判定（#137）：从 ui/UsageSection.tsx 拆出的纯逻辑，便于单测。
 import { formatBytes } from "./boardText";
-import type { Usage, UsageCandidate } from "../shell/types";
+import type { Usage, UsageCandidate } from "../shell/port";
 
 /** 未引用任务目录的合计字节。 */
 export function unreferencedBytes(dirs: readonly UsageCandidate[]): number {

@@ -1,6 +1,6 @@
 // 用量区块的清理接线（#137）：清掉未被引用的结果目录。
 import { describe, expect, it, vi } from "vitest";
-import type { Usage } from "../shell/types";
+import type { Usage } from "../shell/port";
 import { cleanUnreferenced, type CleanPort } from "./usageClean";
 
 const usage = (patch: Partial<Usage> = {}): Usage => ({

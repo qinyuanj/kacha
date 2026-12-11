@@ -3,7 +3,7 @@
 // 同一对话框也是用量提醒里的「管理画板」（#88），那时按体量从大到小排。
 // 可见判定在 ui/boardListView.ts（#137），这里只留接线与 DOM 摆放。
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { BoardListEntry, BoardListing } from "../shell/types";
+import type { BoardListEntry, BoardListing } from "../shell/port";
 import { errorText } from "../core/errors";
 import { useShell } from "./shell";
 import { CloseIcon } from "./icons";
@@ -159,12 +159,10 @@ function DeleteConfirm({
   onExport,
   onConfirm,
   onCancel,
-  canExport,
 }: {
   title: string;
   busy: boolean;
   error: string | null;
-  canExport: boolean;
   onExport(): void;
   onConfirm(): void;
   onCancel(): void;
@@ -190,7 +188,7 @@ function DeleteConfirm({
         </ul>
         {error && <div className="bar bar-error">删除失败：{error}</div>}
         <div className="modal-foot">
-          <button onClick={onExport} disabled={busy || !canExport}>
+          <button onClick={onExport} disabled={busy}>
             先导出画板包
           </button>
           <button className="danger" onClick={onConfirm} disabled={busy}>
@@ -290,7 +288,6 @@ function useBoardConfirm(refresh: () => void) {
 
 export function BoardListDialog({ openPaths, onOpen, onDelete, onExport, onClose, onArchive, onUnarchive, onCopy, manage = false, at, trigger }: Props) {
   const { listing, error, refresh } = useBoardListing();
-  const port = useShell();
   const confirm = useBoardConfirm(refresh);
   const { deleting, setDeleting, archiving, setArchiving } = confirm;
   /** 取消归档 / 复制为新画板被拒（画板位满）或失败时的说明。 */
@@ -336,7 +333,6 @@ export function BoardListDialog({ openPaths, onOpen, onDelete, onExport, onClose
       </div>
       {deleting && (
         <DeleteConfirm
-          canExport={port.features.packExport}
           title={boardRow(deleting.entry, openPaths, listing).title}
           busy={deleting.busy}
           error={deleting.error}

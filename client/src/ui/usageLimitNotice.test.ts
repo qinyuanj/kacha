@@ -1,6 +1,6 @@
 // 用量上限提醒的分档（#137）：没到线不提醒，到了给档位与数字。
 import { describe, expect, it } from "vitest";
-import type { Usage } from "../shell/types";
+import type { Usage } from "../shell/port";
 import { usageNoticeOf } from "./usageLimitNotice";
 
 function usage(patch: Partial<Usage> = {}): Usage {

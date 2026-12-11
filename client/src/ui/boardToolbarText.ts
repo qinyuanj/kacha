@@ -1,43 +1,8 @@
-// 画板工具栏的按钮文字与悬浮提示（#137）：从组件里抽出来的纯文案函数，
-// 组件只留摆放与接线；每个函数一个意思，改文案只改这里。
-import { UNAVAILABLE_TEXT } from "../core/uiText";
-
-/** 没有打开的画板：所有入口都说同一个原因。 */
+// 画板工具栏的按钮文字与悬浮提示。
 export const NO_BOARD = "没有打开的画板";
+export const RUN_HINT = "有选中时只运行选中子图，否则运行整个画板中需要运行的任务";
 
-/** 本切片还没做的能力：入口标「尚不可用」，不假装能点（#127）；字面量单一来源见 core/uiText。 */
-export { UNAVAILABLE_TEXT };
-
-/** 悬浮提示：没有画板时统一说「没有打开的画板」，否则给这个入口自己的说明。 */
-export function toolbarHint(disabled: boolean, text: string): string {
-  return disabled ? NO_BOARD : text;
-}
-
-/** 生成不可用后缀：只给运行按钮用。 */
-function unavailableSuffix(generationUnavailable: boolean): string {
-  return generationUnavailable ? `（${UNAVAILABLE_TEXT}）` : "";
-}
-
-/** 运行按钮的后缀：选中了就只跑选中的；生成不可用时标出来。 */
-export function runSuffix(selectedCount: number, generationUnavailable: boolean): string {
-  return `${selectedLabel(selectedCount)}${unavailableSuffix(generationUnavailable)}`;
-}
-
-/** 「选中」后缀：选了才写。 */
+export const toolbarHint = (disabled: boolean, text: string): string => (disabled ? NO_BOARD : text);
 export const selectedLabel = (selectedCount: number): string => (selectedCount > 0 ? "选中" : "");
-
-/** 运行按钮的悬浮提示。 */
-export function runHint(generationUnavailable: boolean): string {
-  return generationUnavailable ? "生成" + UNAVAILABLE_TEXT : "有选中时只运行选中子图，否则运行整个画板中需要运行的任务";
-}
-
-/** 撤销按钮的悬浮提示：没有可撤销的操作时说明没有。 */
-export function undoHint(undoLabel: string | null): string {
-  return undoLabel ? `撤销 ${undoLabel}（Ctrl+Z）` : "没有可撤销的操作";
-}
-
-/** 重做按钮的悬浮提示：没有可重做的操作时说明没有。 */
-export function redoHint(redoLabel: string | null): string {
-  return redoLabel ? `重做 ${redoLabel}（Ctrl+Shift+Z）` : "没有可重做的操作";
-}
-
+export const undoHint = (undoLabel: string | null): string => (undoLabel ? `撤销 ${undoLabel}（Ctrl+Z）` : "没有可撤销的操作");
+export const redoHint = (redoLabel: string | null): string => (redoLabel ? `重做 ${redoLabel}（Ctrl+Shift+Z）` : "没有可重做的操作");

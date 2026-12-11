@@ -44,8 +44,6 @@ export function AppShell(props: {
   onExportPack(key: string): void;
   onOpenChangelog(): void;
   onOpenFeedback(): void;
-  /** 反馈能力开关（#206）：关闭时入口标暂不可用。 */
-  feedbackAvailable?: boolean;
   onCloseUpdateNotice(): void;
   onOpenListItem(path: string): void;
   onCloseBoardList(): void;
@@ -69,8 +67,6 @@ export function AppShell(props: {
   onExportFailure(key: string): void;
   onCloseMissing(key: string): void;
   onImportPack(): void;
-  /** 导入画板包的置灰原因（端口说这项能力还没有时非空）。 */
-  importDisabled: string | null;
   onToolbarSlot(slot: HTMLElement | null): void;
 }) {
   const { view, sessions, activeKey, userRoot, ready } = props;
@@ -115,7 +111,6 @@ export function AppShell(props: {
         version={props.version}
         onOpenChangelog={props.onOpenChangelog}
         onOpenFeedback={props.onOpenFeedback}
-        feedbackAvailable={props.feedbackAvailable ?? true}
         settingsLoaded={props.settingsLoaded}
         onOpenSettings={props.onOpenSettings}
         update={props.update}
@@ -139,7 +134,6 @@ export function AppShell(props: {
       {props.packMenu && (
         <AppPackMenu
           at={props.packMenu}
-          importDisabledReason={props.importDisabled}
           exportDisabledReason={view.exportDisabled}
           onPick={props.onPackMenuPick}
           onClose={props.onPackMenuClose}
@@ -174,7 +168,6 @@ export function AppShell(props: {
           ready={ready}
           onCreate={props.onCreate}
           onImportPack={props.onImportPack}
-          importDisabled={props.importDisabled}
           canvasProps={props.canvasProps}
         />
       </main>

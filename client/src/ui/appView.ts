@@ -4,7 +4,6 @@ import type { Board } from "../core/board";
 import type { SizeTier } from "../core/boardSize";
 import { errorText } from "../core/errors";
 import type { Session } from "./useBoardSessions";
-import { UNAVAILABLE_TEXT } from "../core/uiText";
 import { packExportDisabled, usageNoticeVisible } from "./appUiState";
 import { activeSession, archivedPath, boardNoticeText, boardOpenState, boardTitleOf, failingSessions, historyLabels, type FailingSession } from "./appCallbacks";
 
@@ -19,8 +18,6 @@ export interface AppView {
   redoLabel: string | null;
   boardNotice: string | null;
   exportDisabled: string | null;
-  /** 导入画板包的置灰原因（端口说这项能力还没有时非空）。 */
-  importDisabled: string | null;
   titleOf(key: string): string;
 }
 
@@ -29,8 +26,6 @@ export function appView(input: {
   sessions: readonly Session[];
   activeKey: string | null;
   userRoot: string | null;
-  /** 端口没有画板包导入能力。 */
-  packImportOff?: boolean;
 }): AppView {
   const active = activeSession(input.sessions, input.activeKey);
   const labels = historyLabels(active);
@@ -45,7 +40,6 @@ export function appView(input: {
     redoLabel: labels.redo,
     boardNotice: boardNoticeText(active),
     exportDisabled: packExportDisabled(active),
-    importDisabled: input.packImportOff ? "画板包导入" + UNAVAILABLE_TEXT : null,
     titleOf: (key: string) => boardTitleOf(input.sessions, key),
   };
 }

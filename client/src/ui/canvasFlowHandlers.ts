@@ -11,7 +11,7 @@ import type { BoardChange, EditResult, EdgeRef } from "../core/edit";
 import { canConnect } from "../core/graph";
 import { LOCKED_HINT } from "../core/iterate";
 import type { DragFrom } from "../core/ports";
-import type { BrowserOptions } from "../shell/types";
+import type { BrowserOptions } from "../shell/port";
 import type { SelectChange } from "../core/selection";
 import { DELETE_TASK_TEXT } from "./boardText";
 import { clientPointOf, dropTargetAt, edgeIdOf, type DropTarget } from "./canvasPoint";

@@ -1,5 +1,5 @@
 // 画板列表的一行（#137）：从 ui/BoardListDialog.tsx 拆出的子组件，让对话框本体只留接线。
-import type { BoardListEntry, BoardListing } from "../shell/types";
+import type { BoardListEntry, BoardListing } from "../shell/port";
 import { approxSizeText, ARCHIVE_TEXT } from "./boardText";
 import { boardRow } from "./boardListView";
 

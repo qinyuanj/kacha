@@ -3,7 +3,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root as ReactRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BoardListing } from "../shell/types";
+import type { BoardListing } from "../shell/port";
 import { newBoard, serializeBoard, type Board } from "../core/board";
 import type { BoardChange } from "../core/edit";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
@@ -337,29 +337,6 @@ describe("工作台", () => {
     const send = [...container.querySelectorAll("button")].find((button) => button.textContent === "确认发送");
     await act(async () => send?.click());
     expect(port.calls.feedback[0]?.build).toBe("1.9.9");
-  });
-
-  it("反馈能力关闭：入口标暂不可用，打开后发送给出不可用并可重试", async () => {
-    const port = createFakePort({ missing: ["feedback"] });
-    port.board.list = async () => listing();
-    await show(port);
-    const feedback = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("反馈"));
-    expect(feedback?.textContent).toContain("暂不可用");
-    await act(async () => feedback?.click());
-    const textarea = container.querySelector("textarea")!;
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-      setter?.call(textarea, "能力关闭也要能重试");
-      textarea.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    const preview = [...container.querySelectorAll("button")].find((button) => button.textContent === "预览");
-    await act(async () => preview?.click());
-    const send = [...container.querySelectorAll("button")].find((button) => button.textContent === "确认发送");
-    await act(async () => send?.click());
-    expect(container.textContent).toContain("反馈暂不可用");
-    const retry = [...container.querySelectorAll("button")].find((button) => button.textContent === "重试");
-    await act(async () => retry?.click());
-    expect(port.calls.feedback).toHaveLength(2);
   });
 
   it("首屏反馈入口：打开表单后可以关闭", async () => {

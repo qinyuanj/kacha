@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root as ReactRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { RecycleEntry } from "../shell/types";
+import type { RecycleEntry } from "../shell/port";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
 import { ShellProvider } from "./shell";
 import { UsageRecycle } from "./UsageRecycle";

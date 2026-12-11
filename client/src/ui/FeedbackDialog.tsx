@@ -209,7 +209,6 @@ interface FeedbackFormProps {
   auth: FeedbackAuthStatus; authBusy: boolean; authUrl: string; authMessage: string; onAuthStart(): void;
   screenshots: FeedbackAttachment[]; setScreenshots: Setter<FeedbackAttachment[]>;
   diagnosticsPack: FeedbackAttachment | null; attachmentError: string;
-  diagnosticsAvailable: boolean;
   onPick(): void; onToggleDiagnostics(pressed: boolean): void;
   onClose(): void; onPreview(): void;
 }
@@ -270,16 +269,10 @@ function FeedbackForm(props: FeedbackFormProps) {
         </ul>
       )}
       <div className='form-row feedback-actions'>
-        {props.diagnosticsAvailable ? (
-          <>
-            <button type='button' aria-pressed={props.diagnosticsPack !== null} onClick={() => props.onToggleDiagnostics(props.diagnosticsPack === null)}>
-              {props.diagnosticsPack ? '取消附带脱敏诊断包' : '附带脱敏诊断包'}
-            </button>
-            <span className='form-row-hint'>仅版本、平台、运行状态与脱敏日志；不含密钥、凭据、主机名或画板内容。</span>
-          </>
-        ) : (
-          <span className='form-row-hint'>诊断包导出暂不可用，反馈正文仍可发送。</span>
-        )}
+        <button type='button' aria-pressed={props.diagnosticsPack !== null} onClick={() => props.onToggleDiagnostics(props.diagnosticsPack === null)}>
+          {props.diagnosticsPack ? '取消附带脱敏诊断包' : '附带脱敏诊断包'}
+        </button>
+        <span className='form-row-hint'>仅版本、平台、运行状态与脱敏日志；不含密钥、凭据、主机名或画板内容。</span>
       </div>
       {props.attachmentError && <div className='form-alert form-alert-error' role='alert'>{props.attachmentError}</div>}
       <div className='modal-foot'>
@@ -427,7 +420,7 @@ export function FeedbackDialog({ version, build, boardName, onClose }: FeedbackD
           <h2 id='feedback-title'>反馈</h2>
           <button ref={closeRef} className='icon-button' aria-label='关闭反馈' disabled={sending} onClick={onClose}><CloseIcon /></button>
         </div>
-        {step === 'form' && <FeedbackForm title={title} setTitle={setTitle} category={category} setCategory={setCategory} body={body} setBody={setBody} contact={contact} setContact={setContact} screenshots={screenshots} setScreenshots={setScreenshots} diagnosticsPack={diagnosticsPack} attachmentError={attachmentError} diagnosticsAvailable={!!port.features.diagnostics} onPick={() => void pick()} onToggleDiagnostics={(pressed) => void toggle(pressed)} auth={authView.auth} authBusy={authView.busy} authUrl={authView.url} authMessage={authView.message} onAuthStart={authView.start} onClose={onClose} onPreview={() => setStep('preview')} />}
+        {step === 'form' && <FeedbackForm title={title} setTitle={setTitle} category={category} setCategory={setCategory} body={body} setBody={setBody} contact={contact} setContact={setContact} screenshots={screenshots} setScreenshots={setScreenshots} diagnosticsPack={diagnosticsPack} attachmentError={attachmentError} onPick={() => void pick()} onToggleDiagnostics={(pressed) => void toggle(pressed)} auth={authView.auth} authBusy={authView.busy} authUrl={authView.url} authMessage={authView.message} onAuthStart={authView.start} onClose={onClose} onPreview={() => setStep('preview')} />}
         {step === 'preview' && <FeedbackPreview title={title} setTitle={setTitle} category={category} setCategory={setCategory} body={body} setBody={setBody} spec={spec} attachmentSummary={attachmentSummary} sending={sending} onBack={() => setStep('form')} onClose={onClose} onSend={() => void send(spec)} />}
         {step === 'receipt' && outcome && <FeedbackReceipt outcome={outcome} copied={copied} sending={sending} onClose={onClose} onEditAgain={editAgain} onCopy={() => void copyContent()} onRetry={() => void send(submittedSpec ?? spec)} />}
       </div>

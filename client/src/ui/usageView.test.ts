@@ -1,6 +1,6 @@
 // 用量区块的可见判定（#137）：未引用目录的摘要、清理按钮的禁用条件、清理完成说明。
 import { describe, expect, it } from "vitest";
-import type { Usage } from "../shell/types";
+import type { Usage } from "../shell/port";
 import { canClean, cleanupNote, unreferencedSummary, usageByDate, usageBreakdown } from "./usageView";
 
 const dir = (name: string, bytes: number) => ({ dir: name, bytes, last_write: 0 });

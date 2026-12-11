@@ -1,6 +1,6 @@
 // 画板列表的各个动作（#137）：从 ui/BoardListDialog.tsx 拆出的模块级函数，便于单测。
 import { errorText } from "../core/errors";
-import type { BoardListEntry } from "../shell/types";
+import type { BoardListEntry } from "../shell/port";
 
 /** 正在确认的一行。 */
 export interface PendingAction {

@@ -4,7 +4,7 @@ import { errorText } from "../core/errors";
 import { slotsRefusal } from "./boardText";
 import { importOutcome } from "./boardPackImport";
 import type { PackDialogState } from "./BoardPackDialog";
-import type { LogKind } from "../shell/log";
+import type { LogKind } from "../shell/port";
 
 /** 导入的结局。 */
 type PackImportResult =

@@ -214,11 +214,9 @@ export function SettingsPanel({ settings, onClose, dataRoot }: Props) {
           </div>
         )}
 
-        {port.features.diagnostics && (
-          <div className="settings-section">
-            <DiagnosticsSection />
-          </div>
-        )}
+        <div className="settings-section">
+          <DiagnosticsSection />
+        </div>
 
         <div className="settings-section">
           <UsageSection />

@@ -188,12 +188,6 @@ describe("诊断包导出（#162）", () => {
     expect(port.calls.exportDiagnostics).toBe(1);
   });
 
-  it("没有诊断能力时不显示入口，不用空按钮冒充交付", async () => {
-    const port = createFakePort({ missing: ["diagnostics"] });
-    await show(port);
-    expect([...container.querySelectorAll("button")].some((b) => b.textContent?.trim() === "导出诊断包")).toBe(false);
-  });
-
   it("用户取消没有成功提示，只给中性说明", async () => {
     const port = createFakePort({ diagnosticsOutcome: { kind: "cancelled" } });
     await show(port);

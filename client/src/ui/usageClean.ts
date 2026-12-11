@@ -1,6 +1,6 @@
 // 用量区块的清理接线（#137）：从 ui/UsageSection.tsx 拆出的模块级函数，便于单测。
 import { errorText } from "../core/errors";
-import type { Usage } from "../shell/types";
+import type { Usage } from "../shell/port";
 import { cleanupNote } from "./usageView";
 
 /** 清理用的端口。 */
