@@ -1,4 +1,3 @@
-// 工作台各个区块的子组件（#137）：从 src/App.tsx 拆出，让 App 只留接线与状态。
 import type { ComponentProps } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
 import { BoardCanvas } from "./BoardCanvas";
@@ -14,7 +13,6 @@ import type { ThemeControl } from "./useTheme";
 import type { UpdateControl } from "./useUpdate";
 import type { Session } from "./useBoardSessions";
 
-/** 顶栏：标签页与「已更新」提示条。 */
 export function AppTopBar({
   sessions,
   activeKey,
@@ -34,7 +32,6 @@ export function AppTopBar({
   onRename(key: string, title: string): void;
   onCreate(): void;
   onExportPack(key: string): void;
-  /** 有新版本且用户还没看过：显示更新提示条。 */
   updateNotice: string | null;
   onOpenChangelog(): void;
   onCloseUpdateNotice(): void;
@@ -63,7 +60,6 @@ export function AppTopBar({
   );
 }
 
-/** 画板列表对话框（用量提醒的「管理画板」入口也走这里）。 */
 export function AppBoardList({
   openPaths,
   manage,
@@ -79,9 +75,7 @@ export function AppBoardList({
 }: {
   openPaths: string[];
   manage: boolean;
-  /** 弹层锚点（触发按钮的左下角，视口坐标）。 */
   at: { x: number; y: number } | null;
-  /** 触发元素；点它不算「点外部」，关闭后焦点回到这里。 */
   trigger: HTMLElement | null;
   onOpen(path: string): void;
   onDelete(path: string): Promise<void>;
@@ -108,7 +102,6 @@ export function AppBoardList({
   );
 }
 
-/** 工具栏那一行：运行指示、画板包菜单、版本、设置与退出。 */
 export function AppToolbar({
   setToolbarSlot,
   canvasReady,
@@ -126,18 +119,13 @@ export function AppToolbar({
   update,
   theme,
 }: {
-  /** 画布把工具栏 portal 进这个容器。 */
   setToolbarSlot(slot: HTMLElement | null): void;
   canvasReady: boolean;
   runIndicator: ComponentProps<typeof RunIndicator>;
   packMenuOpen: boolean;
-  /** 没有数据根时画板包入口不可用。 */
   packMenuDisabled: boolean;
-  /** 画板列表入口的展开态；弹层与入口共用同一份状态。 */
   boardListOpen: boolean;
-  /** 打开菜单时给它的位置（按钮下缘）。 */
   onTogglePackMenu(at: { x: number; y: number }): void;
-  /** 从第二行右侧入口打开画板列表弹层，传入触发元素供锚定与关闭后还焦点。 */
   onOpenList(trigger: HTMLElement): void;
   version: string | null;
   onOpenChangelog(): void;
@@ -149,7 +137,6 @@ export function AppToolbar({
 }) {
   return (
     <div className="board-toolbar">
-      {/* 有画板时画布把工具栏 portal 进这个容器；没有时放置灰占位，布局不跳。 */}
       <div ref={setToolbarSlot} className="board-toolbar-slot">
         {!canvasReady && <BoardToolbar disabled />}
       </div>
@@ -180,7 +167,6 @@ export function AppToolbar({
         <button className="topbar-button" onClick={onOpenFeedback} aria-haspopup="dialog" title="提交反馈">
           反馈
         </button>
-        {/* 主题切换（#221）：常驻紧凑入口，点击即时生效，不进设置面板。 */}
         <ThemeSwitch choice={theme.choice} onChoose={theme.choose} />
         <button
           type="button"
@@ -198,7 +184,6 @@ export function AppToolbar({
   );
 }
 
-/** 画板包菜单：导入与导出。 */
 export function AppPackMenu({
   at,
   exportDisabledReason,
@@ -223,7 +208,6 @@ export function AppPackMenu({
   );
 }
 
-/** 工作区：没有画板 / 画板版本太新 / 画板损坏 / 正常画布。 */
 export function AppWorkspace({
   active,
   userRoot,

@@ -1,4 +1,3 @@
-// 预览弹窗的矩形几何、区域拖拽、图层样式与导出逻辑。
 import { toggled } from "../core/collections";
 import { errorText } from "../core/errors";
 import type { TextRunStyle } from "../core/gateway";

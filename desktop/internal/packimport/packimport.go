@@ -1,16 +1,3 @@
-// Package packimport 把一个手工导出的画板包（.ugcpack）导入本地数据根。
-//
-// 画板包格式见 client/src/core/boardPack.ts：zip 里是
-// manifest.json、画板/<文件>.ugcboard.json、<日期>/<task_id>/… 与 导入参考图/<文件>。
-// 导入分九步（检查 → 解压到临时目录 → 还原被省略的重复内容 → 核对 → 合并 → 提交画板 → 清理），
-// 检查通过之前不写任何东西：路径越界、符号链接、缺失条目与读不懂的清单都在这一步被拒，
-// 拒绝时本地数据保持不变。
-//
-// 合并按内容判定，从不覆盖：任务目录按 task.json 逐字节比对，参考图按整文件比对；
-// 一样就跳过（identical），不一样就报冲突（conflict）。画板一律作为新画板提交（只新建，
-// 名字由标题派生），后一块写失败时把前面写好的画板撤掉，不留半成品。
-//
-// 这里不碰界面：进度经回调给出，go test 不需要窗口就能跑。
 package packimport
 
 import (
@@ -32,28 +19,18 @@ import (
 )
 
 const (
-	// TempPrefix 是导入临时目录的前缀（在数据根下，导入结束无论成败都删掉）。
-	TempPrefix = ".ugcpack-import."
-	// ManifestName 是包内清单的文件名。
-	ManifestName = "manifest.json"
-	// BoardsDirName 是包内画板目录名（与数据根里的画板目录同名）。
-	BoardsDirName = localstore.BoardsDir
-	// ReferencesDirName 是包内、也是数据根里的导入参考图目录名。
-	ReferencesDirName = "导入参考图"
-	// TaskRecordName 是任务目录里判定「同一份」的身份文件。
-	TaskRecordName = "task.json"
-	// PackFormatVersion 是本机读得懂的最高包格式版本。
-	PackFormatVersion = 2
-	// staleTempAge 是临时目录的清扫门槛：更老的说明上次导入中断了。
-	staleTempAge = time.Hour
-	// maxReadEntryBytes 是清单与画板文本条目的最大解压字节数（16 MiB），防止伪造小头的 zip 炸弹耗尽内存。
+	TempPrefix              = ".ugcpack-import."
+	ManifestName            = "manifest.json"
+	BoardsDirName           = localstore.BoardsDir
+	ReferencesDirName       = "导入参考图"
+	TaskRecordName          = "task.json"
+	PackFormatVersion       = 2
+	staleTempAge            = time.Hour
 	maxReadEntryBytes int64 = 16 << 20
 )
 
-// maxWriteEntryBytes 是单个文件条目的最大解压字节数（默认 512 MiB），防止 zip 炸弹撑满磁盘。
 var maxWriteEntryBytes int64 = 512 << 20
 
-// 导入的步骤名：错误里带上它，界面据此说清卡在哪一步。
 const (
 	StepCheck   = "check"
 	StepExtract = "extract"
@@ -62,25 +39,16 @@ const (
 	StepBoards  = "boards"
 )
 
-// 失败类别：界面按类别分支，不看文案。
 const (
-	// KindCorrupt 是包本身有问题（缺条目、路径越界、清单读不懂、内容不完整）。
-	KindCorrupt = "corrupt"
-	// KindNewer 是包的格式版本高于本机。
-	KindNewer = "newer"
-	// KindInvalid 是导入前的本地前提不成立（包文件读不出来等）。
-	KindInvalid = "invalid"
-	// KindConflict 是画板提交撞上同名或本地画板已在别处改动。
-	KindConflict = "conflict"
-	// KindSlotsFull 是可编辑画板位已满：本机存储拒绝新建，导入不能绕过。
+	KindCorrupt   = "corrupt"
+	KindNewer     = "newer"
+	KindInvalid   = "invalid"
+	KindConflict  = "conflict"
 	KindSlotsFull = "slotsFull"
-	// KindFailed 是本地写入失败。
-	KindFailed = "failed"
-	// KindCancelled 是用户取消了导入：已移入的任务目录保留，画板不再写入。
+	KindFailed    = "failed"
 	KindCancelled = "cancelled"
 )
 
-// Error 是一次导入失败的结局：类别、卡在哪一步、给用户看的说法。
 type Error struct {
 	Kind    string `json:"kind"`
 	Step    string `json:"step"`
@@ -93,75 +61,54 @@ func corruptf(step, format string, args ...any) *Error {
 	return &Error{Kind: KindCorrupt, Step: step, Message: fmt.Sprintf(format, args...)}
 }
 
-// Progress 是一次导入的进度快照：步骤、已做与总数、正在做什么。
 type Progress struct {
-	Step   string `json:"step"`
-	Done   int    `json:"done"`
-	Total  int    `json:"total"`
-	Detail string `json:"detail"`
-	// BytesDone 与 BytesTotal 是解压的字节进度：大包只看条目数看不出进展。
-	BytesDone  int64 `json:"bytes_done"`
-	BytesTotal int64 `json:"bytes_total"`
+	Step       string `json:"step"`
+	Done       int    `json:"done"`
+	Total      int    `json:"total"`
+	Detail     string `json:"detail"`
+	BytesDone  int64  `json:"bytes_done"`
+	BytesTotal int64  `json:"bytes_total"`
 }
 
-// Outcome 是一个合并单元的结局：moved（移入）/ identical（本机已有且一致）/ conflict（不一致，未覆盖）。
 type Outcome struct {
 	Path    string `json:"path"`
 	Outcome string `json:"outcome"`
 }
 
-// Report 是一次成功导入的结局。
 type Report struct {
-	// Outcomes 是每个合并单元的结局（任务目录与参考图）。
-	Outcomes []Outcome `json:"outcomes"`
-	// Bytes 是解压出来的字节数。
-	Bytes int64 `json:"bytes"`
-	// Boards 是新画板相对数据根的路径。
-	Boards []string `json:"boards"`
-	// Imported 是移入的任务目录数。
-	Imported int `json:"imported"`
-	// Skipped 是本机已有且一致、跳过的任务目录数。
-	Skipped int `json:"skipped"`
-	// Conflicts 是不一致、未覆盖的包内路径。
-	Conflicts []string `json:"conflicts"`
-	// Missing 是画板引用了、但本机与包里都没有的图片（节点保留，显示为缺图占位）。
-	Missing []string `json:"missing"`
-	// Message 是给用户看的一句话结论。
-	Message string `json:"message"`
+	Outcomes  []Outcome `json:"outcomes"`
+	Bytes     int64     `json:"bytes"`
+	Boards    []string  `json:"boards"`
+	Imported  int       `json:"imported"`
+	Skipped   int       `json:"skipped"`
+	Conflicts []string  `json:"conflicts"`
+	Missing   []string  `json:"missing"`
+	Message   string    `json:"message"`
 }
 
-// Store 是导入需要的本地文件层（生产实现是 localstore.Store）。
 type Store interface {
-	// Root 是数据根的绝对路径：导入的一切都写在这里面。
 	Root() string
-	// CreateBoard 在画板目录里新建一块画板（只新建，名字由标题派生）。
 	CreateBoard(title, text string) (string, localstore.Result)
 }
 
-// Importer 把画板包导入一个数据根。进度回调与取消判定都可以为 nil。
 type Importer struct {
 	store      Store
 	onProgress func(Progress)
 	cancelled  func() bool
 }
 
-// New 造一个以 root 为数据根的导入器。
 func New(root string) *Importer {
 	return NewWithStore(localstore.New(root))
 }
 
-// NewWithStore 造一个用给定文件层的导入器（测试可以换成自己的）。
 func NewWithStore(store Store) *Importer {
 	return &Importer{store: store}
 }
 
-// OnProgress 设置进度回调：每一步开始时给出总数，之后逐个报已做的数量。
 func (im *Importer) OnProgress(fn func(Progress)) { im.onProgress = fn }
 
-// OnCancel 设置取消判定：每处理一个条目问一次，返回 true 就停下（已移入的保留、画板不写）。
 func (im *Importer) OnCancel(fn func() bool) { im.cancelled = fn }
 
-// cancelledNow 报告用户是否取消了导入。
 func (im *Importer) cancelledNow(step string) error {
 	if im.cancelled != nil && im.cancelled() {
 		return &Error{Kind: KindCancelled, Step: step, Message: "已取消导入；已移入的任务目录保留"}
@@ -175,20 +122,17 @@ func (im *Importer) report(p Progress) {
 	}
 }
 
-// packBoard 是包内的一块画板：条目名、标题与原文。
 type packBoard struct {
 	entry string
 	title string
 	text  string
 }
 
-// unit 是一个合并单元：任务目录（identity = task.json）或参考图（identity = 空，整文件比对）。
 type unit struct {
 	path     string
 	identity string
 }
 
-// plan 是检查通过后的导入计划：还没写任何东西。
 type plan struct {
 	entries    map[string]*zip.File
 	boards     []packBoard
@@ -197,7 +141,6 @@ type plan struct {
 	files      []string
 }
 
-// Import 导入 packPath 指向的画板包，返回结局；失败时返回带类别与步骤的 *Error。
 func (im *Importer) Import(packPath string) (Report, error) {
 	zr, err := zip.OpenReader(packPath)
 	if err != nil {
@@ -242,10 +185,8 @@ func (im *Importer) Import(packPath string) (Report, error) {
 	return report, nil
 }
 
-// root 返回数据根。
 func (im *Importer) root() string { return im.store.Root() }
 
-// readPlan 只读清单、画板文本与条目名，判版本与布局：不合格的包在这里就被拒，一个字节都不写。
 func readPlan(files []*zip.File) (plan, error) {
 	entries := map[string]*zip.File{}
 	for _, f := range files {
@@ -287,7 +228,6 @@ func readPlan(files []*zip.File) (plan, error) {
 		names[omitted] = true
 	}
 
-	// 布局：只允许清单、画板、任务目录里的文件与导入参考图；其余一律判损坏。
 	taskDirs := map[string]bool{}
 	references := []string{}
 	for name := range names {
@@ -337,7 +277,6 @@ func readPlan(files []*zip.File) (plan, error) {
 		units = append(units, unit{path: ref})
 	}
 
-	// 要解压的条目：合并单元里的文件（被省略的路径不在其中，稍后由代表条目还原）。
 	needed := []string{}
 	for name := range entries {
 		if name == ManifestName || isBoardEntry(name) {
@@ -350,7 +289,6 @@ func readPlan(files []*zip.File) (plan, error) {
 	return plan{entries: entries, boards: boards, units: units, duplicates: duplicates, files: needed}, nil
 }
 
-// manifest 是清单里导入关心的字段。
 type manifest struct {
 	PackFormatVersion json.Number       `json:"pack_format_version"`
 	AppVersion        *string           `json:"app_version"`
@@ -358,7 +296,6 @@ type manifest struct {
 	Duplicates        map[string]string `json:"duplicates"`
 }
 
-// parseManifest 判清单的版本与形状。
 func parseManifest(text []byte) (manifest, error) {
 	var m manifest
 	decoder := json.NewDecoder(strings.NewReader(string(text)))
@@ -386,7 +323,6 @@ func parseManifest(text []byte) (manifest, error) {
 	return m, nil
 }
 
-// checkBoard 判一块画板文本：必须是 JSON 对象、版本读得懂；标题为空时用文件名。
 func checkBoard(entry string, text []byte) (string, error) {
 	var header struct {
 		FormatVersion json.Number `json:"format_version"`
@@ -413,7 +349,6 @@ func checkBoard(entry string, text []byte) (string, error) {
 	return title, nil
 }
 
-// checkDuplicates 判 v2 清单的 duplicates：键要是可省略的路径且不是实存条目，值要是实存条目，不许链式映射。
 func checkDuplicates(duplicates map[string]string, entries map[string]bool, boards []string) (map[string]string, error) {
 	if len(duplicates) == 0 {
 		return map[string]string{}, nil
@@ -449,7 +384,6 @@ func checkDuplicates(duplicates map[string]string, entries map[string]bool, boar
 	return out, nil
 }
 
-// extract 把合并单元里的文件解压到临时目录，返回解压的字节数。
 func (im *Importer) extract(tempDir string, planned plan) (int64, error) {
 	total := len(planned.files)
 	var totalBytes int64
@@ -480,7 +414,6 @@ func (im *Importer) extract(tempDir string, planned plan) (int64, error) {
 	return written, nil
 }
 
-// writeEntry 把一个 zip 条目写进 dst（目标已存在就拒绝），并限制解压体积防止 zip 炸弹。
 func writeEntry(file *zip.File, dst string) (int64, error) {
 	rc, err := file.Open()
 	if err != nil {
@@ -508,7 +441,6 @@ func writeEntry(file *zip.File, dst string) (int64, error) {
 	return n, nil
 }
 
-// restoreDuplicates 把被省略的路径还原成与代表条目内容相同的文件（先硬链接，失败再复制）。
 func (im *Importer) restoreDuplicates(tempDir string, planned plan) error {
 	if len(planned.duplicates) == 0 {
 		return nil
@@ -538,12 +470,10 @@ func (im *Importer) restoreDuplicates(tempDir string, planned plan) error {
 	return nil
 }
 
-// verifyUnits 核对每个合并单元都在、且身份文件在：包内容不完整时在这里拒绝，还没动数据根。
 func verifyUnits(tempDir string, units []unit) error {
 	for _, u := range units {
 		info, err := os.Stat(filepath.Join(tempDir, filepath.FromSlash(u.path)))
 		if u.identity == "" {
-			// 参考图是单个文件：不是文件就是包不完整。
 			if err != nil || info.IsDir() {
 				return corruptf(StepExtract, "包内缺少 %s", u.path)
 			}
@@ -561,7 +491,6 @@ func verifyUnits(tempDir string, units []unit) error {
 	return nil
 }
 
-// merge 逐个合并单元落盘：本机已有就比对（一样跳过、不一样报冲突），没有就移入。
 func (im *Importer) merge(tempDir string, units []unit) ([]Outcome, error) {
 	total := len(units)
 	im.report(Progress{Step: StepMerge, Total: total, Detail: "正在合并"})
@@ -598,7 +527,6 @@ func (im *Importer) merge(tempDir string, units []unit) ([]Outcome, error) {
 	return outcomes, nil
 }
 
-// commitBoards 把包内画板作为新画板提交（只新建）；后一块失败时把前面写好的撤掉，不留半成品。
 func (im *Importer) commitBoards(boards []packBoard) ([]string, error) {
 	total := len(boards)
 	im.report(Progress{Step: StepBoards, Total: total, Detail: "正在写入画板"})
@@ -634,7 +562,6 @@ func (im *Importer) commitBoards(boards []packBoard) ([]string, error) {
 	return out, nil
 }
 
-// rollback 撤掉这次导入已经写好的画板（主文件与 .bak 一起）。
 func rollback(created []string) {
 	for _, path := range created {
 		_ = os.Remove(path)
@@ -642,7 +569,6 @@ func rollback(created []string) {
 	}
 }
 
-// summarize 把结局折成一句话与计数：只有任务目录计入「导入 / 跳过」，参考图只看冲突。
 func summarize(outcomes []Outcome, units []unit, boards []string, bytes int64, missing []string) Report {
 	report := Report{Outcomes: outcomes, Bytes: bytes, Boards: boards, Conflicts: []string{}, Missing: missing}
 	taskDirs := map[string]bool{}
@@ -677,9 +603,6 @@ func summarize(outcomes []Outcome, units []unit, boards []string, bytes int64, m
 	return report
 }
 
-// missingImages 列出画板引用了、但本机没有的图片：节点保留，界面显示缺图占位。
-//
-// 只看 reference 与 result 节点的 path：它们指向数据根里的图片；根目录外的绝对路径同样按文件判断。
 func missingImages(boards []packBoard, root string) []string {
 	missing := []string{}
 	seen := map[string]bool{}
@@ -719,7 +642,6 @@ func missingImages(boards []packBoard, root string) []string {
 	return missing
 }
 
-// sweepStaleTemps 清掉上次中断留下的临时目录（超过 staleTempAge 的）。
 func (im *Importer) sweepStaleTemps() {
 	entries, err := os.ReadDir(im.store.Root())
 	if err != nil {
@@ -738,7 +660,6 @@ func (im *Importer) sweepStaleTemps() {
 	}
 }
 
-// sameContent 比对包内单元与本机已有的：任务目录只看 task.json，参考图看整文件。
 func sameContent(src, dst, identity string) (bool, error) {
 	if identity == "" {
 		return sameFile(src, dst)
@@ -746,7 +667,6 @@ func sameContent(src, dst, identity string) (bool, error) {
 	return sameFile(filepath.Join(src, identity), filepath.Join(dst, identity))
 }
 
-// sameFile 先按文件大小快速排除，再分块流式逐字节比对；一边读不出来就是不一样（按冲突处理）。
 func sameFile(a, b string) (bool, error) {
 	leftInfo, err := os.Stat(a)
 	if err != nil {
@@ -802,7 +722,6 @@ func sameFile(a, b string) (bool, error) {
 	}
 }
 
-// copyFile 流式复制文件（硬链接不可用时用）。
 func copyFile(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
@@ -826,7 +745,6 @@ func copyFile(src, dst string) error {
 	return nil
 }
 
-// readEntry 读出一个 zip 条目的全部字节，带解压上限防 zip 炸弹。
 func readEntry(file *zip.File) ([]byte, error) {
 	rc, err := file.Open()
 	if err != nil {
@@ -843,13 +761,11 @@ func readEntry(file *zip.File) ([]byte, error) {
 	return data, nil
 }
 
-// isBoardEntry 判条目名是不是 画板/<文件>。
 func isBoardEntry(name string) bool {
 	parts := strings.Split(name, "/")
 	return len(parts) == 2 && parts[0] == BoardsDirName
 }
 
-// safePath 判包内路径：每段都不能为空、不能是 . 或 ..、不能有反斜杠、冒号与控制字符。
 func safePath(name string) bool {
 	if name == "" {
 		return false
@@ -877,9 +793,6 @@ func safeSegment(s string) bool {
 	return true
 }
 
-
-
-// rel 把绝对路径写成相对数据根的正斜杠路径；根目录外的保留绝对路径。
 func rel(root, abs string) string {
 	if strings.HasPrefix(strings.ToLower(abs), strings.ToLower(root)+string(os.PathSeparator)) {
 		return filepath.ToSlash(strings.TrimPrefix(abs, root+string(os.PathSeparator)))
@@ -887,7 +800,6 @@ func rel(root, abs string) string {
 	return filepath.ToSlash(abs)
 }
 
-// sortedKeys 返回 map 的键（升序）。
 func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	for key := range m {

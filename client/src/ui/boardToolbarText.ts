@@ -1,4 +1,3 @@
-// 画板工具栏的按钮文字与悬浮提示。
 export const NO_BOARD = "没有打开的画板";
 export const RUN_HINT = "有选中时只运行选中子图，否则运行整个画板中需要运行的任务";
 

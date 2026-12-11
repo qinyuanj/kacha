@@ -1,5 +1,3 @@
-// 用量与自助清理区块：真实字节统计、未引用预览、阈值与回收恢复均由壳端口提供。
-// 可见判定在 ui/usageView.ts（#137），这里只留接线与 DOM 摆放。
 import { useCallback, useEffect, useState } from "react";
 import type { Usage } from "../shell/port";
 import { errorText } from "../core/errors";
@@ -10,7 +8,6 @@ import { cleanUnreferenced } from "./usageView";
 import { UsageLimitRow } from "./UsageLimitRow";
 import { UsageRecycle } from "./UsageRecycle";
 
-/** 用量汇总那几行：总数、分项、按日期与说明。 */
 function UsageSummary({ usage }: { usage: Usage }) {
   return (
     <>
@@ -25,7 +22,6 @@ function UsageSummary({ usage }: { usage: Usage }) {
   );
 }
 
-/** 未引用任务目录：摘要与清理入口。 */
 function UnreferencedRow({ usage, busy, onClean }: { usage: Usage; busy: boolean; onClean(): void }) {
   const dirs = usage.unreferenced ?? [];
   return (
@@ -49,7 +45,6 @@ function UnreferencedRow({ usage, busy, onClean }: { usage: Usage; busy: boolean
   );
 }
 
-/** 清理前的确认框：列出将被移入回收区的目录。 */
 function CleanConfirm({ usage, busy, onConfirm, onCancel }: { usage: Usage; busy: boolean; onConfirm(): void; onCancel(): void }) {
   const dirs = usage.unreferenced ?? [];
   return (
@@ -79,7 +74,6 @@ function CleanConfirm({ usage, busy, onConfirm, onCancel }: { usage: Usage; busy
   );
 }
 
-/** 用量的读取与刷新。 */
 function useUsageRead() {
   const port = useShell();
   const [usage, setUsage] = useState<Usage | null>(null);
@@ -136,7 +130,6 @@ export function UsageSection() {
   );
 }
 
-/** 用量总数那一行。 */
 function UsageTotal({ usage }: { usage: Usage | null }) {
   return (
     <div className="form-row">

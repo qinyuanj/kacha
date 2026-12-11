@@ -1,4 +1,3 @@
-// 真实桌面桥：经 mygo-runtime 直接按绑定名调用 Go 服务。
 import { call } from "mygo-runtime";
 import type {
   DesktopBridge, DesktopClipboardBridge, DesktopDataRootBridge, DesktopDiagnosticsBridge,

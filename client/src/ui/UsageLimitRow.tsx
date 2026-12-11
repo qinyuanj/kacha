@@ -1,4 +1,3 @@
-// 容量提醒阈值：经壳端口写到本机元数据，只提醒、不阻止生成（#159）。
 import { useEffect, useState } from "react";
 import { errorText } from "../core/errors";
 import { useShell } from "./shell";

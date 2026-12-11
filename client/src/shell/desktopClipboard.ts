@@ -1,4 +1,3 @@
-// 系统剪贴板快照转换：Go 快照 → 页面 ClipboardContent。
 import { base64ToBytes } from "../core/base64";
 import type { ClipboardContent, ClipboardKind, ClipboardReason } from "../core/clipboardDispatch";
 import type { DesktopClipboardSnapshot } from "./desktop";

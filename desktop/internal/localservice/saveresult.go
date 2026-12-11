@@ -7,8 +7,6 @@ import (
 	"github.com/qinyuanj/kacha/desktop/internal/resultsave"
 )
 
-// SaveResult 把一张结果（带图层时连图层一起）另存到用户选的本机位置。
-// 字节由 Go 按路径读，目标由系统对话框选；取消不是失败，也不写文件。
 func (s *Service) SaveResult(path string) (Outcome, error) {
 	name := resultsave.SuggestedName(s.store.Root(), path)
 	target, err := saveDialog(mygo.SaveDialogOptions{
@@ -28,7 +26,6 @@ func (s *Service) SaveResult(path string) (Outcome, error) {
 	return Outcome{OK: true}, nil
 }
 
-// saveFailure 把结果保存的类别折成 Local 的结局类别；界面据此给出缺图 / 写失败的说明。
 func saveFailure(kind, message string) Outcome {
 	outcome := Outcome{OK: false, Kind: localstore.KindFailed, Message: message}
 	switch kind {

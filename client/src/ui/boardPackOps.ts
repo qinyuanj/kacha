@@ -1,4 +1,3 @@
-// 画板包导入与导出的步骤、结局映射与日志字段。
 import { BOARD_EXTENSION, type Board } from "../core/board";
 import {
   buildExportSpec, exportSources, PACK_EXTENSION, planExport, planPackContents, runCancellable,

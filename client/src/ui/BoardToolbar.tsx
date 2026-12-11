@@ -1,4 +1,3 @@
-// 画板工具栏（顶部第二行左侧）：撤销 / 重做、运行。
 import { textHoverInfo } from "../core/hoverInfo";
 import { HoverButton } from "./hoverInfo";
 import { PlayIcon, RedoIcon, UndoIcon } from "./icons";

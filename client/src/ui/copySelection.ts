@@ -1,4 +1,3 @@
-// 复制分派与复制图片失败文案（ADR 0021 / #130）。
 import type { Board } from "../core/board";
 import { copyTarget } from "../core/pageInput";
 import { basename } from "../core/paths";

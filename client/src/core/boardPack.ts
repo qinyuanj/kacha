@@ -1,4 +1,3 @@
-// 画板包公共契约、导出规划、去重与取消编排（ADR 0013）。
 import { copyTaskIds, serializeBoard, type Board, type BoardNode, type ReferenceNode, type ResultNode } from "./board";
 import { errorText } from "./errors";
 import { BOARDS_DIR_NAME, basename, resolveFromRoot, toRootRelative } from "./paths";

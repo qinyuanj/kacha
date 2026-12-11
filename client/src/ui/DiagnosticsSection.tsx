@@ -1,19 +1,13 @@
-// 排障信息（诊断包导出，#162）：入口与结局提示都在这一段，SettingsPanel 只负责摆放。
-//
-// 取消不是成功：只给中性说明；失败显示 Go 给的具体原因。导出只读本机数据根，
-// 不改画板、不写创作数据。
 import { useState } from "react";
 import { useShell } from "./shell";
 import { portFailureOf } from "../shell/port";
 
-/** 导出的结局文案：成功给字节数，取消中性说明，失败给原因。 */
 export function diagnosticsMessageOf(outcome: { kind: "saved"; bytes: number } | { kind: "cancelled" } | { kind: "failed"; message: string }): string {
   if (outcome.kind === "saved") return `诊断包已保存（${outcome.bytes} 字节）`;
   if (outcome.kind === "cancelled") return "已取消导出诊断包";
   return outcome.message;
 }
 
-/** 排障信息那一行：有诊断能力才显示导出入口。 */
 export function DiagnosticsSection() {
   const port = useShell();
   const [message, setMessage] = useState<string | null>(null);

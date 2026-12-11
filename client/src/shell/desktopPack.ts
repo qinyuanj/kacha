@@ -1,4 +1,3 @@
-// 桌面壳画板包导入与导出：选包、轮询进度与结局映射。
 import { PortError, type PackStore } from "./port";
 import type { ImportOptions, ImportPhase, ImportResult, PackEntryFact, PackExportSpec } from "../core/boardPack";
 import { localRun } from "./desktopStores";

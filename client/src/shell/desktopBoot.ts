@@ -1,4 +1,3 @@
-// 桌面壳启动：在 MyGo 窗口里创建并缓存桌面壳端口。
 import { isMyGo } from "mygo-runtime";
 import { createDesktopPort, type DesktopShell } from "./desktop";
 import { mygoBridge } from "./desktopBridge";

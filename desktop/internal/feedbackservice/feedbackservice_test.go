@@ -12,8 +12,10 @@ import (
 
 type stubAuth struct{ token string }
 
-func (a *stubAuth) Token() (string, error)    { return a.token, nil }
-func (a *stubAuth) Status() feedbackauth.Status { return feedbackauth.Status{Authorized: a.token != ""} }
+func (a *stubAuth) Token() (string, error) { return a.token, nil }
+func (a *stubAuth) Status() feedbackauth.Status {
+	return feedbackauth.Status{Authorized: a.token != ""}
+}
 func (a *stubAuth) Start() feedbackauth.Start { return feedbackauth.Start{OK: true} }
 func (a *stubAuth) Reset() error              { a.token = ""; return nil }
 

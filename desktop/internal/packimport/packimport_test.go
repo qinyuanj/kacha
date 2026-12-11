@@ -116,7 +116,7 @@ func TestImportRejectsUnsafeCorruptNewerCancelAndSlotsFull(t *testing.T) {
 
 	// 取消
 	pack := makePack(t, map[string]string{
-		"manifest.json":    manifestJSON(2, []string{"画板/a.ugcboard.json"}, nil),
+		"manifest.json":      manifestJSON(2, []string{"画板/a.ugcboard.json"}, nil),
 		"画板/a.ugcboard.json": `{"format_version":2,"title":"a","nodes":[],"edges":[]}`,
 	})
 	im := New(t.TempDir())

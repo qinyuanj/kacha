@@ -1,4 +1,3 @@
-// 画板包对话框视图格式化。
 import type { PackDialogState } from "./BoardPackDialog";
 
 const formatSize = (bytes: number) => (bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);

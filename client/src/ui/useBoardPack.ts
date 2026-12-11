@@ -1,5 +1,3 @@
-// 画板包界面流程：导出 = 可取消的 hash 阶段 → 确认（含预估大小）→ 可取消的打包阶段与浏览器下载；浏览器选包 → 可取消进度里上传、判定、导入 → 打开画板。
-// 各个步骤在 ui/boardPackOps.ts 与 ui/boardPackImportOps.ts（#137），这里只留接线。
 import { useCallback, useState } from "react";
 import { type Board } from "../core/board";
 import type { PackDialogState } from "./BoardPackDialog";
@@ -13,7 +11,6 @@ interface PackBoards {
   openImportedBoard: (path: string) => Promise<void>;
 }
 
-/** 导出用到的端口。 */
 function exportDeps(port: ReturnType<typeof useShell>): Parameters<typeof exportPlanStep>[0] {
   return {
     packFs: port.core.packFs,
@@ -25,7 +22,6 @@ function exportDeps(port: ReturnType<typeof useShell>): Parameters<typeof export
   };
 }
 
-/** 导入用到的端口。 */
 function importDeps(port: ReturnType<typeof useShell>, openImportedBoard: (path: string) => Promise<void>): PackImportDeps {
   return {
     pickPackFile: () => port.media.pickPackFile(),
@@ -36,7 +32,6 @@ function importDeps(port: ReturnType<typeof useShell>, openImportedBoard: (path:
   };
 }
 
-/** 导出：算计划与 hash 阶段。 */
 function useExportPrepare(
   userRoot: string | null,
   boards: PackBoards,
@@ -48,7 +43,6 @@ function useExportPrepare(
   const prepareExport = useCallback(
     async (key: string) => {
       if (!userRoot) return;
-      // 保存失败也继续：导出规格携带当前页面的画板文本，不能因 flushAll 的失败而丢掉备份入口。
       await boards.flushAll();
       const board = boards.getBoard(key);
       const boardFile = boards.boardFileName(key);
@@ -65,7 +59,6 @@ function useExportPrepare(
   return { prepareExport };
 }
 
-/** 导出：确认之后打包与下载。 */
 function useExportConfirm(
   userRoot: string | null,
   toast: (message: string) => void,
@@ -86,7 +79,6 @@ function useExportConfirm(
   return { confirmExport };
 }
 
-/** 导出：算计划、hash 阶段与确认。 */
 function useExport(
   userRoot: string | null,
   boards: PackBoards,
@@ -98,7 +90,6 @@ function useExport(
   return { prepareExport: prepare.prepareExport, confirmExport: confirm.confirmExport };
 }
 
-/** 导入：选包、预检、上传与判定。 */
 function useImport(
   userRoot: string | null,
   boards: PackBoards,

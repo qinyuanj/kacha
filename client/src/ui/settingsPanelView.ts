@@ -1,4 +1,3 @@
-// 高级设置面板视图逻辑与设置文件状态文案。
 import { DEFAULT_SETTINGS, isPlainHttp, MAX_CONCURRENCY, mayOverwriteSettings, parseConcurrency, settingsFromForm, validateBaseUrl, type LoadedSettings, type Settings } from "../core/settings";
 
 export interface SettingsPanelView {

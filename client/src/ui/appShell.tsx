@@ -1,5 +1,3 @@
-// 工作台的界面外壳（#137）：从 src/App.tsx 拆出的子组件。
-// App 只留状态与接线，界面外壳在这里按各区块渲染。
 import { useCallback, useRef, useState, type ComponentProps } from "react";
 import { AppBoardList, AppPackMenu, AppToolbar, AppTopBar, AppWorkspace } from "./appPanels";
 import { AppNotices } from "./appNotices";
@@ -9,7 +7,6 @@ import type { ThemeControl } from "./useTheme";
 import type { UpdateControl } from "./useUpdate";
 import type { Session } from "./useBoardSessions";
 
-/** 工作台的外壳：顶栏、画板列表、工具栏、提示条与工作区。 */
 export function AppShell(props: {
   view: AppView;
   sessions: Session[];
@@ -23,14 +20,10 @@ export function AppShell(props: {
   manageBoards: boolean;
   settingsLoaded: boolean;
   runIndicator: ComponentProps<typeof AppToolbar>["runIndicator"];
-  /** 更新状态提示条（#180）。 */
   updateStatus: UpdateStatusView;
-  /** 更新入口的接线（#181）：首页版本号旁的检查与安装。 */
   update: UpdateControl;
-  /** 主题切换入口的接线（#221）。 */
   theme: ThemeControl;
   onDeferUpdate(): void;
-  /** 提示条要的参数。 */
   tableError: string | null;
   settingsFileProblem: string | null;
   settingsOpen: boolean;

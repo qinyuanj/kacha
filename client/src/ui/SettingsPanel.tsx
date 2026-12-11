@@ -1,5 +1,3 @@
-// 高级设置：网关地址、连接测试、按页面并发上限、存储用量与自助清理。
-// 可见判定在 ui/settingsPanelView.ts（#137），这里只留接线与 DOM 摆放。
 import { useEffect, useRef, useState } from "react";
 import { useShell } from "./shell";
 import { CloseIcon } from "./icons";
@@ -15,11 +13,9 @@ import { closeOnBackdrop, useModalFocus } from "./useModalFocus";
 interface Props {
   settings: ReturnType<typeof useSettings>;
   onClose: () => void;
-  /** 数据位置迁移的接线（#161）；工作台没给就不显示这一段。 */
   dataRoot?: DataRootActions;
 }
 
-/** 网关地址那一行：输入、错误与明文 HTTP 提示。 */
 function GatewayRow({ baseUrl, urlError, plainHttp, onChange }: { baseUrl: string; urlError: string | null; plainHttp: boolean; onChange(value: string): void }) {
   return (
     <>
@@ -33,7 +29,6 @@ function GatewayRow({ baseUrl, urlError, plainHttp, onChange }: { baseUrl: strin
   );
 }
 
-/** 连接测试那一行。 */
 function ConnectionRow({
   testResult,
   canTest,
@@ -55,7 +50,6 @@ function ConnectionRow({
   );
 }
 
-/** 并发上限那一行。 */
 function ConcurrencyRow({
   draft,
   highConcurrency,
@@ -81,7 +75,6 @@ function ConcurrencyRow({
   );
 }
 
-/** 面板上的三个动作：测试连接、保存、清除密钥。状态归面板所有，这里只收流程与「成功才关窗」。 */
 function panelActions(input: {
   settings: ReturnType<typeof useSettings>;
   view: ReturnType<typeof settingsPanelView>;
@@ -115,7 +108,6 @@ function panelActions(input: {
     onClose();
   };
 
-  // 清除是显式动作：立即用空密钥保存，同时清掉草稿；不留下「看起来清了、盘上还有」的状态。
   const clearKey = async () => {
     setSaving(true);
     setError(null);
@@ -131,9 +123,7 @@ function panelActions(input: {
 export function SettingsPanel({ settings, onClose, dataRoot }: Props) {
   const port = useShell();
   const [baseUrl, setBaseUrl] = useState(settings.settings.base_url);
-  // 草稿是原始文本，输入中可为空或越界；失焦与保存时才经 parseConcurrency 钳制。
   const [concurrencyDraft, setConcurrencyDraft] = useState(String(settings.settings.concurrency));
-  // 密钥草稿：只有点保存 / 清除才写进系统保护存储；测试连接用草稿，不用上一次读到的旧值。
   const [apiKeyDraft, setApiKeyDraft] = useState(settings.apiKey);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ConnectionResult | null>(null);

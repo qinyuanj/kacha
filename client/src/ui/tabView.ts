@@ -1,4 +1,3 @@
-// 标签页的纯函数判定。
 import { basename } from "../core/paths";
 import type { Session } from "./useBoardSessions";
 

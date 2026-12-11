@@ -1,4 +1,3 @@
-// 画板列表视图判定与确认动作。
 import { BOARD_EXTENSION } from "../core/board";
 import { bySizeDescending, sizeTier, type SizeTier } from "../core/boardSize";
 import { errorText } from "../core/errors";

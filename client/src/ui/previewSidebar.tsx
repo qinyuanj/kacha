@@ -1,10 +1,8 @@
-// 预览弹窗的图层侧栏（#137）：从 ui/PreviewDialog.tsx 拆出的子组件，让弹窗本体只留接线。
 import type { LayerRecord } from "../core/taskDir";
 
 import { alphaBadgeText, exportOneLabel, pickedLayerIndex } from "./previewLogic";
 import { layerName, layerOcrStyles, layerOcrText } from "./previewLogic";
 
-/** 图层的识别文字与近似样式；没拿到 OCR 的文字层不渲染任何东西（不留空行）。 */
 function LayerOcr({ record }: { record: LayerRecord }) {
   const text = layerOcrText(record);
   if (text === null) return null;
@@ -20,7 +18,6 @@ function LayerOcr({ record }: { record: LayerRecord }) {
   );
 }
 
-/** 一层预览图。 */
 export interface PreviewLayer {
   record: LayerRecord;
   absPath: string;
@@ -32,7 +29,6 @@ function onSoloKeyDown(e: React.KeyboardEvent, toggle: () => void): void {
   toggle();
 }
 
-/** 图层侧栏：勾选叠加显示、点缩略图看单层、导出与继续编辑的入口。 */
 export function LayerSidebar(props: {
   layers: PreviewLayer[];
   checked: ReadonlySet<number>;

@@ -1,4 +1,3 @@
-// 用量统计、容量阈值换算与未引用清理逻辑。
 import type { SizeTier } from "../core/boardSize";
 import { errorText } from "../core/errors";
 import { formatBytes } from "./boardText";

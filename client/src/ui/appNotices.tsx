@@ -1,4 +1,3 @@
-// 工作台顶部提示条：更新状态、保存失败、配置告警、用量上限、归档与画板提示。
 import type { Board } from "../core/board";
 import type { SizeTier } from "../core/boardSize";
 import { saveFailureNotice } from "./appHelpers";

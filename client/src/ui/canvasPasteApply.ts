@@ -1,4 +1,3 @@
-// 粘贴判定、落点与落地动作分派。
 import { dispatchClipboardPaste, type ClipboardContent, type ClipboardNotice, type ClipboardPasteAction } from "../core/clipboardDispatch";
 import type { Clip } from "../core/iterate";
 import type { PasteAction, PastePos, PasteRefusal } from "../core/pageInput";

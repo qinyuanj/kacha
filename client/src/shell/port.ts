@@ -1,4 +1,3 @@
-// 壳端口：界面与 MyGo / Go 本机能力的唯一接缝（ADR 0023）。
 import { errorText } from "../core/errors";
 import type { SizeLines, SizeTier } from "../core/boardSize";
 import type { ThemeChoice } from "../core/theme";
@@ -18,7 +17,6 @@ export type LogKind =
   | "relocate" | "rate_limit" | "queue_dispatch" | "board_pack";
 
 export interface ShellFeatures {
-  /** 仅内置发布者公钥的构建启用自动更新（#164）。 */
   readonly update: boolean;
 }
 

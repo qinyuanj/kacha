@@ -1,4 +1,3 @@
-// 工作台启动、界面状态与运行分派纯逻辑。
 import type { Board } from "../core/board";
 import type { SizeTier } from "../core/boardSize";
 import { effectiveTable, type CapabilityTable } from "../core/capabilities";

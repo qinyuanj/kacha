@@ -1,4 +1,3 @@
-// 画布顶部工具栏：经 portal 渲染进第二行左侧槽位。
 import { createPortal } from "react-dom";
 import { BoardToolbar } from "./BoardToolbar";
 

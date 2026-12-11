@@ -1,12 +1,3 @@
-// Package boardmeasure 量一块画板的体量（#158）：画板文件引用了哪些任务目录与独立图片，
-// 以及整块画板多少字节。
-//
-// 口径与词表里的画板体量一致：一块画板引用的任务目录与独立图片的总字节，同一任务目录在这块画板内
-// 只计一次；它不按节点数计，也不等于按内容去重后的画板包大小。
-//
-// 认引用的两种写法（<日期>/<task_id>/… 的相对路径，以及任务编号里带的 UTC 日期）与清理
-// （usageservice）、导入导出同一套规则，规则本身只在 internal/taskref 里写一份（ADR 0010）。
-// 逐节点收集引用（NodeRefs）也在这里：画板体量的口径就建立在它上面。
 package boardmeasure
 
 import (
@@ -20,18 +11,13 @@ import (
 	"github.com/qinyuanj/kacha/desktop/internal/taskref"
 )
 
-// BoardFormatVersion 是读得懂的画板格式版本上限（与前端 BOARD_FORMAT_VERSION 一致）。
-// 2 只加过阶段与定稿（1.7.0 已移除），两者都不带来新的引用，所以引用规则不变。
 const BoardFormatVersion = 2
 
-// NodeRef 是一个节点引用的条目（任务目录或独立图片，相对数据根、正斜杠）。
 type NodeRef struct {
-	// ID 是节点 id；读不懂、没有 id 的节点为空（其引用仍计入画板体量）。
 	ID    string
 	Items []string
 }
 
-// refs 收集一个节点的引用。
 type refs struct{ items map[string]bool }
 
 func (r *refs) add(item string) {
@@ -40,7 +26,6 @@ func (r *refs) add(item string) {
 	}
 }
 
-// addPath 认一个路径字段：落在任务目录里就是那个目录，否则是这个文件本身。
 func (r *refs) addPath(v any) {
 	s, ok := v.(string)
 	if !ok {
@@ -65,7 +50,6 @@ func (r *refs) addTaskID(v any) {
 	}
 }
 
-// addDeep 读不懂的节点：其中像任务目录或任务编号的整串都算引用（保守）。
 func (r *refs) addDeep(v any) {
 	switch x := v.(type) {
 	case string:
@@ -88,7 +72,6 @@ func (r *refs) addDeep(v any) {
 	}
 }
 
-// addTaskNode 任务节点：上次提交的任务编号、按份数展开的各份、以及各张图的身份与路径。
 func (r *refs) addTaskNode(obj map[string]any) {
 	last, ok := obj["last_submitted"].(map[string]any)
 	if !ok {
@@ -139,7 +122,6 @@ func sorted(items map[string]bool) []string {
 	return out
 }
 
-// NodeRefs 逐个节点收集引用；ok 为 false 表示画板读不懂（损坏 / 版本更高），不能当成没有引用。
 func NodeRefs(text string) ([]NodeRef, bool) {
 	var raw any
 	if err := json.Unmarshal([]byte(text), &raw); err != nil {
@@ -170,8 +152,6 @@ func NodeRefs(text string) ([]NodeRef, bool) {
 	return out, true
 }
 
-// BoardBytes 量一块画板文件的体量：主文件读不懂时按备份算（与打开画板时的回退一致），
-// 都读不懂时返回 nil —— 体量未知，不当成 0。
 func BoardBytes(root string, main, bak *string) *int64 {
 	for _, text := range []*string{main, bak} {
 		if text == nil {
@@ -184,8 +164,6 @@ func BoardBytes(root string, main, bak *string) *int64 {
 	return nil
 }
 
-// totalBytes 量一块画板原文的体量：引用的各条目字节之和（同一目录只算一次，引用但不在盘上的记 0）。
-// 画板读不懂时 ok 为 false，调用方应把体量显示为未知，而不是 0。
 func totalBytes(root, text string) (int64, bool) {
 	nodeRefs, ok := NodeRefs(text)
 	if !ok {
@@ -205,7 +183,6 @@ func totalBytes(root, text string) (int64, bool) {
 	return total, true
 }
 
-// bytesOf 量一个条目的字节数：目录按其中各文件长度累加，文件按自身长度；读不到记 0。
 func bytesOf(root, item string) int64 {
 	abs, ok := resolveInside(root, item)
 	if !ok {
@@ -214,7 +191,6 @@ func bytesOf(root, item string) int64 {
 	return treeBytes(abs)
 }
 
-// treeBytes 累加一个条目下所有文件的字节数；符号链接不跟（不把根外的字节算进来）。
 func treeBytes(path string) int64 {
 	info, err := os.Lstat(path)
 	if err != nil || info.Mode()&os.ModeSymlink != 0 {
@@ -234,7 +210,6 @@ func treeBytes(path string) int64 {
 	return total
 }
 
-// relPath 把画板里的路径写法折成相对数据根的正斜杠路径；越界（.. 或根外绝对路径）时报 false。
 func relPath(p string) (string, bool) {
 	slashed := strings.ReplaceAll(p, "\\", "/")
 	if slashed == "" || strings.HasPrefix(slashed, "//") || (len(slashed) > 1 && slashed[1] == ':') {
@@ -252,7 +227,6 @@ func relPath(p string) (string, bool) {
 	return cleaned, true
 }
 
-// resolveInside 把条目折成数据根内的绝对路径；越界时报 false，不顺着画板文件读盘。
 func resolveInside(root, item string) (string, bool) {
 	rel, ok := relPath(item)
 	if !ok {

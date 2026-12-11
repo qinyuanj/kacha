@@ -1,4 +1,3 @@
-// Package resultsave 把单张生成结果保存到用户选的本机位置：带图层时打 zip。
 package resultsave
 
 import (
@@ -13,14 +12,12 @@ import (
 	"github.com/qinyuanj/kacha/desktop/internal/pathguard"
 )
 
-// 失败类别：界面按类别分支。
 const (
 	KindMissing   = "missing"
 	KindForbidden = "forbidden"
 	KindFailed    = "failed"
 )
 
-// Error 是一次保存失败的结局。
 type Error struct {
 	Kind    string
 	Message string
@@ -36,13 +33,11 @@ func failedf(format string, args ...any) *Error {
 	return &Error{Kind: KindFailed, Message: fmt.Sprintf(format, args...)}
 }
 
-// zipItem 是包内一个条目，指向数据根里的一个文件。
 type zipItem struct {
 	name string
 	path string
 }
 
-// SaveResult 保存一张结果：有图层时写底图 + layers.json + layers/* 的 zip，否则原样复制字节。
 func SaveResult(root, src, target string) *Error {
 	if !pathguard.Inside(root, src) {
 		return &Error{Kind: KindForbidden, Message: "结果不在数据根内，不能另存"}
@@ -62,7 +57,6 @@ func SaveResult(root, src, target string) *Error {
 	return writeZip(target, items)
 }
 
-// SuggestedName 给系统「另存为」对话框一个默认名：带图层的结果用任务编号加 .zip。
 func SuggestedName(root, src string) string {
 	if pathguard.Inside(root, src) {
 		if layers, failure := layerItems(src); failure == nil && len(layers) > 0 {
@@ -72,7 +66,6 @@ func SuggestedName(root, src string) string {
 	return filepath.Base(src)
 }
 
-// layerItems 读一个结果旁边的 layers.json 与 layers/ 下的图层（不含隐藏项）。
 func layerItems(result string) ([]zipItem, *Error) {
 	if strings.TrimSuffix(filepath.Base(result), filepath.Ext(result)) != "result" {
 		return nil, nil
@@ -102,7 +95,6 @@ func layerItems(result string) ([]zipItem, *Error) {
 	return items, nil
 }
 
-// copyTo 原样复制一张普通结果，先写临时文件再改名；目标已存在不覆盖。
 func copyTo(src, target string) *Error {
 	in, err := os.Open(src)
 	if err != nil {
@@ -132,7 +124,6 @@ func copyTo(src, target string) *Error {
 	return commit(temp, target, &done)
 }
 
-// writeZip 把条目写成一个可读 zip；文本条目用 Deflate，图片原样存放。
 func writeZip(target string, items []zipItem) *Error {
 	file, failure := openTemp(target)
 	if failure != nil {
@@ -161,7 +152,6 @@ func writeZip(target string, items []zipItem) *Error {
 	return commit(temp, target, &done)
 }
 
-// writeZipItem 写一个 zip 条目：图片原样存放。
 func writeZipItem(zw *zip.Writer, item zipItem) error {
 	writer, err := zw.CreateHeader(&zip.FileHeader{Name: item.name, Method: zip.Store})
 	if err != nil {
@@ -176,7 +166,6 @@ func writeZipItem(zw *zip.Writer, item zipItem) error {
 	return err
 }
 
-// openTemp 在目标目录里建并打开临时文件（不提前建目标文件）。
 func openTemp(target string) (*os.File, *Error) {
 	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -189,7 +178,6 @@ func openTemp(target string) (*os.File, *Error) {
 	return file, nil
 }
 
-// commit 原子提交：目标已存在不覆盖；done 由调用点在成功时置位。
 func commit(temp, target string, done *bool) *Error {
 	if _, err := os.Stat(target); err == nil {
 		return failedf("目标已存在，不覆盖：%s", filepath.Base(target))
@@ -200,5 +188,3 @@ func commit(temp, target string, done *bool) *Error {
 	*done = true
 	return nil
 }
-
-

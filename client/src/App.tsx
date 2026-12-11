@@ -64,10 +64,8 @@ import {
   exportBoardAt as exportBoardAction,
 } from "./ui/appActions";
 
-/** 没有画板时的占位画板（工作区这时不渲染画布）。 */
 const EMPTY_BOARD: Board = { format_version: 2, title: "", viewport: { zoom: 1, x: 0, y: 0 }, nodes: [], edges: [], extra: {} };
 
-/** 工作台的 props。 */
 export interface AppProps {
   version?: string | null;
 }
@@ -78,12 +76,10 @@ export function App({ version }: AppProps) {
   const store = useAppState();
   const { state } = store;
   const settings = useSettings();
-  // 主题（#221）：接线收在 ui/useAppTheme，这里只拿到当前档位与切换动作。
   const theme = useAppTheme({ settings, ui: port.ui });
   const [table, setTable] = useState<CapabilityTable>(BUILTIN_TABLE);
   const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
-  // 编辑环境随渲染更新（能力表、网关发现），锁定集按画板现取运行器的最新快照；sessions 在每次画板变更时取。
   const envRef = useRef({ table, discovery: settings.discovery });
   envRef.current = { table, discovery: settings.discovery };
   const runnerRef = useRef<Runner | null>(null);
@@ -103,7 +99,6 @@ export function App({ version }: AppProps) {
 
   const toast = useCallback((message: string) => store.setToastText(message), [store.setToastText]);
 
-  // 导入与导出是两项能力（#131）：桌面壳能导入、还不能导出。
   const pack = useBoardPack(userRoot, boards, toast);
   const movingRootRef = useRef(false);
   const packBusy = pack.dialog?.state.stage === "progress";
@@ -180,10 +175,6 @@ export function App({ version }: AppProps) {
     [runner, boards],
   );
 
-  /**
-   * 从画板列表删除：本页开着的先保存再带版本删、成功后关标签页；没开的直接删（#68）。失败以错误抛回列表；
-   * 用户不肯停掉未完成的任务时什么都不做。
-   */
   const deleteBoardAt = useCallback(
     async (path: string) => {
       await deleteBoardAction(
@@ -201,7 +192,6 @@ export function App({ version }: AppProps) {
     [boards, runner],
   );
 
-  /** 归档（#90）：本页开着且有未完成的任务时先确认停掉（结果写不进只读画板），再保存、搬进归档子目录。 */
   const archiveBoardAtPath = useCallback(
     async (path: string) => {
       await archiveBoardAction(
@@ -218,7 +208,6 @@ export function App({ version }: AppProps) {
     [boards, runner],
   );
 
-  /** 删除前导出画板包：没打开的先打开（导出流程以已打开的画板为准）。 */
   const exportBoardAt = useCallback(
     async (path: string) => {
       await exportBoardAction(
@@ -234,7 +223,6 @@ export function App({ version }: AppProps) {
     [boards, openPath, pack, toast],
   );
 
-  /** 放弃一块本机存储已不存在的画板：本页内容随之丢弃，先确认。 */
   const discardMissingBoard = useCallback(
     async (key: string) => {
       await discardMissingAction(
@@ -249,7 +237,6 @@ export function App({ version }: AppProps) {
     [runner, boards],
   );
 
-  /** 新建画板；画板位满时提示统一文案（#89）。 */
   const createOne = useCallback(() => createBoardOrExplain(createBoard, toast), [createBoard, toast]);
 
   useRestoreTabs(
@@ -275,8 +262,6 @@ export function App({ version }: AppProps) {
   }, [boards, state.lastSeenVersion, port]);
   const persistUi = useUiStateWriter(writeUi);
 
-  // 更新安装前的准备依赖（#164）：任务队列用 runner 的真实份数与提交守护，
-  // 保存用画板会话的严格落盘与界面状态写入；准备失败时界面恢复创作，旧版本照常可用。
   const updateDeps = useMemo<UpdatePreparationPorts>(
     () => ({
       queue: {
@@ -291,11 +276,7 @@ export function App({ version }: AppProps) {
     }),
     [runner, boards, persistUi],
   );
-  // 更新的接线（#180）：一份快照、一份动作、一处空闲判定；高级设置、主界面提示条与
-  // 空闲自动安装共用它们，所以只有一个轮询、一个排程与一个准备协调器。
   const update = useUpdate(updateDeps);
-  // 画板列表与设置读出来没有也交给空闲判定（#180）：启动时快照往往先到，
-  // 这时自动安装会把半载入的界面状态写回去。判定只在 core/updateAutoInstall 一处。
   const updateIdle = useCallback(
     () => ({
       boardsReady: state.ready,
@@ -317,13 +298,11 @@ export function App({ version }: AppProps) {
   }, [ready, uiSignature]);
 
   const view = appView({ sessions, activeKey, userRoot });
-  // 用量上限提醒（#88）：只提醒，生成照常。
   const usageLimit = useUsageLimit(usageEnabled(state.metadataReady, userRoot));
   const usageNotice = usageNoticeOf(usageLimit.notice, state.usageDismissed);
   if (state.fatal) return <div className="fatal">启动失败：{state.fatal}</div>;
 
   const updateNotice = updateNoticeOf(ready, versionOrEmpty(version), state.lastSeenVersion, shouldShowUpdateNotice);
-  /** 页面级模态开着（设置、更新说明、画板列表、运行确认、发送文本、画板包对话框）：粘贴放行给弹窗，不落到背后的画板（#96）。 */
   const modalOpen = modalOpenOf({
     settingsOpen: state.settingsOpen,
     changelogOpen: state.changelogOpen,
@@ -435,8 +414,6 @@ export function App({ version }: AppProps) {
         changelogOpen={state.changelogOpen}
         version={versionOrEmpty(version)}
         onChangelogClose={() => store.setChangelogOpen(false)}
-        // 构建标识来自唯一产品版本源（mygo.config.ts → Shell.Info.Version / build-info.json 的 version）；
-        // 不再传空字符串，否则预览永远显示「未知」。源码运行退回 dev 也是真实构建身份。
         build={versionOrEmpty(version)}
         feedbackOpen={feedbackOpen}
         onFeedbackClose={() => setFeedbackOpen(false)}

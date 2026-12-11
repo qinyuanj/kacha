@@ -1,6 +1,3 @@
-// 放大预览弹窗：纯预览、编辑图片连线的指示区域（拖拽画矩形）、结果节点的图层侧栏与导出。
-// 弹窗必须挂在画布根（BoardCanvas），不能挂进 React Flow 节点内：变换容器里 position:fixed 会失效。
-// 区域编辑与图层判定在 ui/previewRegion.ts、ui/previewLayers.ts、ui/previewState.ts（#137），这里只留接线与 DOM 摆放。
 import { useEffect, useRef, useState } from "react";
 import type { PortRef, RegionRender } from "../core/board";
 import { useBoardActions, useImageInfos } from "./context";
@@ -17,7 +14,6 @@ import { dragPoint, editStateOf, pointAt, rectsAfter, startDragAt } from "./prev
 import { initialEditTarget, previewLayers, previewOutlines, previewTargets } from "./previewLogic";
 import { closeOnBackdrop, useModalFocus } from "./useModalFocus";
 
-/** 弹窗里可编辑区域的一条目标连线（任务端口行单条，或参考图 / 结果扇出的多条）。 */
 export interface RegionTarget {
   label: string;
   edgeRef: { from: PortRef; to: PortRef };
@@ -25,23 +21,16 @@ export interface RegionTarget {
   render: RegionRender;
   coordinateKind?: "point" | "bbox";
   coordinateAvailable?: boolean;
-  /** 这条线第一个区域的区域编号（0 起）；区域N 的颜色由它推导。 */
   firstRegion: number;
 }
 
 export interface PreviewRequest {
   title: string;
-  /** 主图（底图）绝对路径。 */
   absPath: string;
-  /** 结果节点的图层（z 升序）；有则露出图层侧栏。 */
   layers?: PreviewLayer[];
-  /** 结果节点 id：图层侧栏露出「加为参考图 / 以此继续编辑」。 */
   resultId?: string;
-  /** 可编辑区域的连线目标；空 = 纯预览。 */
   regionTargets?: RegionTarget[];
-  /** 打开即进入该连线的区域编辑（任务端口行入口）。 */
   edit?: RegionTarget;
-  /** 本次编辑用到的区域轮廓（结果节点：产出任务提交快照里的 region，只读描边回显）；空 = 不露出开关。 */
   regionOutlines?: Rect01[];
 }
 
@@ -51,7 +40,6 @@ interface Props {
   onClose: () => void;
 }
 
-/** 拖拽时的窗口事件：移动跟手，松手落框；用 ref 保存最新 drag，仅在拖拽开关变化时启停监听。 */
 function useDragWindow(drag: Drag | null, stage: React.RefObject<HTMLImageElement | null>, setRects: (fn: (rs: Rect01[]) => Rect01[]) => void, setDrag: (drag: Drag | null) => void): void {
   const dragRef = useRef(drag);
   dragRef.current = drag;
@@ -85,7 +73,6 @@ function isRegionDeleteKey(e: KeyboardEvent, canDelete: boolean, isEditable: (ta
   return canDelete && (e.key === "Delete" || e.key === "Backspace") && !isEditable(e.target);
 }
 
-/** 编辑态下按 Delete / Backspace 删除当前选中的区域框。 */
 function usePreviewDeleteKey(canDelete: boolean, removeOne: () => void, isEditable: (target: EventTarget | null) => boolean): void {
   const removeRef = useRef(removeOne);
   removeRef.current = removeOne;
@@ -102,7 +89,6 @@ function usePreviewDeleteKey(canDelete: boolean, removeOne: () => void, isEditab
   }, [canDelete, isEditable]);
 }
 
-/** 区域编辑的状态与拖拽。 */
 function useRegionEditing(req: { edit?: RegionTarget }) {
   const stage = useRef<HTMLImageElement>(null);
   const initial = initialEditTarget(req);

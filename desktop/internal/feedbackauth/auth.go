@@ -19,7 +19,6 @@ import (
 )
 
 const (
-	// GiteaBase 与 ClientID 指向已在 lzxsvn 注册的 Kacha Feedback 公共 OAuth 应用。
 	DefaultGiteaBase    = "http://lzxsvn:3000"
 	DefaultRedirectURL  = "http://127.0.0.1:53682/callback"
 	DefaultClientID     = "adfb6d0e-6651-4b06-af76-987c2eea9e69"
@@ -33,21 +32,18 @@ const (
 
 var ErrUnsupported = errors.New("当前平台不支持本机凭据保护")
 
-// Status 是页面能看到的授权状态；故意不含 token。
 type Status struct {
 	Authorized bool   `json:"authorized"`
 	Pending    bool   `json:"pending"`
 	Message    string `json:"message"`
 }
 
-// Start 是一键授权的起点：URL 用作浏览器没自动打开时的兜底入口。
 type Start struct {
 	OK      bool   `json:"ok"`
 	URL     string `json:"url"`
 	Message string `json:"message"`
 }
 
-// Config 是授权服务的运行参数；测试可替换 listener、浏览器与 HTTP 客户端。
 type Config struct {
 	GiteaBase   string
 	RedirectURL string
@@ -71,7 +67,6 @@ type pendingAuth struct {
 	err      error
 }
 
-// Service 用授权码加 PKCE 从 Gitea 换取 token，只把 token 交给本机受保护存储。
 type Service struct {
 	cfg     Config
 	store   tokenStore
@@ -79,7 +74,6 @@ type Service struct {
 	pending *pendingAuth
 }
 
-// New 构造授权服务。RootFunc 给的是当前数据根，token 密文随数据根一起迁移。
 func New(cfg Config) *Service {
 	if cfg.GiteaBase == "" {
 		cfg.GiteaBase = DefaultGiteaBase
@@ -116,12 +110,10 @@ func (s *Service) currentStore() tokenStore {
 	return newTokenStore(root)
 }
 
-// Token 给反馈发送使用；token 不经过页面，只在 Go 内存中短暂存在。
 func (s *Service) Token() (string, error) {
 	return s.currentStore().Load()
 }
 
-// Status 只读本机 token 是否存在与当前授权窗口状态，不返回 token 本身。
 func (s *Service) Status() Status {
 	if token, err := s.Token(); err == nil && token != "" {
 		return Status{Authorized: true, Message: MessageAuthorized}
@@ -140,7 +132,6 @@ func (s *Service) Status() Status {
 	return Status{Message: MessageUnauthorized}
 }
 
-// Reset 清除本机 token 和进行中的授权，下一次反馈需要重新授权。
 func (s *Service) Reset() error {
 	s.mu.Lock()
 	p := s.pending
@@ -160,7 +151,6 @@ func (s *Service) Reset() error {
 	return s.currentStore().Delete()
 }
 
-// Start 起一次性本机回调服务、打开浏览器，并返回可复制的授权地址。
 func (s *Service) Start() Start {
 	if token, err := s.Token(); err == nil && token != "" {
 		return Start{OK: true, Message: MessageAuthorized}

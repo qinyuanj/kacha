@@ -1,4 +1,3 @@
-// 主题文案与 React 接线。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { applyTheme, mirrorTheme, readMirroredTheme, themeStorage, type EffectiveTheme, type ThemeChoice } from "../core/theme";
 

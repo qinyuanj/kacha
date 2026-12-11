@@ -1,4 +1,3 @@
-// 放大预览弹窗的头与尾（#137）：从 ui/PreviewDialog.tsx 拆出的子组件，让弹窗本体只留接线。
 import { MAX_REGIONS } from "../core/overlay";
 import { overRegionLimit } from "./previewLogic";
 import { targetLabel } from "./previewLogic";
@@ -6,18 +5,14 @@ import type { Rect01 } from "./previewLogic";
 import type { RegionMode } from "./previewLogic";
 import type { RegionTarget } from "./PreviewDialog";
 
-/** 弹窗头：标题、编辑状态、区域表达、单层标记与区域轮廓开关。 */
 export function PreviewHeader(props: {
   title: string;
-  /** 正在编辑的目标（没有为 null）。 */
   editing: RegionTarget | null;
   regionMode: RegionMode;
   onRegionMode(mode: RegionMode): void;
-  /** 单层显示的图层序号（没有为 null）。 */
   solo: number | null;
   showOutlines: boolean;
   onShowOutlines(show: boolean): void;
-  /** 区域轮廓的条数。 */
   outlineCount: number;
   onClose(): void;
 }) {
@@ -49,11 +44,8 @@ export function PreviewHeader(props: {
   );
 }
 
-/** 弹窗尾：编辑时给区域操作，纯预览时给可编辑目标的入口。 */
 export function PreviewFooter(props: {
-  /** 正在编辑的目标（没有为 null）。 */
   editing: RegionTarget | null;
-  /** 可编辑的目标（纯预览时用）。 */
   targets: RegionTarget[];
   rects: Rect01[];
   selected: number | null;

@@ -1,4 +1,3 @@
-// 桌面壳端口分组实现。
 import {
   PortError, type BoardListing, type BoardStore, type BoardTexts, type BoardWriteOptions,
   type DataRootMoveResult, type DataRootStatus, type DataRootStore, type FileStore,

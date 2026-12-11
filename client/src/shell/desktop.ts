@@ -1,4 +1,3 @@
-// 桌面壳端口：MyGo 绑定 → ShellPort。
 import {
   PortError, portFailureOf, type BrowserOptions, type ClipboardContent, type DiagnosticsOutcome,
   type DiagnosticsPackOutcome, type FeedbackAuthStart, type FeedbackAuthStatus, type FeedbackOutcome,

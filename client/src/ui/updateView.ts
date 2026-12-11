@@ -1,4 +1,3 @@
-// 更新提示条、工具栏入口与面板视图逻辑。
 import { autoInstallText, type AutoInstallView } from "../core/updateAutoInstall";
 import { canCheck, canInstall, progressText, updateText, type UpdatePhase, type UpdateSnapshot } from "../core/update";
 

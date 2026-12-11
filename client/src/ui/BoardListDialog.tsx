@@ -1,7 +1,3 @@
-// 画板列表：重新打开或删除保存在这台电脑上的画板。
-// 列表由本机存储拼好（#87）：每行带画板体量「约 X」，高于本机存储配置的阈值标黄 / 标红，只描述大小。
-// 同一对话框也是用量提醒里的「管理画板」（#88），那时按体量从大到小排。
-// 可见判定在 ui/boardListView.ts（#137），这里只留接线与 DOM 摆放。
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BoardListEntry, BoardListing } from "../shell/port";
 import { errorText } from "../core/errors";
@@ -13,24 +9,16 @@ import { BoardRow, type RowActions } from "./boardListRow";
 import { runArchivedAction, runConfirm, type PendingAction } from "./boardListView";
 
 interface Props {
-  /** 本页已打开的画板路径：列表里标注，不重复开。 */
   openPaths: string[];
   onOpen(path: string): void;
-  /** 删除画板（移入回收区）；失败时 reject，错误留在确认框里。 */
   onDelete(path: string): Promise<void>;
-  /** 删除前先导出画板包：沿用现有导出流程。 */
   onExport(path: string): void;
   onClose(): void;
-  /** 归档（#90，确认后）；失败时 reject，错误留在确认框里。 */
   onArchive(path: string): Promise<void>;
-  /** 取消归档 / 复制为新画板：画板位满时 resolve 统一文案，成功为 null。 */
   onUnarchive(path: string): Promise<string | null>;
   onCopy(path: string): Promise<string | null>;
-  /** 「管理画板」（从用量提醒进入）：标题换成管理画板，各组按体量从大到小排，方便查看每块画板多大。 */
   manage?: boolean;
-  /** 锚点：触发按钮的左下角（视口坐标），在 960px 窗口里向内收敛。 */
   at?: { x: number; y: number } | null;
-  /** 触发按钮；点它不算点击外部，关闭后由外层把焦点还给它。 */
   trigger?: HTMLElement | null;
 }
 
@@ -43,7 +31,6 @@ function popoverStyleOf(at: { x: number; y: number } | null | undefined) {
   return { left: `${Math.round(left)}px`, top: `${Math.round(top)}px`, width: `${Math.round(width)}px`, maxHeight: `${Math.round(maxHeight)}px` };
 }
 
-/** 非模态弹层的关闭规则：Esc 与点击外部；危险操作确认框打开时不接管。 */
 function usePopoverDismiss(enabled: boolean, onClose: () => void, trigger: HTMLElement | null) {
   const ref = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -68,19 +55,16 @@ function usePopoverDismiss(enabled: boolean, onClose: () => void, trigger: HTMLE
   return ref;
 }
 
-/** 画板位用量那一行。 */
 function SlotsRow({ listing, error }: { listing: BoardListing | null; error: string | null }) {
   if (!listing || error) return null;
   return (
     <div className="board-list-slots" data-slots-full={slotsFull(listing)}>
       <span className={slotsFull(listing) ? "board-list-slots-full" : "muted"}>{slotsUsageText(listing.slots)}</span>
-      {/* 超出画板位的老用户（#89）：现有画板照常编辑，只是不能新建。 */}
       {overSlots(listing) && <span className="board-list-over" role="status">{OVER_SLOTS_TEXT}</span>}
     </div>
   );
 }
 
-/** 一组画板（普通或归档）。 */
 function BoardGroup({
   entries,
   listing,
@@ -106,7 +90,6 @@ function BoardGroup({
   );
 }
 
-/** 列表主体：画板位用量、分组与每一行。 */
 function BoardListBody({
   listing,
   error,
@@ -151,7 +134,6 @@ function BoardListBody({
   );
 }
 
-/** 删除画板的确认框。 */
 function DeleteConfirm({
   title,
   busy,
@@ -203,7 +185,6 @@ function DeleteConfirm({
   );
 }
 
-/** 归档画板的确认框。 */
 function ArchiveConfirm({
   title,
   busy,
@@ -247,7 +228,6 @@ function ArchiveConfirm({
   );
 }
 
-/** 画板列表的读取与刷新。 */
 function useBoardListing() {
   const port = useShell();
   const [listing, setListing] = useState<BoardListing | null>(null);
@@ -263,7 +243,6 @@ function useBoardListing() {
   return { listing, error, refresh };
 }
 
-/** 画板列表的确认框：删除与归档。 */
 function useBoardConfirm(refresh: () => void) {
   const [deleting, setDeleting] = useState<PendingAction | null>(null);
   const [archiving, setArchiving] = useState<PendingAction | null>(null);
@@ -290,7 +269,6 @@ export function BoardListDialog({ openPaths, onOpen, onDelete, onExport, onClose
   const { listing, error, refresh } = useBoardListing();
   const confirm = useBoardConfirm(refresh);
   const { deleting, setDeleting, archiving, setArchiving } = confirm;
-  /** 取消归档 / 复制为新画板被拒（画板位满）或失败时的说明。 */
   const [actionError, setActionError] = useState<string | null>(null);
 
   const runArchived = async (action: (path: string) => Promise<string | null>, entry: BoardListEntry) => {

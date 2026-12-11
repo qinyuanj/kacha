@@ -1,14 +1,11 @@
-// 预览舞台的各层（#137）：从 ui/PreviewDialog.tsx 拆出的子组件，让舞台本体只留接线。
 import type { ImageInfo } from "../shell/port";
 import { regionCss } from "../core/overlay";
 import type { Rect01 } from "./previewLogic";
 import type { RegionMode } from "./previewLogic";
 import { baseImageAlt, baseImagePath, layerStyleOf } from "./previewLogic";
 
-/** 舞台的角柄位置。 */
 export const CORNERS = ["nw", "ne", "sw", "se"] as const;
 
-/** 一层预览图：勾选叠加显示时才画。 */
 export function PreviewLayers(props: {
   layers: { record: { file: string }; absPath: string }[];
   checked: ReadonlySet<number>;
@@ -25,7 +22,6 @@ export function PreviewLayers(props: {
   );
 }
 
-/** 区域轮廓（只读描边）。 */
 export function PreviewOutlines(props: { outlines: Rect01[] }) {
   return (
     <>
@@ -40,7 +36,6 @@ export function PreviewOutlines(props: { outlines: Rect01[] }) {
   );
 }
 
-/** 一个区域框：选中的那个带角柄。 */
 export function PreviewRect(props: {
   rect: Rect01;
   index: number;
@@ -71,7 +66,6 @@ export function PreviewRect(props: {
   );
 }
 
-/** 预览舞台：底图、叠加图层、区域轮廓与可拖动的区域框。 */
 export function PreviewStage(props: {
   stageRef: React.RefObject<HTMLImageElement | null>;
   absPath: string;

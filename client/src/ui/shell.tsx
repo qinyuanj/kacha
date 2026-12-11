@@ -1,4 +1,3 @@
-// 壳端口与必需上下文读取。
 import { createContext, useContext, type Context, type ReactNode } from "react";
 import type { ShellPort } from "../shell/port";
 

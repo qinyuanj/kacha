@@ -1,14 +1,9 @@
-// 本机数据位置（#161）：显示当前数据根，选一个新位置并把整份数据迁过去。
-//
-// 迁移由 Go 完成（复制 → 校验 → 原子切换记录），旧位置一直可用；本段只负责摆放与调用，
-// 顺序与结局见 ui/dataRootMove.ts。
 import { useEffect, useState } from "react";
 import { useShell } from "./shell";
 import { performMove, type DataRootActions } from "./dataRootMove";
 
 export type { DataRootActions } from "./dataRootMove";
 
-/** 当前数据根那一行：地址读不到时只说「读取中」，不挡住迁移入口。 */
 function RootRow({ root, busy, onMove }: { root: string | null; busy: boolean; onMove(): void }) {
 	return (
 		<div className="form-row">

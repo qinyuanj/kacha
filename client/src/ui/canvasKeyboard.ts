@@ -1,4 +1,3 @@
-// 画板快捷键、画布键位命令与应用内剪贴板。
 import { PASTE_OFFSET, type Clip } from "../core/iterate";
 import { isTrackpadPan, nudgeDelta, type WheelLike } from "../core/selection";
 

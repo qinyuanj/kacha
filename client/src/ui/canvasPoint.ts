@@ -1,4 +1,3 @@
-// 画布坐标、DOM 落点、React Flow 固定配置、连线与主题映射。
 import { SelectionMode, type BackgroundProps, type Edge, type MiniMapProps, type ReactFlowProps } from "@xyflow/react";
 import type { Board, BoardEdge } from "../core/board";
 import { edgeHoverInfo } from "../core/hoverInfo";
