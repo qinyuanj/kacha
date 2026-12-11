@@ -25,6 +25,22 @@ export type TaskStatus =
   /** 上次程序非正常退出时仍在排队 / 执行；重开时推导，不持久化。 */
   | { kind: "interrupted" };
 
+export interface DownloadToFileRequest {
+  url: string;
+  targetPath: string;
+  headers?: Record<string, string>;
+  maxBytes?: number;
+  signal?: AbortSignal;
+}
+
+export interface DownloadToFileResult {
+  bytes: number;
+  format: string;
+  status: number;
+}
+
+export type DownloadToFileLike = (request: DownloadToFileRequest) => Promise<DownloadToFileResult>;
+
 /** readFile 兼读画板上的源图与任务目录。 */
 export interface RunDeps extends TaskFs {
   fetch: FetchLike;
@@ -37,6 +53,8 @@ export interface RunDeps extends TaskFs {
   imageCodec?: ImageCodec;
   /** 数据根里的文件在不在（与界面探针同源）；有它时缺图按界面同一句话拒绝，不等读取报错。 */
   isFile?(absPath: string): Promise<boolean>;
+  /** 流式下载大体积视频成片直写任务目录（不经前端内存与 base64 IPC）。 */
+  downloadToFile?: DownloadToFileLike;
 }
 
 export interface PreparedJob {

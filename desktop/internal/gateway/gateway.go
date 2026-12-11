@@ -1,8 +1,11 @@
 package gateway
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
+	"sync"
+	"time"
 
 	"github.com/qinyuanj/kacha/desktop/internal/dataroot"
 )
@@ -19,12 +22,39 @@ type credentialStore interface {
 	Delete() error
 }
 
+type Options struct {
+	MaxDownloadBytes int64
+	DownloadTimeout  time.Duration
+}
+
 type Service struct {
-	roots *dataroot.Roots
+	roots            *dataroot.Roots
+	maxDownloadBytes int64
+	downloadTimeout  time.Duration
+
+	mu       sync.Mutex
+	commitMu sync.Mutex
+	active   map[string]context.CancelFunc
+	inFlight int
 }
 
 func NewFollowing(roots *dataroot.Roots) *Service {
-	return &Service{roots: roots}
+	return NewWithOptions(roots, Options{})
+}
+
+func NewWithOptions(roots *dataroot.Roots, opts Options) *Service {
+	return &Service{
+		roots:            roots,
+		maxDownloadBytes: opts.MaxDownloadBytes,
+		downloadTimeout:  opts.DownloadTimeout,
+		active:           map[string]context.CancelFunc{},
+	}
+}
+
+func (s *Service) Downloading() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.inFlight > 0
 }
 
 func (s *Service) credFile() string {

@@ -3,7 +3,7 @@ import type { SizeLines, SizeTier } from "../core/boardSize";
 import type { ThemeChoice } from "../core/theme";
 import type { ImportOptions, ImportResult, PackEntryFact, PackExportSpec, PackFs, PackIo } from "../core/boardPack";
 import type { DirEntry, RelocateFs } from "../core/relocate";
-import type { RunDeps } from "../core/run";
+import type { DownloadToFileLike, RunDeps } from "../core/run";
 import type { SettingsPorts } from "../core/settings";
 import type { ImageProbe } from "../core/submission";
 import type { TaskFs } from "../core/taskDir";
@@ -182,7 +182,7 @@ export interface DataRootStore {
 
 export interface CorePorts {
   taskFs: TaskFs;
-  runDeps: RunDeps;
+  runDeps: RunDeps & { downloadToFile: DownloadToFileLike };
   relocateFs: RelocateFs;
   packFs: PackFs;
   imageProbe: ImageProbe;

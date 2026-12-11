@@ -33,6 +33,8 @@ describe("port / bridge / boot", () => {
     await b.clipboard.read();
     await b.pack.exportPack("t", { texts: [], task_dirs: [], files: [], omitted: [] }, true);
     await b.gateway.readApiKey();
+    await b.gateway.downloadToFile({ url: "http://gw/v.mp4", target_path: "C:/data/2026-12-11/t1/result.mp4" });
+    await b.gateway.cancelDownload("dl-1");
     await b.usage.usage();
     await b.update?.check();
     await b.diagnostics.export();
@@ -41,7 +43,7 @@ describe("port / bridge / boot", () => {
     await b.feedback.authStatus();
     await b.dataRoot.status();
     const names = runtime.call.mock.calls.map((c) => c[0]);
-    expect(names).toEqual(expect.arrayContaining(["Shell.Info", "Shell.SetTheme", "Local.ReadBoard", "Clipboard.Read", "Pack.Export", "Gateway.ReadApiKey", "Usage.Usage", "Update.Check", "Diagnostics.Export", "Diagnostics.Bundle", "Diagnostics.Log", "Feedback.AuthStatus", "Storage.Status"]));
+    expect(names).toEqual(expect.arrayContaining(["Shell.Info", "Shell.SetTheme", "Local.ReadBoard", "Clipboard.Read", "Pack.Export", "Gateway.ReadApiKey", "Gateway.DownloadToFile", "Gateway.CancelDownload", "Usage.Usage", "Update.Check", "Diagnostics.Export", "Diagnostics.Bundle", "Diagnostics.Log", "Feedback.AuthStatus", "Storage.Status"]));
     runtime.call.mockRejectedValueOnce(new Error("ignore"));
     b.diagnostics.log("system", {});
   });
@@ -140,6 +142,69 @@ describe("desktopStores / desktopClipboard / createDesktopPort", () => {
     vi.mocked(bridge.gateway.request).mockResolvedValueOnce({ status: 200, headers: {}, body: "", body_base64: base64Of(PNG_1X1) });
     const bin = await port.core.runDeps.fetch("http://gw/img", { method: "GET", headers: {} });
     expect(new Uint8Array(await bin.arrayBuffer())).toEqual(PNG_1X1);
+
+    // downloadToFile 透传、错误映射、预取消与进行中取消转发
+    const dlRes = await port.core.runDeps.downloadToFile({
+      url: "https://cdn.example/v.mp4",
+      targetPath: "C:/data/2026-12-11/20261211T120000Z-abcdef01/result.mp4",
+      headers: { Accept: "video/mp4" },
+      maxBytes: 64 * 1024 * 1024,
+    });
+    expect(dlRes).toEqual({ bytes: 1024, format: "mp4", status: 200 });
+    expect(bridge.gateway.downloadToFile).toHaveBeenCalledWith(expect.objectContaining({
+      url: "https://cdn.example/v.mp4",
+      target_path: "C:/data/2026-12-11/20261211T120000Z-abcdef01/result.mp4",
+      headers: { Accept: "video/mp4" },
+      max_bytes: 64 * 1024 * 1024,
+      download_id: expect.any(String),
+    }));
+
+    const kindCases: [string, string, number][] = [
+      ["moving", "conflict", 0],
+      ["tooLarge", "tooLarge", 200],
+      ["invalid", "invalid", 0],
+      ["alreadyExists", "alreadyExists", 0],
+      ["cancelled", "cancelled", 0],
+      ["timeout", "timeout", 0],
+      ["network", "network", 0],
+      ["unauthenticated", "unauthenticated", 401],
+      ["forbidden", "forbidden", 403],
+      ["notFound", "notFound", 404],
+      ["weird", "failed", 500],
+    ];
+    for (const [goKind, portKind, status] of kindCases) {
+      vi.mocked(bridge.gateway.downloadToFile).mockResolvedValueOnce({ ok: false, kind: goKind, message: "err-" + goKind, status });
+      await expect(port.core.runDeps.downloadToFile({ url: "https://cdn.example/v.mp4", targetPath: "C:/data/2026-12-11/t/result.mp4" }))
+        .rejects.toMatchObject({ kind: portKind, status });
+    }
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const callsBefore = vi.mocked(bridge.gateway.downloadToFile).mock.calls.length;
+    await expect(port.core.runDeps.downloadToFile({
+      url: "https://cdn.example/v.mp4",
+      targetPath: "C:/data/2026-12-11/t/result.mp4",
+      signal: preAborted.signal,
+    })).rejects.toMatchObject({ kind: "cancelled" });
+    expect(vi.mocked(bridge.gateway.downloadToFile).mock.calls.length).toBe(callsBefore);
+
+    const inflightController = new AbortController();
+    let resolveInflight!: (v: { ok: boolean; kind: string; message: string }) => void;
+    let capturedId = "";
+    vi.mocked(bridge.gateway.downloadToFile).mockImplementationOnce((req) => {
+      capturedId = req.download_id ?? "";
+      return new Promise((r) => { resolveInflight = r; });
+    });
+    const inflightPromise = port.core.runDeps.downloadToFile({
+      url: "https://cdn.example/slow.mp4",
+      targetPath: "C:/data/2026-12-11/t/result.mp4",
+      signal: inflightController.signal,
+    });
+    inflightController.abort();
+    expect(bridge.gateway.cancelDownload).toHaveBeenCalledWith(capturedId);
+    resolveInflight({ ok: false, kind: "cancelled", message: "已取消下载" });
+    await expect(inflightPromise).rejects.toMatchObject({ kind: "cancelled" });
+
     const cancel = port.core.runDeps.schedule(1000, () => undefined);
     cancel();
     expect(port.core.runDeps.now()).toBeInstanceOf(Date);

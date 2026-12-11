@@ -106,8 +106,25 @@ export interface DesktopUsageBridge {
   purgeExpired(): Promise<DesktopUsageOutcome>;
 }
 export interface DesktopGatewayResponse { status: number; headers: Record<string, string>; body: string; body_base64?: string }
+export interface DesktopDownloadRequest {
+  url: string;
+  headers?: Record<string, string>;
+  target_path: string;
+  max_bytes?: number;
+  download_id?: string;
+}
+export interface DesktopDownloadOutcome {
+  ok: boolean;
+  kind: string;
+  message: string;
+  status?: number;
+  bytes?: number;
+  format?: string;
+}
 export interface DesktopGatewayBridge {
   request(url: string, method: string, headers: Record<string, string>, body?: string): Promise<DesktopGatewayResponse>;
+  downloadToFile(req: DesktopDownloadRequest): Promise<DesktopDownloadOutcome>;
+  cancelDownload(downloadId: string): Promise<boolean>;
   readApiKey(): Promise<string | null>;
   writeApiKey(key: string): Promise<void>;
   deleteApiKey(): Promise<void>;
@@ -271,7 +288,7 @@ export async function createDesktopPort(bridge: DesktopBridge): Promise<DesktopS
       taskFs: { writeNewFile: files.writeNewFile, readFile: files.readFile },
       runDeps: {
         imageCodec, composeOverlay, writeNewFile: files.writeNewFile, readFile: files.readFile, isFile: files.isFile,
-        fetch: gatewayPorts.fetch, now: () => new Date(),
+        fetch: gatewayPorts.fetch, downloadToFile: gatewayPorts.downloadToFile, now: () => new Date(),
         schedule: (ms, fn) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
       },
       relocateFs: { listDir: files.listDir, isFile: files.isFile, sha256: files.sha256 },
