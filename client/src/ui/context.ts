@@ -1,5 +1,5 @@
 import { createContext, useEffect, useMemo, useState } from "react";
-import type { Board, PortRef } from "../core/board";
+import type { Board, PortRef, VideoInputMode } from "../core/board";
 import type { CapabilityTable, ModelCapability } from "../core/capabilities";
 import type { BoardAction, MenuTarget } from "../core/contextMenu";
 import type { BoardChange } from "../core/edit";
@@ -18,6 +18,8 @@ export interface BoardActions {
   availableModels: ModelCapability[];
   concurrency: number;
   apply: (change: BoardChange) => void;
+  switchModel: (taskId: string, model: string) => void;
+  switchVideoMode: (taskId: string, mode: VideoInputMode) => void;
   continueEditing: (nodeId: string, sourceLayer?: number | null, at?: { x: number; y: number }) => void;
   addAsReference: (resultId: string, sourceLayer?: number | null) => void;
   generateVariant: (resultId: string) => void;

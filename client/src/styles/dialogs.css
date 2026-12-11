@@ -53,6 +53,10 @@
 .confirm-list > li.confirm-bad { padding: 10px 10px 10px 9px; margin: 4px 0; background: var(--danger-soft-weak); border-left: 3px solid var(--danger); border-bottom-color: var(--danger-soft); border-radius: var(--radius-sm); }
 .confirm-head { display: flex; align-items: center; gap: 8px; }
 .confirm-line { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.confirm-video-highlight { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0 4px 22px; padding: 6px 10px; background: var(--warning-soft); border: 1px solid var(--warning-strong); border-radius: var(--radius-md); font-size: 12px; }
+.confirm-video-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; background: var(--surface-raised); border: 1px solid var(--border-1); border-radius: var(--radius-pill); color: var(--text-1); font-variant-numeric: tabular-nums; }
+.confirm-video-truncated { color: var(--warning-text); font-weight: 600; }
+.confirm-video-meta { margin-left: auto; }
 .send-text { margin: 4px 0 0; padding: 10px 12px; max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, Consolas, monospace; font-size: 12px; line-height: 1.6; color: var(--text-1); background: var(--surface-sunken); border: 1px solid var(--border-1); border-radius: var(--radius-md); }
 .modal-preview { width: min(860px, calc(100vw - 48px)); }
 .modal-preview-wide { width: min(1080px, calc(100vw - 48px)); }

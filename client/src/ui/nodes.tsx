@@ -32,7 +32,8 @@ import type { TaskStatus } from "../core/run";
 import type { SummaryTone } from "../core/runner";
 import { inputImageAdviceAll } from "../core/fitImage";
 import { isFlashShape, isLayerSize, LAYER_SIZES } from "../core/gateway";
-import { IMAGE_PORT_PREFIX, type TaskPorts } from "../core/graph";
+import { FIRST_FRAME_PORT, IMAGE_PORT_PREFIX, LAST_FRAME_PORT, type KeyframePort, type TaskPorts } from "../core/graph";
+import { videoModeLabel } from "../core/video";
 import { imageMinSize } from "../core/nodeSize";
 import { regionCss } from "../core/overlay";
 import { resolveFromRoot } from "../core/paths";
@@ -81,6 +82,12 @@ export interface ImageSlotInfo {
   firstRegion: number;
   edgeRef: { from: PortRef; to: PortRef } | null;
 }
+export interface KeyframeSlotInfo {
+  port: KeyframePort;
+  label: string;
+  filled: ImagePortInfo | null;
+  edgeRef: { from: PortRef; to: PortRef } | null;
+}
 export type TaskFlowNode = Node<
   {
     node: TaskModel;
@@ -92,6 +99,7 @@ export type TaskFlowNode = Node<
     sendPlan: SendPlan | null;
     requestPreview: RequestPreview | null;
     slots: ImageSlotInfo[];
+    keyframeSlots?: KeyframeSlotInfo[];
     regionRender: RegionRender | null;
     hasPositive: boolean;
     status: TaskStatus | null;
@@ -101,6 +109,11 @@ export type TaskFlowNode = Node<
   },
   "task"
 >;
+
+const KEYFRAME_EMPTY_HINT: Record<KeyframePort, string> = {
+  [FIRST_FRAME_PORT]: "拖首帧图进来",
+  [LAST_FRAME_PORT]: "拖尾帧图进来",
+};
 
 const RATIO_HINT_MS = 4000;
 
@@ -836,9 +849,12 @@ function CountField({ count, limit, disabled, onPick }: { count: number; limit: 
 
 export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskFlowNode>) {
   const port = useShell();
-  const { table, apply, availableModels, concurrency, editRegion, previewNode, perform } = useBoardActions();
+  const { table, apply, switchModel, switchVideoMode, availableModels, concurrency, editRegion, previewNode, perform } = useBoardActions();
   const { node, ports, view, locked, workflow, chained, sendPlan, requestPreview, slots, regionRender, hasPositive, status, summary, expanded, run } = data;
+  const keyframeSlots = data.keyframeSlots ?? [];
   const filledImages = slots.filter((s) => s.kind === "image").length;
+  const filledKeyframes = keyframeSlots.filter((s) => s.filled !== null).length;
+  const hasImages = filledImages > 0 || filledKeyframes > 0;
   const hasRegions = slots.some((s) => s.kind === "overlay" || s.rects.length > 0);
   const { reasons, warnings, unreferenced, toggles } = view;
   const [infoOpen, setInfoOpen] = useState(false);
@@ -888,7 +904,8 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
   }, [dragFrom, node.id, apply]);
 
   const previewLen = promptPreviewOpen ? (sendPlan?.text.length ?? 0) : -1;
-  const portSignature = `${expanded}|${node.model}|${videoModel}|${node.layer_decomposition}|${ports.layerDecomposition}|${ports.transparentBackground}|${ports.negative}|${ports.imageSlots}|${hasPositive}|${chained}|${hasRegions}|${previewLen}|${slots.map((s) => `${s.kind}:${s.port}:${s.userPort}:${s.label}`).join(",")}`;
+  const kfSig = keyframeSlots.map((s) => `${s.port}:${s.filled?.label ?? ""}`).join(",");
+  const portSignature = `${expanded}|${node.model}|${videoModel}|${ports.videoMode ?? ""}|${ports.keyframePorts}|${node.layer_decomposition}|${ports.layerDecomposition}|${ports.transparentBackground}|${ports.negative}|${ports.imageSlots}|${hasPositive}|${chained}|${hasRegions}|${previewLen}|${kfSig}|${slots.map((s) => `${s.kind}:${s.port}:${s.userPort}:${s.label}`).join(",")}`;
   useEffect(() => updateInternals(node.id), [portSignature, node.id, updateInternals]);
 
   const tiers = rule ? sizeTiersOf(rule) : [];
@@ -901,7 +918,7 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
   const hasError = reasons.some((r) => r.category === "error");
   const setRatio = (next: string) => apply({ kind: "setRatio", taskId: node.id, ratio: next === AUTO_RATIO ? null : next });
   const ratioNote = rule && node.size_spec.ratio !== null ? (isAuto ? autoRatioLabel(rule, node.size_spec) : ratioText(rule, node.size_spec.ratio)) : null;
-  const paramsSummary = taskParamsSummary(node, model, { hasImages: filledImages > 0, chained, hasRegions });
+  const paramsSummary = taskParamsSummary(node, model, { hasImages, chained, hasRegions });
   const hover = useHover(taskHoverInfo({ modelName: modelLabel, sizeSpec: node.size_spec, ratioNote, showSize: !videoModel, paramsSummary, reasons, warnings, status }));
   const sendSummary = expanded ? null : paramsSummary;
   const copyPayload = (json: string) => void port.media.copyText(json).catch(() => {});
@@ -920,7 +937,10 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
           {expanded ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
         </HoverButton>
         <span>
-          生成任务<span className="muted">{videoModel ? " · 视频生成" : workflow === "image_edit" ? " · 图片编辑" : " · 文生图"}</span>
+          生成任务
+          <span className="muted">
+            {videoModel ? ` · 视频生成 · ${videoModeLabel(ports.videoMode ?? "keyframe")}` : workflow === "image_edit" ? " · 图片编辑" : " · 文生图"}
+          </span>
         </span>
         {summary ? <SummaryBadge {...summary} /> : status && <StatusBadge status={status} />}
       </div>
@@ -929,7 +949,12 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
         <>
           <div className="field nodrag">
             <span className="field-label">模型</span>
-            <select value={node.model} onChange={(e) => apply({ kind: "setModel", taskId: node.id, model: e.target.value })} disabled={locked} aria-label="模型">
+            <select
+              value={node.model}
+              onChange={(e) => (switchModel ? switchModel(node.id, e.target.value) : apply({ kind: "setModel", taskId: node.id, model: e.target.value }))}
+              disabled={locked}
+              aria-label="模型"
+            >
               {!listed && <option disabled value={node.model}>{modelLabel}</option>}
               <ModelOptions table={table} available={availableModels} />
             </select>
@@ -999,7 +1024,16 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
       )}
 
       {videoModel ? (
-        <VideoParamsFields node={node} video={model.video} hasImages={filledImages > 0} locked={locked} apply={apply} />
+        <VideoParamsFields
+          node={node}
+          video={model.video}
+          hasImages={hasImages}
+          locked={locked}
+          apply={apply}
+          onSwitchMode={(mode) =>
+            switchVideoMode ? switchVideoMode(node.id, mode) : apply({ kind: "setVideoParams", taskId: node.id, patch: { mode } })
+          }
+        />
       ) : node.layer_decomposition && isFlashShape(model) ? (
         <div className="field size-field nodrag">
           <select aria-label="图层尺寸" value={node.layer_size ?? "auto"} disabled={locked} onChange={(e) => isLayerSize(e.target.value) && apply({ kind: "setLayerSize", taskId: node.id, size: e.target.value })}>
@@ -1056,6 +1090,34 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
           {!hasPositive && <span className="port-hint">拖提示词进来</span>}
         </PortRow>
         {ports.negative && <PortRow id="negative" kind="negative" label="负向提示词" connectable={!locked} />}
+        {ports.keyframePorts &&
+          keyframeSlots.map((kf) => (
+            <PortRow
+              key={kf.port}
+              id={kf.port}
+              kind="image"
+              connectable={!locked}
+              className={`nodrag ${kf.filled ? "port-filled" : "port-empty"}`}
+              label={kf.label}
+              title={kf.filled?.label}
+            >
+              {kf.filled ? (
+                kf.filled.absPath && (
+                  <HoverButton
+                    className="port-thumb nodrag"
+                    aria-label="放大预览"
+                    info={portThumbHoverInfo(kf.filled.label, "放大预览")}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={() => kf.edgeRef && previewNode(kf.edgeRef.from[0])}
+                  >
+                    <img {...LAZY_IMAGE} src={port.media.thumbUrl(kf.filled.absPath)} alt={kf.filled.label} draggable={false} />
+                  </HoverButton>
+                )
+              ) : (
+                <span className="port-hint">{KEYFRAME_EMPTY_HINT[kf.port]}</span>
+              )}
+            </PortRow>
+          ))}
         {slots.map((slot) => {
           if (slot.kind === "overlay") {
             return (

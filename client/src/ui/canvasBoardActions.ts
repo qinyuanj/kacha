@@ -5,6 +5,7 @@ import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { isVideoResult, type Board } from "../core/board";
 import type { CapabilityTable } from "../core/capabilities";
 import { continueEditingChange, type BoardChange, type EditResult } from "../core/edit";
+import { modelSwitchConflict, videoModeSwitchConflict, type EdgeSwitchConflict } from "../core/videoSwitch";
 import { errorText } from "../core/errors";
 import type { ExpandOverrides } from "../core/expand";
 import { LOCKED_HINT, producerOf } from "../core/iterate";
@@ -201,6 +202,53 @@ function relocateAction(deps: CanvasBoardActionsDeps): BoardActions["relocate"] 
     })();
 }
 
+/** 带冲突确认的切换：无冲突直接应用；有不兼容图片连线时弹窗确认，确认后原子断开并切换，取消不动。 */
+function confirmSwitch(
+  deps: CanvasBoardActionsDeps,
+  conflict: EdgeSwitchConflict | null,
+  direct: BoardChange,
+  withDisconnect: BoardChange,
+): void {
+  if (!conflict) {
+    deps.apply(direct);
+    return;
+  }
+  void deps.port.ui
+    .ask(conflict.message, {
+      title: conflict.title,
+      kind: "warning",
+      okLabel: conflict.okLabel,
+      cancelLabel: "取消",
+    })
+    .then((confirmed) => {
+      if (confirmed) deps.apply(withDisconnect);
+    });
+}
+
+function switchModelAction(deps: CanvasBoardActionsDeps): BoardActions["switchModel"] {
+  return (taskId, model) => {
+    const conflict = modelSwitchConflict(deps.boardRef.current, deps.table, taskId, model);
+    confirmSwitch(
+      deps,
+      conflict,
+      { kind: "setModel", taskId, model },
+      { kind: "setModel", taskId, model, disconnectConflicts: true },
+    );
+  };
+}
+
+function switchVideoModeAction(deps: CanvasBoardActionsDeps): BoardActions["switchVideoMode"] {
+  return (taskId, mode) => {
+    const conflict = videoModeSwitchConflict(deps.boardRef.current, deps.table, taskId, mode);
+    confirmSwitch(
+      deps,
+      conflict,
+      { kind: "setVideoParams", taskId, patch: { mode } },
+      { kind: "setVideoParams", taskId, patch: { mode }, disconnectConflicts: true },
+    );
+  };
+}
+
 /** 画布动作：右键菜单、节点按钮与放大预览共用的一套写入口。 */
 export function canvasBoardActions(deps: CanvasBoardActionsDeps): BoardActions {
   return {
@@ -210,6 +258,8 @@ export function canvasBoardActions(deps: CanvasBoardActionsDeps): BoardActions {
     availableModels: availableModels(deps.table, deps.discovery),
     concurrency: deps.concurrency,
     apply: (change) => void deps.apply(change),
+    switchModel: switchModelAction(deps),
+    switchVideoMode: switchVideoModeAction(deps),
     continueEditing: continueEditingAction(deps),
     setPromptDraft: setPromptDraftAction(deps),
     takePromptFocus: takePromptFocusAction(deps),

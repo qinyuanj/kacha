@@ -2,7 +2,7 @@
 // 全部是 Board → Board 的纯函数；「生成变体」只是父任务按该结果的任务目录重跑，见 run.ts。
 import { isVideoResult, type Board, type BoardEdge, type BoardNode, type PromptNode, type ResultNode, type TaskNode } from "./board";
 import { findModel, isRetiredModel, isSupported, isVideoModel, type CapabilityTable, type ModelCapability } from "./capabilities";
-import { canConnect, connect, IMAGE_PORT_PREFIX, imageEdges, sourceLayerRecord, syncImagePorts, type Verdict } from "./graph";
+import { canConnect, connect, IMAGE_PORT_PREFIX, imageEdges, nextImageTargetHandle, sourceLayerRecord, syncImagePorts, type Verdict } from "./graph";
 import { COLUMN_GAP, placeNear, PROMPT_NODE_SIZE, ROW_GAP, TASK_NODE_SIZE } from "./layout";
 import { defaultEditModel, type Discovery } from "./settings";
 import { defaultSizeSpec, type SizeSpec } from "./size";
@@ -114,7 +114,7 @@ export function addAsReference(board: Board, table: CapabilityTable, resultId: s
   if (node?.type !== "result") return { ok: false, reason: "只能把结果节点加为参考图" };
   if (isVideoResult(node)) return { ok: false, reason: "视频结果不能作为图片参考图" };
   if (sourceLayer !== null && !sourceLayerRecord(node.record, sourceLayer)) return { ok: false, reason: `图层${sourceLayer} 不在该结果的图层记录中` };
-  const c = { source: resultId, sourceHandle: "out", target: taskId, targetHandle: `${IMAGE_PORT_PREFIX}${imageEdges(board, taskId).length}` };
+  const c = { source: resultId, sourceHandle: "out", target: taskId, targetHandle: nextImageTargetHandle(board, table, taskId) };
   const verdict = canConnect(board, table, c);
   if (!verdict.ok) return verdict;
   let edges = connect(board, c);

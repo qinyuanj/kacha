@@ -4,7 +4,7 @@
 // 任务 = 模型、尺寸、不可运行原因、状态详情；连线 = 区域数、来源图层；置灰动作 = 不可用原因。提示词节点无。
 import { isVideoResult, type BoardEdge, type ReferenceNode, type ResultNode } from "./board";
 import type { MenuItem } from "./contextMenu";
-import { imagePortIndex } from "./graph";
+import { imagePortIndex, isKeyframePort, keyframePortLabel } from "./graph";
 import type { TaskStatus } from "./run";
 import { recordParamsSummary } from "./sendSummary";
 import type { SizeSpec } from "./size";
@@ -174,9 +174,13 @@ export function taskHoverInfo({
   ];
 }
 
-/** 用户图片线才有：区域数与来源图层；提示词线、系统连线为空。 */
+/** 用户图片线才有：关键帧显示端口名与来源图层，参考图显示区域数与来源图层；提示词线、系统连线为空。 */
 export function edgeHoverInfo(edge: BoardEdge): HoverInfo {
-  if (edge.system || imagePortIndex(edge.to[1]) === null) return [];
+  if (edge.system) return [];
+  if (isKeyframePort(edge.to[1])) {
+    return [line("端口", keyframePortLabel(edge.to[1])), line("来源", edge.source_layer === null ? "合成图" : `图层 ${edge.source_layer}`)];
+  }
+  if (imagePortIndex(edge.to[1]) === null) return [];
   const rects = edge.region?.rects.length ?? 0;
   return [line("区域", rects ? `${rects} 个修改区域` : "未框选"), line("来源", edge.source_layer === null ? "合成图" : `图层 ${edge.source_layer}`)];
 }
