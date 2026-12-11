@@ -83,6 +83,7 @@ interface Props {
   concurrency: number;
   runNodes: ReadonlyMap<string, NodeRunState>;
   handled: ReadonlySet<string>;
+  apiKeyConfigured?: boolean;
   onRun: (selectedIds: string[]) => void;
   onCancelTask: (taskId: string) => void;
   onRegenerate: (taskId: string, fromTaskId?: string) => void;
@@ -111,6 +112,7 @@ export function BoardCanvas({
   concurrency,
   runNodes,
   handled,
+  apiKeyConfigured = true,
   onRun,
   onCancelTask,
   onRegenerate,
@@ -136,7 +138,7 @@ export function BoardCanvas({
     expanded, setExpandOverrides, focusPrompt, focusPromptRef, requestPromptFocus, promptDrafts, setPromptDrafts,
   } = canvasSelection;
   const apply = useCanvasApply({ applyChange, toast, readOnly, setSelectedNodes, setSelectedEdges });
-  const canvasData = useCanvasData({ board, boardFile, userRoot, table, locked, handled, runNodes, applyChange });
+  const canvasData = useCanvasData({ board, boardFile, userRoot, table, locked, handled, runNodes, apiKeyConfigured, applyChange });
   const overlays = useCanvasOverlaysState({ flow, selectedRef, setSelectedNodes, clearPromptFocus: () => requestPromptFocus(null) });
   const overlayBlocked = isOverlayBlocked(overlays.dialogOpen, modalOpen);
   const overlayBlockedRef = useRef(overlayBlocked);

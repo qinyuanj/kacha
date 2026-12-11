@@ -140,8 +140,8 @@ export function interruptedCandidates(board: Board, handled: ReadonlySet<string>
   return board.nodes.flatMap((n) => (n.type === "task" ? candidateCopies(board, n, handled).map((id) => [n.id, id] as [string, string]) : []));
 }
 
-/** 重开后推导出的一份的状态：有结局记录按记录，没有 = 已中断。 */
-export type StoredStatus = TaskOutcome | { kind: "interrupted" };
+/** 重开后推导出的一份的状态：有结局记录按记录，未配置 API 密钥的续查任务为待续查，没有 = 已中断。 */
+export type StoredStatus = TaskOutcome | { kind: "interrupted" } | { kind: "awaiting_resume"; detail: string };
 
 /** 推导出已中断时要记的日志事件（task 类别）；「每个 task_id 只记一次」的去重见 createInterruptedLog。 */
 export interface InterruptedEvent {
@@ -159,8 +159,7 @@ type StoredStatusFs = Pick<TaskFs, "readFile"> & {
 
 type CandidateResult =
   | { kind: "status"; nodeId: string; taskId: string; status: StoredStatus }
-  | { kind: "resumable"; task: ResumeRequest }
-  | { kind: "skip" };
+  | { kind: "resumable"; task: ResumeRequest };
 
 async function hasVideoResultFile(fs: StoredStatusFs, userRoot: string, taskId: string): Promise<boolean> {
   if (!fs.isFile) return false;
@@ -179,14 +178,15 @@ async function inspectCandidate(
   if (outcome) return { kind: "status", nodeId, taskId, status: outcome };
   const remote = await readRemoteTask(fs, userRoot, taskId);
   if (!remote) return { kind: "status", nodeId, taskId, status: { kind: "interrupted" } };
-  if (await hasVideoResultFile(fs, userRoot, taskId)) return { kind: "skip" };
-  return { kind: "resumable", task: { taskNodeId: nodeId, taskId, remote, total } };
+  const hasLocalVideo = await hasVideoResultFile(fs, userRoot, taskId);
+  return { kind: "resumable", task: { taskNodeId: nodeId, taskId, remote, total, ...(hasLocalVideo ? { hasLocalVideo: true } : {}) } };
 }
 
 /**
  * 已存状态（#128 / #285）：对无结果且本次运行未经手的候选份逐份检查任务目录：
  * - 有结局记录（outcome.json）→ 按失败 / 已取消展示；
- * - 无结局但有 remote.json 且尚无 result.mp4 → 归入 resumable 交运行器自动续查（绝不误判已中断）；
+ * - 无结局但有 remote.json → 归入 resumable 交运行器自动续查或补全已落盘成片的结果节点（绝不误判已中断）；
+ *   若未配置 API 密钥且尚无本地成片，额外给出 awaiting_resume 提示；
  * - 无结局也无 remote.json → 推导为已中断，并产出 running → interrupted 日志事件。
  */
 export async function storedStatuses(
@@ -195,6 +195,7 @@ export async function storedStatuses(
   handled: ReadonlySet<string>,
   userRoot: string,
   boardFile: string,
+  options?: { apiKeyConfigured?: boolean },
 ): Promise<{ statuses: Map<string, NodeRunState>; interruptedEvents: InterruptedEvent[]; resumable: ResumeRequest[] }> {
   const interruptedEvents: InterruptedEvent[] = [];
   const resumable: ResumeRequest[] = [];
@@ -206,9 +207,15 @@ export async function storedStatuses(
   for (const item of inspected) {
     if (item.kind === "resumable") {
       resumable.push(item.task);
+      if (!item.task.hasLocalVideo && options?.apiKeyConfigured === false) {
+        statusEntries.push({
+          taskNodeId: item.task.taskNodeId,
+          total: item.task.total ?? total(item.task.taskNodeId),
+          copy: { taskId: item.task.taskId, status: { kind: "awaiting_resume", detail: "请配置 API 密钥，配置后将自动续查" } },
+        });
+      }
       continue;
     }
-    if (item.kind !== "status") continue;
     statusEntries.push({ taskNodeId: item.nodeId, total: total(item.nodeId), copy: { taskId: item.taskId, status: item.status } });
     if (item.status.kind === "interrupted") {
       interruptedEvents.push({ task_id: item.taskId, board_file: boardFile, task_node_id: item.nodeId, from_status: "running", to_status: "interrupted" });

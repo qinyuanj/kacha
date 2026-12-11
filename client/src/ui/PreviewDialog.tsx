@@ -8,9 +8,10 @@ import type { Rect01 } from "./previewLogic";
 import { shownRects, type Drag, type RegionMode } from "./previewLogic";
 
 import { clearRects, regionChange, removeSelected, toggleChecked, toggleSolo } from "./previewLogic";
-import { PreviewFooter, PreviewHeader, VideoMetaSidebar, VideoPreviewStage } from "./previewViews";
-import { PreviewStage } from "./previewViews";
-import { LayerSidebar, type PreviewLayer } from "./previewViews";
+import {
+  LayerSidebar, PreviewFooter, PreviewHeader, PreviewStage, type PreviewLayer,
+  VideoMetaSidebar, VideoPreviewFooter, VideoPreviewHeader, VideoPreviewStage,
+} from "./previewViews";
 import { exportAllImages, exportOneImage } from "./previewLogic";
 import { dragPoint, editStateOf, pointAt, rectsAfter, startDragAt } from "./previewLogic";
 import { initialEditTarget, previewLayers, previewOutlines, previewTargets } from "./previewLogic";
@@ -176,18 +177,7 @@ function VideoPreviewDialog({ req, toast, onClose }: Props) {
   return (
     <div className="modal-backdrop" onMouseDown={(e) => closeOnBackdrop(e, onClose)}>
       <div {...modalProps} className="modal modal-preview modal-preview-wide" aria-label={req.title}>
-        <PreviewHeader
-          title={req.title}
-          editing={null}
-          regionMode="overlay"
-          onRegionMode={() => {}}
-          solo={null}
-          showOutlines={false}
-          onShowOutlines={() => {}}
-          outlineCount={0}
-          onClose={onClose}
-          isVideo
-        />
+        <VideoPreviewHeader title={req.title} onClose={onClose} />
         <div className="preview-body">
           <VideoPreviewStage
             src={port.media.imageUrl(req.absPath)}
@@ -201,19 +191,7 @@ function VideoPreviewDialog({ req, toast, onClose }: Props) {
             onOpenTaskDir={() => void openVideoTaskDir()}
           />
         </div>
-        <PreviewFooter
-          editing={null}
-          targets={[]}
-          rects={[]}
-          selected={null}
-          regionMode="overlay"
-          first={0}
-          onRemove={() => {}}
-          onClear={() => {}}
-          onSave={() => {}}
-          onClose={onClose}
-          onStartEdit={() => {}}
-        />
+        <VideoPreviewFooter onClose={onClose} />
       </div>
     </div>
   );

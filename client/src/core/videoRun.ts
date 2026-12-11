@@ -2,9 +2,9 @@
 // 检查或创建远端任务 → 原子写入 remote.json → 受控时钟轮询（429/瞬时抖动退避重试）→ 流式直写 result.mp4 → 零依赖首帧封面提取。
 // 不直接调用 setTimeout / Date.now；所有 I/O 与时钟均经 RunDeps 注入。
 import type { VideoParams, VideoResultMeta } from "./board";
-import type { ModelCapability, VideoCapability } from "./capabilities";
+import { isSupported, type ModelCapability, type VideoCapability, type VideoResolution } from "./capabilities";
 import { CancelledError, errorText } from "./errors";
-import { GatewayError, type GatewayConfig } from "./gateway";
+import { GatewayError, type GatewayConfig, type GatewayErrorCategory } from "./gateway";
 import type { RunResult } from "./layout";
 import { joinPath } from "./paths";
 import { readRemoteTask, writeRemoteTask, type RemoteTaskRecord } from "./remoteTask";
@@ -12,7 +12,15 @@ import type { RunDeps, WrittenJob } from "./run";
 import type { SizeSpec } from "./size";
 import { LocalError } from "./taskDir";
 import { defaultVideoParams, resolvedVideoAspectRatio, videoWatermarkFixed } from "./video";
-import { createVideoTask, pollVideoTask, type VideoGenerationInput, type VideoPollResult, type VideoReferenceImage, type VideoTaskMeta } from "./videoGateway";
+import {
+  cancelVideoTask,
+  createVideoTask,
+  pollVideoTask,
+  type VideoGenerationInput,
+  type VideoPollResult,
+  type VideoReferenceImage,
+  type VideoTaskMeta,
+} from "./videoGateway";
 import { extractAndSaveVideoPoster, type VideoPosterOutcome } from "./videoPoster";
 
 /** 任务目录内视频成片文件名。 */
@@ -39,6 +47,8 @@ export interface VideoExecutionCallbacks {
   existingRemote?: RemoteTaskRecord;
   /** 取得并落盘（或读回复用）remote.json 后立即回调。 */
   onRemoteTask?: (remote: RemoteTaskRecord) => void;
+  /** 判断当前中止是否来自用户主动点击取消（而非关闭画板 detach），用于创建在途取消竞态补发远端取消。 */
+  isUserCancelled?: () => boolean;
   /** 轮询返回 pending / running 时回调。 */
   onPollStatus?: (poll: Extract<VideoPollResult, { status: "pending" | "running" }>) => void;
   /** 轮询阶段遇 429 或瞬时抖动按退避重试时回调。 */
@@ -49,10 +59,25 @@ export interface VideoExecutionCallbacks {
   onDownload?: (result: { ok: true; images: number } | { ok: false; error: unknown }) => void;
 }
 
-const RESOLUTION_SHORT_EDGE: Record<string, number> = {
+const RESOLUTION_SHORT_EDGE: Record<VideoResolution, number> = {
   "480P": 480,
   "720P": 720,
   "1080P": 1080,
+  "2K": 1440,
+  "4K": 2160,
+};
+
+const HTTP_DOWNLOAD_CATEGORY: Record<number, GatewayErrorCategory> = {
+  401: "auth",
+  403: "auth",
+  429: "rate_limited",
+};
+
+const DOWNLOAD_KIND_CATEGORY: Record<string, GatewayErrorCategory> = {
+  timeout: "network",
+  network: "network",
+  tooLarge: "invalid_response",
+  invalid: "invalid_response",
 };
 
 /** 按视频分辨率档与目标宽高比推导名义像素与 size_spec，供 task.json 与结果节点比例计算使用。 */
@@ -60,7 +85,7 @@ export function videoNominalSize(video: VideoCapability, params: VideoParams, ha
   const effectiveRatio = resolvedVideoAspectRatio(video, params, hasInputs);
   const ratioForCalc = effectiveRatio === "auto" ? video.fallback_ratio : effectiveRatio;
   const [rw, rh] = ratioForCalc.split(":").map(Number);
-  const shortEdge = RESOLUTION_SHORT_EDGE[params.resolution.toUpperCase()] ?? 720;
+  const shortEdge = RESOLUTION_SHORT_EDGE[params.resolution.toUpperCase() as VideoResolution] ?? 720;
   const valid = rw > 0 && rh > 0;
   const width = valid ? (rw >= rh ? Math.round((shortEdge * rw) / rh) : shortEdge) : Math.round((shortEdge * 16) / 9);
   const height = valid ? (rw >= rh ? shortEdge : Math.round((shortEdge * rh) / rw)) : shortEdge;
@@ -100,31 +125,46 @@ function isTransientPollError(error: unknown): error is GatewayError {
 }
 
 function mapHttpDownloadError(status: number, msg: string): GatewayError {
-  if (status === 401 || status === 403) return new GatewayError("auth", msg, status);
-  if (status === 429) return new GatewayError("rate_limited", msg, status);
-  if (status >= 500) return new GatewayError("server", msg, status);
-  return new GatewayError("rejected", msg, status);
+  const category = HTTP_DOWNLOAD_CATEGORY[status] ?? (status >= 500 ? "server" : "rejected");
+  return new GatewayError(category, msg, status);
+}
+
+function extractDownloadErrorFields(error: unknown): { kind: string; status: number | null; msg: string } {
+  const e = error as { kind?: unknown; status?: unknown; message?: unknown };
+  const kind = typeof e?.kind === "string" ? e.kind : "";
+  const status = typeof e?.status === "number" && e.status > 0 ? e.status : null;
+  const msg = typeof e?.message === "string" && e.message.trim() ? e.message.trim() : errorText(error);
+  return { kind, status, msg };
 }
 
 function mapDownloadError(error: unknown, signal?: AbortSignal): Error {
   if (signal?.aborted || error instanceof CancelledError) return new CancelledError();
   if (error instanceof GatewayError || error instanceof LocalError) return error;
-  const e = error as { kind?: unknown; status?: unknown; message?: unknown };
-  const msg = typeof e?.message === "string" && e.message.trim() ? e.message.trim() : errorText(error);
-  const status = typeof e?.status === "number" && e.status > 0 ? e.status : null;
-  if (e?.kind === "cancelled") return new CancelledError();
-  if (e?.kind === "timeout" || e?.kind === "network") return new GatewayError("network", msg, status);
-  if (e?.kind === "tooLarge" || e?.kind === "invalid") return new GatewayError("invalid_response", msg, status);
+  const { kind, status, msg } = extractDownloadErrorFields(error);
+  if (kind === "cancelled") return new CancelledError();
+  const kindCategory = DOWNLOAD_KIND_CATEGORY[kind];
+  if (kindCategory) return new GatewayError(kindCategory, msg, status);
   if (status !== null && status >= 400) return mapHttpDownloadError(status, msg);
   return new LocalError(`保存视频成片失败：${msg}`);
 }
 
 function videoReferencesOf(job: WrittenJob): VideoReferenceImage[] {
-  return job.input.references.map((ref) => ({
-    role: ref.port ?? "reference_image",
+  return job.input.references.map((ref, i) => ({
+    role: job.referencePorts?.[i] ?? "reference_image",
     mediaType: ref.mediaType,
     bytes: ref.bytes,
   }));
+}
+
+function fireLateRemoteCancel(
+  deps: RunDeps,
+  config: GatewayConfig,
+  model: ModelCapability & { video: VideoCapability },
+  remote: RemoteTaskRecord,
+  callbacks: VideoExecutionCallbacks,
+): void {
+  if (!callbacks.isUserCancelled?.() || !isSupported(model.video.supports_remote_cancel)) return;
+  void cancelVideoTask(config, remote, model, deps.videoProtocol).catch(() => undefined);
 }
 
 async function ensureRemoteTask(
@@ -152,7 +192,7 @@ async function ensureRemoteTask(
     watermark: videoWatermarkFixed(model.video),
     references,
   };
-  const created = await createVideoTask(config, input);
+  const created = await createVideoTask(config, input, deps.videoProtocol);
   const remote: RemoteTaskRecord = {
     remote_task_id: created.remoteTaskId,
     submitted_at: deps.now().toISOString(),
@@ -168,14 +208,40 @@ async function ensureRemoteTask(
     throw new LocalError(`写远端任务记录失败：${errorText(e)}`);
   }
   callbacks.onRemoteTask?.(remote);
-  if (signal?.aborted) throw new CancelledError();
+  if (signal?.aborted) {
+    // 创建在途期间用户主动点击取消：落盘 remote.json 后立即尽力补发一次远端取消。
+    fireLateRemoteCancel(deps, config, model, remote, callbacks);
+    throw new CancelledError();
+  }
   return remote;
 }
 
 type SucceededPoll = Extract<VideoPollResult, { status: "succeeded" }>;
 
-async function pollOnce(config: GatewayConfig, remote: RemoteTaskRecord): Promise<VideoPollResult> {
-  return pollVideoTask(config, remote);
+function terminalFailureError(poll: Extract<VideoPollResult, { status: "failed" | "expired" }>): GatewayError {
+  return new GatewayError("rejected", poll.reason, poll.status === "expired" ? 410 : null, poll.requestId);
+}
+
+async function pollStep(
+  deps: RunDeps,
+  config: GatewayConfig,
+  remote: RemoteTaskRecord,
+  policy: VideoPollPolicy,
+  callbacks: VideoExecutionCallbacks,
+  retries: number,
+  signal?: AbortSignal,
+): Promise<{ poll: VideoPollResult; retries: number } | { retryWaitMs: number; retries: number }> {
+  try {
+    const poll = await pollVideoTask(config, remote, deps.videoProtocol);
+    return { poll, retries: 0 };
+  } catch (e) {
+    if (signal?.aborted || e instanceof CancelledError) throw new CancelledError();
+    if (!isTransientPollError(e) || retries >= policy.transientBackoffMs.length) throw e;
+    const waitMs = policy.transientBackoffMs[retries];
+    const nextRetries = retries + 1;
+    callbacks.onPollRetry?.({ attempt: nextRetries, waitMs, error: e });
+    return { retryWaitMs: waitMs, retries: nextRetries };
+  }
 }
 
 async function pollUntilDone(
@@ -188,25 +254,19 @@ async function pollUntilDone(
 ): Promise<SucceededPoll> {
   const startedAt = deps.now().getTime();
   let intervalMs = policy.initialIntervalMs;
-  let transientRetries = 0;
+  let retries = 0;
 
   while (true) {
     if (signal?.aborted) throw new CancelledError();
-    let poll: VideoPollResult;
-    try {
-      poll = await pollOnce(config, remote);
-    } catch (e) {
-      if (signal?.aborted || e instanceof CancelledError) throw new CancelledError();
-      if (!isTransientPollError(e) || transientRetries >= policy.transientBackoffMs.length) throw e;
-      const waitMs = policy.transientBackoffMs[transientRetries++];
-      callbacks.onPollRetry?.({ attempt: transientRetries, waitMs, error: e });
-      await sleepWithSignal(deps.schedule, waitMs, signal);
+    const step = await pollStep(deps, config, remote, policy, callbacks, retries, signal);
+    retries = step.retries;
+    if ("retryWaitMs" in step) {
+      await sleepWithSignal(deps.schedule, step.retryWaitMs, signal);
       continue;
     }
-    transientRetries = 0;
+    const { poll } = step;
     if (poll.status === "succeeded") return poll;
-    if (poll.status === "failed") throw new GatewayError("rejected", poll.reason, null, poll.requestId);
-    if (poll.status === "expired") throw new GatewayError("rejected", poll.reason, 410, poll.requestId);
+    if ("reason" in poll) throw terminalFailureError(poll);
     callbacks.onPollStatus?.(poll);
     if (deps.now().getTime() - startedAt >= policy.maxWaitMs) {
       throw new GatewayError("network", "视频生成轮询超时", null, poll.requestId);
@@ -258,7 +318,8 @@ function buildVideoResultMeta(planVideo: VideoParams, pollMeta: VideoTaskMeta | 
 
 /**
  * 执行一个异步视频任务（写完任务目录之后）：
- * 复用或创建远端任务 → 写 remote.json → 受控轮询 → 流式下载 result.mp4 → 零依赖提取 poster.jpg。
+ * 若本地已落盘 result.mp4（崩溃恢复场景），跳过轮询与下载直接补截封面并产出结果；
+ * 否则复用或创建远端任务 → 写 remote.json → 受控轮询 → 流式下载 result.mp4 → 零依赖提取 poster.jpg。
  */
 export async function executeVideoJob(
   deps: RunDeps,
@@ -277,14 +338,22 @@ export async function executeVideoJob(
   const config: GatewayConfig = { baseUrl: args.baseUrl, apiKey: args.apiKey, fetch: deps.fetch };
   const policy = resolvePollPolicy(deps.videoPollPolicy);
 
-  const remote = await ensureRemoteTask(deps, config, model, job, userRoot, callbacks, signal);
-  const done = await pollUntilDone(deps, config, remote, policy, callbacks, signal);
-  const downloaded = await downloadVideoResult(deps, userRoot, job.relDir, done, signal, callbacks.onDownload);
+  const absPath = joinPath(userRoot, ...job.relDir.split("/"), VIDEO_RESULT_FILE);
+  const relPath = `${job.relDir}/${VIDEO_RESULT_FILE}`;
+  const hasLocalVideo = deps.isFile ? await deps.isFile(absPath).catch(() => false) : false;
+
+  let pollMeta: VideoTaskMeta | undefined;
+  if (!hasLocalVideo) {
+    const remote = await ensureRemoteTask(deps, config, model, job, userRoot, callbacks, signal);
+    const done = await pollUntilDone(deps, config, remote, policy, callbacks, signal);
+    await downloadVideoResult(deps, userRoot, job.relDir, done, signal, callbacks.onDownload);
+    pollMeta = done.meta;
+  }
   const poster = await extractAndSaveVideoPoster(deps, {
     userRoot,
     relDir: job.relDir,
-    videoAbsPath: downloaded.absPath,
-    videoRelPath: downloaded.relPath,
+    videoAbsPath: absPath,
+    videoRelPath: relPath,
     signal,
   });
   if (signal?.aborted) throw new CancelledError();
@@ -294,11 +363,11 @@ export async function executeVideoJob(
   return {
     taskId: job.taskNodeId,
     submittedTaskId: job.taskId,
-    file: downloaded.file,
-    path: downloaded.relPath,
+    file: VIDEO_RESULT_FILE,
+    path: relPath,
     record: job.record,
     mediaType: "video",
     ...(poster.posterRelPath ? { poster: poster.posterRelPath } : {}),
-    video: buildVideoResultMeta(planVideo, done.meta, poster),
+    video: buildVideoResultMeta(planVideo, pollMeta, poster),
   };
 }

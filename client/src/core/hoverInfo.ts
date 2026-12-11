@@ -133,6 +133,8 @@ function statusLines(status: TaskStatus): HoverLine[] {
       return [line("状态", status.gatewayMayContinue ? `已取消：${CANCELLED_HINT}` : "已取消")];
     case "interrupted":
       return [line("状态", `已中断：${INTERRUPTED_HINT}`)];
+    case "awaiting_resume":
+      return [line("状态", "待续查"), line("说明", status.detail)];
   }
 }
 
@@ -178,11 +180,11 @@ export function taskHoverInfo({
 export function edgeHoverInfo(edge: BoardEdge): HoverInfo {
   if (edge.system) return [];
   if (isKeyframePort(edge.to[1])) {
-    return [line("端口", keyframePortLabel(edge.to[1])), line("来源", edge.source_layer === null ? "合成图" : `图层 ${edge.source_layer}`)];
+    return [line("端口", keyframePortLabel(edge.to[1])), line("来源", edge.source_layer === null ? "底图" : `图层 ${edge.source_layer}`)];
   }
   if (imagePortIndex(edge.to[1]) === null) return [];
   const rects = edge.region?.rects.length ?? 0;
-  return [line("区域", rects ? `${rects} 个修改区域` : "未框选"), line("来源", edge.source_layer === null ? "合成图" : `图层 ${edge.source_layer}`)];
+  return [line("区域", rects ? `${rects} 个修改区域` : "未框选"), line("来源", edge.source_layer === null ? "底图" : `图层 ${edge.source_layer}`)];
 }
 
 /** 动作条 / 菜单条目：动作名，置灰时加不可用原因。 */

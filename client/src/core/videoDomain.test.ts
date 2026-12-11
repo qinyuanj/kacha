@@ -55,6 +55,7 @@ import {
   TEST_VIDEO_ECONOMY_ID,
   TEST_VIDEO_MODEL_ID,
 } from "./testing/videoCapabilities";
+import { registerTestVideoProtocol } from "./testing/videoProtocol";
 
 describe("视频能力表 schema、校验与覆盖合并（#281 AC1 / AC5）", () => {
   it("内置上架清单不提前上架未经实测的视频 / HappyWan 模型", () => {
@@ -104,7 +105,7 @@ describe("视频能力表 schema、校验与覆盖合并（#281 AC1 / AC5）", (
     expect(findModel(second.table, TEST_VIDEO_MODEL_ID)?.video?.default_resolution).toBe("1080P");
   });
 
-  it("非法视频字段校验失败（非法媒体类型、缺 video 对象、非法分辨率档、越界默认时长与快捷档、自动比例冲突）", () => {
+  it("非法视频字段校验失败（非法媒体类型、缺 video 对象、非法分辨率档、越界默认时长与快捷档、自动宽高比冲突）", () => {
     const cases: [string, Record<string, unknown>][] = [
       ["非法 media_type", makeTestVideoModelRaw({ media_type: "audio" })],
       ["video 缺失", { ...makeTestVideoModelRaw(), video: undefined }],
@@ -816,15 +817,49 @@ describe("视频输入模式互斥端口、切模式确认与发送计划（#282
     expect(kfPlan.negativeInlined).toBe(false);
     expect(kfPlan.referenceProblems).toEqual({ issues: [], warnings: [], unreferenced: [] });
 
-    // 无原生负向字段模型：非空负向内联拼入发送文本（中英文均遵循既有规则）
-    const inlineModel = findModel(ctx.table, "video-inline-neg")!;
-    const zhInline = planSend(inlineModel, [], "清晨森林微风", "闪烁, 畸变", { videoMode: "keyframe", keyframeCount: 1 });
-    expect(zhInline.negativeInlined).toBe(true);
-    expect(zhInline.nativeNegativePrompt).toBeNull();
-    expect(zhInline.text).toBe("清晨森林微风\n避免出现：闪烁, 畸变");
+    // 无原生负向字段模型：端到端验证允许连线 → 可运行无阻断 → sendPlanOf 内联拼入发送文本
+    const cleanupProtocol = registerTestVideoProtocol();
+    try {
+      const inlineCtx = setupVideoHarness([
+        makeTestVideoModelRaw({
+          model_id: "video-inline-neg",
+          display_name: "无原生负向视频（测试）",
+          tier: "economy",
+          video: { supports_negative_prompt: "unsupported" },
+        }),
+      ]);
+      inlineCtx.run({ kind: "setModel", taskId: inlineCtx.taskId, model: "video-inline-neg" });
+      const inlineModel = findModel(inlineCtx.table, "video-inline-neg")!;
+      expect(taskPorts(inlineCtx.board, inlineCtx.table, inlineCtx.taskId).negative).toBe(true);
 
-    const enInline = planSend(inlineModel, [], "Ocean waves at sunset", "blurry, watermark", { videoMode: "keyframe", keyframeCount: 1 });
-    expect(enInline.text).toBe("Ocean waves at sunset\nAvoid: blurry, watermark");
+      inlineCtx.run({ kind: "newPrompt", at: [0, 80] });
+      const inlineNegId = inlineCtx.board.nodes[inlineCtx.board.nodes.length - 1].id;
+      inlineCtx.run({ kind: "editPrompt", promptId: inlineNegId, text: "闪烁, 畸变" });
+      expect(
+        canConnect(inlineCtx.board, inlineCtx.table, {
+          source: inlineNegId,
+          sourceHandle: "out",
+          target: inlineCtx.taskId,
+          targetHandle: "negative",
+        }),
+      ).toEqual({ ok: true });
+      inlineCtx.run({ kind: "connect", connection: { source: inlineNegId, sourceHandle: "out", target: inlineCtx.taskId, targetHandle: "negative" } });
+      inlineCtx.run({ kind: "editPrompt", promptId: inlineCtx.promptId, text: "清晨森林微风" });
+
+      const inlineFacts = { missingNodes: new Set<string>(), alphaByNode: new Map<string, boolean>(), discovery: inlineCtx.discovery, concurrency: 2 };
+      const inlineView = taskView(inlineCtx.board, inlineCtx.table, inlineCtx.taskId, inlineFacts)!;
+      expect(inlineView.reasons).toEqual([]);
+
+      const zhInline = sendPlanOf(inlineCtx.board, inlineCtx.table, inlineCtx.taskId)!;
+      expect(zhInline.negativeInlined).toBe(true);
+      expect(zhInline.nativeNegativePrompt).toBeNull();
+      expect(zhInline.text).toBe("清晨森林微风\n避免出现：闪烁, 畸变");
+
+      const enInline = planSend(inlineModel, [], "Ocean waves at sunset", "blurry, watermark", { videoMode: "keyframe", keyframeCount: 1 });
+      expect(enInline.text).toBe("Ocean waves at sunset\nAvoid: blurry, watermark");
+    } finally {
+      cleanupProtocol();
+    }
 
     // multi_reference 模式：跳过图片编辑前后缀，仅校验图N越界与未引用
     ctx.run({ kind: "setVideoParams", taskId: ctx.taskId, patch: { mode: "multi_reference" }, disconnectConflicts: true });
@@ -843,49 +878,54 @@ describe("视频输入模式互斥端口、切模式确认与发送计划（#282
   });
 
   it("视频任务二次确认携带份数（含并发截断）、单条时长与一致发送文本，单任务提交也必须确认", () => {
-    const ctx = setupVideoHarness();
-    const r1 = ctx.addRef("kf");
-    ctx.run({ kind: "connect", connection: { source: r1, sourceHandle: "out", target: ctx.taskId, targetHandle: FIRST_FRAME_PORT } });
-    ctx.run({ kind: "setCount", taskId: ctx.taskId, count: 4 });
-    ctx.run({ kind: "setVideoParams", taskId: ctx.taskId, patch: { duration: 15 } });
+    const cleanupProtocol = registerTestVideoProtocol();
+    try {
+      const ctx = setupVideoHarness();
+      const r1 = ctx.addRef("kf");
+      ctx.run({ kind: "connect", connection: { source: r1, sourceHandle: "out", target: ctx.taskId, targetHandle: FIRST_FRAME_PORT } });
+      ctx.run({ kind: "setCount", taskId: ctx.taskId, count: 4 });
+      ctx.run({ kind: "setVideoParams", taskId: ctx.taskId, patch: { duration: 15 } });
 
-    const facts = { missingNodes: new Set<string>(), alphaByNode: new Map<string, boolean>(), discovery: ctx.discovery, concurrency: 2 };
-    const items = buildConfirmItems(ctx.board, ctx.table, [ctx.taskId], facts);
-    expect(items).toHaveLength(1);
-    const [item] = items;
-    expect(item.video).toEqual({
-      mode: "keyframe",
-      modeLabel: "首尾帧",
-      durationLabel: "15s",
-      copiesSet: 4,
-      copiesActual: 2,
-      inputSummary: "仅首帧",
-    });
-    expect(item.paramsSummary).toContain("自动比例");
-    expect(item.send?.text).toBe("海面日出慢镜头推进");
+      const facts = { missingNodes: new Set<string>(), alphaByNode: new Map<string, boolean>(), discovery: ctx.discovery, concurrency: 2 };
+      const items = buildConfirmItems(ctx.board, ctx.table, [ctx.taskId], facts);
+      expect(items).toHaveLength(1);
+      const [item] = items;
+      expect(item.video).toEqual({
+        mode: "keyframe",
+        modeLabel: "首尾帧",
+        durationLabel: "15s",
+        copiesSet: 4,
+        copiesActual: 2,
+        inputSummary: "仅首帧",
+      });
+      expect(item.paramsSummary).toContain("自动宽高比");
+      expect(item.send?.text).toBe("海面日出慢镜头推进");
 
-    // 即使单个干净任务且无截断（concurrency: 4、count: 1），视频任务在请求形态就绪后也必须弹出二次确认
-    ctx.run({ kind: "setCount", taskId: ctx.taskId, count: 1 });
-    const cleanItems = buildConfirmItems(ctx.board, ctx.table, [ctx.taskId], { ...facts, concurrency: 4 });
-    expect(cleanItems[0].warnings).toEqual([]);
-    // happywan_video_async 已接入：无阻断、无警告的单条视频任务仍进入二次确认而非静默直接提交
-    expect(cleanItems[0].reasons).toEqual([]);
-    expect(runDispatch(cleanItems)).toEqual({ kind: "confirm" });
+      // 即使单个干净任务且无截断（concurrency: 4、count: 1），视频任务在请求形态就绪后也必须弹出二次确认
+      ctx.run({ kind: "setCount", taskId: ctx.taskId, count: 1 });
+      const cleanItems = buildConfirmItems(ctx.board, ctx.table, [ctx.taskId], { ...facts, concurrency: 4 });
+      expect(cleanItems[0].warnings).toEqual([]);
+      // 测试协议已注册：无阻断、无警告的单条视频任务仍进入二次确认而非静默直接提交
+      expect(cleanItems[0].reasons).toEqual([]);
+      expect(runDispatch(cleanItems)).toEqual({ kind: "confirm" });
 
-    // 未接入的 request_shape 依然按 requestShapeMissing 阻断并返回 toast
-    const unimplementedTable = tableWithTestVideoModels([
-      makeTestVideoModelRaw({ model_id: "unimplemented-video-test", display_name: "未接入视频", request_shape: "future_video_shape" }),
-    ]);
-    const unimplementedBoard = {
-      ...ctx.board,
-      nodes: ctx.board.nodes.map((n) => (n.id === ctx.taskId && n.type === "task" ? { ...n, model: "unimplemented-video-test" } : n)),
-    };
-    const blockedItems = buildConfirmItems(unimplementedBoard, unimplementedTable, [ctx.taskId], {
-      ...facts,
-      concurrency: 4,
-      discovery: { ids: ["unimplemented-video-test"], source: "live", fetchedAt: "2026-04-16T00:00:00Z" },
-    });
-    expect(blockedItems[0].reasons.map((r) => r.kind)).toEqual(["requestShapeMissing"]);
-    expect(runDispatch(blockedItems).kind).toBe("toast");
+      // 未接入的 request_shape 依然按 requestShapeMissing 阻断并返回 toast
+      const unimplementedTable = tableWithTestVideoModels([
+        makeTestVideoModelRaw({ model_id: "unimplemented-video-test", display_name: "未接入视频", request_shape: "future_video_shape" }),
+      ]);
+      const unimplementedBoard = {
+        ...ctx.board,
+        nodes: ctx.board.nodes.map((n) => (n.id === ctx.taskId && n.type === "task" ? { ...n, model: "unimplemented-video-test" } : n)),
+      };
+      const blockedItems = buildConfirmItems(unimplementedBoard, unimplementedTable, [ctx.taskId], {
+        ...facts,
+        concurrency: 4,
+        discovery: { ids: ["unimplemented-video-test"], source: "live", fetchedAt: "2026-04-16T00:00:00Z" },
+      });
+      expect(blockedItems[0].reasons.map((r) => r.kind)).toEqual(["requestShapeMissing"]);
+      expect(runDispatch(blockedItems).kind).toBe("toast");
+    } finally {
+      cleanupProtocol();
+    }
   });
 });

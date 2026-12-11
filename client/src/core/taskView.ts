@@ -5,7 +5,7 @@ import { findTask, runCopies, type Board, type BoardEdge, type TaskNode } from "
 import { findModel, isRetiredModel, isSupported, isVideoModel, layerMaxImagesRuleOf, LITE_RETIRED_HINT, textRecognitionSupported, transparentRuleOf, workflowFor, type CapabilityTable, type LayerMaxImagesRule, type ModelCapability, type SizeRule, type VideoCapability, type WorkflowName } from "./capabilities";
 import { videoModeLabel, videoModeOf, videoParamIssues } from "./video";
 import { buildGenerationRequest, isFlashShape, isLayerSize, isRequestShapeImplemented, isSeedreamShape, LAYER_SIZES_TEXT, TEXT_TO_IMAGE_PATH } from "./gateway";
-import { isVideoRequestShapeImplemented } from "./videoGateway";
+import { videoProtocols } from "./videoGateway";
 import { chainedEdit, imageEdges, imageKey, imagePortSlots, imageSources, keyframeEdges, promptText, referencePolicy, workflowOf } from "./graph";
 import { MAX_REGIONS } from "./overlay";
 import { effectiveRegionRender, expandImageEdges, type PortSlot } from "./region";
@@ -400,7 +400,7 @@ function availabilityReasons(table: CapabilityTable, discovery: Discovery, model
   if (model.tier === null) out.push(reason("modelUnshelved", `模型 ${model.display_name} 未上架`));
   const unavailable = modelAvailabilityIssue(table, discovery, model.model_id);
   if (unavailable) out.push(reason("modelNotFromGateway", unavailable));
-  if (!isRequestShapeImplemented(model) && !isVideoRequestShapeImplemented(model)) {
+  if (!isRequestShapeImplemented(model) && !videoProtocols.has(model.request_shape)) {
     out.push(reason("requestShapeMissing", `模型 ${model.display_name} 的请求形态尚未接入`));
   }
   return out;
@@ -427,9 +427,6 @@ function videoModelReasons(board: Board, model: ModelCapability & { video: Video
     out.push(reason("tooManyReferences", `参考图 ${refEdges.length} 张超出模型上限 ${max} 张`));
   }
   out.push(...regionReasons([...kfEdges, ...refEdges], model));
-  if (hasEdge(board, task.id, "negative") && !isSupported(model.video.supports_negative_prompt)) {
-    out.push(reason("negativeUnsupported", "模型不支持负向提示词"));
-  }
   for (const text of videoParamIssues(model.video, task.video)) out.push(reason("sizeUnsupported", text));
   return out;
 }

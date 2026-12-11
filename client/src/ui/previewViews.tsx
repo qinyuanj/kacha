@@ -13,30 +13,56 @@ import {
 export interface PreviewLayer { record: LayerRecord; absPath: string }
 const CORNERS = ["nw", "ne", "sw", "se"] as const;
 
+export function VideoPreviewHeader({ title, onClose }: { title: string; onClose(): void }) {
+  return (
+    <div className="modal-head">
+      <h2>{title}</h2>
+      <span className="badge">视频</span>
+      <button className="link" onClick={onClose}>关闭</button>
+    </div>
+  );
+}
+
+export function VideoPreviewFooter({ onClose }: { onClose(): void }) {
+  return (
+    <div className="modal-foot">
+      <span className="muted modal-foot-note" />
+      <button onClick={onClose}>关闭</button>
+    </div>
+  );
+}
+
+function RegionModeSelect({ value, onChange }: { value: RegionMode; onChange(mode: RegionMode): void }) {
+  return (
+    <label className="small">区域表达
+      <select aria-label="区域表达" value={value} onChange={(e) => onChange(e.target.value as RegionMode)}>
+        <option value="overlay">高亮叠加</option><option value="bbox">坐标框</option><option value="point">坐标点（框中心）</option>
+      </select>
+    </label>
+  );
+}
+
+function OutlineToggle({ checked, onChange }: { checked: boolean; onChange(show: boolean): void }) {
+  return (
+    <label className="small" title="本次编辑框选的修改区域（只读）">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />区域轮廓
+    </label>
+  );
+}
+
 export function PreviewHeader(props: {
   title: string; editing: RegionTarget | null; regionMode: RegionMode; onRegionMode(mode: RegionMode): void;
   solo: number | null; showOutlines: boolean; onShowOutlines(show: boolean): void; outlineCount: number; onClose(): void;
-  isVideo?: boolean;
 }) {
-  const { editing, regionMode, solo, showOutlines, outlineCount, isVideo } = props;
+  const { editing, regionMode, solo, showOutlines, outlineCount } = props;
+  const showOutlineControl = outlineCount > 0 && !editing;
   return (
     <div className="modal-head">
       <h2>{props.title}</h2>
-      {isVideo && <span className="badge">视频</span>}
-      {!isVideo && editing && <span className="badge">编辑区域：{editing.label}</span>}
-      {!isVideo && editing?.coordinateAvailable && (
-        <label className="small">区域表达
-          <select aria-label="区域表达" value={regionMode} onChange={(e) => props.onRegionMode(e.target.value as RegionMode)}>
-            <option value="overlay">高亮叠加</option><option value="bbox">坐标框</option><option value="point">坐标点（框中心）</option>
-          </select>
-        </label>
-      )}
-      {!isVideo && solo !== null && <span className="badge">单层：图层{solo + 1}</span>}
-      {!isVideo && outlineCount > 0 && !editing && (
-        <label className="small" title="本次编辑框选的修改区域（只读）">
-          <input type="checkbox" checked={showOutlines} onChange={(e) => props.onShowOutlines(e.target.checked)} />区域轮廓
-        </label>
-      )}
+      {editing && <span className="badge">编辑区域：{editing.label}</span>}
+      {editing?.coordinateAvailable && <RegionModeSelect value={regionMode} onChange={props.onRegionMode} />}
+      {solo !== null && <span className="badge">单层：图层{solo + 1}</span>}
+      {showOutlineControl && <OutlineToggle checked={showOutlines} onChange={props.onShowOutlines} />}
       <button className="link" onClick={props.onClose}>关闭</button>
     </div>
   );

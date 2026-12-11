@@ -136,6 +136,18 @@ describe("工作台动作、回调、视图、外壳与上下文", () => {
     await startRun({ userRoot: "/root", target: {} as never, concurrency: 2, submit: async () => ["fail"], toast }, b, ["t1"]);
     expect(await mayStopTasks(0, vi.fn())).toBe(true);
     expect(await mayStopTasks(1, async () => false)).toBe(false);
+    const askVideoOnly = vi.fn(async () => true);
+    await closeBoard({ pending: () => 2, resumablePending: () => 2, ask: askVideoOnly, closeRunner: vi.fn(), closeSessions: async () => undefined }, "k1");
+    expect(askVideoOnly).toHaveBeenCalledWith(
+      expect.stringContaining("重开画板时会自动续查"),
+      expect.objectContaining({ okLabel: "关闭画板" }),
+    );
+    const askMixed = vi.fn(async () => true);
+    await closeBoard({ pending: () => 3, resumablePending: () => 1, ask: askMixed, closeRunner: vi.fn(), closeSessions: async () => undefined }, "k1");
+    expect(askMixed).toHaveBeenCalledWith(
+      expect.stringContaining("重开画板时会自动续查"),
+      expect.objectContaining({ okLabel: "确认关闭" }),
+    );
     await closeBoard({ pending: () => 0, ask: async () => true, closeRunner: vi.fn(), closeSessions: async () => undefined }, "k1");
     await discardMissing({ ask: async () => true, closeRunner: vi.fn(), dropSession: vi.fn() }, "k1");
     await deleteBoardAt({ keyOf: () => "k1", pending: () => 0, ask: async () => true, closeRunner: vi.fn(), deleteSessions: async () => undefined, removeDirect: async () => undefined }, "/a");

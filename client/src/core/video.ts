@@ -1,4 +1,4 @@
-// 视频任务参数的安全默认值、归一化、无图自动比例解析、校验与白话摘要。
+// 视频任务参数的安全默认值、归一化、无图自动宽高比解析、校验与白话摘要。
 // 供 edit / taskView / submission / sendSummary / VideoParamsFields 共用。
 import type { TaskNode, VideoDuration, VideoInputMode, VideoParams } from "./board";
 import { isSupported, isVideoModel, type ModelCapability, type VideoCapability } from "./capabilities";
@@ -101,7 +101,7 @@ export function videoDurationLabel(duration: VideoDuration): string {
 /** 视频任务节点的白话参数摘要：分辨率档 · 宽高比 · 时长 · 音频 · 无水印。 */
 export function videoParamsSummary(video: VideoCapability, params: VideoParams, hasInputImages: boolean): string {
   const ratio = resolvedVideoAspectRatio(video, params, hasInputImages);
-  const ratioText = ratio === "auto" ? "自动比例" : ratio;
+  const ratioText = ratio === "auto" ? "自动宽高比" : ratio;
   const parts = [params.resolution, ratioText, videoDurationLabel(params.duration)];
   if (isSupported(video.audio.supported)) parts.push(params.audio ? "原生音频" : "静音");
   if (!videoWatermarkFixed(video)) parts.push("无水印");

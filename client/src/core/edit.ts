@@ -509,24 +509,32 @@ function validDurationPatch(duration: VideoParams["duration"] | undefined): bool
   return Number.isInteger(duration) && duration >= 1;
 }
 
+function resolveVideoModeBoard(
+  board: Board,
+  change: ChangeOf<"setVideoParams">,
+  table: EditEnv["table"],
+  workflows: readonly string[],
+): { board: Board } | { hint: string } {
+  const nextMode = change.patch.mode;
+  if (nextMode === undefined) return { board };
+  if (!workflows.includes(nextMode)) return { hint: "当前模型不支持该视频输入模式" };
+  const conflict = videoModeSwitchConflict(board, table, change.taskId, nextMode);
+  if (conflict && !change.disconnectConflicts) return { hint: conflict.message };
+  return { board: conflict ? { ...board, edges: disconnect(board, conflict.edges) } : board };
+}
+
 function videoParamsDraft(board: Board, change: ChangeOf<"setVideoParams">, env: EditEnv): Draft {
   if (!validDurationPatch(change.patch.duration)) return { board };
   const task = board.nodes.find((n): n is TaskNode => n.id === change.taskId && n.type === "task");
   const model = task && findModel(env.table, task.model);
   if (!task || !isVideoModel(model)) return { board };
-  const nextMode = change.patch.mode;
-  if (nextMode !== undefined && !model.video.workflows.includes(nextMode)) {
-    return { board, hint: "当前模型不支持该视频输入模式" };
-  }
-  const conflict = nextMode !== undefined ? videoModeSwitchConflict(board, env.table, change.taskId, nextMode) : null;
-  if (conflict && !change.disconnectConflicts) return { board, hint: conflict.message };
-  const baseBoard = conflict ? { ...board, edges: disconnect(board, conflict.edges) } : board;
-  const next = mapTask(baseBoard, change.taskId, (t) => {
-    const current = t.video ?? defaultVideoParams(model.video);
-    const merged: VideoParams = { ...current, ...change.patch };
+  const resolved = resolveVideoModeBoard(board, change, env.table, model.video.workflows);
+  if ("hint" in resolved) return { board, hint: resolved.hint };
+  const next = mapTask(resolved.board, change.taskId, (t) => {
+    const merged: VideoParams = { ...(t.video ?? defaultVideoParams(model.video)), ...change.patch };
     return sameVideoParams(t.video, merged) ? t : { ...t, video: merged };
   });
-  return { board: next, step: { label: nextMode !== undefined ? "切换视频输入模式" : "修改视频参数" } };
+  return { board: next, step: { label: change.patch.mode !== undefined ? "切换视频输入模式" : "修改视频参数" } };
 }
 
 function edgeDraft(board: Board, change: ChangeOf<"moveImagePort" | "setRegion">): Draft {

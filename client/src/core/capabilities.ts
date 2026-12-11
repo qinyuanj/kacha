@@ -9,11 +9,12 @@ import {
   untestedVideoCapabilities,
   type MediaType,
   type VideoCapability,
+  type VideoResolution,
   type VideoWorkflow,
 } from "./videoCapability";
 
 export { MEDIA_TYPE_LABELS };
-export type { MediaType, VideoCapability, VideoWorkflow };
+export type { MediaType, VideoCapability, VideoResolution, VideoWorkflow };
 
 export const CAPABILITY_FORMAT_VERSION = 1;
 
@@ -423,30 +424,40 @@ function checkModel(value: unknown, path: string, errors: string[]): void {
   else if (mediaType === "image") checkImageModelFields(value, path, errors);
 }
 
-export function parseCapabilityTable(raw: unknown): ParseResult {
-  if (!isObject(raw)) return { ok: false, errors: ["能力表必须是 JSON 对象"] };
+function validateTableEnvelope(raw: unknown): { version: number; models: unknown[] } | string {
+  if (!isObject(raw)) return "能力表必须是 JSON 对象";
   const version = raw.format_version;
-  if (!Number.isInteger(version) || (version as number) < 1) return { ok: false, errors: ["format_version 必须是正整数"] };
+  if (!Number.isInteger(version) || (version as number) < 1) return "format_version 必须是正整数";
   if ((version as number) > CAPABILITY_FORMAT_VERSION) {
-    return { ok: false, errors: [`能力表 format_version ${version} 高于本应用支持的 ${CAPABILITY_FORMAT_VERSION}，请升级应用`] };
+    return `能力表 format_version ${version} 高于本应用支持的 ${CAPABILITY_FORMAT_VERSION}，请升级应用`;
   }
-  if (!Array.isArray(raw.models)) return { ok: false, errors: ["models 必须是数组"] };
+  if (!Array.isArray(raw.models)) return "models 必须是数组";
+  return { version: version as number, models: raw.models };
+}
+
+function collectModelErrors(models: unknown[]): string[] {
   const errors: string[] = [];
   const seen = new Set<string>();
-  raw.models.forEach((model, index) => {
+  models.forEach((model, index) => {
     checkModel(model, `models[${index}]`, errors);
     const id = isObject(model) ? model.model_id : undefined;
-    if (typeof id === "string") {
-      if (seen.has(id)) errors.push(`models[${index}].model_id 重复：${id}`);
-      seen.add(id);
-    }
+    if (typeof id !== "string") return;
+    if (seen.has(id)) errors.push(`models[${index}].model_id 重复：${id}`);
+    seen.add(id);
   });
+  return errors;
+}
+
+export function parseCapabilityTable(raw: unknown): ParseResult {
+  const envelope = validateTableEnvelope(raw);
+  if (typeof envelope === "string") return { ok: false, errors: [envelope] };
+  const errors = collectModelErrors(envelope.models);
   if (errors.length) return { ok: false, errors };
-  const models = raw.models.map((m) => {
+  const models = envelope.models.map((m) => {
     const obj = m as Record<string, unknown>;
     return obj.media_type === "video" ? normalizeVideoModel(obj) : (m as ModelCapability);
   });
-  return { ok: true, table: { format_version: version as number, models } };
+  return { ok: true, table: { format_version: envelope.version, models } };
 }
 
 function loadBuiltin(): CapabilityTable {

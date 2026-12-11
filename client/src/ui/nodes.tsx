@@ -111,8 +111,8 @@ export type TaskFlowNode = Node<
 >;
 
 const KEYFRAME_EMPTY_HINT: Record<KeyframePort, string> = {
-  [FIRST_FRAME_PORT]: "拖首帧图进来",
-  [LAST_FRAME_PORT]: "拖尾帧图进来",
+  [FIRST_FRAME_PORT]: "拖首帧进来",
+  [LAST_FRAME_PORT]: "拖尾帧进来",
 };
 
 const RATIO_HINT_MS = 4000;
@@ -139,20 +139,42 @@ function Thumb({ absPath, alt, onOpen }: { absPath: string; alt: string; onOpen?
   );
 }
 
-function MissingImage({ nodeId, name }: { nodeId: string; name: string }) {
+function MissingAsset({
+  nodeId,
+  name,
+  title,
+  searchHint,
+  pickHint,
+}: {
+  nodeId: string;
+  name: string;
+  title: string;
+  searchHint: string;
+  pickHint?: string;
+}) {
   const { relocate } = useBoardActions();
   return (
     <div className="thumb thumb-missing nodrag" onClick={(e) => e.stopPropagation()}>
-      <div>图片缺失</div>
+      <div>{title}</div>
       <div className="mono small">{name}</div>
       <div className="relocate">
-        <HoverButton onClick={() => relocate(nodeId, "search")} info={textHoverInfo("在数据目录中快速查找对应原图")}>
+        <HoverButton onClick={() => relocate(nodeId, "search")} info={textHoverInfo(searchHint)}>
           重新定位
         </HoverButton>
-        <button onClick={() => relocate(nodeId, "pick")}>选文件…</button>
+        {pickHint ? (
+          <HoverButton onClick={() => relocate(nodeId, "pick")} info={textHoverInfo(pickHint)}>
+            选文件…
+          </HoverButton>
+        ) : (
+          <button onClick={() => relocate(nodeId, "pick")}>选文件…</button>
+        )}
       </div>
     </div>
   );
+}
+
+function MissingImage({ nodeId, name }: { nodeId: string; name: string }) {
+  return <MissingAsset nodeId={nodeId} name={name} title="图片缺失" searchHint="在数据根中快速查找对应原图" />;
 }
 
 export function ImageNode({
@@ -360,20 +382,14 @@ export const ReferenceNodeView = memo(function ReferenceNodeView({ data, selecte
 });
 
 function MissingVideo({ nodeId, name }: { nodeId: string; name: string }) {
-  const { relocate } = useBoardActions();
   return (
-    <div className="thumb thumb-missing nodrag" onClick={(e) => e.stopPropagation()}>
-      <div>视频缺失</div>
-      <div className="mono small">{name}</div>
-      <div className="relocate">
-        <HoverButton onClick={() => relocate(nodeId, "search")} info={textHoverInfo("在数据目录中快速查找对应视频")}>
-          重新定位
-        </HoverButton>
-        <HoverButton onClick={() => relocate(nodeId, "pick")} info={textHoverInfo("手动选择本机视频文件导入并替换")}>
-          选文件…
-        </HoverButton>
-      </div>
-    </div>
+    <MissingAsset
+      nodeId={nodeId}
+      name={name}
+      title="视频缺失"
+      searchHint="在数据根中快速查找对应视频"
+      pickHint="手动选择本机视频文件导入并替换"
+    />
   );
 }
 
@@ -583,6 +599,12 @@ export function StatusBadge({ status }: { status: TaskStatus }) {
       return <span className="status status-queued">已取消</span>;
     case "interrupted":
       return <span className="status status-queued">已中断</span>;
+    case "awaiting_resume":
+      return (
+        <span className="status status-queued" title={status.detail}>
+          待配置 API 密钥续查
+        </span>
+      );
     case "backoff":
       return <span className="status status-backoff">网关限流，{Math.max(0, Math.ceil((status.retryAt - now) / 1000))} 秒后重试</span>;
     case "running": {

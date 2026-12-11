@@ -66,6 +66,140 @@ function VideoDurationInput({
   );
 }
 
+function VideoModeField({
+  mode: currentMode,
+  workflows,
+  locked,
+  onSwitchMode,
+}: {
+  mode: VideoInputMode;
+  workflows: readonly string[];
+  locked: boolean;
+  onSwitchMode: (mode: VideoInputMode) => void;
+}) {
+  return (
+    <div className="field video-mode-field">
+      <span className="field-label">输入</span>
+      <div className="video-mode-tabs" role="group" aria-label="视频输入模式">
+        {VIDEO_INPUT_MODES.map((mode) => {
+          const supported = workflows.includes(mode);
+          const active = currentMode === mode;
+          return (
+            <button
+              key={mode}
+              type="button"
+              className={`video-duration-preset ${active ? "active" : ""}`}
+              aria-pressed={active}
+              disabled={locked || !supported}
+              title={supported ? undefined : `当前模型不支持${videoModeLabel(mode)}模式`}
+              onClick={() => {
+                if (!active) onSwitchMode(mode);
+              }}
+            >
+              {videoModeLabel(mode)}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function VideoSizeFields({
+  params,
+  video,
+  hasImages,
+  locked,
+  patch,
+}: {
+  params: VideoParams;
+  video: VideoCapability;
+  hasImages: boolean;
+  locked: boolean;
+  patch: (next: Partial<VideoParams>) => void;
+}) {
+  const autoRatioText = hasImages ? "自动（跟随输入图）" : `自动（${video.fallback_ratio}）`;
+  const resSupported = video.resolutions.includes(params.resolution as VideoCapability["resolutions"][number]);
+  const ratioSupported = params.aspect_ratio === "auto" ? video.supports_auto_ratio : video.ratios.includes(params.aspect_ratio);
+  return (
+    <div className="field size-field">
+      <select aria-label="分辨率档" value={params.resolution} disabled={locked} onChange={(e) => patch({ resolution: e.target.value })}>
+        {!resSupported && <option value={params.resolution}>{params.resolution}（不支持）</option>}
+        {video.resolutions.map((res) => (
+          <option key={res} value={res}>
+            {res}
+          </option>
+        ))}
+      </select>
+      <select aria-label="宽高比" value={params.aspect_ratio} disabled={locked} onChange={(e) => patch({ aspect_ratio: e.target.value })}>
+        {video.supports_auto_ratio && <option value="auto">{autoRatioText}</option>}
+        {!ratioSupported && <option value={params.aspect_ratio}>{params.aspect_ratio}（不支持）</option>}
+        {video.ratios.map((ratio) => (
+          <option key={ratio} value={ratio}>
+            {ratio}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+function VideoDurationField({
+  duration,
+  rule,
+  locked,
+  onChange,
+}: {
+  duration: VideoDuration;
+  rule: VideoCapability["duration"];
+  locked: boolean;
+  onChange: (duration: VideoDuration) => void;
+}) {
+  return (
+    <div className="field video-duration-field">
+      <span className="field-label">时长</span>
+      <div className="video-duration-presets">
+        {rule.presets.map((sec) => (
+          <button
+            key={sec}
+            type="button"
+            className={`video-duration-preset ${duration === sec ? "active" : ""}`}
+            aria-pressed={duration === sec}
+            disabled={locked}
+            onClick={() => onChange(sec)}
+          >
+            {sec}s
+          </button>
+        ))}
+        {rule.supports_auto && (
+          <button
+            type="button"
+            className={`video-duration-preset ${duration === "auto" ? "active" : ""}`}
+            aria-pressed={duration === "auto"}
+            disabled={locked}
+            onClick={() => onChange("auto")}
+          >
+            自动
+          </button>
+        )}
+      </div>
+      <VideoDurationInput value={duration} min={rule.min} max={rule.max} disabled={locked} onCommit={onChange} />
+      <span className="muted small">秒</span>
+    </div>
+  );
+}
+
+function VideoAudioToggle({ audio, locked, onChange }: { audio: boolean; locked: boolean; onChange: (audio: boolean) => void }) {
+  return (
+    <div className="toggles">
+      <label>
+        <input type="checkbox" aria-label="原生音频" checked={audio} disabled={locked} onChange={(e) => onChange(e.target.checked)} />
+        原生音频
+      </label>
+    </div>
+  );
+}
+
 interface VideoParamsFieldsProps {
   node: TaskNode;
   video: VideoCapability;
@@ -78,117 +212,14 @@ interface VideoParamsFieldsProps {
 export function VideoParamsFields({ node, video, hasImages, locked, apply, onSwitchMode }: VideoParamsFieldsProps) {
   const params: VideoParams = node.video ?? defaultVideoParams(video);
   const patch = (next: Partial<VideoParams>) => apply({ kind: "setVideoParams", taskId: node.id, patch: next });
-  const autoRatioText = hasImages ? "自动（跟随输入图）" : `自动（${video.fallback_ratio}）`;
-  const resSupported = video.resolutions.includes(params.resolution as VideoCapability["resolutions"][number]);
-  const ratioSupported = params.aspect_ratio === "auto" ? video.supports_auto_ratio : video.ratios.includes(params.aspect_ratio);
 
   return (
     <div className="video-params nodrag">
-      <div className="field video-mode-field">
-        <span className="field-label">输入</span>
-        <div className="video-mode-tabs" role="group" aria-label="视频输入模式">
-          {VIDEO_INPUT_MODES.map((mode) => {
-            const supported = video.workflows.includes(mode);
-            const active = params.mode === mode;
-            return (
-              <button
-                key={mode}
-                type="button"
-                className={`video-duration-preset ${active ? "active" : ""}`}
-                aria-pressed={active}
-                disabled={locked || !supported}
-                title={supported ? undefined : `当前模型不支持${videoModeLabel(mode)}模式`}
-                onClick={() => {
-                  if (!active) onSwitchMode(mode);
-                }}
-              >
-                {videoModeLabel(mode)}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="field size-field">
-        <select
-          aria-label="分辨率档"
-          value={params.resolution}
-          disabled={locked}
-          onChange={(e) => patch({ resolution: e.target.value })}
-        >
-          {!resSupported && <option value={params.resolution}>{params.resolution}（不支持）</option>}
-          {video.resolutions.map((res) => (
-            <option key={res} value={res}>
-              {res}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="宽高比"
-          value={params.aspect_ratio}
-          disabled={locked}
-          onChange={(e) => patch({ aspect_ratio: e.target.value })}
-        >
-          {video.supports_auto_ratio && <option value="auto">{autoRatioText}</option>}
-          {!ratioSupported && <option value={params.aspect_ratio}>{params.aspect_ratio}（不支持）</option>}
-          {video.ratios.map((ratio) => (
-            <option key={ratio} value={ratio}>
-              {ratio}
-            </option>
-          ))}
-        </select>
-      </div>
-
-      <div className="field video-duration-field">
-        <span className="field-label">时长</span>
-        <div className="video-duration-presets">
-          {video.duration.presets.map((sec) => (
-            <button
-              key={sec}
-              type="button"
-              className={`video-duration-preset ${params.duration === sec ? "active" : ""}`}
-              aria-pressed={params.duration === sec}
-              disabled={locked}
-              onClick={() => patch({ duration: sec })}
-            >
-              {sec}s
-            </button>
-          ))}
-          {video.duration.supports_auto && (
-            <button
-              type="button"
-              className={`video-duration-preset ${params.duration === "auto" ? "active" : ""}`}
-              aria-pressed={params.duration === "auto"}
-              disabled={locked}
-              onClick={() => patch({ duration: "auto" })}
-            >
-              自动
-            </button>
-          )}
-        </div>
-        <VideoDurationInput
-          value={params.duration}
-          min={video.duration.min}
-          max={video.duration.max}
-          disabled={locked}
-          onCommit={(duration) => patch({ duration })}
-        />
-        <span className="muted small">秒</span>
-      </div>
-
+      <VideoModeField mode={params.mode} workflows={video.workflows} locked={locked} onSwitchMode={onSwitchMode} />
+      <VideoSizeFields params={params} video={video} hasImages={hasImages} locked={locked} patch={patch} />
+      <VideoDurationField duration={params.duration} rule={video.duration} locked={locked} onChange={(duration) => patch({ duration })} />
       {isSupported(video.audio.supported) && (
-        <div className="toggles">
-          <label>
-            <input
-              type="checkbox"
-              aria-label="原生音频"
-              checked={params.audio}
-              disabled={locked}
-              onChange={(e) => patch({ audio: e.target.checked })}
-            />
-            原生音频
-          </label>
-        </div>
+        <VideoAudioToggle audio={params.audio} locked={locked} onChange={(audio) => patch({ audio })} />
       )}
     </div>
   );

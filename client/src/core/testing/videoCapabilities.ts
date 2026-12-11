@@ -3,6 +3,7 @@ import { BUILTIN_TABLE, mergeOverride, parseCapabilityTable, type CapabilityTabl
 
 export const TEST_VIDEO_MODEL_ID = "happywan-video-2.6-test";
 export const TEST_VIDEO_ECONOMY_ID = "happywan-video-2.6-fast-test";
+export const TEST_VIDEO_REQUEST_SHAPE = "test_video_async";
 
 /** 符合 #281 契约的受控视频模型能力条目（覆盖表 JSON 形态）。 */
 export function makeTestVideoModelRaw(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -37,7 +38,7 @@ export function makeTestVideoModelRaw(overrides: Record<string, unknown> = {}): 
     tier: "flagship",
     media_type: "video",
     help_url: "https://example.invalid/happywan",
-    request_shape: "happywan_video_async",
+    request_shape: TEST_VIDEO_REQUEST_SHAPE,
     fixed_params: { watermark: false },
     video: { ...baseVideo, ...(typeof videoOverrides === "object" && videoOverrides !== null ? videoOverrides : {}) },
     ...rest,

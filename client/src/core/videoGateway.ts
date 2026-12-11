@@ -1,9 +1,8 @@
-// 异步视频网关协议抽象（#284 / ADR 0030）：
-// 按 request_shape 分派创建（createVideoTask）、轮询（pollVideoTask）与可选远端取消（cancelVideoTask）。
-// 复用 gateway.ts 的配置校验、鉴权头、脱敏与 HTTP 错误分类；未实测模型严禁写入 capabilities.builtin.json。
+// 异步视频网关协议抽象、注册与分派层：负责创建任务、轮询状态、尽力取消与敏感信息脱敏。
+// 不在生产代码中硬编码未实测的厂商协议端点；具体协议由已实测接入方注册或通过 RunDeps.videoProtocol 注入。
 import type { VideoParams } from "./board";
-import { isSupported, type ModelCapability, type VideoCapability } from "./capabilities";
-import { encodeDataUrl, GatewayError, redactSecret, sendGatewayJson, type GatewayConfig } from "./gateway";
+import { isSupported, isVideoModel, type ModelCapability, type VideoCapability } from "./capabilities";
+import { GatewayError, type FetchResponse, type GatewayConfig, type GatewayErrorCategory } from "./gateway";
 import type { RemoteTaskRecord } from "./remoteTask";
 
 export type VideoReferenceRole = "first_frame" | "last_frame" | "reference_image";
@@ -19,15 +18,13 @@ export interface VideoGenerationInput {
   text: string;
   nativeNegativePrompt: string | null;
   video: VideoParams;
-  /** 已解析的宽高比（无图 auto 已回落 fallback_ratio；有图可为 auto）。 */
   aspectRatio: string;
   watermark: boolean;
   references: VideoReferenceImage[];
 }
 
-export interface VideoTaskCreated {
+export interface VideoCreateResult {
   remoteTaskId: string;
-  initialStatus: "pending" | "running";
   pollPath?: string;
   requestId: string | null;
 }
@@ -37,212 +34,186 @@ export interface VideoTaskMeta {
   resolution?: string | null;
 }
 
+export type VideoPollStatus = "pending" | "running" | "succeeded" | "failed" | "expired";
+
 export type VideoPollResult =
-  | { status: "pending"; requestId: string | null }
-  | { status: "running"; progress?: number; requestId: string | null }
-  | {
-      status: "succeeded";
-      videoUrl: string;
-      downloadHeaders?: Record<string, string>;
-      meta?: VideoTaskMeta;
-      requestId: string | null;
-    }
-  | { status: "failed"; reason: string; code?: string; requestId: string | null }
-  | { status: "expired"; reason: string; requestId: string | null };
+  | { status: "pending" | "running"; requestId: string | null }
+  | { status: "succeeded"; videoUrl: string; downloadHeaders?: Record<string, string>; meta?: VideoTaskMeta; requestId: string | null }
+  | { status: "failed" | "expired"; reason: string; requestId: string | null };
 
-export interface VideoCancelResult {
-  supported: boolean;
-  cancelled: boolean;
-  requestId: string | null;
+export interface VideoProtocolHelpers {
+  encodeDataUrl(mediaType: string, bytes: Uint8Array): string;
+  mapStatus(raw: string): VideoPollStatus | null;
+  redactSecret(text: string, apiKey: string): string;
 }
 
-interface VideoRequestShape {
-  buildCreate(input: VideoGenerationInput): { path: string; headers?: Record<string, string>; body: Record<string, unknown> };
-  parseCreate(body: unknown, requestId: string | null): VideoTaskCreated;
-  buildPoll(remote: Pick<RemoteTaskRecord, "remote_task_id" | "poll_path">): { path: string; headers?: Record<string, string> };
-  parsePoll(body: unknown, requestId: string | null, apiKey: string): VideoPollResult;
-  buildCancel?(remote: Pick<RemoteTaskRecord, "remote_task_id">): { method: "POST" | "DELETE"; path: string; headers?: Record<string, string> };
+export interface VideoGatewayProtocol {
+  buildCreateRequest(input: VideoGenerationInput, helpers: VideoProtocolHelpers): { path: string; body: unknown; headers?: Record<string, string> };
+  parseCreateResponse(body: unknown, requestId: string | null, apiKey: string, helpers: VideoProtocolHelpers): VideoCreateResult;
+  buildPollRequest(remote: RemoteTaskRecord): { path: string; headers?: Record<string, string> };
+  parsePollResponse(body: unknown, requestId: string | null, apiKey: string, helpers: VideoProtocolHelpers): VideoPollResult;
+  buildCancelRequest?(remote: RemoteTaskRecord): { method: string; path: string; headers?: Record<string, string> } | null;
 }
 
-const HAPPYWAN_VIDEO_CREATE_PATH = "/api/v1/services/aigc/video-generation/video-synthesis";
-const HAPPYWAN_VIDEO_TASK_PREFIX = "/api/v1/tasks";
-const HAPPYWAN_ASYNC_SHAPE = "happywan_video_async";
+const protocols = new Map<string, VideoGatewayProtocol>();
 
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-const nonEmptyStr = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
-
-function assertNoMixedVideoRoles(references: readonly VideoReferenceImage[]): void {
-  const hasKeyframe = references.some((r) => r.role === "first_frame" || r.role === "last_frame");
-  const hasMultiRef = references.some((r) => r.role === "reference_image");
-  if (hasKeyframe && hasMultiRef) {
-    throw new GatewayError("config", "首尾帧与多参考图片不能同时提交");
-  }
-}
-
-function buildHappywanCreate(input: VideoGenerationInput): { path: string; headers: Record<string, string>; body: Record<string, unknown> } {
-  assertNoMixedVideoRoles(input.references);
-  const inputPayload: Record<string, unknown> = { prompt: input.text };
-  if (input.nativeNegativePrompt) inputPayload.negative_prompt = input.nativeNegativePrompt;
-  if (input.references.length > 0) {
-    inputPayload.media = input.references.map((ref) => ({ type: ref.role, url: encodeDataUrl(ref.mediaType, ref.bytes) }));
-  }
-  const parameters: Record<string, unknown> = {
-    resolution: input.video.resolution,
-    ratio: input.aspectRatio === "auto" ? "adaptive" : input.aspectRatio,
-    duration: input.video.duration === "auto" ? -1 : input.video.duration,
-    audio: input.video.audio,
-    watermark: input.watermark,
-  };
-  return {
-    path: HAPPYWAN_VIDEO_CREATE_PATH,
-    headers: { "X-DashScope-Async": "enable" },
-    body: { model: input.model.model_id, input: inputPayload, parameters },
-  };
-}
-
-function unwrapOutput(body: unknown): Record<string, unknown> | null {
-  if (!isObj(body)) return null;
-  return isObj(body.output) ? body.output : body;
-}
-
-function parseInitialStatus(raw: unknown): "pending" | "running" {
-  const upper = nonEmptyStr(raw)?.toUpperCase();
-  if (upper === "RUNNING" || upper === "PROCESSING" || upper === "IN_PROGRESS") return "running";
-  return "pending";
-}
-
-function parseHappywanCreate(body: unknown, requestId: string | null): VideoTaskCreated {
-  const out = unwrapOutput(body);
-  const remoteTaskId = nonEmptyStr(out?.task_id) ?? nonEmptyStr(out?.id);
-  if (!remoteTaskId) {
-    throw new GatewayError("invalid_response", "视频任务创建响应缺少远端任务编号", 200, requestId);
-  }
-  const pollPath = nonEmptyStr(out?.poll_path) ?? undefined;
-  return {
-    remoteTaskId,
-    initialStatus: parseInitialStatus(out?.task_status ?? out?.status),
-    ...(pollPath ? { pollPath } : {}),
-    requestId,
-  };
-}
-
-function buildHappywanPoll(remote: Pick<RemoteTaskRecord, "remote_task_id" | "poll_path">): { path: string } {
-  return { path: remote.poll_path ?? `${HAPPYWAN_VIDEO_TASK_PREFIX}/${encodeURIComponent(remote.remote_task_id)}` };
-}
-
-function buildHappywanCancel(remote: Pick<RemoteTaskRecord, "remote_task_id">): { method: "POST"; path: string } {
-  return { method: "POST", path: `${HAPPYWAN_VIDEO_TASK_PREFIX}/${encodeURIComponent(remote.remote_task_id)}/cancel` };
-}
-
-function parseStringRecord(raw: unknown): Record<string, string> | undefined {
-  if (!isObj(raw)) return undefined;
-  const entries = Object.entries(raw).filter(([, v]) => typeof v === "string") as [string, string][];
-  return entries.length ? Object.fromEntries(entries) : undefined;
-}
-
-function parseVideoUrl(out: Record<string, unknown>): string | null {
-  const nested = isObj(out.video) ? out.video.url : undefined;
-  const candidate = nonEmptyStr(out.video_url) ?? nonEmptyStr(nested) ?? nonEmptyStr(out.url);
-  return candidate && /^https?:\/\//i.test(candidate) ? candidate : null;
-}
-
-function parseVideoMeta(out: Record<string, unknown>): VideoTaskMeta | undefined {
-  const durRaw = out.duration_sec ?? out.duration ?? out.video_duration;
-  const durationSec = typeof durRaw === "number" && Number.isFinite(durRaw) && durRaw > 0 ? durRaw : null;
-  const resStr = nonEmptyStr(out.resolution);
-  const dims =
-    typeof out.width === "number" && typeof out.height === "number" && out.width > 0 && out.height > 0
-      ? `${Math.round(out.width)}x${Math.round(out.height)}`
-      : null;
-  const resolution = resStr ?? dims;
-  return durationSec !== null || resolution !== null ? { durationSec, resolution } : undefined;
-}
-
-function sanitizeRemoteFailure(out: Record<string, unknown>, body: unknown, apiKey: string): { reason: string; code?: string } {
-  const errObj = isObj(out.error) ? out.error : isObj(body) && isObj(body.error) ? body.error : null;
-  const code = nonEmptyStr(out.code) ?? nonEmptyStr(out.error_code) ?? nonEmptyStr(errObj?.code) ?? undefined;
-  const msg = nonEmptyStr(out.message) ?? nonEmptyStr(out.error_message) ?? nonEmptyStr(errObj?.message) ?? "";
-  const clipped = msg.slice(0, 120);
-  const combined = code && !clipped.includes(code) ? [code, clipped].filter(Boolean).join("：") : clipped;
-  const reason = redactSecret(combined || "远端视频生成失败", apiKey);
-  return { reason, ...(code ? { code } : {}) };
-}
-
-const PENDING_STATES = new Set(["PENDING", "QUEUED", "SUBMITTED"]);
-const RUNNING_STATES = new Set(["RUNNING", "PROCESSING", "IN_PROGRESS"]);
-const SUCCEEDED_STATES = new Set(["SUCCEEDED", "COMPLETED", "SUCCESS"]);
-const FAILED_STATES = new Set(["FAILED", "ERROR", "CANCELED", "CANCELLED"]);
-const EXPIRED_STATES = new Set(["EXPIRED", "NOT_FOUND", "UNKNOWN"]);
-
-function parseProgress(raw: unknown): number | undefined {
-  return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 && raw <= 100 ? raw : undefined;
-}
-
-function parseHappywanPoll(body: unknown, requestId: string | null, apiKey: string): VideoPollResult {
-  const out = unwrapOutput(body);
-  const rawStatus = nonEmptyStr(out?.task_status) ?? nonEmptyStr(out?.status);
-  const status = rawStatus?.toUpperCase() ?? "";
-  if (!out || !status) throw new GatewayError("invalid_response", "视频轮询响应缺少任务状态", 200, requestId);
-  if (PENDING_STATES.has(status)) return { status: "pending", requestId };
-  if (RUNNING_STATES.has(status)) {
-    const progress = parseProgress(out.progress);
-    return { status: "running", ...(progress !== undefined ? { progress } : {}), requestId };
-  }
-  if (SUCCEEDED_STATES.has(status)) {
-    const videoUrl = parseVideoUrl(out);
-    if (!videoUrl) throw new GatewayError("invalid_response", "视频生成成功响应缺少有效下载地址", 200, requestId);
-    const downloadHeaders = parseStringRecord(out.download_headers);
-    const meta = parseVideoMeta(out);
-    return { status: "succeeded", videoUrl, ...(downloadHeaders ? { downloadHeaders } : {}), ...(meta ? { meta } : {}), requestId };
-  }
-  if (FAILED_STATES.has(status)) {
-    return { status: "failed", ...sanitizeRemoteFailure(out, body, apiKey), requestId };
-  }
-  if (EXPIRED_STATES.has(status)) {
-    return { status: "expired", reason: "远端视频任务已过期或不存在", requestId };
-  }
-  throw new GatewayError("invalid_response", `无法识别的视频任务状态：${status.slice(0, 40)}`, 200, requestId);
-}
-
-const VIDEO_REQUEST_SHAPES: Record<string, VideoRequestShape> = {
-  [HAPPYWAN_ASYNC_SHAPE]: {
-    buildCreate: buildHappywanCreate,
-    parseCreate: parseHappywanCreate,
-    buildPoll: buildHappywanPoll,
-    parsePoll: parseHappywanPoll,
-    buildCancel: buildHappywanCancel,
-  },
+const STATUS_MAP: Record<string, VideoPollStatus> = {
+  PENDING: "pending",
+  QUEUED: "pending",
+  SUBMITTED: "pending",
+  RUNNING: "running",
+  PROCESSING: "running",
+  IN_PROGRESS: "running",
+  SUCCEEDED: "succeeded",
+  SUCCESS: "succeeded",
+  COMPLETED: "succeeded",
+  DONE: "succeeded",
+  FAILED: "failed",
+  ERROR: "failed",
+  CANCELED: "failed",
+  CANCELLED: "failed",
+  TIMEOUT: "expired",
+  EXPIRED: "expired",
 };
 
-/** 检查视频模型的异步 request_shape 是否已接入。 */
-export function isVideoRequestShapeImplemented(model: Pick<ModelCapability, "request_shape">): boolean {
-  return model.request_shape in VIDEO_REQUEST_SHAPES;
+const HTTP_STATUS_CATEGORY: Record<number, GatewayErrorCategory> = {
+  401: "auth",
+  403: "auth",
+  429: "rate_limited",
+};
+
+/** 统一脱敏 API Key，避免错误原文泄露密钥。 */
+export function redactSecret(text: string, apiKey: string): string {
+  return apiKey ? text.split(apiKey).join("[REDACTED]") : text;
 }
 
-function videoShapeOf(shapeName: string): VideoRequestShape {
-  const shape = VIDEO_REQUEST_SHAPES[shapeName];
-  if (!shape) throw new GatewayError("config", `视频异步请求形态（${shapeName}）尚未实现`);
-  return shape;
+/** 将二进制图片编码为 data URL，供需要内联图片引用的视频协议复用。 */
+function encodeVideoDataUrl(mediaType: string, bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return `data:${mediaType};base64,${btoa(binary)}`;
 }
 
-/** 创建异步视频任务：返回远端任务编号与初始状态。 */
-export async function createVideoTask(config: GatewayConfig, input: VideoGenerationInput): Promise<VideoTaskCreated> {
-  const shape = videoShapeOf(input.model.request_shape);
-  const req = shape.buildCreate(input);
-  const res = await sendGatewayJson(config, "POST", req.path, req.body, req.headers);
-  return shape.parseCreate(res.body, res.requestId);
+/** 将远端任务状态字符串归一化为统一枚举；未知状态返回 null。 */
+function mapRemoteVideoStatus(raw: string): VideoPollStatus | null {
+  return STATUS_MAP[raw.trim().toUpperCase()] ?? null;
 }
 
-/** 按远端任务记录轮询异步视频任务状态；HTTP 404/410 映射为 expired。 */
+const protocolHelpers: VideoProtocolHelpers = {
+  encodeDataUrl: encodeVideoDataUrl,
+  mapStatus: mapRemoteVideoStatus,
+  redactSecret,
+};
+
+/** 异步视频协议注册表：用于已实测协议注册、检查请求形态是否就绪以及共享状态/脱敏辅助。 */
+export const videoProtocols = {
+  register(requestShape: string, protocol: VideoGatewayProtocol): () => void {
+    protocols.set(requestShape, protocol);
+    return () => {
+      if (protocols.get(requestShape) === protocol) protocols.delete(requestShape);
+    };
+  },
+  has(requestShape: string, override?: VideoGatewayProtocol): boolean {
+    return Boolean(override) || protocols.has(requestShape);
+  },
+  helpers: protocolHelpers,
+};
+
+function resolveProtocol(requestShape: string, override?: VideoGatewayProtocol): VideoGatewayProtocol {
+  const protocol = override ?? protocols.get(requestShape);
+  if (!protocol) throw new GatewayError("rejected", `当前版本尚未接入视频请求形态 ${requestShape}`);
+  return protocol;
+}
+
+function categoryForStatus(status: number): GatewayErrorCategory {
+  if (HTTP_STATUS_CATEGORY[status]) return HTTP_STATUS_CATEGORY[status];
+  return status >= 500 ? "server" : "rejected";
+}
+
+function joinEndpoint(baseUrl: string, path: string): string {
+  const cleanBase = baseUrl.replace(/\/+$/, "");
+  return path.startsWith("/") ? `${cleanBase}${path}` : `${cleanBase}/${path}`;
+}
+
+function parseJsonSafe(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function formatHttpError(response: FetchResponse, parsed: unknown, apiKey: string, requestId: string | null): GatewayError {
+  const err = (parsed as { error?: { code?: unknown; message?: unknown } } | undefined)?.error;
+  const code = typeof err?.code === "string" ? err.code : "";
+  const msg = typeof err?.message === "string" ? err.message.slice(0, 120) : "";
+  const reason = code && !msg.includes(code) ? [code, msg].filter(Boolean).join("：") : msg;
+  const detail = reason ? `HTTP ${response.status}：${reason}` : `HTTP ${response.status}`;
+  return new GatewayError(categoryForStatus(response.status), redactSecret(detail, apiKey), response.status, requestId);
+}
+
+function requireConfig(config: GatewayConfig): void {
+  if (!config.baseUrl.trim()) throw new GatewayError("config", "未配置网关基础地址，请在高级设置中填写");
+  if (!config.apiKey) throw new GatewayError("config", "未配置 API 密钥，请在高级设置中填写");
+}
+
+function buildHeaders(config: GatewayConfig, body: unknown, extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { Accept: "application/json", ...extra, Authorization: `Bearer ${config.apiKey}` };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  return headers;
+}
+
+async function sendVideoJson(
+  config: GatewayConfig,
+  method: string,
+  path: string,
+  body?: unknown,
+  extraHeaders?: Record<string, string>,
+): Promise<{ body: object; requestId: string | null }> {
+  requireConfig(config);
+  let response: FetchResponse;
+  try {
+    response = await config.fetch(joinEndpoint(config.baseUrl, path), {
+      method,
+      headers: buildHeaders(config, body, extraHeaders),
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (e) {
+    const raw = (e instanceof Error ? e.message : String(e)).replace(/^无法连接网关：/, "");
+    throw new GatewayError("network", redactSecret(`无法连接网关：${raw}`, config.apiKey));
+  }
+  const requestId = response.headers.get("X-Oneapi-Request-Id");
+  const parsed = parseJsonSafe(await response.text().catch(() => ""));
+  if (response.status >= 400) throw formatHttpError(response, parsed, config.apiKey, requestId);
+  if (typeof parsed !== "object" || parsed === null) {
+    throw new GatewayError("invalid_response", "网关返回了无法解析的响应", response.status, requestId);
+  }
+  return { body: parsed, requestId };
+}
+
+/** 创建异步视频生成任务，返回远端任务编号与轮询路径。 */
+export async function createVideoTask(
+  config: GatewayConfig,
+  input: VideoGenerationInput,
+  protocolOverride?: VideoGatewayProtocol,
+): Promise<VideoCreateResult> {
+  const protocol = resolveProtocol(input.model.request_shape, protocolOverride);
+  const req = protocol.buildCreateRequest(input, protocolHelpers);
+  const res = await sendVideoJson(config, "POST", req.path, req.body, req.headers);
+  return protocol.parseCreateResponse(res.body, res.requestId, config.apiKey, protocolHelpers);
+}
+
+/** 轮询异步视频任务当前状态；遇到 404/410 视为远端任务不存在或已过期（expired）。 */
 export async function pollVideoTask(
   config: GatewayConfig,
-  remote: Pick<RemoteTaskRecord, "remote_task_id" | "request_shape" | "poll_path">,
+  remote: RemoteTaskRecord,
+  protocolOverride?: VideoGatewayProtocol,
 ): Promise<VideoPollResult> {
-  const shape = videoShapeOf(remote.request_shape);
-  const req = shape.buildPoll(remote);
+  const protocol = resolveProtocol(remote.request_shape, protocolOverride);
+  const req = protocol.buildPollRequest(remote);
   try {
-    const res = await sendGatewayJson(config, "GET", req.path, undefined, req.headers);
-    return shape.parsePoll(res.body, res.requestId, config.apiKey);
+    const res = await sendVideoJson(config, "GET", req.path, undefined, req.headers);
+    return protocol.parsePollResponse(res.body, res.requestId, config.apiKey, protocolHelpers);
   } catch (e) {
     if (e instanceof GatewayError && (e.status === 404 || e.status === 410)) {
       return { status: "expired", reason: "远端视频任务已过期或不存在", requestId: e.requestId };
@@ -251,20 +222,21 @@ export async function pollVideoTask(
   }
 }
 
-/** 可选远端取消通知：仅当模型能力声明支持且协议形态实现取消端点时发出请求。 */
+/** 尽力取消远端视频任务；模型声明不支持或远端失败时静默返回 false，不抛错。 */
 export async function cancelVideoTask(
   config: GatewayConfig,
-  remote: Pick<RemoteTaskRecord, "remote_task_id" | "request_shape">,
+  remote: RemoteTaskRecord,
   model?: ModelCapability,
-): Promise<VideoCancelResult> {
-  if (!model?.video || !isSupported(model.video.supports_remote_cancel)) {
-    return { supported: false, cancelled: false, requestId: null };
+  protocolOverride?: VideoGatewayProtocol,
+): Promise<boolean> {
+  if (isVideoModel(model) && !isSupported(model.video.supports_remote_cancel)) return false;
+  const protocol = protocolOverride ?? protocols.get(remote.request_shape);
+  const req = protocol?.buildCancelRequest?.(remote);
+  if (!req) return false;
+  try {
+    await sendVideoJson(config, req.method, req.path, undefined, req.headers);
+    return true;
+  } catch {
+    return false;
   }
-  const shape = VIDEO_REQUEST_SHAPES[remote.request_shape];
-  if (!shape?.buildCancel) {
-    return { supported: false, cancelled: false, requestId: null };
-  }
-  const req = shape.buildCancel(remote);
-  const res = await sendGatewayJson(config, req.method, req.path, undefined, req.headers);
-  return { supported: true, cancelled: true, requestId: res.requestId };
 }

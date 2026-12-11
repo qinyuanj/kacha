@@ -248,28 +248,32 @@ function videoReferenceVerdict(board: Board, model: ModelCapability & { video: V
   return { ok: true };
 }
 
+function promptPortVerdict(targetHandle: string, source: BoardNode, ports: TaskPorts): Verdict {
+  if (source.type !== "prompt") return no("提示词端口只接提示词节点");
+  if (targetHandle === "negative" && !ports.negative) return no("模型不支持负向提示词");
+  return { ok: true };
+}
+
+function imageTargetVerdict(board: Board, table: CapabilityTable, target: TaskNode, model: ModelCapability | undefined, source: BoardNode, imageIndex: number): Verdict {
+  const srcVerdict = imageSourceVerdict(source);
+  if (!srcVerdict.ok) return srcVerdict;
+  if (isVideoModel(model)) {
+    const videoVerdict = videoReferenceVerdict(board, model, target);
+    if (!videoVerdict.ok) return videoVerdict;
+  } else if (keyframeEdges(board, target.id).length > 0) {
+    return no("首尾帧与多参考端口互斥，请先断开已有关键帧连线");
+  }
+  return imageConnectionVerdict(board, table, target.id, imageIndex, referencePolicy(board, table, target.id), source);
+}
+
 /** 节点身份和来源端口通过后，按目标端口种类检查输入。 */
 function targetPortVerdict(board: Board, table: CapabilityTable, c: Connection, source: BoardNode, target: TaskNode): Verdict {
   const ports = taskPorts(board, table, target.id);
   const model = findModel(table, target.model);
-  const imageIndex = imagePortIndex(c.targetHandle);
-  if (c.targetHandle === "positive" || c.targetHandle === "negative") {
-    if (source.type !== "prompt") return no("提示词端口只接提示词节点");
-    if (c.targetHandle === "negative" && !ports.negative) return no("模型不支持负向提示词");
-    return { ok: true };
-  }
+  if (c.targetHandle === "positive" || c.targetHandle === "negative") return promptPortVerdict(c.targetHandle, source, ports);
   if (isKeyframePort(c.targetHandle)) return keyframeConnectionVerdict(board, model, target, source);
-  if (imageIndex !== null) {
-    const srcVerdict = imageSourceVerdict(source);
-    if (!srcVerdict.ok) return srcVerdict;
-    if (isVideoModel(model)) {
-      const videoVerdict = videoReferenceVerdict(board, model, target);
-      if (!videoVerdict.ok) return videoVerdict;
-    } else if (keyframeEdges(board, target.id).length > 0) {
-      return no("首尾帧与多参考端口互斥，请先断开已有关键帧连线");
-    }
-    return imageConnectionVerdict(board, table, target.id, imageIndex, referencePolicy(board, table, target.id), source);
-  }
+  const imageIndex = imagePortIndex(c.targetHandle);
+  if (imageIndex !== null) return imageTargetVerdict(board, table, target, model, source, imageIndex);
   return no("目标端口无效");
 }
 
@@ -392,6 +396,40 @@ export interface TaskPorts {
   transparentBackground: boolean;
 }
 
+function videoTaskPorts(task: TaskNode, model: ModelCapability & { video: VideoCapability }, count: number, hasKeyframes: boolean): TaskPorts {
+  const mode = videoModeOf(task, model)!;
+  const maxReferences = model.video.max_references;
+  const keyframeActive = mode === "keyframe" && model.video.workflows.includes("keyframe");
+  const multiRefActive = mode === "multi_reference" && model.video.workflows.includes("multi_reference");
+  return {
+    // 视频模型始终允许接入负向提示词端口：原生不支持时由发送计划自动内联拼入正文。
+    negative: true,
+    imageSlots: multiRefActive && count < maxReferences ? count + 1 : count,
+    maxReferences,
+    videoMode: mode,
+    keyframePorts: keyframeActive || hasKeyframes,
+    layerDecomposition: false,
+    transparentBackground: false,
+  };
+}
+
+function imageTaskPorts(board: Board, table: CapabilityTable, task: TaskNode, model: ModelCapability, count: number, hasKeyframes: boolean, hasNegativeEdge: boolean): TaskPorts {
+  const wf = model.workflows[workflowOf(board, task.id)];
+  // 名额按场景取（#176）：拆分开关打开就是拆分场景，只给声明里的那一张留空位。
+  const maxReferences = referencePolicy(board, table, task.id)?.maxReferences ?? 0;
+  const expanded = expandImageEdges(imageEdges(board, task.id), model).length;
+  return {
+    negative: isSupported(wf.supports_negative_prompt) || hasNegativeEdge,
+    // 空位露出同样按展开后名额：区域叠加图占满后不再给新空位。
+    imageSlots: expanded < maxReferences ? count + 1 : count,
+    maxReferences,
+    videoMode: null,
+    keyframePorts: hasKeyframes,
+    layerDecomposition: isSupported(wf.layer_decomposition) || task.layer_decomposition,
+    transparentBackground: isSupported(model.transparent_background) || task.transparent_background,
+  };
+}
+
 export function taskPorts(board: Board, table: CapabilityTable, taskId: string): TaskPorts {
   const task = findTask(board, taskId);
   const model = task && findModel(table, task.model);
@@ -409,35 +447,9 @@ export function taskPorts(board: Board, table: CapabilityTable, taskId: string):
       transparentBackground: !!task?.transparent_background,
     };
   }
-  if (isVideoModel(model)) {
-    const mode = videoModeOf(task, model)!;
-    const maxReferences = model.video.max_references;
-    const keyframeActive = mode === "keyframe" && model.video.workflows.includes("keyframe");
-    const multiRefActive = mode === "multi_reference" && model.video.workflows.includes("multi_reference");
-    return {
-      negative: isSupported(model.video.supports_negative_prompt) || hasNegativeEdge,
-      imageSlots: multiRefActive && count < maxReferences ? count + 1 : count,
-      maxReferences,
-      videoMode: mode,
-      keyframePorts: keyframeActive || hasKeyframes,
-      layerDecomposition: false,
-      transparentBackground: false,
-    };
-  }
-  const wf = model.workflows[workflowOf(board, taskId)];
-  // 名额按场景取（#176）：拆分开关打开就是拆分场景，只给声明里的那一张留空位。
-  const maxReferences = referencePolicy(board, table, taskId)?.maxReferences ?? 0;
-  const expanded = expandImageEdges(imageEdges(board, taskId), model).length;
-  return {
-    negative: isSupported(wf.supports_negative_prompt) || hasNegativeEdge,
-    // 空位露出同样按展开后名额：区域叠加图占满后不再给新空位。
-    imageSlots: expanded < maxReferences ? count + 1 : count,
-    maxReferences,
-    videoMode: null,
-    keyframePorts: hasKeyframes,
-    layerDecomposition: isSupported(wf.layer_decomposition) || task.layer_decomposition,
-    transparentBackground: isSupported(model.transparent_background) || task.transparent_background,
-  };
+  return isVideoModel(model)
+    ? videoTaskPorts(task, model, count, hasKeyframes)
+    : imageTaskPorts(board, table, task, model, count, hasKeyframes, hasNegativeEdge);
 }
 
 // ---- 编辑已提交过的提示词节点 ----

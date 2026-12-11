@@ -29,6 +29,7 @@ interface Options {
   locked: ReadonlySet<string>;
   handled: ReadonlySet<string>;
   runNodes: ReadonlyMap<string, NodeRunState>;
+  apiKeyConfigured?: boolean;
   applyChange: (change: BoardChange) => EditResult | null;
 }
 
@@ -44,7 +45,7 @@ export interface CanvasData {
   statusOf: (taskId: string) => TaskStatus | null;
 }
 
-export function useCanvasData({ board, boardFile, userRoot, table, locked, handled, runNodes, applyChange }: Options): CanvasData {
+export function useCanvasData({ board, boardFile, userRoot, table, locked, handled, runNodes, apiKeyConfigured = true, applyChange }: Options): CanvasData {
   // 每个图片源节点的透明通道（导入 / 定位时已有缓存，未读的批量补读）；视频结果按 isFile 旁路 inspectImage。
   const images = useMemo(() => board.nodes.flatMap((n) => nodeImages(n, userRoot)), [board.nodes, userRoot]);
   const videoFiles = useMemo(
@@ -69,7 +70,7 @@ export function useCanvasData({ board, boardFile, userRoot, table, locked, handl
     [missingImages, missingVideos],
   );
 
-  const stored = useStoredStatuses(board, boardFile, userRoot, handled);
+  const stored = useStoredStatuses(board, boardFile, userRoot, handled, apiKeyConfigured);
   // 本次运行经手过的以运行器为准；否则按任务目录推导（重开后），两者同形、同样按节点聚合。
   const runStateOf = useCallback((taskId: string): NodeRunState | undefined => runNodes.get(taskId) ?? stored.get(taskId), [runNodes, stored]);
   const statusOf = useCallback((taskId: string): TaskStatus | null => nodeStatus(runStateOf(taskId)), [runStateOf]);

@@ -4,7 +4,7 @@ import type { Board, ResultRecord, TaskNode } from "./board";
 import { findModel, inputImageRuleOf, isRetiredModel, isSupported, isVideoModel, LITE_RETIRED_HINT, maxReferencesOf, transparentRuleOf, workflowFor, type CapabilityTable, type InputImageRule, type ModelCapability, type VideoCapability } from "./capabilities";
 import { fitImage, type FittedBytes, type ImageCodec } from "./fitImage";
 import { ERROR_CATEGORY_LABELS, fetchResultImage, GatewayError, generate, isFlashShape, type FetchLike, type GenerationInput, type LayerMetadata, validLayerBox } from "./gateway";
-import { chainedEdit, chainedSubmission, imagePortSlots, imageSources, imageRuleViolations, keyframeEdges, referencePolicy, workflowOf } from "./graph";
+import { chainedEdit, chainedSubmission, imagePortSlots, imageSources, imageRuleViolations, keyframeEdges, referencePolicy, workflowOf, type KeyframePort } from "./graph";
 import type { RunResult } from "./layout";
 import { firstRegionOf, slotsFromReferences } from "./region";
 import { planSend, resolvePromptOptions } from "./sendPlan";
@@ -15,6 +15,7 @@ import { LocalError, newTaskId, readSubmission, readTaskRecord, taskDirOfTaskId,
 import type { RemoteTaskRecord } from "./remoteTask";
 import { CancelledError, errorText } from "./errors";
 import { defaultVideoParams, videoModeOf } from "./video";
+import type { VideoGatewayProtocol } from "./videoGateway";
 import type { VideoPosterExtractor } from "./videoPoster";
 import { executeVideoJob, videoNominalSize, type VideoExecutionCallbacks, type VideoPollPolicy } from "./videoRun";
 
@@ -29,7 +30,9 @@ export type TaskStatus =
   /** 已取消；gatewayMayContinue = 请求已发出，网关侧可能仍在计算（限流退避中取消则不会）。 */
   | { kind: "cancelled"; gatewayMayContinue: boolean }
   /** 上次程序非正常退出时仍在排队 / 执行；重开时推导，不持久化。 */
-  | { kind: "interrupted" };
+  | { kind: "interrupted" }
+  /** 存在可续查的远端视频任务，但当前未配置 API 密钥；配置后自动续查。 */
+  | { kind: "awaiting_resume"; detail: string };
 
 export interface DownloadToFileRequest {
   url: string;
@@ -65,6 +68,8 @@ export interface RunDeps extends TaskFs {
   extractVideoPoster?: VideoPosterExtractor;
   /** 异步视频轮询策略覆写（缺省取 DEFAULT_VIDEO_POLL_POLICY）。 */
   videoPollPolicy?: Partial<VideoPollPolicy>;
+  /** 异步视频网关协议覆写（供测试注入受控协议或定制网关接入）。 */
+  videoProtocol?: VideoGatewayProtocol;
 }
 
 export interface PreparedJob {
@@ -80,6 +85,8 @@ export interface PreparedJob {
 /** 任务目录已写的任务；relDir 由写提交带出（相对数据根）。 */
 export interface WrittenJob extends PreparedJob {
   relDir: string;
+  /** 与 input.references 同序的关键帧端口标记（用于视频首尾帧映射，不侵入图片 ReferenceImage 类型）。 */
+  referencePorts?: (KeyframePort | undefined)[];
 }
 
 export function failureLabel(error: unknown): string {
@@ -615,7 +622,9 @@ export async function prepareRegenerate(
 export async function writeJob(deps: RunDeps, userRoot: string, job: PreparedJob): Promise<WrittenJob> {
   try {
     const { relDir, references } = await writeSubmission(deps, userRoot, job.plan);
-    return { ...job, relDir, input: { ...job.input, references: references.map(ref => ({ ...ref, ...(job.plan.transparentBackground ? { hasAlpha: true } : {}) })) } };
+    const referencePorts = references.map((ref) => ref.port);
+    const cleanRefs = references.map(({ port: _port, ...ref }) => ({ ...ref, ...(job.plan.transparentBackground ? { hasAlpha: true } : {}) }));
+    return { ...job, relDir, referencePorts, input: { ...job.input, references: cleanRefs } };
   } catch (e) {
     throw new LocalError(`写任务目录失败：${errorText(e)}`);
   }

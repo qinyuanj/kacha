@@ -1,20 +1,31 @@
 // 异步视频执行链路端到端测试（#284 / ADR 0030）：
 // 使用内存文件系统、虚拟时钟（now / schedule）、受控异步网关替身与流式下载/封面提取替身，
 // 零真实等待验证提交、task.json 不可变、remote.json 原子写、受控轮询退避、流式落盘、首帧降级、单队列混排与取消。
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { newBoard, type Board, type ResultNode, type TaskNode } from "./board";
-import { BUILTIN_TABLE, isVideoModel, type CapabilityTable } from "./capabilities";
+import { BUILTIN_TABLE, type CapabilityTable } from "./capabilities";
 import { editBoard, type BoardChange } from "./edit";
 import type { FetchLike, FetchResponse } from "./gateway";
 import { FIRST_FRAME_PORT, LAST_FRAME_PORT } from "./graph";
-import { REMOTE_TASK_FILE, readRemoteTask, writeRemoteTask } from "./remoteTask";
+import { parseRemoteTask, REMOTE_TASK_FILE, readRemoteTask, writeRemoteTask } from "./remoteTask";
 import { executeJob, prepareJob, writeJob, type DownloadToFileLike, type DownloadToFileRequest, type RunDeps } from "./run";
 import { createRunner, nodeStatus, type RunnerLogKind, type RunTarget } from "./runner";
 import { storedStatuses } from "./submission";
 import { readOutcome, tableDigest, taskDirOfTaskId, taskFilePath } from "./taskDir";
-import { makeTestVideoModelRaw, tableWithTestVideoModels, TEST_VIDEO_MODEL_ID } from "./testing/videoCapabilities";
+import { makeTestVideoModelRaw, tableWithTestVideoModels, TEST_VIDEO_MODEL_ID, TEST_VIDEO_REQUEST_SHAPE } from "./testing/videoCapabilities";
+import { registerTestVideoProtocol, TEST_VIDEO_CREATE_PATH, TEST_VIDEO_TASKS_PREFIX } from "./testing/videoProtocol";
+import { redactSecret, videoProtocols } from "./videoGateway";
 import { VIDEO_POSTER_FILE, type VideoPosterExtractor } from "./videoPoster";
 import { VIDEO_RESULT_FILE, type VideoPollPolicy } from "./videoRun";
+
+let unregisterTestProtocol: (() => void) | null = null;
+beforeEach(() => {
+  unregisterTestProtocol = registerTestVideoProtocol();
+});
+afterEach(() => {
+  unregisterTestProtocol?.();
+  unregisterTestProtocol = null;
+});
 
 const ROOT = "/data";
 const API_KEY = "sk-secret-video-key-9988";
@@ -194,10 +205,10 @@ describe("异步视频执行链路（#284）", () => {
 
     const fetch: FetchLike = async (url, init) => {
       requests.push({ method: init.method, url, headers: init.headers, body: init.body ? JSON.parse(init.body) : undefined });
-      if (init.method === "POST" && url.endsWith("/video-synthesis")) {
+      if (init.method === "POST" && url.endsWith(TEST_VIDEO_CREATE_PATH)) {
         return jsonRes({ output: { task_id: "remote-vid-001", task_status: "PENDING" } }, 200, { "X-Oneapi-Request-Id": "req-create-1" });
       }
-      if (init.method === "GET" && url.endsWith("/tasks/remote-vid-001")) {
+      if (init.method === "GET" && url.endsWith(`${TEST_VIDEO_TASKS_PREFIX}/remote-vid-001`)) {
         pollStep += 1;
         if (pollStep === 1) return jsonRes({ output: { task_status: "PENDING" } });
         if (pollStep === 2) return jsonRes({ output: { task_status: "RUNNING", progress: 60 } });
@@ -249,10 +260,10 @@ describe("异步视频执行链路（#284）", () => {
     // 1. POST 创建只发一次，携带异步头、首尾帧角色与无水印参数
     const creates = requests.filter((r) => r.method === "POST");
     expect(creates).toHaveLength(1);
-    expect(creates[0].headers["X-DashScope-Async"]).toBe("enable");
+    expect(creates[0].headers["X-Test-Video-Async"]).toBe("enable");
     expect(creates[0].body).toMatchObject({
       model: TEST_VIDEO_MODEL_ID,
-      parameters: { resolution: "720P", ratio: "adaptive", duration: 5, audio: true, watermark: false },
+      parameters: { resolution: "720P", ratio: "auto", duration: 5, audio: true, watermark: false },
     });
     expect((creates[0].body!.input as { media: { type: string }[] }).media.map((m) => m.type)).toEqual(["first_frame", "last_frame"]);
 
@@ -280,8 +291,9 @@ describe("异步视频执行链路（#284）", () => {
     expect(remoteJson).toEqual({
       remote_task_id: "remote-vid-001",
       submitted_at: "2026-04-16T08:00:00.000Z",
-      request_shape: "happywan_video_async",
+      request_shape: TEST_VIDEO_REQUEST_SHAPE,
       model: TEST_VIDEO_MODEL_ID,
+      poll_path: `${TEST_VIDEO_TASKS_PREFIX}/remote-vid-001`,
       request_id: "req-create-1",
     });
     expect(JSON.stringify(remoteJson)).not.toContain("tmp-signed-video.mp4");
@@ -526,11 +538,11 @@ describe("异步视频轮询容错、错误结局、单队列混排、取消与�
     let videoCreateSeq = 0;
     let videoPollSeq = 0;
     const fetch: FetchLike = async (url, init) => {
-      if (init.method === "POST" && url.endsWith("/video-synthesis")) {
+      if (init.method === "POST" && url.endsWith(TEST_VIDEO_CREATE_PATH)) {
         videoCreateSeq += 1;
         return jsonRes({ output: { task_id: `remote-copy-${videoCreateSeq}`, task_status: "PENDING" } });
       }
-      if (init.method === "GET" && url.includes("/tasks/remote-copy-")) {
+      if (init.method === "GET" && url.includes(`${TEST_VIDEO_TASKS_PREFIX}/remote-copy-`)) {
         videoPollSeq += 1;
         // 第 1 份成功，第 2 份远端失败，第 3 次（变体）成功
         if (url.endsWith("remote-copy-2")) {
@@ -628,7 +640,7 @@ describe("异步视频轮询容错、错误结局、单队列混排、取消与�
         readFile: fsA.readFile,
         writeNewFile: fsA.writeNewFile,
         fetch: async (url, init) => {
-          if (init.method === "POST" && url.endsWith("/video-synthesis")) return jsonRes({ output: { task_id: "remote-cancel-a", task_status: "PENDING" } });
+          if (init.method === "POST" && url.endsWith(TEST_VIDEO_CREATE_PATH)) return jsonRes({ output: { task_id: "remote-cancel-a", task_status: "PENDING" } });
           if (init.method === "POST" && url.endsWith("/cancel")) {
             cancelCallsA.push(url);
             return jsonRes({ ok: true });
@@ -653,7 +665,7 @@ describe("异步视频轮询容错、错误结局、单队列混排、取消与�
     await clockA.flushMicrotasks();
 
     expect(clockA.pendingCount()).toBe(0);
-    expect(cancelCallsA).toEqual([`${BASE_URL}/api/v1/tasks/remote-cancel-a/cancel`]);
+    expect(cancelCallsA).toEqual([`${BASE_URL}${TEST_VIDEO_TASKS_PREFIX}/remote-cancel-a/cancel`]);
     const submittedA = harnessA.getTask().last_submitted!.task_id as string;
     expect(await readOutcome(fsA, ROOT, submittedA)).toEqual({ kind: "cancelled", gatewayMayContinue: true });
     expect(harnessA.getResults()).toHaveLength(0);
@@ -671,7 +683,7 @@ describe("异步视频轮询容错、错误结局、单队列混排、取消与�
         readFile: fsB.readFile,
         writeNewFile: fsB.writeNewFile,
         fetch: async (url, init) => {
-          if (init.method === "POST" && url.endsWith("/video-synthesis")) return jsonRes({ output: { task_id: "remote-cancel-b", task_status: "PENDING" } });
+          if (init.method === "POST" && url.endsWith(TEST_VIDEO_CREATE_PATH)) return jsonRes({ output: { task_id: "remote-cancel-b", task_status: "PENDING" } });
           if (url.endsWith("/cancel")) {
             cancelCallsB.push(url);
             return jsonRes({ ok: true });
@@ -707,11 +719,8 @@ describe("异步视频轮询容错、错误结局、单队列混排、取消与�
     expect(typeof rejectDownload).toBe("function");
   });
 
-  it("remote.json 读回防重入、缺失错误双协议兼容（kind:missing / status:404）与内置能力表未误上架视频模型", async () => {
-    // 1. capabilities.builtin.json 严禁包含未实测的视频模型
-    expect(BUILTIN_TABLE.models.some((m) => isVideoModel(m))).toBe(false);
-
-    // 2. readRemoteTask / readOutcome 同时兼容桌面 PortError { kind: "missing" } 与 { status: 404 }
+  it("remote.json 读回防重入与缺失错误双协议兼容（kind:missing / status:404）", async () => {
+    // 1. readRemoteTask / readOutcome 同时兼容桌面 PortError { kind: "missing" } 与 { status: 404 }
     const taskId = "20260416T080000Z-12345678";
     const fsPort = makeMemFs({}, "portError");
     const fsHttp = makeMemFs({}, "status404");
@@ -724,7 +733,7 @@ describe("异步视频轮询容错、错误结局、单队列混排、取消与�
     const ioErr = Object.assign(new Error("EACCES"), { kind: "failed", code: "failed", status: 0 });
     await expect(readRemoteTask({ readFile: async () => { throw ioErr; } }, ROOT, taskId)).rejects.toThrow("EACCES");
 
-    // 3. 若任务目录已存在 remote.json，executeJob 直接复用远端编号进入轮询，完全跳过 POST 创建
+    // 2. 若任务目录已存在 remote.json，executeJob 直接复用远端编号进入轮询，完全跳过 POST 创建
     const table = tableWithTestVideoModels();
     const fs = makeMemFs();
     const clock = makeClock();
@@ -734,7 +743,7 @@ describe("异步视频轮询容错、错误结局、单队列混排、取消与�
       writeNewFile: fs.writeNewFile,
       fetch: async (url, init) => {
         if (init.method === "POST") throw new Error("已有 remote.json 时绝不能重复 POST 创建");
-        expect(url).toBe(`${BASE_URL}/api/v1/tasks/remote-resumed-9`);
+        expect(url).toBe(`${BASE_URL}${TEST_VIDEO_TASKS_PREFIX}/remote-resumed-9`);
         return jsonRes({ output: { task_status: "SUCCEEDED", video_url: "https://cdn.example.invalid/resumed.mp4", duration_sec: 5 } });
       },
       downloadToFile: async (req) => {
@@ -758,7 +767,7 @@ describe("异步视频轮询容错、错误结局、单队列混排、取消与�
     await writeRemoteTask(deps, ROOT, written.relDir, {
       remote_task_id: "remote-resumed-9",
       submitted_at: "2026-04-16T08:00:00.000Z",
-      request_shape: "happywan_video_async",
+      request_shape: TEST_VIDEO_REQUEST_SHAPE,
       model: TEST_VIDEO_MODEL_ID,
     });
 
@@ -787,7 +796,7 @@ describe("跨会话自动续查、已中断判定、主动取消与视频变体�
         writeNewFile: fs.writeNewFile,
         isFile: fs.isFile,
         fetch: async (url, init) => {
-          if (init.method === "POST" && url.endsWith("/video-synthesis")) {
+          if (init.method === "POST" && url.endsWith(TEST_VIDEO_CREATE_PATH)) {
             postUrls.push(url);
             const id = postUrls.length === 1 ? "remote-detach-1" : "remote-other-2";
             return jsonRes({ output: { task_id: id, task_status: "PENDING" } });
@@ -894,8 +903,8 @@ describe("跨会话自动续查、已中断判定、主动取消与视频变体�
 
     expect(resumedPosts).toEqual([]);
     expect(resumedPolls).toEqual([
-      `${BASE_URL}/api/v1/tasks/remote-detach-1`,
-      `${BASE_URL}/api/v1/tasks/remote-detach-1`,
+      `${BASE_URL}${TEST_VIDEO_TASKS_PREFIX}/remote-detach-1`,
+      `${BASE_URL}${TEST_VIDEO_TASKS_PREFIX}/remote-detach-1`,
     ]);
     const results = harness1.getResults();
     expect(results).toHaveLength(1);
@@ -909,7 +918,7 @@ describe("跨会话自动续查、已中断判定、主动取消与视频变体�
     expect(scanAfter.interruptedEvents).toEqual([]);
   });
 
-  it("未拿到远端任务编号即异常退出仍判为已中断并支持重新生成；已有 result.mp4 时不重复续查", async () => {
+  it("未拿到远端任务编号即异常退出仍判为已中断并支持重新生成；已有 result.mp4 但未落节点时纳入恢复并跳过下载", async () => {
     const table = tableWithTestVideoModels();
     const fs = makeMemFs();
     const clock = makeClock();
@@ -973,7 +982,8 @@ describe("跨会话自动续查、已中断判定、主动取消与视频变体�
     expect(harness.getResults()).toHaveLength(1);
     expect(harness.getResults()[0].media_type).toBe("video");
 
-    // 边界：若任务目录已有 remote.json 且已落盘 result.mp4（无 outcome.json、画板尚未落结果节点），不重复归入 resumable
+    // 边界：若任务目录已有 remote.json 且已落盘 result.mp4（无 outcome.json、画板尚未落结果节点），
+    // 纳入恢复流程（hasLocalVideo: true），跳过联网轮询与下载直接补截封面并产出视频结果节点
     const harnessDoneOnDisk = makeVideoBoard(table);
     const prep2 = await prepareJob(depsBase, {
       board: harnessDoneOnDisk.getBoard(),
@@ -986,15 +996,46 @@ describe("跨会话自动续查、已中断判定、主动取消与视频变体�
     await writeRemoteTask(depsBase, ROOT, written2.relDir, {
       remote_task_id: "remote-already-downloaded",
       submitted_at: "2026-04-16T08:00:00.000Z",
-      request_shape: "happywan_video_async",
+      request_shape: TEST_VIDEO_REQUEST_SHAPE,
       model: TEST_VIDEO_MODEL_ID,
     });
     await fs.writeNewFile(taskFilePath(ROOT, written2.taskId, VIDEO_RESULT_FILE)!, MP4);
     harnessDoneOnDisk.apply({ kind: "submitted", taskId: harnessDoneOnDisk.taskId, lastSubmitted: prep2.lastSubmitted! });
 
     const scanWithFile = await storedStatuses(fs, harnessDoneOnDisk.getBoard(), new Set(), ROOT, "video.ugcboard.json");
-    expect(scanWithFile.resumable).toEqual([]);
+    expect(scanWithFile.resumable).toHaveLength(1);
+    expect(scanWithFile.resumable[0]).toMatchObject({
+      taskNodeId: harnessDoneOnDisk.taskId,
+      taskId: written2.taskId,
+      hasLocalVideo: true,
+    });
     expect(scanWithFile.interruptedEvents).toEqual([]);
+
+    const recoverRunner = createRunner({
+      deps: {
+        ...depsBase,
+        fetch: async () => {
+          throw new Error("已有本地 result.mp4 时不应联网轮询或创建");
+        },
+        downloadToFile: async () => {
+          throw new Error("已有本地 result.mp4 时不应重复下载");
+        },
+        extractVideoPoster: async () => ({ posterBytes: JPG, durationSec: 5, resolution: "1280x720" }),
+      },
+      apply: (_k, change) => harnessDoneOnDisk.apply(change),
+      log: () => undefined,
+      concurrency: 1,
+    });
+    const recoverProblems = await recoverRunner.resume(makeTarget(table, "b-local-recover"), harnessDoneOnDisk.getBoard(), scanWithFile.resumable);
+    expect(recoverProblems).toEqual([]);
+    await clock.drain();
+    expect(harnessDoneOnDisk.getResults()).toHaveLength(1);
+    expect(harnessDoneOnDisk.getResults()[0]).toMatchObject({
+      task_id: written2.taskId,
+      media_type: "video",
+      file: VIDEO_RESULT_FILE,
+      video: { duration_sec: 5, resolution: "1280x720", has_poster: true },
+    });
   });
 
   it("续查遇远端已失败（含密钥脱敏）或任务编号过期（404/410）时落盘脱敏 outcome.json 并在节点展示失败原因", async () => {
@@ -1010,7 +1051,7 @@ describe("跨会话自动续查、已中断判定、主动取消与视频变体�
         isFile: fs.isFile,
         fetch: async (url, init) => {
           if (init.method === "POST") throw new Error("续查不应 POST");
-          expect(url).toBe(`${BASE_URL}/api/v1/tasks/${remoteId}`);
+          expect(url).toBe(`${BASE_URL}${TEST_VIDEO_TASKS_PREFIX}/${remoteId}`);
           return pollResponse();
         },
         videoPollPolicy: SHORT_POLICY,
@@ -1028,7 +1069,7 @@ describe("跨会话自动续查、已中断判定、主动取消与视频变体�
       await writeRemoteTask(baseDeps, ROOT, written.relDir, {
         remote_task_id: remoteId,
         submitted_at: "2026-04-16T08:00:00.000Z",
-        request_shape: "happywan_video_async",
+        request_shape: TEST_VIDEO_REQUEST_SHAPE,
         model: TEST_VIDEO_MODEL_ID,
       });
       harness.apply({ kind: "submitted", taskId: harness.taskId, lastSubmitted: prep.lastSubmitted! });
@@ -1083,7 +1124,7 @@ describe("跨会话自动续查、已中断判定、主动取消与视频变体�
         writeNewFile: fsA.writeNewFile,
         isFile: fsA.isFile,
         fetch: async (url, init) => {
-          if (init.method === "POST" && url.endsWith("/video-synthesis")) {
+          if (init.method === "POST" && url.endsWith(TEST_VIDEO_CREATE_PATH)) {
             if (cancelUrlsA.length > 0) task2Started = true;
             const id = task2Started ? "remote-a-2" : "remote-a-1";
             return jsonRes({ output: { task_id: id, task_status: "PENDING" } });
@@ -1122,7 +1163,7 @@ describe("跨会话自动续查、已中断判定、主动取消与视频变体�
     await clockA.flushMicrotasks();
 
     // 远端取消请求尚未返回时，本地已立即写入 cancelled 并释放槽位让任务 2 跑完
-    expect(cancelUrlsA).toEqual([`${BASE_URL}/api/v1/tasks/remote-a-1/cancel`]);
+    expect(cancelUrlsA).toEqual([`${BASE_URL}${TEST_VIDEO_TASKS_PREFIX}/remote-a-1/cancel`]);
     expect(nodeStatus(runnerA.getSnapshot().board("ba1").nodes.get(harnessA1.taskId))).toEqual({ kind: "cancelled", gatewayMayContinue: true });
     expect(await readOutcome(fsA, ROOT, taskIdA1)).toEqual({ kind: "cancelled", gatewayMayContinue: true });
     await clockA.drain();
@@ -1150,7 +1191,7 @@ describe("跨会话自动续查、已中断判定、主动取消与视频变体�
       writeNewFile: fsB.writeNewFile,
       isFile: fsB.isFile,
       fetch: async (url, init) => {
-        if (init.method === "POST" && url.endsWith("/video-synthesis")) return jsonRes({ output: { task_id: "remote-blocker", task_status: "PENDING" } });
+        if (init.method === "POST" && url.endsWith(TEST_VIDEO_CREATE_PATH)) return jsonRes({ output: { task_id: "remote-blocker", task_status: "PENDING" } });
         if (init.method === "POST" && url.endsWith("/cancel")) {
           cancelUrlsB.push(url);
           return jsonRes({ ok: true });
@@ -1172,7 +1213,7 @@ describe("跨会话自动续查、已中断判定、主动取消与视频变体�
     const queuedRemote = {
       remote_task_id: "remote-queued-resume",
       submitted_at: "2026-04-16T08:00:00.000Z",
-      request_shape: "happywan_video_async",
+      request_shape: TEST_VIDEO_REQUEST_SHAPE,
       model: TEST_VIDEO_MODEL_ID,
     };
     await writeRemoteTask(depsB, ROOT, writtenQueued.relDir, queuedRemote);
@@ -1194,7 +1235,7 @@ describe("跨会话自动续查、已中断判定、主动取消与视频变体�
     runnerB.cancel({ kind: "copy", taskId: writtenQueued.taskId });
     await clockB.flushMicrotasks();
     expect(await readOutcome(fsB, ROOT, writtenQueued.taskId)).toEqual({ kind: "cancelled", gatewayMayContinue: true });
-    expect(cancelUrlsB).toEqual([`${BASE_URL}/api/v1/tasks/remote-queued-resume/cancel`]);
+    expect(cancelUrlsB).toEqual([`${BASE_URL}${TEST_VIDEO_TASKS_PREFIX}/remote-queued-resume/cancel`]);
     const reopenQueued = await storedStatuses(fsB, harnessQueued.getBoard(), new Set(), ROOT, "video.ugcboard.json");
     expect(reopenQueued.resumable).toEqual([]);
 
@@ -1209,7 +1250,7 @@ describe("跨会话自动续查、已中断判定、主动取消与视频变体�
         writeNewFile: fsC.writeNewFile,
         isFile: fsC.isFile,
         fetch: async (url, init) => {
-          if (init.method === "POST" && url.endsWith("/video-synthesis")) return jsonRes({ output: { task_id: "remote-untested", task_status: "PENDING" } });
+          if (init.method === "POST" && url.endsWith(TEST_VIDEO_CREATE_PATH)) return jsonRes({ output: { task_id: "remote-untested", task_status: "PENDING" } });
           if (url.endsWith("/cancel")) {
             cancelUrlsC.push(url);
             return jsonRes({ ok: true });
@@ -1302,5 +1343,223 @@ describe("跨会话自动续查、已中断判定、主动取消与视频变体�
     expect(results[2].task_id).not.toBe(firstResult.task_id);
     expect(results[2].record.prompt).toBe("原始变体提示词");
     expect(harness.getTask().last_submitted).toEqual(submittedBeforeVariant);
+  });
+
+  it("createVideoTask 在途时关闭画板仅分离不写 cancelled；用户主动取消在途创建返回后补发远端取消", async () => {
+    const table = tableWithTestVideoModels();
+
+    // 场景 A：createVideoTask 尚未返回即 closeBoard，绝不写 cancelled 结局且不发远端取消
+    const fsA = makeMemFs();
+    const clockA = makeClock();
+    const harnessA = makeVideoBoard(table);
+    let resolveCreateA!: (res: FetchResponse) => void;
+    const cancelUrlsA: string[] = [];
+
+    const runnerA = createRunner({
+      deps: {
+        readFile: fsA.readFile,
+        writeNewFile: fsA.writeNewFile,
+        isFile: fsA.isFile,
+        fetch: async (url, init) => {
+          if (init.method === "POST" && url.endsWith(TEST_VIDEO_CREATE_PATH)) {
+            return new Promise<FetchResponse>((resolve) => {
+              resolveCreateA = resolve;
+            });
+          }
+          if (url.endsWith("/cancel")) {
+            cancelUrlsA.push(url);
+            return jsonRes({ ok: true });
+          }
+          return jsonRes({ output: { task_status: "RUNNING" } });
+        },
+        videoPollPolicy: SHORT_POLICY,
+        now: clockA.now,
+        schedule: clockA.schedule,
+      },
+      apply: (_k, c) => harnessA.apply(c),
+      log: () => undefined,
+      concurrency: 1,
+    });
+
+    await runnerA.submit(makeTarget(table, "ba-inflight"), harnessA.getBoard(), [harnessA.taskId]);
+    await clockA.flushMicrotasks();
+    const taskIdA = harnessA.getTask().last_submitted!.task_id as string;
+    expect(runnerA.getSnapshot().resumablePending("ba-inflight")).toBe(1);
+
+    // 此时尚未写 remote.json，直接关闭画板
+    runnerA.closeBoard("ba-inflight");
+    await clockA.flushMicrotasks();
+    expect(await readOutcome(fsA, ROOT, taskIdA)).toBeNull();
+    expect(cancelUrlsA).toEqual([]);
+
+    // 若进程在此前退出（无 remote.json），重开自然判为已中断
+    const beforeRemote = await storedStatuses(fsA, harnessA.getBoard(), new Set(), ROOT, "video.ugcboard.json");
+    expect(nodeStatus(beforeRemote.statuses.get(harnessA.taskId))).toEqual({ kind: "interrupted" });
+
+    // 若在途创建稍后返回，remote.json 仍原子落盘，但因属于 closeBoard 分离而不发远端取消、不写 cancelled，重开可自动续查
+    resolveCreateA(jsonRes({ output: { task_id: "remote-inflight-detach", task_status: "PENDING" } }));
+    await clockA.flushMicrotasks();
+    expect(await readOutcome(fsA, ROOT, taskIdA)).toBeNull();
+    expect(cancelUrlsA).toEqual([]);
+    const afterRemote = await storedStatuses(fsA, harnessA.getBoard(), new Set(), ROOT, "video.ugcboard.json");
+    expect(afterRemote.resumable).toHaveLength(1);
+    expect(afterRemote.resumable[0].remote.remote_task_id).toBe("remote-inflight-detach");
+
+    // 场景 B：createVideoTask 在途期间用户主动点击取消，远端返回 remoteTaskId 后立刻补发一次远端取消
+    const fsB = makeMemFs();
+    const clockB = makeClock();
+    const harnessB = makeVideoBoard(table);
+    let resolveCreateB!: (res: FetchResponse) => void;
+    const cancelUrlsB: string[] = [];
+
+    const runnerB = createRunner({
+      deps: {
+        readFile: fsB.readFile,
+        writeNewFile: fsB.writeNewFile,
+        isFile: fsB.isFile,
+        fetch: async (url, init) => {
+          if (init.method === "POST" && url.endsWith(TEST_VIDEO_CREATE_PATH)) {
+            return new Promise<FetchResponse>((resolve) => {
+              resolveCreateB = resolve;
+            });
+          }
+          if (url.endsWith("/cancel")) {
+            cancelUrlsB.push(url);
+            return jsonRes({ ok: true });
+          }
+          return jsonRes({ output: { task_status: "RUNNING" } });
+        },
+        videoPollPolicy: SHORT_POLICY,
+        now: clockB.now,
+        schedule: clockB.schedule,
+      },
+      apply: (_k, c) => harnessB.apply(c),
+      log: () => undefined,
+      concurrency: 1,
+    });
+
+    await runnerB.submit(makeTarget(table, "bb-inflight"), harnessB.getBoard(), [harnessB.taskId]);
+    await clockB.flushMicrotasks();
+    const taskIdB = harnessB.getTask().last_submitted!.task_id as string;
+
+    runnerB.cancel({ kind: "task", boardKey: "bb-inflight", taskNodeId: harnessB.taskId });
+    await clockB.flushMicrotasks();
+    expect(await readOutcome(fsB, ROOT, taskIdB)).toEqual({ kind: "cancelled", gatewayMayContinue: true });
+
+    resolveCreateB(jsonRes({ output: { task_id: "remote-inflight-cancel", task_status: "PENDING" } }));
+    await clockB.flushMicrotasks();
+    expect(await readRemoteTask(fsB, ROOT, taskIdB)).toMatchObject({ remote_task_id: "remote-inflight-cancel" });
+    expect(cancelUrlsB).toEqual([`${BASE_URL}${TEST_VIDEO_TASKS_PREFIX}/remote-inflight-cancel/cancel`]);
+  });
+
+  it("未配置 API 密钥时 storedStatuses 标记待配置密钥后自动续查，且协议注册表、remote.json 校验与下载错误映射均完整覆盖", async () => {
+    const table = tableWithTestVideoModels();
+    const fs = makeMemFs();
+    const clock = makeClock();
+    const harness = makeVideoBoard(table);
+    const baseDeps: RunDeps = {
+      readFile: fs.readFile,
+      writeNewFile: fs.writeNewFile,
+      isFile: fs.isFile,
+      fetch: async () => jsonRes({}),
+      now: clock.now,
+      schedule: clock.schedule,
+    };
+    const prep = await prepareJob(baseDeps, {
+      board: harness.getBoard(),
+      table,
+      tableSha256: await tableDigest(table),
+      userRoot: ROOT,
+      taskNodeId: harness.taskId,
+    });
+    const written = await writeJob(baseDeps, ROOT, prep.job);
+    await writeRemoteTask(baseDeps, ROOT, written.relDir, {
+      remote_task_id: "remote-need-key",
+      submitted_at: "2026-04-16T08:00:00.000Z",
+      request_shape: TEST_VIDEO_REQUEST_SHAPE,
+      model: TEST_VIDEO_MODEL_ID,
+    });
+    harness.apply({ kind: "submitted", taskId: harness.taskId, lastSubmitted: prep.lastSubmitted! });
+
+    const needKeyScan = await storedStatuses(fs, harness.getBoard(), new Set(), ROOT, "video.ugcboard.json", {
+      apiKeyConfigured: false,
+    });
+    expect(needKeyScan.resumable).toHaveLength(1);
+    expect(nodeStatus(needKeyScan.statuses.get(harness.taskId))).toMatchObject({ kind: "awaiting_resume" });
+
+    // 协议注册表、脱敏与状态映射
+    expect(videoProtocols.has("unregistered_shape")).toBe(false);
+    const off = videoProtocols.register("custom_temp_shape", {
+      buildCreateRequest: () => ({ path: "/c", body: {} }),
+      parseCreateResponse: () => ({ remoteTaskId: "r1", requestId: null }),
+      buildPollRequest: () => ({ path: "/p" }),
+      parsePollResponse: () => ({ status: "pending", requestId: null }),
+    });
+    expect(videoProtocols.has("custom_temp_shape")).toBe(true);
+    off();
+    expect(videoProtocols.has("custom_temp_shape")).toBe(false);
+    expect(redactSecret(`token=${API_KEY}`, API_KEY)).toBe("token=[REDACTED]");
+    expect(videoProtocols.helpers.mapStatus("QUEUED")).toBe("pending");
+    expect(videoProtocols.helpers.mapStatus("PROCESSING")).toBe("running");
+    expect(videoProtocols.helpers.mapStatus("COMPLETED")).toBe("succeeded");
+    expect(videoProtocols.helpers.mapStatus("CANCELED")).toBe("failed");
+    expect(videoProtocols.helpers.mapStatus("EXPIRED")).toBe("expired");
+    expect(videoProtocols.helpers.mapStatus("SOMETHING_ELSE")).toBeNull();
+
+    // parseRemoteTask 合法与非法边界
+    const enc = (s: string) => new TextEncoder().encode(s);
+    expect(parseRemoteTask(enc("{bad json"))).toBeNull();
+    expect(parseRemoteTask(enc(JSON.stringify({ remote_task_id: "", submitted_at: "x", request_shape: "s", model: "m" })))).toBeNull();
+    expect(parseRemoteTask(enc(JSON.stringify({ remote_task_id: "id", submitted_at: "x", request_shape: "s", model: "m", poll_path: 123 })))).toBeNull();
+    expect(parseRemoteTask(enc(JSON.stringify({ remote_task_id: "id", submitted_at: "x", request_shape: "s", model: "m", request_id: 123 })))).toBeNull();
+    expect(parseRemoteTask(enc(JSON.stringify({ remote_task_id: "id", submitted_at: "x", request_shape: "s", model: "m", poll_path: "/p", request_id: "r" })))).toEqual({
+      remote_task_id: "id",
+      submitted_at: "x",
+      request_shape: "s",
+      model: "m",
+      poll_path: "/p",
+      request_id: "r",
+    });
+
+    // 下载错误映射分支：校验 404/410 过期、429 限流、500 服务异常、invalid 响应与网络异常
+    const downloadCases: Array<[unknown, string]> = [
+      [Object.assign(new Error("gone"), { status: 410 }), "网关拒绝"],
+      [Object.assign(new Error("limit"), { status: 429 }), "网关限流"],
+      [Object.assign(new Error("boom"), { status: 502 }), "服务错误"],
+      [Object.assign(new Error("not video"), { kind: "invalid" }), "响应无效"],
+      [Object.assign(new Error("too large"), { kind: "tooLarge" }), "响应无效"],
+      [Object.assign(new Error("socket down"), { kind: "network" }), "网络不可达"],
+      [Object.assign(new Error("disk full"), { kind: "failed" }), "本地文件错误"],
+    ];
+    for (const [err, expectedLabel] of downloadCases) {
+      const fsD = makeMemFs();
+      const clockD = makeClock();
+      const harnessD = makeVideoBoard(table);
+      const runnerD = createRunner({
+        deps: {
+          readFile: fsD.readFile,
+          writeNewFile: fsD.writeNewFile,
+          fetch: async (_url, init) =>
+            init.method === "POST"
+              ? jsonRes({ output: { task_id: "remote-dl-err", task_status: "PENDING" } })
+              : jsonRes({ output: { task_status: "SUCCEEDED", video_url: "https://cdn.example.invalid/fail.mp4" } }),
+          downloadToFile: async () => {
+            throw err;
+          },
+          videoPollPolicy: SHORT_POLICY,
+          now: clockD.now,
+          schedule: clockD.schedule,
+        },
+        apply: (_k, c) => harnessD.apply(c),
+        log: () => undefined,
+        concurrency: 1,
+      });
+      await runnerD.submit(makeTarget(table, "bd"), harnessD.getBoard(), [harnessD.taskId]);
+      await clockD.drain();
+      expect(nodeStatus(runnerD.getSnapshot().board("bd").nodes.get(harnessD.taskId))).toMatchObject({
+        kind: "failed",
+        label: expectedLabel,
+      });
+    }
   });
 });

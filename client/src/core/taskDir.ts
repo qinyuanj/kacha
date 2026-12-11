@@ -253,6 +253,21 @@ function validTaskReference(ref: unknown): boolean {
   return isObject(ref) && isPlainFileName(ref.file) && isObject(ref.source) && typeof ref.source.kind === "string" && validReferenceRegion(ref.region);
 }
 
+function isValidTaskSize(size: unknown): boolean {
+  return isObject(size) && typeof size.width === "number" && typeof size.height === "number";
+}
+
+function isValidTaskRecord(raw: unknown): boolean {
+  return (
+    isObject(raw) &&
+    typeof raw.model === "string" &&
+    typeof raw.prompt === "string" &&
+    isValidTaskSize(raw.size) &&
+    Array.isArray(raw.references) &&
+    raw.references.every(validTaskReference)
+  );
+}
+
 /** 解析 task.json；只校验重新生成必需的字段（model、prompt、size、references[].file / source），不合格即损坏。 */
 function parseTaskRecord(bytes: Uint8Array): TaskRecord {
   const corrupt = () => new LocalError("上次任务的任务记录已损坏");
@@ -262,16 +277,7 @@ function parseTaskRecord(bytes: Uint8Array): TaskRecord {
   } catch {
     throw corrupt();
   }
-  const valid =
-    isObject(raw) &&
-    typeof raw.model === "string" &&
-    typeof raw.prompt === "string" &&
-    isObject(raw.size) &&
-    typeof raw.size.width === "number" &&
-    typeof raw.size.height === "number" &&
-    Array.isArray(raw.references) &&
-    raw.references.every(validTaskReference);
-  if (!valid) throw corrupt();
+  if (!isValidTaskRecord(raw)) throw corrupt();
   // 只校验重新生成读到的字段（model / prompt / size / references 的 file、source、region）；其余字段按写入口径信任，仅供追溯。
   return raw as unknown as TaskRecord;
 }

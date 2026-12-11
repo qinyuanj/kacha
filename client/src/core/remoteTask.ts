@@ -53,6 +53,21 @@ export async function writeRemoteTask(
   await fs.writeNewFile(remoteTaskPath(userRoot, relDir), new TextEncoder().encode(`${JSON.stringify(payload, null, 2)}\n`));
 }
 
+function hasRequiredRemoteFields(raw: Record<string, unknown>): boolean {
+  return (
+    isNonEmptyString(raw.remote_task_id) &&
+    isNonEmptyString(raw.submitted_at) &&
+    isNonEmptyString(raw.request_shape) &&
+    isNonEmptyString(raw.model)
+  );
+}
+
+function hasValidOptionalRemoteFields(raw: Record<string, unknown>): boolean {
+  const pollOk = raw.poll_path === undefined || isNonEmptyString(raw.poll_path);
+  const reqIdOk = raw.request_id === undefined || raw.request_id === null || typeof raw.request_id === "string";
+  return pollOk && reqIdOk;
+}
+
 /** 解析并校验 remote.json；损坏或缺少必填字段返回 null。 */
 export function parseRemoteTask(bytes: Uint8Array): RemoteTaskRecord | null {
   let raw: unknown;
@@ -61,19 +76,14 @@ export function parseRemoteTask(bytes: Uint8Array): RemoteTaskRecord | null {
   } catch {
     return null;
   }
-  if (!isObject(raw)) return null;
-  if (!isNonEmptyString(raw.remote_task_id) || !isNonEmptyString(raw.submitted_at) || !isNonEmptyString(raw.request_shape) || !isNonEmptyString(raw.model)) {
-    return null;
-  }
-  if (raw.poll_path !== undefined && !isNonEmptyString(raw.poll_path)) return null;
-  if (raw.request_id !== undefined && raw.request_id !== null && typeof raw.request_id !== "string") return null;
+  if (!isObject(raw) || !hasRequiredRemoteFields(raw) || !hasValidOptionalRemoteFields(raw)) return null;
   return {
-    remote_task_id: raw.remote_task_id,
-    submitted_at: raw.submitted_at,
-    request_shape: raw.request_shape,
-    model: raw.model,
-    ...(raw.poll_path !== undefined ? { poll_path: raw.poll_path } : {}),
-    ...(raw.request_id !== undefined ? { request_id: raw.request_id } : {}),
+    remote_task_id: raw.remote_task_id as string,
+    submitted_at: raw.submitted_at as string,
+    request_shape: raw.request_shape as string,
+    model: raw.model as string,
+    ...(raw.poll_path !== undefined ? { poll_path: raw.poll_path as string } : {}),
+    ...(raw.request_id !== undefined ? { request_id: raw.request_id as string | null } : {}),
   };
 }
 

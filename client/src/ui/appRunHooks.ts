@@ -237,23 +237,29 @@ function resumableSessions(sessions: readonly Session[], userRoot: string | null
   return sessions.filter((s): s is OkSession => s.status === "ok" && !isArchivedPath(userRoot, s.path));
 }
 
-/** 扫描已打开的非归档画板：发现存在 remote.json 但无成片与结局的任务时自动纳入运行器续查（#285）。 */
+/** 扫描已打开的非归档画板：发现可续查的视频任务时自动纳入运行器，缺 API 密钥则提示配置后自动续查（#285）。 */
 export function useResumeVideoTasks(options: {
   sessions: readonly Session[];
   userRoot: string | null;
   enabled: boolean;
+  hasApiKey: boolean;
   runner: Runner;
   targetOf(boardKey: string): RunTarget;
+  onNeedsApiKey?: (count: number) => void;
 }): void {
-  const { sessions, userRoot, enabled, runner, targetOf } = options;
+  const { sessions, userRoot, enabled, hasApiKey, runner, targetOf, onNeedsApiKey } = options;
   const port = useShell();
   const open = resumableSessions(sessions, userRoot);
   const openRef = useRef(open);
   openRef.current = open;
   const targetRef = useRef(targetOf);
   targetRef.current = targetOf;
+  const notifyRef = useRef(onNeedsApiKey);
+  notifyRef.current = onNeedsApiKey;
+  const notifiedBoardsRef = useRef(new Set<string>());
+  if (hasApiKey && notifiedBoardsRef.current.size > 0) notifiedBoardsRef.current.clear();
   const signature = enabled
-    ? JSON.stringify([userRoot, open.map((s) => [s.key, interruptedCandidates(s.board, new Set())])])
+    ? JSON.stringify([userRoot, hasApiKey, open.map((s) => [s.key, interruptedCandidates(s.board, new Set())])])
     : "";
   useEffect(() => {
     if (!enabled || !userRoot || !signature) return;
@@ -263,13 +269,20 @@ export function useResumeVideoTasks(options: {
       const handled = runner.getSnapshot().board(s.key).handled;
       if (interruptedCandidates(s.board, handled).length === 0) continue;
       const boardFile = s.path.slice(s.path.lastIndexOf("/") + 1);
-      void storedStatuses(fs, s.board, handled, userRoot, boardFile).then(({ resumable }) => {
+      void storedStatuses(fs, s.board, handled, userRoot, boardFile, { apiKeyConfigured: hasApiKey }).then(({ resumable }) => {
         if (!alive || resumable.length === 0) return;
-        void runner.resume(targetRef.current(s.key), s.board, resumable);
+        const localReady = resumable.filter((r) => r.hasLocalVideo);
+        const remotePending = resumable.filter((r) => !r.hasLocalVideo);
+        const toResume = hasApiKey ? resumable : localReady;
+        if (toResume.length > 0) void runner.resume(targetRef.current(s.key), s.board, toResume);
+        if (!hasApiKey && remotePending.length > 0 && !notifiedBoardsRef.current.has(s.key)) {
+          notifiedBoardsRef.current.add(s.key);
+          notifyRef.current?.(remotePending.length);
+        }
       }, () => undefined);
     }
     return () => {
       alive = false;
     };
-  }, [enabled, userRoot, signature, runner, port]);
+  }, [enabled, hasApiKey, userRoot, signature, runner, port]);
 }

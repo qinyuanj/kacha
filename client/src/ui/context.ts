@@ -155,13 +155,19 @@ export function storedStatusFs(port: Pick<ShellPort, "core" | "files">) {
   };
 }
 
-export function useStoredStatuses(board: Board, boardFile: string, userRoot: string, handled: ReadonlySet<string>): ReadonlyMap<string, NodeRunState> {
+export function useStoredStatuses(
+  board: Board,
+  boardFile: string,
+  userRoot: string,
+  handled: ReadonlySet<string>,
+  apiKeyConfigured = true,
+): ReadonlyMap<string, NodeRunState> {
   const port = useShell();
   const [statuses, setStatuses] = useState<ReadonlyMap<string, NodeRunState>>(new Map());
-  const signature = JSON.stringify([userRoot, boardFile, interruptedCandidates(board, handled)]);
+  const signature = JSON.stringify([userRoot, boardFile, apiKeyConfigured, interruptedCandidates(board, handled)]);
   useEffect(() => {
     let alive = true;
-    void storedStatuses(storedStatusFs(port), board, handled, userRoot, boardFile).then(({ statuses, interruptedEvents }) => {
+    void storedStatuses(storedStatusFs(port), board, handled, userRoot, boardFile, { apiKeyConfigured }).then(({ statuses, interruptedEvents }) => {
       for (const event of interruptedLog.take(interruptedEvents)) port.ui.log("task", { ...event });
       if (alive) setStatuses(statuses);
     }, () => {
