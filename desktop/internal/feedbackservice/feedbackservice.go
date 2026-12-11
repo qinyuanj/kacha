@@ -1,5 +1,3 @@
-// Package feedbackservice 是桌面壳的反馈发送端：脱敏后使用本机授权直连 Gitea，
-// 并把 HTTP 结局折成页面只按 kind 分支的稳定结果。
 package feedbackservice
 
 import (
@@ -19,12 +17,10 @@ import (
 )
 
 const (
-	// DefaultGiteaBase 与一键授权使用同一个 Gitea，避免授权和提交落到不同服务。
 	DefaultGiteaBase = feedbackauth.DefaultGiteaBase
 	DefaultOwnerRepo = "qinyuanj/kacha-feedback"
 )
 
-// 稳定结局类别：页面与端口替身共用同一组字符串。
 const (
 	KindOK           = "ok"
 	KindDuplicate    = "duplicate"
@@ -36,8 +32,6 @@ const (
 	KindUnavailable  = "unavailable"
 )
 
-// 稳定文案：Gitea 的原始服务器错误不直接暴露给页面。
-// 客户端同一批文案在 client/src/core/feedback.ts，由 test_feedback_contract_sync.py 逐字核对。
 const (
 	MessageUnavailable  = "反馈暂不可用"
 	MessageUnreachable  = "Gitea 不可达，请稍后再试"
@@ -54,7 +48,6 @@ const (
 var validCategories = map[string]bool{"bug": true, "feature": true, "suggestion": true, "other": true}
 var categoryLabel = map[string]string{"bug": "缺陷", "feature": "需求", "suggestion": "建议", "other": "其他"}
 
-// Attachment 是页面经 base64 JSON 交来的附件；Go 侧直接以字节写 multipart。
 type Attachment struct {
 	Name        string `json:"name"`
 	ContentType string `json:"content_type"`
@@ -68,8 +61,6 @@ const (
 	dedupWindow             = 2 * time.Minute
 )
 
-// Spec 是 ShellPort.feedback.send(spec) 的 Go 侧形状。凭据只能来自本机 Auth；
-// 刻意不提供 token 或中继地址字段，页面无法注入另一条发送路径。
 type Spec struct {
 	Title     string `json:"title"`
 	Category  string `json:"category"`
@@ -84,7 +75,6 @@ type Spec struct {
 	DiagnosticsPack *Attachment  `json:"diagnostics_pack,omitempty"`
 }
 
-// Outcome 与前端 FeedbackOutcome 同形。
 type Outcome struct {
 	OK      bool   `json:"ok"`
 	Kind    string `json:"kind"`
@@ -93,7 +83,6 @@ type Outcome struct {
 	URL     string `json:"url,omitempty"`
 }
 
-// FeedbackAuth 是反馈发送需要的本机授权能力；接口让发送端契约可独立测试。
 type FeedbackAuth interface {
 	Token() (string, error)
 	Status() feedbackauth.Status
@@ -101,7 +90,6 @@ type FeedbackAuth interface {
 	Reset() error
 }
 
-// Config 是服务的运行参数；空地址与仓库名使用与一键授权一致的默认值。
 type Config struct {
 	GiteaBase string
 	OwnerRepo string
@@ -119,7 +107,6 @@ type inflightCall struct {
 	outcome Outcome
 }
 
-// Service 持有 HTTP 客户端与本机短期去重状态；token 只用于单次请求和内存指纹。
 type Service struct {
 	cfg    Config
 	auth   FeedbackAuth
@@ -132,7 +119,6 @@ type Service struct {
 	resetGen uint64
 }
 
-// New 造一个直连 Gitea 的反馈服务。
 func New(cfg Config) *Service {
 	if strings.TrimSpace(cfg.GiteaBase) == "" {
 		cfg.GiteaBase = DefaultGiteaBase
@@ -146,7 +132,6 @@ func New(cfg Config) *Service {
 	}
 }
 
-// redact 去掉正文中会泄露身份的绝对路径与常见凭据形态；主机名不主动采集。
 func redact(text string) string {
 	return strings.TrimSpace(redaction.Redact(text))
 }
@@ -165,7 +150,6 @@ func writeHashBytes(h hash.Hash, b []byte) {
 	_, _ = h.Write(b)
 }
 
-// contentFingerprint 把提交者与完整内容流式折成短期内存键；token 及其哈希不持久化。
 func contentFingerprint(token string, spec Spec) string {
 	h := sha256.New()
 	writeHashString(h, token)
@@ -197,7 +181,6 @@ func contentFingerprint(token string, spec Spec) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// AuthStatus 只返回授权状态，不返回 token 本身。
 func (s *Service) AuthStatus() feedbackauth.Status {
 	if s.auth == nil {
 		return feedbackauth.Status{Message: feedbackauth.MessageUnauthorized}
@@ -205,7 +188,6 @@ func (s *Service) AuthStatus() feedbackauth.Status {
 	return s.auth.Status()
 }
 
-// AuthStart 起一次 Gitea 授权；浏览器地址只用于没自动打开时的兜底。
 func (s *Service) AuthStart() feedbackauth.Start {
 	if s.auth == nil {
 		return feedbackauth.Start{Message: feedbackauth.MessageFailed}
@@ -213,7 +195,6 @@ func (s *Service) AuthStart() feedbackauth.Start {
 	return s.auth.Start()
 }
 
-// AuthReset 清除本机 token 和短期去重记录，下一次反馈需要重新授权。
 func (s *Service) AuthReset() error {
 	s.mu.Lock()
 	s.dedup = map[string]dedupEntry{}
@@ -225,7 +206,6 @@ func (s *Service) AuthReset() error {
 	return s.auth.Reset()
 }
 
-// Send 直接使用本机 token 在 Gitea 创建 issue、上传附件并回写附件链接。
 func (s *Service) Send(spec Spec) Outcome {
 	category := strings.TrimSpace(spec.Category)
 	if category == "" {
@@ -308,7 +288,6 @@ func (s *Service) Send(spec Spec) Outcome {
 	return outcome
 }
 
-// validateAttachments 在发请求前拦下不合规附件，给出可操作的稳定文案。
 func validateAttachments(spec Spec) *Outcome {
 	if len(spec.Screenshots) > MaxScreenshots {
 		return &Outcome{Kind: KindInvalid, Message: MessageTooMany}

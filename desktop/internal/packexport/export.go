@@ -8,9 +8,6 @@ import (
 	"strings"
 )
 
-// Export 按规格把数据根里的文件写进 target：先写临时文件，全部成功才原子改名。
-// overwrite 表示用户已明确确认覆盖已存在的目标；没有确认就只新建不覆盖。
-// 进度逐条目回报；取消时不留目标文件，也不留临时产物。
 func Export(root, target string, spec Spec, overwrite bool, onProgress func(Progress), cancelled func() bool) (Result, *Error) {
 	items, failure := collect(root, spec, false)
 	if failure != nil {
@@ -52,8 +49,6 @@ func Export(root, target string, spec Spec, overwrite bool, onProgress func(Prog
 	if err := temp.Close(); err != nil {
 		return Result{}, failedf("写包失败：%v", err)
 	}
-	// 覆盖保护留在导出这一侧：只有调用方带上用户的明确确认，才允许替换已存在的目标；
-	// 不依赖系统对话框有没有提示过。
 	if _, err := os.Stat(target); err == nil && !overwrite {
 		return Result{}, invalidf("目标已存在，不覆盖：%s", target)
 	}
@@ -65,7 +60,6 @@ func Export(root, target string, spec Spec, overwrite bool, onProgress func(Prog
 	return result, nil
 }
 
-// writeTexts 写清单与画板：文本条目不参与去重，名字已在 collect 里校验过。
 func writeTexts(zw *zip.Writer, texts []TextEntry) *Error {
 	for _, text := range texts {
 		writer, err := zw.CreateHeader(&zip.FileHeader{Name: text.Entry, Method: zip.Deflate})
@@ -79,7 +73,6 @@ func writeTexts(zw *zip.Writer, texts []TextEntry) *Error {
 	return nil
 }
 
-// writeItems 逐条目流式写文件；图片本身已压缩，按 Store 存放，文本用 Deflate。
 func writeItems(zw *zip.Writer, items []item, totalBytes int64, onProgress func(Progress), cancelled func() bool) (Result, *Error) {
 	result := Result{TaskDirs: len(items)}
 	var done int64
@@ -98,7 +91,6 @@ func writeItems(zw *zip.Writer, items []item, totalBytes int64, onProgress func(
 	return result, nil
 }
 
-// writeItem 写一个文件条目，返回写出的字节数。
 func writeItem(zw *zip.Writer, it item) (int64, *Error) {
 	info, err := os.Lstat(it.source)
 	if err != nil || !info.Mode().IsRegular() {
@@ -124,7 +116,6 @@ func writeItem(zw *zip.Writer, it item) (int64, *Error) {
 	return written, nil
 }
 
-// itemsBytes 合计要写出的字节数（进度分母）。
 func itemsBytes(items []item) int64 {
 	var total int64
 	for _, it := range items {

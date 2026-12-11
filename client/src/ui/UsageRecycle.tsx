@@ -1,7 +1,6 @@
-// 回收区：用户自己查看、恢复与清理期满项；原位置与清理时间来自 Go（#159）。
 import { useCallback, useEffect, useState } from "react";
 import { errorText } from "../core/errors";
-import type { RecycleEntry } from "../shell/types";
+import type { RecycleEntry } from "../shell/port";
 import { formatBytes } from "./boardText";
 import { useShell } from "./shell";
 
@@ -9,7 +8,6 @@ interface Props {
   onChanged(): void;
 }
 
-/** 回收区的读与写：每步都经壳端口，失败给文字说明，不静默成功。 */
 function useRecycle() {
   const port = useShell();
   const [entries, setEntries] = useState<RecycleEntry[]>([]);
@@ -42,7 +40,6 @@ function useRecycle() {
   return { port, entries, note, busy, load, run };
 }
 
-/** 回收区的一行：期内可恢复，期满只等用户确认清理，不提前删除。 */
 function RecycleRow({ entry, busy, onRestore }: { entry: RecycleEntry; busy: boolean; onRestore(entry: RecycleEntry): void }) {
   return (
     <div className="form-row" key={entry.id} data-testid="recycle-entry">

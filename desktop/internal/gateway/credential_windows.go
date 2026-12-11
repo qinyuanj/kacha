@@ -12,7 +12,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// dpapiStore 用 Windows DPAPI 按当前用户保护密钥：密文落在数据根，明文只在内存里短暂存在。
 type dpapiStore struct {
 	path string
 }

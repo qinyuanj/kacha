@@ -1,7 +1,11 @@
-// 壳端口由组合根显式注入；测试通过 ShellProvider 注入内存端口。
-import { createContext, type ReactNode } from "react";
+import { createContext, useContext, type Context, type ReactNode } from "react";
 import type { ShellPort } from "../shell/port";
-import { useRequiredContext } from "./requiredContext";
+
+export function useRequiredContext<T>(context: Context<T | null>, message: string): T {
+  const value = useContext(context);
+  if (value === null) throw new Error(message);
+  return value;
+}
 
 const ShellContext = createContext<ShellPort | null>(null);
 
@@ -9,6 +13,4 @@ export function ShellProvider({ port, children }: { port: ShellPort; children: R
   return <ShellContext.Provider value={port}>{children}</ShellContext.Provider>;
 }
 
-export function useShell(): ShellPort {
-  return useRequiredContext(ShellContext, "桌面壳端口尚未注入");
-}
+export const useShell = (): ShellPort => useRequiredContext(ShellContext, "桌面壳端口尚未注入");

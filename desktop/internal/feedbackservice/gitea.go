@@ -13,7 +13,6 @@ import (
 	"strings"
 )
 
-// metadata 是写进 issue 正文的上下文；不写任何密钥。
 type metadata struct {
 	version   string
 	build     string
@@ -48,7 +47,6 @@ func composeBody(body string, m metadata) string {
 	return b.String()
 }
 
-// giteaStatusError 只保留状态码，不携带响应体或请求头，避免把凭据带进错误链。
 type giteaStatusError struct{ status int }
 
 func (e *giteaStatusError) Error() string { return fmt.Sprintf("Gitea 返回 %d", e.status) }
@@ -128,7 +126,6 @@ func (s *Service) patchIssue(number int, body, token string) error {
 	return s.doJSON(http.MethodPatch, fmt.Sprintf("/repos/%s/issues/%d", s.cfg.OwnerRepo, number), token, map[string]string{"body": body}, nil)
 }
 
-// labelIDs 取分类与来源标签；标签不可读时仍尝试创建 issue，不伪造标签写入成功。
 func (s *Service) labelIDs(category, token string) []int64 {
 	var rows []struct {
 		ID   int64  `json:"id"`
@@ -150,7 +147,6 @@ func (s *Service) labelIDs(category, token string) []int64 {
 	return ids
 }
 
-// uploadAsset 把一张附件挂到 issue 上；字段名是 Gitea 的 attachment，文件名走 query name。
 func (s *Service) uploadAsset(number int, attachment Attachment, token string) (string, error) {
 	var buf bytes.Buffer
 	writer := multipart.NewWriter(&buf)

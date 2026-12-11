@@ -1,9 +1,6 @@
-// 标签页栏（#127 / #137）：标签、新建、画板列表与右键菜单。
-// 判定在 ui/tabView.ts，这里只留接线与 DOM 摆放。
 import { useCallback, useState } from "react";
 import { ContextMenu } from "./ContextMenu";
 import { CloseIcon, PlusIcon } from "./icons";
-import { useShell } from "./shell";
 import type { Session } from "./useBoardSessions";
 import { canRename, renameDraftOf, renameKeyOf, tabClassOf, tabPackMenu, tabTitleOf } from "./tabView";
 
@@ -17,7 +14,6 @@ interface Props {
   onExportPack: (key: string) => void;
 }
 
-/** 一个标签：单击切换、双击改名、右键出菜单、× 关闭。 */
 function TabItem(props: {
   session: Session;
   activeKey: string | null;
@@ -74,13 +70,11 @@ function TabItem(props: {
   );
 }
 
-/** 标签的右键菜单：导出画板包（标签与置灰原因跟顶部「画板包」菜单同一处定义）。 */
 function TabMenu(props: { session: Session; at: { x: number; y: number }; onExport(): void; onClose(): void }) {
-  const port = useShell();
   return (
     <ContextMenu
       at={props.at}
-      items={[{ action: "exportPack", ...tabPackMenu(port, props.session)[0] }]}
+      items={[{ action: "exportPack", ...tabPackMenu(props.session)[0] }]}
       onPick={props.onExport}
       onClose={props.onClose}
     />

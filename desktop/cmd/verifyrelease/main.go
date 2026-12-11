@@ -1,20 +1,3 @@
-// Command verifyrelease 在发布前核对更新资产：描述里的签名必须能被这次构建内置的
-// 发布者公钥验证（与客户端装包前用的是同一个公钥、同一条 Ed25519 规则）。
-//
-// 为什么在 desktop/ 下：内置公钥文件在 desktop/internal/updateservice，Go 的 internal
-// 包只能被 desktop/ 下的代码导入。发布脚本（packaging/publish_release.py）因此调这里，
-// 而不是在 Python 里再写一份验签——两份判断迟早会漂移，这里错一次就发出去一个装不上的包。
-//
-// 用法（在仓库根）：
-//
-//	# 构建之前：核对发布私钥与这次构建内置的公钥是不是一对
-//	go run ./desktop/cmd/verifyrelease -check-private-key
-//
-//	# 构建之后：核对描述里的签名能被内置公钥验证
-//	go run ./desktop/cmd/verifyrelease -installer build/windows-amd64/kacha-setup-1.5.0-amd64.exe \
-//	    -descriptor build/windows-amd64/update-windows-amd64.json
-//
-// 退出码非 0 表示核对不通过（含「这次构建没有内置公钥」），原因与下一步动作写在 stderr。
 package main
 
 import (
@@ -32,13 +15,10 @@ import (
 )
 
 const (
-	// privateKeyEnv 是发布者私钥的唯一来源；私钥不走命令行参数（会进 shell 历史与进程列表）。
-	privateKeyEnv = "MYGO_UPDATER_PRIVATE_KEY"
-	// publisherKeyFile 是内置公钥文件：失败文案要指出该动哪个文件，而不只是说「对不上」。
+	privateKeyEnv    = "MYGO_UPDATER_PRIVATE_KEY"
 	publisherKeyFile = "desktop/internal/updateservice/publisher_key.txt"
 )
 
-// descriptor 是待核对的更新描述（字段与客户端 updateservice.Manifest 一致）。
 type descriptor struct {
 	Signature string `json:"signature"`
 }
@@ -65,10 +45,6 @@ func main() {
 	fmt.Println("验签通过：描述里的签名能被内置发布者公钥验证")
 }
 
-// verifyWithKey 用给定的发布者公钥核对「安装器摘要 + 描述里的签名」。
-//
-// 公钥为空表示这次构建没有可信发布者：直接拒绝，不退化成「只对哈希」——
-// 哈希只能发现损坏，证明不了是谁发布的。
 func verifyWithKey(keyText, installer, descriptorPath string) error {
 	if installer == "" || descriptorPath == "" {
 		return fmt.Errorf("-installer 与 -descriptor 都是必填")
@@ -99,15 +75,6 @@ func verifyWithKey(keyText, installer, descriptorPath string) error {
 	return nil
 }
 
-// checkPrivateKey 核对发布私钥与这次构建内置的发布者公钥是不是一对，返回推导出的公钥（base64）。
-//
-// 同一个判断原本只在发布阶段出现：verifyWithKey 拒绝时说对不上，那时整次构建已经白跑。
-// 这里把它提到构建之前，配错当场暴露；失败文案给出「写哪个文件、写哪个值」，
-// 因为「mismatch」本身不构成一个能照做的动作。
-//
-// 只读：不改 publisher_key.txt。写不写公钥、换成哪一对密钥是发布者身份决策（#165 的 B2），
-// 本命令只负责把错配挡在构建之前。之所以能给出该写的公钥，是因为公钥由私钥推导得出；
-// 全程不打印私钥本身——私钥进终端或日志就等于泄露。
 func checkPrivateKey(privateKeyText, builtinKeyText string) (string, error) {
 	text := strings.TrimSpace(privateKeyText)
 	if text == "" {

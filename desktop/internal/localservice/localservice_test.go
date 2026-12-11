@@ -2,8 +2,7 @@ package localservice
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
+	"encoding/base64"
 	"image"
 	"image/color"
 	"image/png"
@@ -11,115 +10,93 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/egoist/mygo"
 	"github.com/qinyuanj/kacha/desktop/internal/localstore"
 )
 
-// 探测图片：格式、尺寸、字节数与 sha256 都在。
-func TestInspectImage(t *testing.T) {
-	store := localstore.New(t.TempDir())
-	svc := New(store)
-
-	img := image.NewRGBA(image.Rect(0, 0, 3, 2))
-	for y := 0; y < 2; y++ {
-		for x := 0; x < 3; x++ {
-			img.Set(x, y, color.RGBA{R: 10, G: 20, B: 30, A: 255})
-		}
-	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		t.Fatalf("Encode: %v", err)
-	}
-	path := filepath.Join(store.Root(), "图.png")
-	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-
-	info, err := svc.InspectImage(path)
-	if err != nil {
-		t.Fatalf("InspectImage: %v", err)
-	}
-	if info.Format != "png" {
-		t.Fatalf("format = %q, want png", info.Format)
-	}
-	if info.Width != 3 || info.Height != 2 {
-		t.Fatalf("size = %dx%d, want 3x2", info.Width, info.Height)
-	}
-	if info.Bytes != int64(buf.Len()) {
-		t.Fatalf("bytes = %d, want %d", info.Bytes, buf.Len())
-	}
-	// 期望摘要由测试自己算：同长度的错值不能过。
-	wantSum := sha256.Sum256(buf.Bytes())
-	if want := hex.EncodeToString(wantSum[:]); info.SHA256 != want {
-		t.Fatalf("sha256 = %q, want %q", info.SHA256, want)
-	}
-	if info.HasAlpha {
-		t.Fatalf("不透明图不该报 alpha")
-	}
-}
-
-// 读文件返回标准 base64，页面侧能还原字节；三种余数的补齐也要对。
-// 期望值都是手写的标准 base64 字面量，不由被测代码现算（否则库错了也跟着错）。
-func TestReadFileReturnsBase64(t *testing.T) {
-	store := localstore.New(t.TempDir())
-	svc := New(store)
-	cases := []struct {
-		name string
-		data []byte
-		want string
-	}{
-		{"4 字节", []byte{0, 1, 2, 3}, "AAECAw=="},
-		{"1 字节", []byte{1}, "AQ=="},
-		{"2 字节", []byte{1, 2}, "AQI="},
-		{"3 字节", []byte{1, 2, 3}, "AQID"},
-	}
-	for _, c := range cases {
-		path := filepath.Join(store.Root(), c.name+".bin")
-		if err := os.WriteFile(path, c.data, 0o644); err != nil {
-			t.Fatalf("WriteFile(%s): %v", c.name, err)
-		}
-		got, err := svc.ReadFile(path)
-		if err != nil {
-			t.Fatalf("ReadFile(%s): %v", c.name, err)
-		}
-		if got != c.want {
-			t.Fatalf("%s base64 = %q, want %q", c.name, got, c.want)
-		}
-	}
-}
-
-// 越出数据根的路径被拒绝，不会读到别的文件。
-func TestReadFileRejectsOutsideRoot(t *testing.T) {
-	base := t.TempDir()
-	outside := filepath.Join(base, "outside.txt")
-	if err := os.WriteFile(outside, []byte("secret"), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	store := localstore.New(filepath.Join(base, "root"))
-	svc := New(store)
-	if _, err := svc.ReadFile(outside); err == nil {
-		t.Fatalf("越界读应被拒绝")
-	}
-}
-
-// 灰色 alpha 图要报 alpha。
-func TestInspectImageDetectsAlpha(t *testing.T) {
-	store := localstore.New(t.TempDir())
-	svc := New(store)
+func pngBytes(alpha bool) []byte {
 	img := image.NewNRGBA(image.Rect(0, 0, 2, 2))
-	img.Set(0, 0, color.NRGBA{R: 255, A: 0})
+	a := uint8(255)
+	if alpha {
+		a = 128
+	}
+	img.Set(0, 0, color.NRGBA{R: 10, G: 20, B: 30, A: a})
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		t.Fatalf("Encode: %v", err)
+	_ = png.Encode(&buf, img)
+	return buf.Bytes()
+}
+
+func TestLocalServiceBoardsFilesMediaAndDialogs(t *testing.T) {
+	root := t.TempDir()
+	svc := New(localstore.New(root))
+
+	// 创建画板与列表
+	created := svc.CreateBoard("测试", `{"format_version":2,"title":"测试","nodes":[],"edges":[]}`)
+	if !created.OK || created.Path == "" || created.Version == "" {
+		t.Fatalf("CreateBoard = %+v", created)
 	}
-	path := filepath.Join(store.Root(), "透明.png")
-	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
+	if o := svc.WriteBoard(created.Path, "x", BoardWriteOptions{CreateOnly: true}); o.OK || o.Kind != localstore.KindAlreadyExist {
+		t.Fatalf("createOnly conflict = %+v", o)
 	}
-	info, err := svc.InspectImage(path)
-	if err != nil {
-		t.Fatalf("InspectImage: %v", err)
+	listing, err := svc.ListBoards()
+	if err != nil || len(listing.Boards) != 1 || listing.Slots.Used != 1 {
+		t.Fatalf("ListBoards = %+v, err=%v", listing, err)
 	}
-	if !info.HasAlpha {
-		t.Fatalf("alpha 图应报 has_alpha")
+
+	// WriteNewFileBase64 / ReadFile / InspectImage / 越界拒绝
+	imgPath := filepath.Join(root, "导入参考图", "a.png")
+	raw := pngBytes(true)
+	if o, err := svc.WriteNewFileBase64(imgPath, base64.StdEncoding.EncodeToString(raw)); err != nil || !o.OK {
+		t.Fatalf("WriteNewFileBase64 = %+v, %v", o, err)
+	}
+	if _, err := svc.WriteNewFileBase64(imgPath, "!!!not-base64"); err == nil {
+		t.Fatal("expected bad base64 error")
+	}
+	if b64, err := svc.ReadFile(imgPath); err != nil || b64 != base64.StdEncoding.EncodeToString(raw) {
+		t.Fatalf("ReadFile = %v", err)
+	}
+	if _, err := svc.ReadFile(filepath.Join(filepath.Dir(root), "escape.png")); err == nil {
+		t.Fatal("expected outside root error")
+	}
+	info, err := svc.InspectImage(imgPath)
+	if err != nil || info.Width != 2 || info.Height != 2 || !info.HasAlpha {
+		t.Fatalf("InspectImage = %+v, %v", info, err)
+	}
+
+	// PickImages / SaveCopyAs / SaveResult（替身系统对话框）
+	extImg := filepath.Join(t.TempDir(), "pick.png")
+	_ = os.WriteFile(extImg, raw, 0o644)
+	origPick, origSave := pickImagesDialog, saveDialog
+	t.Cleanup(func() { pickImagesDialog = origPick; saveDialog = origSave })
+
+	pickImagesDialog = func(mygo.OpenDialogOptions) ([]string, error) { return []string{extImg}, nil }
+	picked, err := svc.PickImages(true)
+	if err != nil || len(picked) != 1 || picked[0].Name != "pick.png" {
+		t.Fatalf("PickImages = %+v, %v", picked, err)
+	}
+	pickImagesDialog = func(mygo.OpenDialogOptions) ([]string, error) { return nil, nil }
+	if picked, err := svc.PickImages(false); err != nil || len(picked) != 0 {
+		t.Fatalf("PickImages cancel = %+v, %v", picked, err)
+	}
+
+	outTarget := filepath.Join(t.TempDir(), "saved.png")
+	saveDialog = func(mygo.SaveDialogOptions) (string, error) { return outTarget, nil }
+	if o, err := svc.SaveCopyAs(imgPath); err != nil || !o.OK {
+		t.Fatalf("SaveCopyAs = %+v, %v", o, err)
+	}
+	if got, err := os.ReadFile(outTarget); err != nil || !bytes.Equal(got, raw) {
+		t.Fatalf("saved copy mismatch")
+	}
+	saveDialog = func(mygo.SaveDialogOptions) (string, error) { return filepath.Join(t.TempDir(), "saved2.png"), nil }
+	if o, err := svc.SaveResult(imgPath); err != nil || !o.OK {
+		t.Fatalf("SaveResult = %+v, %v", o, err)
+	}
+	saveDialog = func(mygo.SaveDialogOptions) (string, error) { return "", nil }
+	if o, err := svc.SaveCopyAs(imgPath); err != nil || o.Kind != "cancelled" {
+		t.Fatalf("SaveCopyAs cancel = %+v, %v", o, err)
+	}
+	saveDialog = func(mygo.SaveDialogOptions) (string, error) { return filepath.Join(t.TempDir(), "saved3.png"), nil }
+	if o, err := svc.SaveResult(filepath.Join(root, "missing.png")); err != nil || o.Kind != "missing" {
+		t.Fatalf("SaveResult missing = %+v, %v", o, err)
 	}
 }

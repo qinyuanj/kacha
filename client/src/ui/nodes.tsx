@@ -1,5 +1,3 @@
-// 节点四型的渲染。节点数据只来自画板文件模型；派生信息（露出端口、标红原因、校验规则）由画布计算后传入。
-
 import { NodeResizer, Position, useUpdateNodeInternals, type Node, type NodeProps } from "@xyflow/react";
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import type {
@@ -46,49 +44,35 @@ import { useShell } from "./shell";
 import { HoverButton, HoverSpan, useHover } from "./hoverInfo";
 import { ChevronDownIcon, ChevronRightIcon, GripIcon, InfoIcon, PlayIcon, RegionIcon } from "./icons";
 import { Port } from "./ports";
-import type { Rect01 } from "./rects";
+import type { Rect01 } from "./previewLogic";
 import { usePopoverDismiss } from "./useModalFocus";
 
-/** recorded：直接下游有已提交过的任务，编辑时三选；autoFocus：「以此继续编辑」刚新建的空提示词；draft：等待三选一的未提交文本（画布保管）。 */
-/** portKind：输出端口类型色（只连负向端口 = 负向色）。 */
 export interface PromptReferenceGuideItem {
-  /** 用户序号，即该任务提示词里的「图N」。 */
   port: number;
   label: string;
   absPath: string | null;
-  /** 该线框出的矩形；叠加图不会成为可点击条目。 */
   rects: Rect01[];
 }
 export interface PromptReferenceGuideTask {
   taskId: string;
-  /** 生成任务的可识别标签（当前为模型展示名）。 */
   label: string;
   images: PromptReferenceGuideItem[];
 }
 export type PromptFlowNode = Node<{ node: PromptModel; recorded: boolean; autoFocus: boolean; draft: string | null; portKind: PortKind; guides: PromptReferenceGuideTask[] }, "prompt">;
-/** missing：图片文件读不到，显示占位与「重新定位」。 */
 export type ReferenceFlowNode = Node<{ node: ReferenceModel; rules: InputImageRule[]; missing: boolean }, "reference">;
-/** rules = 下游任务模型的输入规则，没接任务时为空。 */
 export type ResultFlowNode = Node<{ node: ResultModel; rules: InputImageRule[]; missing: boolean }, "result">;
 export interface ImagePortInfo {
   label: string;
-  /** 源图片绝对路径（端口槽缩略图用）；源节点不存在时为 null。 */
   absPath: string | null;
 }
-/** 端口行按 imagePortSlots 展开口径：带区域的线在 highlight_overlay 下多出紧随的「叠加」锁定行（从属于原图，不占用户序号）。 */
 export interface ImageSlotInfo {
   kind: "image" | "overlay";
-  /** 发送序号（1 起，展开后）。 */
   port: number;
-  /** 用户序号，即「图N」的 N；叠加行为其原图的序号。 */
   userPort: number;
   label: string;
   absPath: string | null;
-  /** 用户图片端口序号（0 起）；叠加行没有连线，为 null。 */
   handleIndex: number | null;
-  /** 该区域连线的矩形（归一化）；叠加行为空。 */
   rects: Rect01[];
-  /** 第一个矩形的区域编号（0 起）。 */
   firstRegion: number;
   edgeRef: { from: PortRef; to: PortRef } | null;
 }
@@ -96,35 +80,23 @@ export type TaskFlowNode = Node<
   {
     node: TaskModel;
     ports: TaskPorts;
-    /** 生成任务视图：不可运行原因、警告、模型标签、生成尺寸、开关可用性（与运行时二次确认同一份）。 */
     view: TaskView;
-    /** 排队 / 执行中：参数与连线锁定。 */
     locked: boolean;
     workflow: WorkflowName;
-    /** 本轮图片输入含上游结果节点（链式编辑）。 */
     chained: boolean;
-    /** 与实际提交同源的发送计划（用于卡片内纯文本提示词预览）。 */
     sendPlan: SendPlan | null;
-    /** 与实际提交同源的请求载荷预览（image 为占位说明，收在调试详情内）。 */
     requestPreview: RequestPreview | null;
-    /** 展开后的端口槽（含区域叠加锁定行）。 */
     slots: ImageSlotInfo[];
-    /** 当前模型生效的区域渲染方式；null = 不支持区域指示。 */
     regionRender: RegionRender | null;
     hasPositive: boolean;
     status: TaskStatus | null;
-    /** 有多份时的计数摘要：文字（如「执行中 2 · 排队 1 · 失败 1」）、悬停明细（逐份状态与失败原因）与按计数定的色调；
-     *  一份时为 null，按 status 显示。 */
     summary: { text: string; detail: string | null; tone: SummaryTone } | null;
-    /** 设置原地展开（不存盘）。 */
     expanded: boolean;
-    /** 运行按钮：与上下文菜单同一条目（同一置灰原因）。 */
     run: MenuItem;
   },
   "task"
 >;
 
-/** 手填越界后范围提示的停留时间。 */
 const RATIO_HINT_MS = 4000;
 
 function Shell({ kind, title, className = "", children }: { kind: string; title: ReactNode; className?: string; children: ReactNode }) {
@@ -136,7 +108,6 @@ function Shell({ kind, title, className = "", children }: { kind: string; title:
   );
 }
 
-/** 节点里的图都延迟加载、异步解码。要写在 src 前面：React 按书写顺序设属性，部分浏览器先见到 src 就立即下载。 */
 const LAZY_IMAGE = { loading: "lazy", decoding: "async" } as const;
 
 function Thumb({ absPath, alt, onOpen }: { absPath: string; alt: string; onOpen?: () => void }) {
@@ -150,7 +121,6 @@ function Thumb({ absPath, alt, onOpen }: { absPath: string; alt: string; onOpen?
   );
 }
 
-/** 缺图占位：文件名 + 「重新定位」（选文件，或在数据根内按身份找）。 */
 function MissingImage({ nodeId, name }: { nodeId: string; name: string }) {
   const { relocate } = useBoardActions();
   return (
@@ -167,11 +137,6 @@ function MissingImage({ nodeId, name }: { nodeId: string; name: string }) {
   );
 }
 
-/**
- * 精简图片节点：只有图片、端口与角标；选中时可拖角等比缩放（尺寸由画布写回 size）。
- * 显示宽高由画布按 size 与图片比例给到 React Flow 节点上；缺图时高度随占位内容。
- * 导出只作为单测接缝（生产调用都在本文件内）。
- */
 export function ImageNode({
   id,
   absPath,
@@ -222,24 +187,17 @@ export const PromptNodeView = memo(function PromptNodeView({ data, width, height
   const { apply, setPromptDraft, takePromptFocus } = useBoardActions();
   const { node, recorded, autoFocus, draft: pending, portKind, guides } = data;
   const textarea = useRef<HTMLTextAreaElement>(null);
-  // xyflow 在节点测量完之前以 visibility: hidden 渲染它，此时 focus() 不生效；有了尺寸才可见、才聚焦。
   const shown = !!width && !!height;
-  // 只聚焦一次：显示出来时向画布取走请求；视口外新建、一直没显示的由画布在视口开始移动时清除（见 BoardCanvas 的 focusPrompt）。
   useEffect(() => {
     if (autoFocus && shown && takePromptFocus(node.id)) textarea.current?.focus({ preventScroll: true });
   }, [autoFocus, shown, node.id, takePromptFocus]);
-  // 下游有执行记录时，本次聚焦内第一次改动先三选；选「不断开」后到失焦前不再问。
-  // 未提交文本由画布保管：节点离开视口卸载再挂载时仍在。
   const setPending = (text: string | null) => setPromptDraft(node.id, text);
   const [keep, setKeep] = useState(false);
-  // 受控值必须同步跟上 DOM：画板文本经 xyflow 节点数据回到这里会晚一次提交，期间 React 把旧值写回，光标跳到末尾、
-  // 输入法组字被打断。所以输入框显示的是节点内的 DOM 文本镜像，画板文本追上它时镜像即失效；三选、Esc、失焦时丢弃。
   const source = pending ?? node.text;
   const [typedText, setTypedText] = useState<string | null>(null);
   useEffect(() => {
     if (typedText === source) setTypedText(null);
   }, [typedText, source]);
-  // 输入法组字期间文本只留在节点内，组字结束再提交一次。
   const composing = useRef(false);
   const fork = () => {
     if (pending !== null) apply({ kind: "forkPrompt", promptId: node.id, text: pending });
@@ -269,7 +227,6 @@ export const PromptNodeView = memo(function PromptNodeView({ data, width, height
       }
     });
   };
-  // 部分浏览器在 compositionend 后还会补发一次同文本的 input；文本没变不算改动，免得误触发三选。
   const typed = (text: string) => {
     if (text !== source) change(text);
     else setTypedText(null);
@@ -415,7 +372,6 @@ export const ResultNodeView = memo(function ResultNodeView({ data, selected, wid
   );
 });
 
-/** 按模型档位分组的可用模型选项；任务节点与工具栏的模型选择共用。 */
 export function ModelOptions({ table, available }: { table: CapabilityTable; available: ModelCapability[] }) {
   const ids = new Set(available.map((m) => m.model_id));
   return (
@@ -438,7 +394,6 @@ export function ModelOptions({ table, available }: { table: CapabilityTable; ava
   );
 }
 
-/** 模型说明浮层：档位、参考图上限、待测能力与官方文档链接。导出只作为单测接缝（生产调用都在本文件内）。 */
 export function ModelInfo({ modelId, onClose, triggerRef }: { modelId: string; onClose: () => void; triggerRef?: React.RefObject<HTMLElement | null> }) {
   const port = useShell();
   const { table } = useBoardActions();
@@ -485,7 +440,6 @@ function statusTimerDeps(status: TaskStatus): [TaskStatus["kind"], number | null
   ];
 }
 
-/** 任务状态徽标；排队 / 执行中的计时随每秒刷新。导出只作为单测接缝（生产调用都在本文件内）。 */
 export function StatusBadge({ status }: { status: TaskStatus }) {
   const [now, setNow] = useState(() => Date.now());
   const [kind, startedAt, retryAt] = statusTimerDeps(status);
@@ -517,7 +471,6 @@ export function StatusBadge({ status }: { status: TaskStatus }) {
   }
 }
 
-/** 多份时的计数摘要；色调与转圈由计数决定（summaryTone）。 */
 function SummaryBadge({ text, detail, tone }: { text: string; detail: string | null; tone: SummaryTone }) {
   return (
     <span className={`status status-${tone.tone}`} title={detail ?? undefined}>
@@ -545,21 +498,15 @@ function PortRow({
   );
 }
 
-/** 组合框输入框的受控状态与回调：手填草稿、展开、范围提示与焦点保留都在外面（组合框里）。 */
 interface RatioInputProps {
   spec: SizeSpec;
-  /** 当前宽高比文本；自动时是推测标签。 */
   shown: string;
-  /** 非 null = 正在手填。 */
   draft: string | null;
-  /** 手动的宽高比在当前档发不出去。 */
   unsupported: boolean;
   disabled: boolean;
   open: boolean;
   input: { current: HTMLInputElement | null };
-  /** 选了列表项或按了 Esc：随后的失焦不提交手填内容。 */
   discard: { current: boolean };
-  /** 聚焦时填入的文本：没改过就失焦不提交（越界的「（不支持）」值点一下不会被钳制）。 */
   initial: { current: string };
   setDraft: (text: string) => void;
   setOpen: (open: boolean) => void;
@@ -567,7 +514,6 @@ interface RatioInputProps {
   commit: () => void;
 }
 
-/** 组合框的输入框：聚焦时填入当前值，Enter / 失焦提交，Esc 放弃，↓ 展开预设。 */
 function RatioInput({ spec, shown, draft, unsupported, disabled, open, input, discard, initial, setDraft, setOpen, setHint, commit }: RatioInputProps) {
   return (
     <input
@@ -602,7 +548,6 @@ function RatioInput({ spec, shown, draft, unsupported, disabled, open, input, di
   );
 }
 
-/** 预设列表：首项「自动」，其余为当前分辨率档的宽高比。 */
 function RatioPresets({ ratios, spec, autoText, open, disabled, onPick }: { ratios: string[]; spec: SizeSpec; autoText: string; open: boolean; disabled: boolean; onPick: (value: string) => void }) {
   if (!open || disabled) return null;
   return (
@@ -619,11 +564,6 @@ function RatioPresets({ ratios, spec, autoText, open, disabled, onPick }: { rati
   );
 }
 
-/**
- * 宽高比组合框（模型允许任意宽高比时）：首项「自动」、预设作快捷项，也能手填 W:H。
- * 手填在失焦 / Enter 时才提交（连续键入只有一个撤销步）：越界钳制到模型边界并提示范围，读不出恢复原值；Esc 放弃。
- * 判定逻辑在 ui/ratioCombo.ts；导出只作为单测接缝（生产调用都在本文件内）。
- */
 export function RatioCombo({
   rule,
   spec,
@@ -637,7 +577,6 @@ export function RatioCombo({
   ratios: string[];
   unsupported: boolean;
   disabled: boolean;
-  /** AUTO_RATIO 或具体宽高比。 */
   onPick: (value: string) => void;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
@@ -646,7 +585,6 @@ export function RatioCombo({
   const input = useRef<HTMLInputElement>(null);
   const discard = useRef(false);
   const initial = useRef("");
-  // 手填途中任务被锁定（禁用的输入框不触发失焦）：丢掉草稿。
   useEffect(() => {
     if (!disabled) return;
     setDraft(null);
@@ -722,10 +660,6 @@ function commitLayerCount(draft: string | null, current: number, rule: { min: nu
   return next === current ? null : next;
 }
 
-/**
- * 图层数量输入框：本地草稿缓冲，失焦 / Enter 时钳制到声明范围并一次性提交（避免边敲边回弹与拆成多步撤销），Esc 放弃修改。
- * 导出只作为单测接缝（生产调用都在本文件内）。
- */
 export function LayerCountInput({
   value,
   rule,
@@ -775,10 +709,6 @@ export function LayerCountInput({
   );
 }
 
-/**
- * 份数控件：可选 1 到页面当前并发上限。画板里的份数超过上限时照原值显示、不改写（实际份数在提交时按上限截断）。
- * 锁定（有任务占着任务队列）时置灰。
- */
 function CountField({ count, limit, disabled, onPick }: { count: number; limit: number; disabled: boolean; onPick: (count: number) => void }) {
   const options = Array.from({ length: Math.max(1, limit) }, (_, i) => i + 1);
   return (
@@ -808,16 +738,12 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const updateInternals = useUpdateNodeInternals();
   const model = findModel(table, node.model);
-  // 拆分图层的张数范围由能力表该工作流声明；没声明就不给输入框（5.0 Flash / Pro）。
   const layerMaxImages = node.layer_decomposition && model ? layerMaxImagesRuleOf(model, workflow) : null;
-  // 文字识别按拆分场景的声明露出（#178）；开关只在拆分打开时有意义，模型没声明就整条不出现。
   const ocrSupported = model !== undefined && textRecognitionSupported(model, workflow);
   const rule = model?.workflows[workflow].size_rule;
   const modelLabel = view.model.label;
   const listed = view.model.state === "ok";
 
-  // 端口重排用 pointer 事件：窗口开启了文件拖入（dragDropEnabled），Windows 上收不到 HTML5 drop。
-  // 拖动中全局换成 grabbing 指针，悬停在可放的行上高亮该行，其余位置显示 no-drop。
   const [dropTo, setDropTo] = useState<number | null>(null);
   useEffect(() => {
     if (dragFrom === null) return;
@@ -850,7 +776,6 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
     };
   }, [dragFrom, node.id, apply]);
 
-  // 端口数量、顺序、展开状态或上方参数区形态（含提示词补充开关与纯文本预览）变化后，React Flow 需要重新测量 Handle 位置。
   const previewLen = promptPreviewOpen ? (sendPlan?.text.length ?? 0) : -1;
   const portSignature = `${expanded}|${node.model}|${node.layer_decomposition}|${ports.layerDecomposition}|${ports.transparentBackground}|${ports.negative}|${ports.imageSlots}|${hasPositive}|${chained}|${hasRegions}|${previewLen}|${slots.map((s) => `${s.kind}:${s.port}:${s.userPort}:${s.label}`).join(",")}`;
   useEffect(() => updateInternals(node.id), [portSignature, node.id, updateInternals]);
@@ -860,13 +785,9 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
   const ratios = rule && tier ? ratiosForSizeTier(rule, tier) : [];
   const isAuto = isAutoRatio(node.size_spec);
   const setTier = (next: string) => apply({ kind: "setTier", taskId: node.id, tier: next });
-  /** 最终发送的像素（与提交时同一换算）；发不出去或模型缺失时为 null。 */
   const pixels = view.size;
-  /** 手动的宽高比在当前模型 / 分辨率档下发不出去：标「（不支持）」，值不动。 */
   const ratioUnsupported = view.ratioUnsupported;
-  /** 节点标红只看错误；未就绪（如正向提示词未连接）不标红，但运行时同样被拦。 */
   const hasError = reasons.some((r) => r.category === "error");
-  /** 宽高比：选「自动」转为跟随参考图（当场重算），选具体值转为手动；两者都是一个撤销步。 */
   const setRatio = (next: string) => apply({ kind: "setRatio", taskId: node.id, ratio: next === AUTO_RATIO ? null : next });
   const ratioNote = rule && node.size_spec.ratio !== null ? (isAuto ? autoRatioLabel(rule, node.size_spec) : ratioText(rule, node.size_spec.ratio)) : null;
   const paramsSummary = taskParamsSummary(node, model, { hasImages: filledImages > 0, chained, hasRegions });
@@ -966,7 +887,6 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
         </div>
       )}
 
-      {/* 分辨率档与宽高比常驻：收起时也能改；模型与开关只在展开区。 */}
       {node.layer_decomposition && isFlashShape(model) ? (
         <div className="field size-field nodrag">
           <select aria-label="图层尺寸" value={node.layer_size ?? "auto"} disabled={locked} onChange={(e) => isLayerSize(e.target.value) && apply({ kind: "setLayerSize", taskId: node.id, size: e.target.value })}>

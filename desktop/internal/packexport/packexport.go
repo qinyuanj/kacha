@@ -1,7 +1,3 @@
-// Package packexport 按 ADR 0013 的画板包格式在本机打包：清单与画板由页面给文本，
-// 任务目录与参考图按规格从数据根流式写入 zip；被省略的重复路径由导入端还原。
-//
-// 这里只做事实与打包：目标选择、进度轮询与取消状态由 desktop/internal/packservice 负责。
 package packexport
 
 import (
@@ -17,20 +13,17 @@ import (
 	"github.com/qinyuanj/kacha/desktop/internal/taskref"
 )
 
-// 失败类别：界面按类别分支，不看文案。
 const (
 	KindInvalid   = "invalid"
 	KindCancelled = "cancelled"
 	KindFailed    = "failed"
 )
 
-// 步骤名。
 const (
 	StepCheck = "check"
 	StepPack  = "pack"
 )
 
-// Error 是一次导出失败的结局：类别、步骤与给用户看的说法。
 type Error struct {
 	Kind    string
 	Step    string
@@ -47,26 +40,22 @@ func failedf(format string, args ...any) *Error {
 	return &Error{Kind: KindFailed, Step: StepPack, Message: fmt.Sprintf(format, args...)}
 }
 
-// Fact 是包内一个文件的长度与哈希（去重与预估大小的输入）。
 type Fact struct {
 	Entry  string `json:"entry"`
 	Size   int64  `json:"size"`
 	Sha256 string `json:"sha256"`
 }
 
-// TextEntry 是直接写进 zip 的文本条目（manifest.json 与画板）。
 type TextEntry struct {
 	Entry string `json:"entry"`
 	Text  string `json:"text"`
 }
 
-// FileEntry 把一个数据根内的文件放到包内的指定路径。
 type FileEntry struct {
 	Source string `json:"source"`
 	Entry  string `json:"entry"`
 }
 
-// Spec 是页面按既有画板包规则算好的导出规格。
 type Spec struct {
 	Texts    []TextEntry `json:"texts"`
 	TaskDirs []string    `json:"task_dirs"`
@@ -74,7 +63,6 @@ type Spec struct {
 	Omitted  []string    `json:"omitted"`
 }
 
-// Progress 是一次导出的进度快照。
 type Progress struct {
 	Step       string `json:"step"`
 	Done       int    `json:"done"`
@@ -84,19 +72,16 @@ type Progress struct {
 	Detail     string `json:"detail"`
 }
 
-// Result 是一次成功导出的计数。
 type Result struct {
 	TaskDirs int   `json:"task_dirs"`
 	Bytes    int64 `json:"bytes"`
 }
 
-// item 是一个要写进包的文件：包内路径与数据根内的实路径。
 type item struct {
 	entry  string
 	source string
 }
 
-// Facts 展开任务目录与参考图，给出每个条目的长度与 sha256（含被去重省略的条目）。
 func Facts(root string, spec Spec) ([]Fact, *Error) {
 	items, err := collect(root, spec, true)
 	if err != nil {
@@ -117,7 +102,6 @@ func Facts(root string, spec Spec) ([]Fact, *Error) {
 	return facts, nil
 }
 
-// fileSha256 流式算一个文件的 sha256。
 func fileSha256(path string) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -131,7 +115,6 @@ func fileSha256(path string) (string, error) {
 	return fmt.Sprintf("%x", hash.Sum(nil)), nil
 }
 
-// collect 展开规格里的文件，校验路径边界与去重清单；includeOmitted 为 false 时略过被省略的条目。
 func collect(root string, spec Spec, includeOmitted bool) ([]item, *Error) {
 	omitted := map[string]bool{}
 	for _, entry := range spec.Omitted {
@@ -177,7 +160,6 @@ func collect(root string, spec Spec, includeOmitted bool) ([]item, *Error) {
 	return items, nil
 }
 
-// checkPaths 守住唯一条目与被省略路径：重复写入和凭空省略都不允许。
 func checkPaths(items []item, spec Spec, omitted map[string]bool, includeOmitted bool) *Error {
 	seen := map[string]bool{}
 	for _, it := range items {
@@ -202,7 +184,6 @@ func checkPaths(items []item, spec Spec, omitted map[string]bool, includeOmitted
 	return nil
 }
 
-// walkTaskDir 列一个任务目录下的全部文件（不跟着符号链接走）。
 func walkTaskDir(root, abs, rel string, omitted map[string]bool, includeOmitted bool) ([]item, *Error) {
 	items := []item{}
 	err := filepath.WalkDir(abs, func(path string, entry os.DirEntry, err error) error {
@@ -235,7 +216,6 @@ func walkTaskDir(root, abs, rel string, omitted map[string]bool, includeOmitted 
 	return items, nil
 }
 
-// safePath 与导入端一致：每段非空、不是 . / ..、不含反斜杠冒号与控制字符。
 func safePath(name string) bool {
 	if name == "" {
 		return false
@@ -252,5 +232,3 @@ func safePath(name string) bool {
 	}
 	return true
 }
-
-

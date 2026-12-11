@@ -1,7 +1,3 @@
-// Package usageservice 是桌面壳的本机用量、未引用清理与回收恢复服务。
-//
-// 只做本机文件操作，不碰界面：真实字节扫描、画板引用判定、阈值持久化与回收区都落在数据根里。
-// 页面经 MyGo 的 Usage 服务调用；go test 用临时目录与注入时钟覆盖全部行为（#159）。
 package usageservice
 
 import (
@@ -22,9 +18,7 @@ import (
 )
 
 const (
-	// LimitMetaFile 是容量提醒阈值的元数据文件（属于高级设置，不是画板）。
 	LimitMetaFile = "usage-limit.json"
-	// RetentionDays 是清理内容在本机回收区的保留天数。
 	RetentionDays = 14
 
 	KindInvalid  = "invalid"
@@ -32,13 +26,11 @@ const (
 	KindMissing  = "missing"
 	KindConflict = "alreadyExists"
 
-	// recycleTasksDir 是任务目录清理后的本机回收区；既有画板回收区仍在 回收区/ 下。
 	recycleTasksDir = "回收区/任务目录"
 	recycleSidecar  = ".kacha-recycle.json"
 	manifestFile    = "usage-recycle.json"
 )
 
-// Outcome 与 localservice.Outcome 同形：页面按 ok / kind / message 分支。
 type Outcome struct {
 	OK      bool   `json:"ok"`
 	Kind    string `json:"kind"`
@@ -49,20 +41,17 @@ func ok() Outcome { return Outcome{OK: true} }
 
 func failed(kind, message string) Outcome { return Outcome{Kind: kind, Message: message} }
 
-// DateBytes 是一天里全部任务目录的字节和。
 type DateBytes struct {
 	Date  string `json:"date"`
 	Bytes int64  `json:"bytes"`
 }
 
-// Candidate 是一个未引用任务目录的预览项。
 type Candidate struct {
 	Dir       string `json:"dir"`
 	Bytes     int64  `json:"bytes"`
 	LastWrite int64  `json:"last_write"`
 }
 
-// Usage 是页面显示的真实本机用量。
 type Usage struct {
 	TotalBytes      int64       `json:"total_bytes"`
 	BoardsBytes     int64       `json:"boards_bytes"`
@@ -75,7 +64,6 @@ type Usage struct {
 	LimitLevel      string      `json:"limit_level"`
 }
 
-// CleanResult 是清理的结局：逐项报告，部分失败也能追溯。
 type CleanResult struct {
 	OK      bool        `json:"ok"`
 	Kind    string      `json:"kind"`
@@ -85,26 +73,22 @@ type CleanResult struct {
 	Failed  []string    `json:"failed"`
 }
 
-// Service 是页面能调用的本机用量能力。
 type Service struct {
 	mu    sync.Mutex
 	store *localstore.Store
 	now   func() time.Time
 }
 
-// New 造一个用系统时钟的服务。
 func New(store *localstore.Store) *Service {
 	return NewWithClock(store, time.Now)
 }
 
-// NewWithClock 注入时钟，让 14 天保留期在测试里可控。
 func NewWithClock(store *localstore.Store, now func() time.Time) *Service {
 	return &Service{store: store, now: now}
 }
 
 var dateDir = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
-// dirStat 是一个目录里所有普通文件的字节和与最近修改时间（秒）。
 type dirStat struct {
 	bytes int64
 	last  int64
@@ -144,7 +128,6 @@ func statDir(root string) (dirStat, error) {
 	return out, err
 }
 
-// taskDirs 列出数据根下全部 `<UTC 日期>/<任务编号>` 任务目录及其体量。
 func (s *Service) taskDirs() (map[string]dirStat, error) {
 	out := map[string]dirStat{}
 	top, err := os.ReadDir(s.store.Root())
@@ -178,7 +161,6 @@ func (s *Service) taskDirs() (map[string]dirStat, error) {
 	return out, err
 }
 
-// RecycleEntry 是用户可操作的回收区一行：保留原位置、清理时间与到期状态。
 type RecycleEntry struct {
 	ID        string `json:"id"`
 	Dir       string `json:"dir"`
@@ -202,7 +184,6 @@ type recycleManifest struct {
 	Entries []recycleRecord `json:"entries"`
 }
 
-// relPath 把绝对路径写成相对数据根的正斜杠路径，供提示与记录使用。
 func relPath(root, abs string) string {
 	r, a := filepath.Clean(root), filepath.Clean(abs)
 	if strings.HasPrefix(strings.ToLower(a), strings.ToLower(r)+string(os.PathSeparator)) {
@@ -211,7 +192,6 @@ func relPath(root, abs string) string {
 	return filepath.ToSlash(a)
 }
 
-// references 扫描可编辑与归档画板；任何相关文件读不出来时给出阻断原因，不返回半份引用表。
 func (s *Service) references() (map[string]bool, *string, error) {
 	refs := map[string]bool{}
 	for _, dir := range []string{s.store.BoardDir(), filepath.Join(s.store.BoardDir(), localstore.ArchiveDir)} {
@@ -238,15 +218,12 @@ func (s *Service) references() (map[string]bool, *string, error) {
 				rel := relPath(s.store.Root(), abs)
 				return refs, &rel, nil
 			}
-			// 规则只在 internal/taskref 里写一份（ADR 0010）；这边整份画板扫一遍，
-			// 多认不算危险（只会少清理），漏认才会误删。
 			taskref.CollectRefs(parsed, refs)
 		}
 	}
 	return refs, nil, nil
 }
 
-// saveManifest 原子写回收清单；清单丢了也能从每个目录里的 sidecar 重建。
 func (s *Service) saveManifest(m recycleManifest) error {
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
@@ -258,7 +235,6 @@ func (s *Service) saveManifest(m recycleManifest) error {
 	return nil
 }
 
-// loadManifest 读清单并补齐只落在磁盘上的记录：中途失败或重启后仍能追溯。
 func (s *Service) loadManifest() recycleManifest {
 	m := recycleManifest{Format: 1, Entries: []recycleRecord{}}
 	if text, err := s.store.ReadMeta(manifestFile); err == nil && text != "" {
@@ -306,7 +282,6 @@ func (s *Service) expired(r recycleRecord) bool {
 	return s.now().Sub(time.Unix(r.CleanedAt, 0)) >= RetentionDays*24*time.Hour
 }
 
-// writeAtomic 在同目录写临时文件再改名：清单与 sidecar 不会留下半截 JSON。
 func writeAtomic(path string, data []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
 	if err != nil {
@@ -323,7 +298,6 @@ func writeAtomic(path string, data []byte) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-// moveToRecycle 把一份可靠未引用的任务目录移进回收区，并同时留下可重建的 sidecar。
 func (s *Service) moveToRecycle(dir string, stat dirStat, m *recycleManifest) (Candidate, error) {
 	m.Next++
 	id := fmt.Sprintf("r%06d", m.Next)
@@ -354,7 +328,6 @@ func (s *Service) moveToRecycle(dir string, stat dirStat, m *recycleManifest) (C
 	return Candidate{Dir: dir, Bytes: stat.bytes, LastWrite: stat.last}, nil
 }
 
-// Cleanup 只处理执行时仍可靠未引用的任务目录；预览里的清单不构成授权。
 func (s *Service) Cleanup(dirs []string) CleanResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -392,7 +365,6 @@ func (s *Service) Cleanup(dirs []string) CleanResult {
 	return result
 }
 
-// Recycle 列出回收区条目；到期与否按注入时钟判定，14 天内绝不提前删除。
 func (s *Service) Recycle() []RecycleEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -415,7 +387,6 @@ func (s *Service) findRecord(id string) (recycleManifest, int) {
 	return m, -1
 }
 
-// Restore 把一份内容恢复到原位置；原位置已有内容时拒绝，绝不覆盖。
 func (s *Service) Restore(id string) Outcome {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -455,7 +426,6 @@ func (s *Service) Restore(id string) Outcome {
 	return ok()
 }
 
-// PurgeExpired 只清理用户确认过的期满项；未到期内容与画板、归档都不碰。
 func (s *Service) PurgeExpired() Outcome {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -519,7 +489,6 @@ func scanDateDir(dayAbs, dateName string, tasks map[string]dirStat) (dirStat, er
 	return dayTotal, nil
 }
 
-// scanTree 单遍统计数据根总字节、画板目录字节与全部任务目录体量，避免对同一子树重复 WalkDir。
 func (s *Service) scanTree() (dirStat, dirStat, map[string]dirStat, error) {
 	var total, boards dirStat
 	tasks := map[string]dirStat{}
@@ -574,7 +543,6 @@ func (s *Service) scanTree() (dirStat, dirStat, map[string]dirStat, error) {
 	return total, boards, tasks, nil
 }
 
-// Usage 扫描数据根，给出真实字节、任务目录体量与持久化的提醒档位。
 func (s *Service) Usage() (Usage, error) {
 	u := Usage{ByDate: []DateBytes{}, Unreferenced: []Candidate{}}
 	root, boards, tasks, err := s.scanTree()
@@ -617,7 +585,6 @@ func (s *Service) Usage() (Usage, error) {
 	return u, nil
 }
 
-// limit 读本机持久化的阈值并算提醒档位；阈值只提醒，不参与任何生成判定。
 func (s *Service) limit(total int64) (*int64, string) {
 	text, err := s.store.ReadMeta(LimitMetaFile)
 	if err != nil || text == "" {
@@ -640,7 +607,6 @@ func (s *Service) limit(total int64) (*int64, string) {
 	return &limit, ""
 }
 
-// SetLimit 保存容量提醒阈值（字节）；0 表示清除。任何值都不阻止生成。
 func (s *Service) SetLimit(bytes int64) Outcome {
 	if bytes < 0 {
 		return failed("invalid", "容量提醒阈值不能为负数")

@@ -2,7 +2,6 @@
 
 package gateway
 
-// 非 Windows 没有 Windows 系统保护：读当没有密钥，写与清除明确不可用。
 type credentialStore interface {
 	Load() (string, error)
 	Save(secret string) error

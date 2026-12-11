@@ -66,11 +66,11 @@ func TestWindowBackgroundColorMatchesThemeTokens(t *testing.T) {
 // 冷启动只读 theme 字段：system、缺失、坏值都浅色，显式深色保持。
 func TestStartupThemeReadsOnlyThemeField(t *testing.T) {
 	cases := []struct {
-		name   string
-		body   string
-		write  bool
-		isDir  bool
-		want   mygo.ThemeSource
+		name  string
+		body  string
+		write bool
+		isDir bool
+		want  mygo.ThemeSource
 	}{
 		{name: "没有 settings.json", write: false, want: mygo.ThemeLight},
 		{name: "浅色", body: `{"format_version":1,"theme":"light"}`, write: true, want: mygo.ThemeLight},

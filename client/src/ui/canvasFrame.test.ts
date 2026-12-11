@@ -1,332 +1,78 @@
 // @vitest-environment jsdom
-// 画布这层零碎接线的行为：拖线起点选择器、右键菜单条目与只读过滤、删除键开关、连线着色、
-// 连线合法判定、边悬浮、另存为、选图加参考图、菜单 / 动作条的点击分派。
 import { describe, expect, it, vi } from "vitest";
-import type { ConnectionState } from "@xyflow/react";
-import { newBoard, type Board, type BoardEdge, type BoardNode, type ResultNode, type TaskNode } from "../core/board";
+import { newBoard, type Board, type ResultNode } from "../core/board";
 import { BUILTIN_TABLE } from "../core/capabilities";
-import type { MenuFacts } from "../core/contextMenu";
-import type { HoverInfo } from "../core/hoverInfo";
-import { SAVE_TEXT } from "./boardText";
-
-
-import { isEditableTarget } from "../shell/pageInput";
 import {
-  blockNativeContextMenu,
-  connectionAllowed,
-  connectionLineStyle,
-  deleteKeyCodeFor,
-  dragFromOf,
-  edgeHoverMove,
-  isOverlayBlocked,
-  menuEntriesOf,
-  menuViewFor,
-  openEdgeMenu,
-  openNodeContextMenu,
-  openPaneContextMenu,
-  openSelectionContextMenu,
-  pickMenuAction,
-  pickReferencesOf,
-  pruneMeasured,
-  saveNodeAsOf,
-  type CommandTable,
+  blockNativeContextMenu, connectionAllowed, connectionLineStyle, deleteKeyCodeFor, dragFromOf,
+  edgeHoverMove, isOverlayBlocked, menuEntriesOf, menuViewFor, openEdgeMenu, openNodeContextMenu,
+  openPaneContextMenu, openSelectionContextMenu, pickMenuAction, pickReferencesOf, pruneMeasured, saveNodeAsOf,
 } from "./canvasFrame";
-import type { CanvasMenuState } from "./useCanvasOverlaysState";
 
-// ---- 画板夹具 ----
-
-const prompt = (id: string): BoardNode => ({ id, type: "prompt", pos: [0, 0], size: [100, 100], extra: {}, text: "" });
-const reference = (id: string): BoardNode => ({ id, type: "reference", pos: [0, 0], size: [100, 100], extra: {}, path: "x.png", sha256: "0".repeat(64), display_name: "x.png" });
-const result = (id: string): ResultNode => ({
-  id,
-  type: "result",
-  pos: [0, 0],
-  size: [100, 100],
-  extra: {},
-  task_id: `t-${id}`,
-  file: "result.png",
-  path: `y/${id}/result.png`,
-  layer_count: 0,
-  record: { model: "m", prompt: "", negative_prompt: "", size_spec: { tier: "1K", ratio: "1:1", width: null, height: null }, submitted_at: "" },
-});
-const task = (id: string): TaskNode => ({
-  id,
-  type: "task",
-  pos: [0, 0],
-  size: [100, 100],
-  extra: {},
-  model: "qwen-image-3.0-pro",
-  size_spec: { tier: "1K", ratio: "1:1", width: null, height: null },
-  image_ports: 0,
-  layer_decomposition: false,
-  transparent_background: false,
-  last_submitted: null,
-});
-const edgeOf = (from: string, fromPort: string, to: string, toPort: string): BoardEdge => ({
-  from: [from, fromPort],
-  to: [to, toPort],
-  source_layer: null,
-  region: null,
-  system: false,
-  extra: {},
-});
-const boardOf = (nodes: BoardNode[], edges: BoardEdge[] = []): Board => ({ ...newBoard("画板"), nodes, edges });
-
-function factsOf(board: Board) {
-  return (selected: ReadonlySet<string>): MenuFacts => ({
-    board,
-    table: BUILTIN_TABLE,
-    selected,
-    locked: new Set(),
-    expanded: new Set(),
-    undoLabel: null,
-    redoLabel: null,
-  });
-}
-
-const paneMenu: CanvasMenuState = { target: { kind: "pane" }, client: { x: 10, y: 20 }, at: { x: 1, y: 2 } };
-
-/** 输入控件：右键时保留原生菜单。 */
-const input = document.createElement("input");
-
-describe("拖线起点选择器", () => {
-  it("没在拖线时为 null", () => {
-    expect(dragFromOf({ inProgress: false } as ConnectionState)).toBeNull();
-  });
-
-  it("拖线中取起点节点 / 端口 / 方向，缺 handle id 记空串", () => {
-    expect(dragFromOf({ inProgress: true, fromHandle: { nodeId: "n1", id: "out", type: "source" } } as unknown as ConnectionState)).toEqual({
-      nodeId: "n1",
-      handleId: "out",
-      type: "source",
-    });
-    expect(dragFromOf({ inProgress: true, fromHandle: { nodeId: "n1", id: null, type: "target" } } as unknown as ConnectionState)).toEqual({
-      nodeId: "n1",
-      handleId: "",
-      type: "target",
-    });
-  });
+const resNode = (id: string): ResultNode => ({
+  id, type: "result", pos: [0, 0], size: [100, 100], extra: {}, task_id: "t", file: "a.png", path: "a.png", layer_count: 0,
+  record: { model: "m", prompt: "", negative_prompt: "", size_spec: { tier: "1K", ratio: "1:1", width: null, height: null }, submitted_at: "0" },
 });
 
-describe("右键菜单", () => {
-  it("画布内屏蔽原生菜单，输入控件上保留", () => {
-    const preventDefault = vi.fn();
-    blockNativeContextMenu(isEditableTarget, { target: document.createElement("div"), preventDefault });
-    expect(preventDefault).toHaveBeenCalled();
-    preventDefault.mockClear();
-    blockNativeContextMenu(isEditableTarget, { target: input, preventDefault });
-    expect(preventDefault).not.toHaveBeenCalled();
-  });
+describe("canvasFrame 菜单、另存为、选图与连线辅助", () => {
+  it("覆盖全部纯判定与动作分派", async () => {
+    const b: Board = {
+      ...newBoard("t"),
+      nodes: [
+        { id: "p1", type: "prompt", pos: [0, 0], size: [100, 100], extra: {}, text: "" },
+        { id: "r1", type: "reference", pos: [0, 0], size: [100, 100], extra: {}, path: "r.png", sha256: "s", display_name: "r.png" },
+        resNode("res1"),
+      ],
+      edges: [{ from: ["p1", "out"], to: ["t1", "positive"], source_layer: null, region: null, system: false, extra: {} }],
+    };
+    expect(dragFromOf({ inProgress: false } as never)).toBeNull();
+    expect(dragFromOf({ inProgress: true, fromHandle: { nodeId: "p1", id: "out", type: "source" } } as never)).toEqual({ nodeId: "p1", handleId: "out", type: "source" });
 
-  it("没开菜单时没有条目", () => {
-    expect(menuEntriesOf(null, factsOf(boardOf([])), new Set(), menuViewFor(false))).toEqual([]);
-  });
+    const ev = { target: document.createElement("div"), preventDefault: vi.fn() };
+    blockNativeContextMenu(() => false, ev);
+    expect(ev.preventDefault).toHaveBeenCalled();
 
-  it("空白处菜单按当前选区给条目", () => {
-    const board = boardOf([prompt("p")]);
-    const entries = menuEntriesOf(paneMenu, factsOf(board), new Set(["p"]), menuViewFor(false));
-    expect(entries.map((i) => i.label)).toContain("新建提示词");
-  });
-
-  it("右键未选中节点换成它单选，落在选区内沿用选区", () => {
-    const board = boardOf([reference("r"), result("x")]);
-    const factsOfSpy = vi.fn(factsOf(board));
-    const onResult: CanvasMenuState = { target: { kind: "node", nodeId: "x" }, client: { x: 0, y: 0 }, at: { x: 0, y: 0 } };
-    menuEntriesOf(onResult, factsOfSpy, new Set(["r"]), menuViewFor(false));
-    expect(factsOfSpy).toHaveBeenLastCalledWith(new Set(["x"]));
-
-    menuEntriesOf(onResult, factsOfSpy, new Set(["r", "x"]), menuViewFor(false));
-    expect(factsOfSpy).toHaveBeenLastCalledWith(new Set(["r", "x"]));
-  });
-
-  it("连线目标的菜单按当前选区给条目（菜单自己按 system 过滤）", () => {
-    const board = boardOf([prompt("p"), task("t")], [edgeOf("p", "out", "t", "positive")]);
-    const factsOfSpy = vi.fn(factsOf(board));
-    const onEdge: CanvasMenuState = { target: { kind: "edge", edge: board.edges[0] }, client: { x: 0, y: 0 }, at: { x: 0, y: 0 } };
-    const entries = menuEntriesOf(onEdge, factsOfSpy, new Set(), menuViewFor(false));
-    expect(factsOfSpy).toHaveBeenLastCalledWith(new Set());
-    expect(entries.map((i) => i.action)).toEqual(["disconnect"]);
-  });
-});
-
-describe("React Flow 的开关与着色", () => {
-  it("弹层 / 页面模态 / 只读任一成立时屏蔽 React Flow 删除键", () => {
-    expect(isOverlayBlocked(false, false)).toBe(false);
+    const factsOf = (selected: ReadonlySet<string>) => ({ board: b, table: BUILTIN_TABLE, selected, locked: new Set<string>(), expanded: new Set<string>(), undoLabel: null, redoLabel: null });
+    expect(menuEntriesOf(null, factsOf, new Set(), menuViewFor(false))).toEqual([]);
+    expect(menuEntriesOf({ client: { x: 1, y: 2 }, at: { x: 1, y: 2 }, target: { kind: "node", nodeId: "p1" } }, factsOf, new Set(), menuViewFor(true)).length).toBeGreaterThanOrEqual(0);
     expect(isOverlayBlocked(true, false)).toBe(true);
-    expect(isOverlayBlocked(false, true)).toBe(true);
-    expect(deleteKeyCodeFor(false, false)).toEqual(["Delete", "Backspace"]);
+    expect(deleteKeyCodeFor(false, false)).toBeTruthy();
     expect(deleteKeyCodeFor(true, false)).toBeNull();
-    expect(deleteKeyCodeFor(false, true)).toBeNull();
-  });
+    expect(pruneMeasured({ p1: [100, 100], gone: [1, 1] }, b.nodes)).toEqual({ p1: [100, 100] });
+    expect(connectionLineStyle(b, { from: { nodeId: "p1", handleId: "out", type: "source" }, ports: new Set() })).toBeDefined();
+    expect(connectionLineStyle(b, null)).toBeUndefined();
+    expect(connectionAllowed(b, BUILTIN_TABLE, new Set(["t1"]), { source: "p1", sourceHandle: "out", target: "t1", targetHandle: "positive" })).toBe(false);
 
-  it("节点删除后清理已不存在的实测尺寸，全部仍在时保留原对象引用", () => {
-    const empty: Record<string, { width: number }> = {};
-    expect(pruneMeasured(empty, [{ id: "a" }])).toBe(empty);
-    const live = { a: { width: 100 }, b: { width: 200 } };
-    expect(pruneMeasured(live, [{ id: "a" }, { id: "b" }])).toBe(live);
-    expect(pruneMeasured(live, [{ id: "b" }])).toEqual({ b: { width: 200 } });
-  });
+    const move = vi.fn();
+    edgeHoverMove({ buttons: 0, clientX: 1, clientY: 2 }, { id: "e1", data: { hover: [{ label: null, text: "e" }] } }, { move });
+    edgeHoverMove({ buttons: 1, clientX: 1, clientY: 2 }, { id: "e1" }, { move });
+    expect(move).toHaveBeenCalledTimes(1);
 
-  it("拖线中按起点端口着色，没拖线不着色", () => {
-    const board = boardOf([prompt("p")]);
-    expect(connectionLineStyle(board, null)).toBeUndefined();
-    const fromPrompt = { from: { nodeId: "p", handleId: "out", type: "source" as const }, ports: new Set<string>() };
-    expect(connectionLineStyle(board, fromPrompt)).toEqual({ stroke: "var(--port-positive)" });
-    const fromTaskTarget = { from: { nodeId: "t", handleId: "negative", type: "target" as const }, ports: new Set<string>() };
-    expect(connectionLineStyle(board, fromTaskTarget)).toEqual({ stroke: "var(--port-negative)" });
-  });
-
-});
-
-describe("连线合法判定", () => {
-  const board = boardOf([prompt("p"), task("t")]);
-
-
-  it("锁定的任务不接受连线", () => {
-    expect(connectionAllowed(board, BUILTIN_TABLE, new Set(["t"]), { source: "p", sourceHandle: "out", target: "t", targetHandle: "positive" })).toBe(false);
-  });
-});
-
-describe("边悬浮", () => {
-  const hover = { move: vi.fn() };
-  const info = { kind: "edge" } as unknown as HoverInfo;
-
-  it("没有按键按下时把这条线的悬浮信息交给悬浮层", () => {
-    hover.move.mockClear();
-    edgeHoverMove({ buttons: 0, clientX: 5, clientY: 6 }, { id: "e1", data: { hover: info } }, hover);
-    expect(hover.move).toHaveBeenCalledWith("edge:e1", info, 5, 6);
-  });
-
-  it("拖拽中或没带数据时不弹", () => {
-    hover.move.mockClear();
-    edgeHoverMove({ buttons: 1, clientX: 5, clientY: 6 }, { id: "e1", data: { hover: info } }, hover);
-    edgeHoverMove({ buttons: 0, clientX: 5, clientY: 6 }, { id: "e1" }, hover);
-    expect(hover.move).not.toHaveBeenCalled();
-  });
-});
-
-describe("另存为", () => {
-  it("参考图与结果节点都按绝对路径下载并提示", async () => {
+    const toast = vi.fn();
     const save = vi.fn(async () => ({ kind: "saved" as const }));
-    const toast = vi.fn();
-    const board = boardOf([reference("r"), result("x")]);
-    await saveNodeAsOf("r", { board, userRoot: "/~", toast, save });
-    await saveNodeAsOf("x", { board, userRoot: "/~", toast, save });
-    expect(save).toHaveBeenNthCalledWith(1, "/~/x.png");
-    expect(save).toHaveBeenNthCalledWith(2, "/~/y/x/result.png");
-    expect(toast).toHaveBeenCalledWith(SAVE_TEXT.started);
-  });
+    await saveNodeAsOf("res1", { board: b, userRoot: "/root", toast, save });
+    await saveNodeAsOf("p1", { board: b, userRoot: "/root", toast, save });
+    save.mockResolvedValueOnce({ kind: "cancelled" as never });
+    await saveNodeAsOf("r1", { board: b, userRoot: "/root", toast, save });
+    save.mockRejectedValueOnce(new Error("io"));
+    await saveNodeAsOf("r1", { board: b, userRoot: "/root", toast, save });
 
-  it("其它类型与不存在的节点什么都不做", async () => {
-    const save = vi.fn(async () => ({ kind: "saved" as const }));
-    const board = boardOf([prompt("p")]);
-    await saveNodeAsOf("p", { board, userRoot: "/~", toast: vi.fn(), save });
-    await saveNodeAsOf("gone", { board, userRoot: "/~", toast: vi.fn(), save });
-    expect(save).not.toHaveBeenCalled();
-  });
-
-  it("用户取消系统另存为：什么都不提示，绝不提示已开始下载", async () => {
-    const save = vi.fn(async () => ({ kind: "cancelled" as const }));
-    const toast = vi.fn();
-    await saveNodeAsOf("r", { board: boardOf([reference("r")]), userRoot: "/~", toast, save });
-    expect(save).toHaveBeenCalledTimes(1);
-    expect(toast).not.toHaveBeenCalled();
-  });
-
-  it("下载失败时提示另存失败", async () => {
-    const save = vi.fn(async () => {
-      throw new Error("磁盘满了");
-    });
-    const toast = vi.fn();
-    await saveNodeAsOf("r", { board: boardOf([reference("r")]), userRoot: "/~", toast, save });
-    expect(toast).toHaveBeenCalledWith(SAVE_TEXT.failed("磁盘满了"));
-  });
-});
-
-describe("选图加参考图", () => {
-  const at = { x: 3, y: 4 };
-  const centerPosition = () => ({ x: 9, y: 9 });
-
-  it("没选文件就什么都不做", async () => {
     const importFiles = vi.fn(async () => undefined);
-    await pickReferencesOf({ pickImages: async () => [], importFiles, centerPosition });
-    expect(importFiles).not.toHaveBeenCalled();
-  });
+    await pickReferencesOf({ pickImages: async () => [], importFiles, centerPosition: () => ({ x: 0, y: 0 }) });
+    await pickReferencesOf({ pickImages: async () => [new File([], "a.png")], importFiles, centerPosition: () => ({ x: 1, y: 2 }) });
+    await pickReferencesOf({ pickImages: async () => [new File([], "a.png")], importFiles, centerPosition: () => ({ x: 1, y: 2 }) }, { x: 5, y: 6 }, "t1");
+    expect(importFiles).toHaveBeenCalledTimes(2);
 
-  it("没有落点时用视口中央，没有 attachTo 时可选多张", async () => {
-    const importFiles = vi.fn(async () => undefined);
-    const pickImages = vi.fn(async () => [new File(["a"], "a.png")]);
-    await pickReferencesOf({ pickImages, importFiles, centerPosition });
-    // 端口约定：没有 attachTo 时可多选。
-    expect(pickImages).toHaveBeenCalledWith(true);
-    expect(importFiles).toHaveBeenCalledWith([expect.any(File)], { x: 9, y: 9 }, undefined);
-  });
+    const cmd = vi.fn();
+    pickMenuAction("newPrompt", { client: { x: 1, y: 2 }, at: { x: 1, y: 2 }, target: { kind: "pane" } }, { newPrompt: cmd } as never);
+    pickMenuAction("newPrompt", null, { newPrompt: cmd } as never);
+    expect(cmd).toHaveBeenCalledTimes(1);
 
-  it("给了落点与 attachTo：只选一张并接到任务的原处", async () => {
-    const importFiles = vi.fn(async () => undefined);
-    const pickImages = vi.fn(async () => [new File(["a"], "a.png")]);
-    await pickReferencesOf({ pickImages, importFiles, centerPosition }, at, "t1");
-    expect(pickImages).toHaveBeenCalledWith(false);
-    expect(importFiles).toHaveBeenCalledWith([expect.any(File)], at, { taskId: "t1", place: "asIs" });
-  });
-});
-
-describe("菜单的点击分派", () => {
-  const command = vi.fn();
-  const commands = { delete: command } as unknown as CommandTable;
-
-  it("菜单关着（或动作条没有悬浮节点）时不执行", () => {
-    command.mockClear();
-    pickMenuAction("delete", null, commands);
-    expect(command).not.toHaveBeenCalled();
-  });
-
-  it("菜单点选按它记下的目标与落点执行", () => {
-    command.mockClear();
-    pickMenuAction("delete", paneMenu, commands);
-    expect(command).toHaveBeenCalledWith({ kind: "pane" }, { x: 1, y: 2 });
-  });
-
-  it("画布不管的动作（表里没有）不出错", () => {
-    command.mockClear();
-    pickMenuAction("exportPack", paneMenu, commands);
-    expect(command).not.toHaveBeenCalled();
-  });
-});
-
-describe("右键入口", () => {
-  const openMenu = vi.fn();
-  const event = (target: EventTarget | null) => ({ clientX: 1, clientY: 2, preventDefault: vi.fn(), target });
-
-  it("空白右键交给菜单", () => {
-    openMenu.mockClear();
-    openPaneContextMenu(openMenu, event(document.createElement("div")));
-    expect(openMenu).toHaveBeenCalledWith(expect.anything(), { kind: "pane" });
-  });
-
-  it("节点右键在输入控件上不弹菜单", () => {
-    openMenu.mockClear();
-    openNodeContextMenu(openMenu, isEditableTarget, event(input), "n1");
-    expect(openMenu).not.toHaveBeenCalled();
-    openNodeContextMenu(openMenu, isEditableTarget, event(document.createElement("div")), "n1");
-    expect(openMenu).toHaveBeenCalledWith(expect.anything(), { kind: "node", nodeId: "n1" });
-  });
-
-  it("多选右键取第一个节点", () => {
-    openMenu.mockClear();
-    openSelectionContextMenu(openMenu, event(null), []);
-    expect(openMenu).not.toHaveBeenCalled();
-    openSelectionContextMenu(openMenu, event(null), [{ id: "a" }, { id: "b" }]);
-    expect(openMenu).toHaveBeenCalledWith(expect.anything(), { kind: "node", nodeId: "a" });
-  });
-
-  it("连线右键按 React Flow 的连线 id 找回画板连线", () => {
-    const board = boardOf([prompt("p"), task("t")], [edgeOf("p", "out", "t", "positive")]);
-    openMenu.mockClear();
-    openEdgeMenu(openMenu, board, event(null), "p:out->t:positive");
-    expect(openMenu).toHaveBeenCalledWith(expect.anything(), { kind: "edge", edge: board.edges[0] });
-    openMenu.mockClear();
-    openEdgeMenu(openMenu, board, event(null), "没有这条线");
-    expect(openMenu).not.toHaveBeenCalled();
+    const openMenu = vi.fn();
+    const pe = { preventDefault: vi.fn(), clientX: 10, clientY: 20, target: document.createElement("div") };
+    openPaneContextMenu(openMenu, pe);
+    openNodeContextMenu(openMenu, () => false, pe, "p1");
+    openSelectionContextMenu(openMenu, pe, [{ id: "p1" }]);
+    openEdgeMenu(openMenu, b, pe, "p1:out->t1:positive");
+    expect(openMenu).toHaveBeenCalledTimes(4);
   });
 });

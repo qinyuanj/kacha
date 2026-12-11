@@ -1,9 +1,3 @@
-// Package diagnostics 是脱敏诊断采集与导出（#162）。
-//
-// 允许清单决定采集项：只生成版本、平台、运行状态与脱敏日志这几类派生事实，
-// 不打包凭据文件、设置原文、画板或创作内容。所有文本在写入内存前都按
-// 「已知秘密精确替换 + 敏感字段整值替换 + Bearer 模式替换」处理，
-// 因此明文密钥不进日志、不进诊断包，也不出现在包内文件名里。
 package diagnostics
 
 import (
@@ -29,20 +23,16 @@ import (
 )
 
 const (
-	// 容量上限：日志条数、单字段字节、字段个数与整包字节都有界，采集不会拖垮界面或占满磁盘。
-	maxLogEntries  = 200
-	maxFieldCount  = 24
-	maxFieldBytes  = 2048
-	maxBundleBytes = 4 << 20
-	// 见过的密钥个数上限：密钥换得再频繁，记住的旧值也有界。
-	maxSeenSecrets = 8
-	// 落盘日志的字节上限：文件超过它就从头重写，容量有界。
+	maxLogEntries   = 200
+	maxFieldCount   = 24
+	maxFieldBytes   = 2048
+	maxBundleBytes  = 4 << 20
+	maxSeenSecrets  = 8
 	maxLogFileBytes = 1 << 20
 	redacted        = redaction.Marker
 )
 
 var (
-	// 字段名命中即整值替换，不依赖值长什么样。
 	sensitiveField = regexp.MustCompile(`(?i)(authorization|api[-_]?key|gateway[-_]?key|access[-_]?key|private[-_]?key|token|secret|password|credential|client[-_]?secret)`)
 
 	hostnameOnce   sync.Once
@@ -58,13 +48,10 @@ func localHostname() string {
 	return cachedHostname
 }
 
-// logFileName 是落盘脱敏日志的文件名：固定常量，不含用户内容，也不含任何秘密。
 const logFileName = "diagnostics.log.jsonl"
 
-// saveDialog 弹系统「另存为」对话框；测试替换掉，不弹窗。
 var saveDialog = func(opts mygo.SaveDialogOptions) (string, error) { return mygo.Dialog.Save(opts) }
 
-// Outcome 是导出的类型化结局：ok / cancelled / failed，界面只按 kind 分支。
 type Outcome struct {
 	OK      bool   `json:"ok"`
 	Kind    string `json:"kind"`
@@ -72,35 +59,27 @@ type Outcome struct {
 	Bytes   int64  `json:"bytes"`
 }
 
-// logEntry 是一条已经脱敏的日志；字段按名字排序，输出稳定可比对。
 type logEntry struct {
 	At     string            `json:"at"`
 	Kind   string            `json:"kind"`
 	Fields map[string]string `json:"fields"`
 }
 
-// Service 持有受保护的日志缓冲与当前秘密的读法；不缓存秘密明文。
 type Service struct {
 	version string
-	// roots 是可切换的数据根（迁移 #161）：装了它，日志跟着新位置写。
 	roots   *dataroot.Roots
 	secrets func() []string
 
-	mu      sync.Mutex
-	logs    []logEntry
-	dropped int
-	// seenSecrets 记着这个进程见过的密钥值（只用于把同值从文本里替换掉）。
-	// 密钥被替换或清除后旧值读不到了，但旧值可能已经出现在早先的日志里，
-	// 记着它才能保证后来的导出也不泄漏。
+	mu          sync.Mutex
+	logs        []logEntry
+	dropped     int
 	seenSecrets []string
 }
 
-// NewFollowing 造一个跟着共享数据根走的服务：迁移切换后日志写到新位置。
 func NewFollowing(version string, roots *dataroot.Roots, secrets func() []string) *Service {
 	return &Service{version: version, roots: roots, secrets: orNone(secrets)}
 }
 
-// orNone 让 nil 回调也能安全调用。
 func orNone(secrets func() []string) func() []string {
 	if secrets == nil {
 		return func() []string { return nil }
@@ -108,13 +87,10 @@ func orNone(secrets func() []string) func() []string {
 	return secrets
 }
 
-// Root 返回当前数据根。
 func (s *Service) Root() string {
 	return s.roots.Current()
 }
 
-// truncate 把过长文本截断并留下痕迹，避免一条日志把整包撑大。
-// 按字符截断（不切碎 UTF-8 字符），免得中文日志出现半个字。
 func truncate(s string, max int) string {
 	if len(s) <= max {
 		return s
@@ -126,8 +102,6 @@ func truncate(s string, max int) string {
 	return string(runes) + "...(truncated)"
 }
 
-// redactText 对一段即将落进包里的文本做三层脱敏：
-// 当前密钥、本进程见过的旧密钥（替换或清除后仍要遮）、以及鉴权头里的 Bearer 串。
 func redactText(text string, secrets []string) string {
 	if host := localHostname(); host != "" {
 		text = strings.ReplaceAll(text, host, redacted)
@@ -141,7 +115,6 @@ func redactText(text string, secrets []string) string {
 	return truncate(text, maxFieldBytes)
 }
 
-// knownSecrets 给出当前密钥与见过的旧密钥；调用方必须已持有 s.mu。
 func (s *Service) knownSecrets() []string {
 	current := s.secrets()
 	for _, secret := range current {
@@ -168,8 +141,6 @@ func (s *Service) knownSecrets() []string {
 	return out
 }
 
-// Log 收一条结构化日志：字段名敏感就整值替换，否则对值脱敏；容量满了丢最旧的一条。
-// 调用方（shell/ui.log）只传类别与小字段，不传提示词、图片、创作内容或密钥。
 func (s *Service) Log(kind string, fields map[string]string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -207,14 +178,12 @@ func (s *Service) Log(kind string, fields map[string]string) {
 	s.appendToFile(entry)
 }
 
-// appendToFile 把一条脱敏日志追加到数据根下的日志文件：内容已脱敏，文件大小有界。调用方须已持有 s.mu。
 func (s *Service) appendToFile(entry logEntry) {
 	line, err := json.Marshal(entry)
 	if err != nil {
 		return
 	}
 	path := filepath.Join(s.Root(), logFileName)
-	// 文件已超上限时先截断重来，保证容量有界（内容都是脱敏后的旧日志）。
 	if info, statErr := os.Stat(path); statErr == nil && info.Size() >= maxLogFileBytes {
 		_ = os.Remove(path)
 	}
@@ -226,7 +195,6 @@ func (s *Service) appendToFile(entry logEntry) {
 	_, _ = f.Write(append(line, '\n'))
 }
 
-// readFileLogs 读回落盘的脱敏日志；文件不存在返回空。调用方须已持有 s.mu。
 func (s *Service) readFileLogs() []logEntry {
 	data, err := os.ReadFile(filepath.Join(s.Root(), logFileName))
 	if err != nil {
@@ -246,15 +214,12 @@ func (s *Service) readFileLogs() []logEntry {
 	return entries
 }
 
-// collector 是允许清单里的一项：名字即包内文件名（固定常量，不含用户提供的内容），
-// collect 只产出派生的可核对事实；任何一项失败都让导出明确失败，不用空包冒充。
 type collector struct {
 	name    string
 	limit   int
 	collect func() ([]byte, error)
 }
 
-// allowlist 是本服务唯一会写进包的文件集合；没有第四条路径能把别的文件带进来。
 func (s *Service) allowlist() []collector {
 	return []collector{
 		{name: "diagnostics.json", limit: 64 << 10, collect: s.collectFacts},
@@ -263,7 +228,6 @@ func (s *Service) allowlist() []collector {
 	}
 }
 
-// collectFacts 生成版本、平台与运行状态；凭据与画板只报存在与计数，不报内容与路径。
 func (s *Service) collectFacts() ([]byte, error) {
 	info, err := os.Stat(s.Root())
 	if err != nil {
@@ -281,7 +245,6 @@ func (s *Service) collectFacts() ([]byte, error) {
 			}
 		}
 	}
-	// 凭据是否存在与丢弃数都在同一把锁下取值：记录日志也在改这两个字段（#229）。
 	s.mu.Lock()
 	hasSecret := len(s.knownSecrets()) > 0
 	dropped := s.dropped
@@ -309,9 +272,6 @@ func (s *Service) collectFacts() ([]byte, error) {
 	return append(data, '\n'), nil
 }
 
-// collectLogs 输出已脱敏的日志快照：落盘的那份是唯一真源（重启后仍可排障），
-// 内存里还没落盘成功的那些补在后面（写盘失败时至少不丢这次会话的日志）。
-// 同一条日志不会出现两次：内存里的条目按内容去重后再合并。
 func (s *Service) collectLogs() ([]byte, error) {
 	s.mu.Lock()
 	snapshot := make([]logEntry, len(s.logs))
@@ -344,7 +304,6 @@ func (s *Service) collectLogs() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// entryKey 是日志条目的去重键：时间、类别与字段合起来足以区分两条记录。
 func entryKey(entry logEntry) string {
 	fields := make([]string, 0, len(entry.Fields))
 	for name, value := range entry.Fields {
@@ -361,7 +320,6 @@ func collectReadme() ([]byte, error) {
 		"本包不包含 API 密钥、鉴权头、画板内容、任务目录或画板包。\n"), nil
 }
 
-// bundle 按允许清单在内存里打 zip；每一项都限制大小，总大小也有上限。
 func (s *Service) bundle() ([]byte, error) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -397,7 +355,6 @@ func (s *Service) bundle() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// BundleOutcome 给反馈附件用：同一份允许清单和脱敏逻辑，但只在内存里返回字节，不弹另存为。
 type BundleOutcome struct {
 	OK      bool   `json:"ok"`
 	Kind    string `json:"kind"`
@@ -407,7 +364,6 @@ type BundleOutcome struct {
 	Bytes   int    `json:"bytes"`
 }
 
-// Bundle 为「附带脱敏诊断包」生成安全附件；失败给明确文案，不写本机文件。
 func (s *Service) Bundle() BundleOutcome {
 	data, err := s.bundle()
 	if err != nil {
@@ -416,7 +372,6 @@ func (s *Service) Bundle() BundleOutcome {
 	return BundleOutcome{OK: true, Kind: "saved", Name: "diagnostics.zip", Data: data, Bytes: len(data)}
 }
 
-// Export 让用户选本机目标并写出诊断包：取消不写文件，目标不可写或采集失败都给明确结局。
 func (s *Service) Export() (Outcome, error) {
 	target, err := saveDialog(mygo.SaveDialogOptions{
 		Title:       "导出诊断包",

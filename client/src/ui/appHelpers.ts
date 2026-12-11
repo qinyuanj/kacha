@@ -1,0 +1,94 @@
+import type { Board } from "../core/board";
+import type { SizeTier } from "../core/boardSize";
+import { effectiveTable, type CapabilityTable } from "../core/capabilities";
+import { errorText } from "../core/errors";
+import { regenerateDispatch, runDispatch, type ConfirmItem } from "../core/submission";
+import { parseUiState, serializeUiState, type UiState } from "../core/uiState";
+import { MISSING_BOARD_RECOVERY_TEXT } from "./boardText";
+
+export interface StartupReads { capabilityOverride(): Promise<string | null>; uiState(): Promise<string | null> }
+export interface StartupResult { table: CapabilityTable; tableError: string | null; ui: UiState; uiReadFailed: boolean }
+export interface RestoreResult { opened: string[]; notices: string[]; activate: string | null }
+export interface SessionSnapshot { sessions: { key: string; path: string }[]; activeKey: string | null }
+
+export async function readStartup(reads: StartupReads): Promise<StartupResult> {
+  let tableError: string | null = null;
+  const override = await reads.capabilityOverride().catch((e) => { tableError = `读取自定义模型配置失败：${e}`; return null; });
+  const effective = effectiveTable(override);
+  let uiReadFailed = false;
+  const raw = await reads.uiState().catch(() => { uiReadFailed = true; return null; });
+  return { table: effective.table, tableError: tableError ?? effective.error, ui: parseUiState(raw), uiReadFailed };
+}
+
+export function restorePlan(ui: UiState, opened: readonly string[], failed: readonly string[] = []): RestoreResult {
+  const notices: string[] = [];
+  const open = ui.open_boards.filter((p) => {
+    if (opened.includes(p)) return true;
+    if (!failed.includes(p)) notices.push(`找不到画板文件：${p}`);
+    return false;
+  });
+  const activate = ui.active_board && open.includes(ui.active_board) ? ui.active_board : (open[0] ?? null);
+  return { opened: open, notices, activate };
+}
+
+export const shouldRecordVersion = (version: string | undefined, lastSeenVersion: string | undefined, uiReadFailed: boolean): boolean =>
+  !!version && lastSeenVersion === undefined && !uiReadFailed;
+
+export const stopTasksText = (count: number) =>
+  `还有 ${count} 个任务在排队或执行。关闭后不会在后台继续；已在执行的只停止本地等待，网关侧计算可能仍在继续。`;
+export const discardMissingText = `画板文件已不存在，关闭后本页内容将丢失。${MISSING_BOARD_RECOVERY_TEXT}。`;
+export const boardMissingText = "画板不存在，可能已在别处改名或删除；请刷新列表";
+export const boardRenamedText = "画板不存在，可能已在别处改名；请刷新列表";
+export const errorMessage = (e: unknown) => errorText(e);
+
+export function uiStateOf(snapshot: SessionSnapshot, lastSeenVersion: string | undefined): UiState {
+  const active = snapshot.sessions.find((s) => s.key === snapshot.activeKey);
+  return { open_boards: snapshot.sessions.map((s) => s.path), active_board: active?.path ?? null, last_seen_version: lastSeenVersion };
+}
+export const uiStateText = (state: UiState) => serializeUiState(state);
+export const usageNoticeVisible = (level: SizeTier | null, dismissed: SizeTier | null): boolean =>
+  !!level && !(dismissed === "alert" || dismissed === level);
+
+export const modalOpenOf = (s: {
+  settingsOpen: boolean; changelogOpen: boolean; boardListOpen: boolean; confirmOpen: boolean;
+  sendTextOpen: boolean; packDialogOpen: boolean; packMenuOpen?: boolean; feedbackOpen?: boolean;
+}): boolean =>
+  Boolean(s.settingsOpen || s.changelogOpen || s.boardListOpen || s.confirmOpen || s.sendTextOpen || s.packDialogOpen || s.packMenuOpen || s.feedbackOpen);
+
+export const packExportDisabled = (active: { status: string } | undefined): string | null =>
+  !active ? "没有打开的画板" : active.status === "ok" ? null : "画板无法打开，不能导出";
+
+export function saveFailureNotice(s: { saveError: string; missing: boolean; conflicted: boolean }): { note: string; actions: ("reload" | "retry" | "export" | "close")[] } {
+  if (s.missing) return { note: "", actions: ["retry", "export", "close"] };
+  if (s.conflicted) return { note: "（改动保留在本页，不会自动合并）", actions: ["reload", "export"] };
+  return { note: "（之后每次修改都会重试）", actions: ["retry", "export"] };
+}
+
+export type RunDecision =
+  | { kind: "toast"; message: string }
+  | { kind: "needKey" }
+  | { kind: "submit"; taskId: string }
+  | { kind: "confirm"; items: ConfirmItem[]; scope: "selection" | "board" };
+
+export function decideRun(items: ConfirmItem[], selectedCount: number, hasApiKey: boolean): RunDecision {
+  const d = runDispatch(items);
+  if (d.kind === "toast") return { kind: "toast", message: d.message };
+  if (!hasApiKey) return { kind: "needKey" };
+  if (d.kind === "submit") return { kind: "submit", taskId: d.taskId };
+  return { kind: "confirm", items, scope: selectedCount ? "selection" : "board" };
+}
+
+export type RegenerateDecision = { kind: "confirm"; text: string; copies: number } | { kind: "regenerate"; copies: number };
+
+export function decideRegenerate(board: Board, table: CapabilityTable, taskNodeId: string, concurrency: number, fromTaskId?: string): RegenerateDecision {
+  if (fromTaskId !== undefined) return { kind: "regenerate", copies: 1 };
+  const d = regenerateDispatch(board, table, taskNodeId, concurrency);
+  if (d.kind === "confirm") {
+    return { kind: "confirm", text: `将生成 ${d.copies} 份，模型 ${d.modelName}。${d.note ? `\n${d.note}。` : ""}`, copies: d.copies };
+  }
+  return { kind: "regenerate", copies: d.copies };
+}
+
+export const NEED_KEY_TEXT = "请先在高级设置中填写 API 密钥";
+export const copyTextDone = "已复制发送文本";
+export const copyTextFailed = (reason: string) => `复制失败：${reason}`;

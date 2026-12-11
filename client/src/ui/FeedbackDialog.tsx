@@ -8,25 +8,16 @@ import { closeOnBackdrop, useModalFocus } from './useModalFocus';
 
 const IMAGE_TYPES = ['image/png', 'image/jpeg'];
 
-/** #206 / #229 的脱敏只处理「将要提交」与复制出去的文本：本机路径换成占位，凭据整段移除。
- *  提交正文、预览里的只读展示与失败后复制的内容都走这一条纯函数路径，不各写一份而漂移；
- *  预览里的可编辑控件绑定的是原始 state，不经过这里（#229 复审必修 1）。 */
 export function redactFeedbackText(text: string): string {
   return text
     .replace(/(?:[A-Za-z]:)?[\\/](?:[^\s:："'<>|*?]+[\\/])+[^\s:："'<>|*?]*/g, '<本地路径>')
-    // 代表真实密钥的占位符形态（如 {{SECRET_xxxxxxxx}}）：用户把它粘进正文时也当秘密处理。
     .replace(/\{\{SECRET_[A-Za-z0-9_]+\}\}/gi, '<已隐藏>')
     .replace(/(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})/g, '<已隐藏>')
-    // 裸 Gitea token：40 位十六进制，没有 key= 前缀也要遮。
     .replace(/\b[0-9a-f]{40}\b/gi, '<已隐藏>')
-    // 鉴权头里的 Bearer 串：没有 key= 前缀也要遮。缺这一条时「Authorization: Bearer <token>」
-    // 只会把 "Bearer" 当成值遮掉，真正的 token 原样留下（Go 侧 BearerToken 有同一条规则，
-    // 由 contracts/redaction-samples.json 的跨语言用例守着）。
     .replace(/\bbearer\s+\S+/gi, '<已隐藏>')
     .replace(/(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)\s*[:=]\s*(?:"[^"]+"|'[^']+'|\S+)/gi, '<已隐藏>');
 }
 
-/** 画板名只取最后一段，绝不把路径带进反馈。 */
 export function feedbackBoardName(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
   return parts.at(-1)?.replace(/\.ugcboard\.json$/i, '') ?? '';
@@ -37,7 +28,6 @@ function feedbackMessage(outcome: FeedbackOutcome): string {
   return FEEDBACK_MESSAGES[outcome.kind as Exclude<FeedbackKind, 'ok'>];
 }
 
-/** 将原始 userAgent 格式化为界面可读的简洁系统名；后端提交仍保留原始 spec.os。 */
 export function formatSystemLabel(userAgent: string): string {
   if (/Windows|Win32|Win64/i.test(userAgent)) return 'Windows';
   if (/Mac OS X|Macintosh|darwin/i.test(userAgent)) return 'macOS';
@@ -45,12 +35,10 @@ export function formatSystemLabel(userAgent: string): string {
   return userAgent.trim() ? '桌面系统' : '未知系统';
 }
 
-/** 将版本与构建号格式化为简洁展示：两者相同时不重复括号。 */
 function formatVersionLabel(version: string, build: string): string {
   return build && build !== version ? `${version}（${build}）` : version;
 }
 
-/** 失败后一键复制的是已脱敏的完整文字内容，附件只列摘要，不复制二进制。 */
 function feedbackClipboardText(spec: FeedbackSpec): string {
   return [
     `标题：${spec.title || '（无）'}`,
@@ -69,7 +57,6 @@ function isFailure(outcome: FeedbackOutcome): boolean {
   return !outcome.ok;
 }
 
-/** 先校验再读字节：坏图不占发送队列，错误文案直接告诉用户怎么改。 */
 function screenshotError(file: File): string | null {
   if (!IMAGE_TYPES.includes(file.type)) return `截图 ${file.name} 只支持 PNG/JPG 格式，请转换格式后重试`;
   if (file.size > MAX_SCREENSHOT_BYTES) return `截图 ${file.name} 超过 10MB，请压缩后重试`;
@@ -120,7 +107,6 @@ interface FeedbackSpecInput {
 function feedbackSpecOf(input: FeedbackSpecInput): FeedbackSpec {
   const contact = input.contact.trim();
   return {
-    // 标题与正文同一条脱敏路径：预览、发送与复制都取这里的值（#229）。
     title: redactFeedbackText(input.title.trim()),
     category: input.category,
     body: redactFeedbackText(input.body.trim()),
@@ -209,7 +195,6 @@ interface FeedbackFormProps {
   auth: FeedbackAuthStatus; authBusy: boolean; authUrl: string; authMessage: string; onAuthStart(): void;
   screenshots: FeedbackAttachment[]; setScreenshots: Setter<FeedbackAttachment[]>;
   diagnosticsPack: FeedbackAttachment | null; attachmentError: string;
-  diagnosticsAvailable: boolean;
   onPick(): void; onToggleDiagnostics(pressed: boolean): void;
   onClose(): void; onPreview(): void;
 }
@@ -270,16 +255,10 @@ function FeedbackForm(props: FeedbackFormProps) {
         </ul>
       )}
       <div className='form-row feedback-actions'>
-        {props.diagnosticsAvailable ? (
-          <>
-            <button type='button' aria-pressed={props.diagnosticsPack !== null} onClick={() => props.onToggleDiagnostics(props.diagnosticsPack === null)}>
-              {props.diagnosticsPack ? '取消附带脱敏诊断包' : '附带脱敏诊断包'}
-            </button>
-            <span className='form-row-hint'>仅版本、平台、运行状态与脱敏日志；不含密钥、凭据、主机名或画板内容。</span>
-          </>
-        ) : (
-          <span className='form-row-hint'>诊断包导出暂不可用，反馈正文仍可发送。</span>
-        )}
+        <button type='button' aria-pressed={props.diagnosticsPack !== null} onClick={() => props.onToggleDiagnostics(props.diagnosticsPack === null)}>
+          {props.diagnosticsPack ? '取消附带脱敏诊断包' : '附带脱敏诊断包'}
+        </button>
+        <span className='form-row-hint'>仅版本、平台、运行状态与脱敏日志；不含密钥、凭据、主机名或画板内容。</span>
       </div>
       {props.attachmentError && <div className='form-alert form-alert-error' role='alert'>{props.attachmentError}</div>}
       <div className='modal-foot'>
@@ -292,7 +271,6 @@ function FeedbackForm(props: FeedbackFormProps) {
 }
 
 interface FeedbackPreviewProps {
-  /** 可编辑控件绑定的是原始 state；spec 是脱敏后的提交值，只用于「将要提交」的只读展示。 */
   title: string; setTitle: Setter<string>;
   category: string; setCategory: Setter<string>;
   body: string; setBody: Setter<string>;
@@ -387,7 +365,6 @@ function FeedbackReceipt(props: FeedbackReceiptProps) {
   return <FeedbackSuccess outcome={props.outcome} onClose={props.onClose} />;
 }
 
-/** 首屏反馈表单（#206 / #207 / #208）：预览可改，失败不丢内容，按 kind 给不同结局。 */
 export function FeedbackDialog({ version, build, boardName, onClose }: FeedbackDialogProps) {
   const port = useShell();
   const [title, setTitle] = useState('');
@@ -427,7 +404,7 @@ export function FeedbackDialog({ version, build, boardName, onClose }: FeedbackD
           <h2 id='feedback-title'>反馈</h2>
           <button ref={closeRef} className='icon-button' aria-label='关闭反馈' disabled={sending} onClick={onClose}><CloseIcon /></button>
         </div>
-        {step === 'form' && <FeedbackForm title={title} setTitle={setTitle} category={category} setCategory={setCategory} body={body} setBody={setBody} contact={contact} setContact={setContact} screenshots={screenshots} setScreenshots={setScreenshots} diagnosticsPack={diagnosticsPack} attachmentError={attachmentError} diagnosticsAvailable={!!port.features.diagnostics} onPick={() => void pick()} onToggleDiagnostics={(pressed) => void toggle(pressed)} auth={authView.auth} authBusy={authView.busy} authUrl={authView.url} authMessage={authView.message} onAuthStart={authView.start} onClose={onClose} onPreview={() => setStep('preview')} />}
+        {step === 'form' && <FeedbackForm title={title} setTitle={setTitle} category={category} setCategory={setCategory} body={body} setBody={setBody} contact={contact} setContact={setContact} screenshots={screenshots} setScreenshots={setScreenshots} diagnosticsPack={diagnosticsPack} attachmentError={attachmentError} onPick={() => void pick()} onToggleDiagnostics={(pressed) => void toggle(pressed)} auth={authView.auth} authBusy={authView.busy} authUrl={authView.url} authMessage={authView.message} onAuthStart={authView.start} onClose={onClose} onPreview={() => setStep('preview')} />}
         {step === 'preview' && <FeedbackPreview title={title} setTitle={setTitle} category={category} setCategory={setCategory} body={body} setBody={setBody} spec={spec} attachmentSummary={attachmentSummary} sending={sending} onBack={() => setStep('form')} onClose={onClose} onSend={() => void send(spec)} />}
         {step === 'receipt' && outcome && <FeedbackReceipt outcome={outcome} copied={copied} sending={sending} onClose={onClose} onEditAgain={editAgain} onCopy={() => void copyContent()} onRetry={() => void send(submittedSpec ?? spec)} />}
       </div>
