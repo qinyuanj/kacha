@@ -155,3 +155,10 @@ body[data-port-drag="ok"] * { cursor: grabbing !important; }
 .ratio-combo-list li:hover,
 .ratio-combo-list li.selected { background: var(--accent-soft); }
 .ratio-combo-hint { position: absolute; z-index: var(--z-node-popover); left: 0; top: 100%; margin-top: 2px; padding: 2px 6px; white-space: nowrap; color: var(--warning-text); background: var(--warning-soft); border: 1px solid var(--warning); border-radius: 6px; font-size: 11px; }
+
+.video-params { display: flex; flex-direction: column; gap: 6px; }
+.video-duration-field { align-items: center; gap: 4px; flex-wrap: wrap; }
+.video-duration-presets { display: flex; gap: 3px; flex-wrap: wrap; }
+.video-duration-preset { padding: 2px 6px; font-size: 11px; border: 1px solid var(--border); border-radius: 4px; background: transparent; color: var(--text-1); cursor: pointer; }
+.video-duration-preset.active { background: var(--accent-soft); border-color: var(--accent); color: var(--text-1); }
+.video-duration-input { flex: 0 0 auto; width: 52px; padding: 2px 6px; font-variant-numeric: tabular-nums; }

@@ -3,7 +3,7 @@
 // 底层协议与工程细节（url/b64_json、background: opaque、英文 Image N 转写、原始请求 JSON 与复制）统一收进默认折叠的「调试详情」。
 import { useEffect, useState } from "react";
 import type { TaskNode } from "../core/board";
-import type { ModelCapability } from "../core/capabilities";
+import { isVideoModel, type ModelCapability } from "../core/capabilities";
 import type { BoardChange } from "../core/edit";
 import {
   defaultOptimizePromptMode,
@@ -39,7 +39,7 @@ interface RequestParamsProps {
 
 /** 主面板白话模型参数：按模型实际能力露出保存格式（PNG / JPEG）、AI 水印与提示词润色（仅多档可选模型显示）。 */
 export function TaskRequestParams({ node, model, locked, apply }: RequestParamsProps) {
-  if (!model || !supportsWatermarkParam(model)) return null;
+  if (!model || isVideoModel(model) || !supportsWatermarkParam(model)) return null;
   const output = effectiveOutputOptions(model, node.output_options);
   const seedream = isSeedreamShape(model);
   const optModes = supportedOptimizePromptModes(model);
@@ -135,6 +135,7 @@ export function TaskPromptAssembly({
   onTogglePreview,
   apply,
 }: PromptAssemblyProps) {
+  if (isVideoModel(model)) return null;
   const ctx = { hasImages: imageCount > 0, chained, hasRegions };
   const toggles = activePromptToggles(ctx);
   if (toggles.length === 0) return null;

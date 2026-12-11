@@ -1,10 +1,11 @@
 // 节点图规则：连线合法性、任务节点按能力露出的端口与开关、提示词与图片来源。
 // 全部是 Board → 结果的纯函数；换模型绝不自动删线或改设置。不可运行原因见 taskView。
-import { findTask, type Board, type BoardEdge, type BoardNode, type LayerRecord, type ResultRecord, type TaskNode } from "./board";
+import { findTask, isVideoResult, type Board, type BoardEdge, type BoardNode, type LayerRecord, type ResultRecord, type TaskNode } from "./board";
 import {
   findModel,
   inputImageRuleOf,
   isSupported,
+  isVideoModel,
   maxReferencesOf,
   workflowFor,
   type CapabilityTable,
@@ -186,6 +187,7 @@ function targetPortVerdict(board: Board, table: CapabilityTable, c: Connection, 
     if (c.targetHandle === "negative" && !ports.negative) return no("模型不支持负向提示词");
   } else if (imageIndex !== null) {
     if (source.type === "prompt") return no("图片端口只接参考图或结果节点");
+    if (source.type === "result" && isVideoResult(source)) return no("视频结果不能接入图片端口");
     return imageConnectionVerdict(board, table, target.id, imageIndex, referencePolicy(board, table, target.id), source);
   } else {
     return no("目标端口无效");
@@ -316,6 +318,16 @@ export function taskPorts(board: Board, table: CapabilityTable, taskId: string):
   if (!task || !model) {
     return { negative: hasNegativeEdge, imageSlots: count, maxReferences: 0, layerDecomposition: !!task?.layer_decomposition, transparentBackground: !!task?.transparent_background };
   }
+  if (isVideoModel(model)) {
+    const maxReferences = model.video.max_references;
+    return {
+      negative: isSupported(model.video.supports_negative_prompt) || hasNegativeEdge,
+      imageSlots: count < maxReferences ? count + 1 : count,
+      maxReferences,
+      layerDecomposition: false,
+      transparentBackground: false,
+    };
+  }
   const wf = model.workflows[workflowOf(board, taskId)];
   // 名额按场景取（#176）：拆分开关打开就是拆分场景，只给声明里的那一张留空位。
   const maxReferences = referencePolicy(board, table, taskId)?.maxReferences ?? 0;
@@ -376,6 +388,14 @@ export function referencePolicy(board: Board, table: CapabilityTable, taskId: st
   const task = findTask(board, taskId);
   const model = task && findModel(table, task.model);
   if (!task || !model) return null;
+  if (isVideoModel(model)) {
+    return {
+      scene: "generate",
+      maxReferences: model.video.max_references,
+      rule: model.video.input_image_rule ?? model.input_image_rule,
+      layerDeclared: false,
+    };
+  }
   const layerDeclared = model.workflows.image_edit.layer_split != null;
   const scene: InputScene = task.layer_decomposition ? "layer_split" : "generate";
   return { scene, maxReferences: maxReferencesOf(model, "image_edit", scene), rule: inputImageRuleOf(model, "image_edit", scene), layerDeclared };

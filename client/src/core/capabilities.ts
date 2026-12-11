@@ -2,6 +2,17 @@
 // 内置 JSON + 同 schema 覆盖文件，按 model_id 整条合并；不按模型名猜能力。
 import type { RegionRender } from "./board";
 import builtinJson from "./capabilities.builtin.json";
+import {
+  checkVideoCapability,
+  MEDIA_TYPE_LABELS,
+  normalizeVideoModel,
+  untestedVideoCapabilities,
+  type MediaType,
+  type VideoCapability,
+} from "./videoCapability";
+
+export { MEDIA_TYPE_LABELS };
+export type { MediaType, VideoCapability };
 
 export const CAPABILITY_FORMAT_VERSION = 1;
 
@@ -97,6 +108,8 @@ export interface ModelCapability {
   model_id: string;
   display_name: string;
   tier: Tier | null;
+  /** 产出媒体类型；缺省兼容 "image"。 */
+  media_type?: MediaType;
   help_url: string | null;
   request_shape: string;
   fixed_params: Record<string, unknown>;
@@ -109,6 +122,8 @@ export interface ModelCapability {
   native_mask: TriState;
   transparent_background: TriState;
   workflows: Record<WorkflowName, WorkflowCapability>;
+  /** 视频模型专属能力声明（media_type === "video" 时必填）。 */
+  video?: VideoCapability;
 }
 
 export interface CapabilityTable {
@@ -120,6 +135,16 @@ export type ParseResult = { ok: true; table: CapabilityTable } | { ok: false; er
 
 export function isSupported(value: TriState): boolean {
   return value === "supported";
+}
+
+/** 模型的产出媒体类型；旧条目省略时兼容为 image。 */
+export function mediaTypeOf(model: Pick<ModelCapability, "media_type">): MediaType {
+  return model.media_type ?? "image";
+}
+
+/** 是否为视频生成模型（已通过 schema 校验，确保带 video 能力声明）。 */
+export function isVideoModel(model: ModelCapability | undefined): model is ModelCapability & { media_type: "video"; video: VideoCapability } {
+  return model !== undefined && mediaTypeOf(model) === "video" && model.video !== undefined;
 }
 
 /** 工作流由参考图张数决定：0 张 = 文生图，≥1 张 = 图片编辑。 */
@@ -135,6 +160,7 @@ export type InputScene = "generate" | "layer_split";
  * 老模型两条都没声明时逐级回落到模型级，行为与改动前一致。
  */
 export function inputImageRuleOf(model: ModelCapability, workflow: WorkflowName, scene: InputScene = "generate"): InputImageRule {
+  if (isVideoModel(model)) return model.video.input_image_rule ?? model.input_image_rule;
   const declared = model.workflows[workflow];
   if (scene === "layer_split" && declared.layer_split) return declared.layer_split.input_image_rule;
   return declared.input_image_rule ?? model.input_image_rule;
@@ -174,6 +200,18 @@ export function modelsByTier(table: CapabilityTable): { tier: Tier; models: Mode
     .filter((group) => group.models.length > 0);
 }
 
+/** 分区模型选择器：先按媒体类型（图片 / 视频）分区，区内按模型档位（旗舰 / 经济）分组。 */
+export function modelsByMediaAndTier(table: CapabilityTable): { mediaType: MediaType; tier: Tier; models: ModelCapability[] }[] {
+  const out: { mediaType: MediaType; tier: Tier; models: ModelCapability[] }[] = [];
+  for (const mediaType of ["image", "video"] as const) {
+    for (const tier of ["flagship", "economy"] as const) {
+      const models = table.models.filter((m) => m.tier === tier && mediaTypeOf(m) === mediaType);
+      if (models.length > 0) out.push({ mediaType, tier, models });
+    }
+  }
+  return out;
+}
+
 const REGION_LABELS: Record<RegionRender, string> = {
   highlight_overlay: "区域指示：高亮叠加参考图",
   marked_image: "区域指示：图上标记",
@@ -190,6 +228,7 @@ function untestedPerWorkflow(model: ModelCapability, pick: (workflow: WorkflowCa
 
 /** 模型说明浮层列出的「待测」能力。 */
 export function untestedCapabilities(model: ModelCapability): string[] {
+  if (isVideoModel(model)) return untestedVideoCapabilities(model.video);
   const out: string[] = [];
   if (model.reference_phrasing.en_verified === "untested") out.push("英文序号措辞");
   for (const kind of Object.keys(REGION_LABELS) as RegionRender[]) {
@@ -353,13 +392,34 @@ function checkModelWorkflows(value: unknown, path: string, errors: string[]): vo
   checkWorkflow(workflows.image_edit, `${path}.workflows.image_edit`, errors);
 }
 
+/** 校验媒体类型：省略按 image，显式只能是 image / video。 */
+function checkMediaType(value: unknown, path: string, errors: string[]): MediaType | null {
+  if (value === undefined) return "image";
+  if (value === "image" || value === "video") return value;
+  errors.push(`${path}.media_type 必须是 image 或 video`);
+  return null;
+}
+
+function checkImageModelFields(value: Record<string, unknown>, path: string, errors: string[]): void {
+  if (value.video !== undefined) errors.push(`${path}.video 只允许声明在视频模型上`);
+  checkInputImageRule(value.input_image_rule, `${path}.input_image_rule`, errors);
+  checkModelHints(value, path, errors);
+  checkModelWorkflows(value.workflows, path, errors);
+}
+
+function checkVideoModelFields(value: Record<string, unknown>, path: string, errors: string[]): void {
+  checkVideoCapability(value.video, `${path}.video`, errors, { checkTri, checkInputImageRule });
+  if (value.input_image_rule !== undefined) checkInputImageRule(value.input_image_rule, `${path}.input_image_rule`, errors);
+  if (value.workflows !== undefined) checkModelWorkflows(value.workflows, path, errors);
+}
+
 function checkModel(value: unknown, path: string, errors: string[]): void {
   if (!isObject(value)) return void errors.push(`${path} 必须是对象`);
   checkModelIdentity(value, path, errors);
   checkModelShape(value, path, errors);
-  checkInputImageRule(value.input_image_rule, `${path}.input_image_rule`, errors);
-  checkModelHints(value, path, errors);
-  checkModelWorkflows(value.workflows, path, errors);
+  const mediaType = checkMediaType(value.media_type, path, errors);
+  if (mediaType === "video") checkVideoModelFields(value, path, errors);
+  else if (mediaType === "image") checkImageModelFields(value, path, errors);
 }
 
 export function parseCapabilityTable(raw: unknown): ParseResult {
@@ -380,7 +440,12 @@ export function parseCapabilityTable(raw: unknown): ParseResult {
       seen.add(id);
     }
   });
-  return errors.length ? { ok: false, errors } : { ok: true, table: raw as unknown as CapabilityTable };
+  if (errors.length) return { ok: false, errors };
+  const models = raw.models.map((m) => {
+    const obj = m as Record<string, unknown>;
+    return obj.media_type === "video" ? normalizeVideoModel(obj) : (m as ModelCapability);
+  });
+  return { ok: true, table: { format_version: version as number, models } };
 }
 
 function loadBuiltin(): CapabilityTable {

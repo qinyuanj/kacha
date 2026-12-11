@@ -2,7 +2,8 @@
 // 生成任务节点与二次确认（buildConfirmItems）消费同一份，「节点标红 ≡ 运行被拦」由构造保证。
 // 换模型绝不自动删线或改设置，只报告原因。
 import { findTask, runCopies, type Board, type BoardEdge, type TaskNode } from "./board";
-import { findModel, isRetiredModel, isSupported, layerMaxImagesRuleOf, LITE_RETIRED_HINT, textRecognitionSupported, transparentRuleOf, workflowFor, type CapabilityTable, type LayerMaxImagesRule, type ModelCapability, type SizeRule, type WorkflowName } from "./capabilities";
+import { findModel, isRetiredModel, isSupported, isVideoModel, layerMaxImagesRuleOf, LITE_RETIRED_HINT, textRecognitionSupported, transparentRuleOf, workflowFor, type CapabilityTable, type LayerMaxImagesRule, type ModelCapability, type SizeRule, type VideoCapability, type WorkflowName } from "./capabilities";
+import { videoParamIssues } from "./video";
 import { buildGenerationRequest, isFlashShape, isLayerSize, isRequestShapeImplemented, isSeedreamShape, LAYER_SIZES_TEXT, TEXT_TO_IMAGE_PATH } from "./gateway";
 import { chainedEdit, imageEdges, imageKey, imagePortSlots, imageSources, promptText, referencePolicy, workflowOf } from "./graph";
 import { MAX_REGIONS } from "./overlay";
@@ -210,7 +211,8 @@ export const CHAIN_TRANSPARENT_WARNING = "本轮改用透明背景，已打断�
 function taskWarnings(board: Board, task: TaskNode, model: ModelCapability | undefined, concurrency: number): string[] {
   const taskId = task.id;
   const edgeCount = imageEdges(board, taskId).length;
-  const englishUnverified = !!model && edgeCount > 0 && promptLanguage(promptText(board, taskId, "positive")) === "en" && model.reference_phrasing.en_verified === "untested";
+  const englishUnverified =
+    !!model && !isVideoModel(model) && edgeCount > 0 && promptLanguage(promptText(board, taskId, "positive")) === "en" && model.reference_phrasing.en_verified === "untested";
   const copies = runCopies(task, concurrency);
   const chainedOpaque = resolvePromptOptions(task.prompt_options).chained_opaque_background;
   return [
@@ -221,6 +223,7 @@ function taskWarnings(board: Board, task: TaskNode, model: ModelCapability | und
 }
 
 function taskSizeView(board: Board, task: TaskNode, model: ModelCapability | undefined): Pick<TaskView, "size" | "ratioUnsupported"> {
+  if (isVideoModel(model)) return { size: null, ratioUnsupported: false };
   const taskId = task.id;
   const flashLayers = isFlashShape(model) && task.layer_decomposition;
   const rule = model?.workflows[workflowOf(board, taskId)].size_rule;
@@ -346,8 +349,9 @@ function buildPreviewBody(
 export function requestPreviewOf(board: Board, table: CapabilityTable, taskId: string): RequestPreview | null {
   const task = findTask(board, taskId);
   const model = task && findModel(table, task.model);
-  const send = task ? sendPlanOf(board, table, taskId) : null;
-  if (!task || !model || !send) return null;
+  if (!task || !model || isVideoModel(model)) return null;
+  const send = sendPlanOf(board, table, taskId);
+  if (!send) return null;
   const size = previewSize(board, model, task);
   if (!size) return { path: TEXT_TO_IMAGE_PATH, body: null, error: "当前尺寸不在模型范围内，无法构造请求体" };
   return buildPreviewBody(board, model, task, send, size, imagePortSlots(board, table, taskId));
@@ -389,8 +393,22 @@ function availabilityReasons(table: CapabilityTable, discovery: Discovery, model
   return out;
 }
 
-/** 按能力表判断的原因：参考图名额、区域、负向、尺寸。 */
+function videoModelReasons(board: Board, model: ModelCapability & { video: VideoCapability }, task: TaskNode): UnrunnableReason[] {
+  const edges = imageEdges(board, task.id);
+  const max = model.video.max_references;
+  const out: UnrunnableReason[] = [];
+  if (edges.length > max) out.push(reason("tooManyReferences", `参考图 ${edges.length} 张超出模型上限 ${max} 张`));
+  out.push(...regionReasons(edges, model));
+  if (hasEdge(board, task.id, "negative") && !isSupported(model.video.supports_negative_prompt)) {
+    out.push(reason("negativeUnsupported", "模型不支持负向提示词"));
+  }
+  for (const text of videoParamIssues(model.video, task.video)) out.push(reason("sizeUnsupported", text));
+  return out;
+}
+
+/** 按能力表判断的原因：参考图名额、区域、负向、尺寸（视频模型改按视频能力表校验）。 */
 function modelReasons(board: Board, model: ModelCapability, task: TaskNode): UnrunnableReason[] {
+  if (isVideoModel(model)) return videoModelReasons(board, model, task);
   const edges = imageEdges(board, task.id);
   const wf = model.workflows[workflowOf(board, task.id)];
   return [
