@@ -11,9 +11,12 @@ import type {
 import { taskCount } from "../core/board";
 import {
   findModel,
+  isVideoModel,
   layerMaxImagesRuleOf,
+  MEDIA_TYPE_LABELS,
+  mediaTypeOf,
+  modelsByMediaAndTier,
   textRecognitionSupported,
-  modelsByTier,
   TIER_LABELS,
   untestedCapabilities,
   type CapabilityTable,
@@ -39,6 +42,7 @@ import type { SendPlan } from "../core/sendPlan";
 import { taskParamsSummary } from "../core/sendSummary";
 import type { RequestPreview, TaskView } from "../core/taskView";
 import { TaskDebugDetails, TaskPromptAssembly, TaskRequestParams } from "./TaskSendDetails";
+import { VideoParamsFields } from "./VideoParamsFields";
 import { useBoardActions, useImageInfo } from "./context";
 import { useShell } from "./shell";
 import { HoverButton, HoverSpan, useHover } from "./hoverInfo";
@@ -376,11 +380,11 @@ export function ModelOptions({ table, available }: { table: CapabilityTable; ava
   const ids = new Set(available.map((m) => m.model_id));
   return (
     <>
-      {modelsByTier(table).map((g) => {
+      {modelsByMediaAndTier(table).map((g) => {
         const models = g.models.filter((m) => ids.has(m.model_id));
         return (
           models.length > 0 && (
-            <optgroup key={g.tier} label={TIER_LABELS[g.tier]}>
+            <optgroup key={`${g.mediaType}:${g.tier}`} label={`${MEDIA_TYPE_LABELS[g.mediaType]} · ${TIER_LABELS[g.tier]}`}>
               {models.map((m) => (
                 <option key={m.model_id} value={m.model_id}>
                   {m.display_name}
@@ -402,6 +406,7 @@ export function ModelInfo({ modelId, onClose, triggerRef }: { modelId: string; o
   usePopoverDismiss(model !== undefined, onClose, popoverRef, triggerRef);
   if (!model) return null;
   const untested = untestedCapabilities(model);
+  const video = isVideoModel(model) ? model.video : null;
   return (
     <div ref={popoverRef} className="popover nodrag">
       <div className="popover-head">
@@ -411,8 +416,17 @@ export function ModelInfo({ modelId, onClose, triggerRef }: { modelId: string; o
         </button>
       </div>
       <div className="mono muted">{model.model_id}</div>
+      <div>媒体类型：{MEDIA_TYPE_LABELS[mediaTypeOf(model)]}</div>
       <div>模型档位：{model.tier ? TIER_LABELS[model.tier] : "未上架"}</div>
-      <div>参考图上限：{model.workflows.image_edit.max_references}</div>
+      <div>参考图上限：{video ? video.max_references : model.workflows.image_edit.max_references}</div>
+      {video && (
+        <>
+          <div>分辨率档：{video.resolutions.join(" / ")}</div>
+          <div>
+            时长范围：{video.duration.min}–{video.duration.max} 秒{video.duration.supports_auto ? "（支持自动）" : ""}
+          </div>
+        </>
+      )}
       {untested.length > 0 && (
         <>
           <div>暂不支持：</div>
@@ -738,9 +752,10 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const updateInternals = useUpdateNodeInternals();
   const model = findModel(table, node.model);
-  const layerMaxImages = node.layer_decomposition && model ? layerMaxImagesRuleOf(model, workflow) : null;
-  const ocrSupported = model !== undefined && textRecognitionSupported(model, workflow);
-  const rule = model?.workflows[workflow].size_rule;
+  const videoModel = isVideoModel(model);
+  const layerMaxImages = !videoModel && node.layer_decomposition && model ? layerMaxImagesRuleOf(model, workflow) : null;
+  const ocrSupported = !videoModel && model !== undefined && textRecognitionSupported(model, workflow);
+  const rule = videoModel ? undefined : model?.workflows[workflow].size_rule;
   const modelLabel = view.model.label;
   const listed = view.model.state === "ok";
 
@@ -777,7 +792,7 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
   }, [dragFrom, node.id, apply]);
 
   const previewLen = promptPreviewOpen ? (sendPlan?.text.length ?? 0) : -1;
-  const portSignature = `${expanded}|${node.model}|${node.layer_decomposition}|${ports.layerDecomposition}|${ports.transparentBackground}|${ports.negative}|${ports.imageSlots}|${hasPositive}|${chained}|${hasRegions}|${previewLen}|${slots.map((s) => `${s.kind}:${s.port}:${s.userPort}:${s.label}`).join(",")}`;
+  const portSignature = `${expanded}|${node.model}|${videoModel}|${node.layer_decomposition}|${ports.layerDecomposition}|${ports.transparentBackground}|${ports.negative}|${ports.imageSlots}|${hasPositive}|${chained}|${hasRegions}|${previewLen}|${slots.map((s) => `${s.kind}:${s.port}:${s.userPort}:${s.label}`).join(",")}`;
   useEffect(() => updateInternals(node.id), [portSignature, node.id, updateInternals]);
 
   const tiers = rule ? sizeTiersOf(rule) : [];
@@ -791,7 +806,7 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
   const setRatio = (next: string) => apply({ kind: "setRatio", taskId: node.id, ratio: next === AUTO_RATIO ? null : next });
   const ratioNote = rule && node.size_spec.ratio !== null ? (isAuto ? autoRatioLabel(rule, node.size_spec) : ratioText(rule, node.size_spec.ratio)) : null;
   const paramsSummary = taskParamsSummary(node, model, { hasImages: filledImages > 0, chained, hasRegions });
-  const hover = useHover(taskHoverInfo({ modelName: modelLabel, sizeSpec: node.size_spec, ratioNote, paramsSummary, reasons, warnings, status }));
+  const hover = useHover(taskHoverInfo({ modelName: modelLabel, sizeSpec: node.size_spec, ratioNote, showSize: !videoModel, paramsSummary, reasons, warnings, status }));
   const sendSummary = expanded ? null : paramsSummary;
   const copyPayload = (json: string) => void port.media.copyText(json).catch(() => {});
   const target = { kind: "node", nodeId: node.id } as const;
@@ -809,7 +824,7 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
           {expanded ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
         </HoverButton>
         <span>
-          生成任务<span className="muted">{workflow === "image_edit" ? " · 图片编辑" : " · 文生图"}</span>
+          生成任务<span className="muted">{videoModel ? " · 视频生成" : workflow === "image_edit" ? " · 图片编辑" : " · 文生图"}</span>
         </span>
         {summary ? <SummaryBadge {...summary} /> : status && <StatusBadge status={status} />}
       </div>
@@ -887,7 +902,9 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
         </div>
       )}
 
-      {node.layer_decomposition && isFlashShape(model) ? (
+      {videoModel ? (
+        <VideoParamsFields node={node} video={model.video} hasImages={filledImages > 0} locked={locked} apply={apply} />
+      ) : node.layer_decomposition && isFlashShape(model) ? (
         <div className="field size-field nodrag">
           <select aria-label="图层尺寸" value={node.layer_size ?? "auto"} disabled={locked} onChange={(e) => isLayerSize(e.target.value) && apply({ kind: "setLayerSize", taskId: node.id, size: e.target.value })}>
             {LAYER_SIZES.map((s) => <option key={s} value={s}>{s === "auto" ? "自动" : s}</option>)}

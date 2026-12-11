@@ -1,7 +1,7 @@
 // 迭代动作：以此继续编辑、加为参考图；以及谱系高亮与通用复制粘贴。
 // 全部是 Board → Board 的纯函数；「生成变体」只是父任务按该结果的任务目录重跑，见 run.ts。
-import type { Board, BoardEdge, BoardNode, PromptNode, ResultNode, TaskNode } from "./board";
-import { findModel, isRetiredModel, isSupported, type CapabilityTable, type ModelCapability } from "./capabilities";
+import { isVideoResult, type Board, type BoardEdge, type BoardNode, type PromptNode, type ResultNode, type TaskNode } from "./board";
+import { findModel, isRetiredModel, isSupported, isVideoModel, type CapabilityTable, type ModelCapability } from "./capabilities";
 import { canConnect, connect, IMAGE_PORT_PREFIX, imageEdges, sourceLayerRecord, syncImagePorts, type Verdict } from "./graph";
 import { COLUMN_GAP, placeNear, PROMPT_NODE_SIZE, ROW_GAP, TASK_NODE_SIZE } from "./layout";
 import { defaultEditModel, type Discovery } from "./settings";
@@ -26,7 +26,8 @@ export function producerOf(board: Board, resultId: string): TaskNode | undefined
   return node?.type === "task" ? node : undefined;
 }
 
-const isImageNode = (n: BoardNode | undefined): n is Extract<BoardNode, { type: "reference" | "result" }> => n?.type === "reference" || n?.type === "result";
+const isImageNode = (n: BoardNode | undefined): n is Extract<BoardNode, { type: "reference" | "result" }> =>
+  n?.type === "reference" || (n?.type === "result" && !isVideoResult(n));
 
 /**
  * 以此继续编辑：新任务节点按选中顺序接入触发节点的图片，新空提示词节点接正向，负向扇出复用源任务的。
@@ -60,7 +61,8 @@ export function continueEditing(
     trigger.type === "reference" ? null : producer ? { model: producer.model, size_spec: producer.size_spec } : { model: trigger.record.model, size_spec: trigger.record.size_spec };
   const retired = inherited !== null && isRetiredModel(inherited.model);
   const inheritedModel = inherited && findModel(table, inherited.model);
-  const model: ModelCapability | null = retired ? null : inheritedModel && inheritedModel.workflows.image_edit.max_references > 0 ? inheritedModel : defaultEditModel(table, discovery, board.last_model);
+  const canInherit = inheritedModel && !isVideoModel(inheritedModel) && inheritedModel.workflows.image_edit.max_references > 0;
+  const model: ModelCapability | null = retired ? null : canInherit ? inheritedModel : defaultEditModel(table, discovery, board.last_model);
   if (!model && !retired) return { ok: false, reason: "上架清单中没有支持图片编辑的模型" };
   const size_spec = retired ? { ...inherited!.size_spec, auto_ratio: { ratio: inherited!.size_spec.ratio ?? "1:1", image: null, source: null } } : defaultSizeSpec(model!.workflows.image_edit.size_rule, inherited?.size_spec.tier ?? null);
   const limit = model?.workflows.image_edit.max_references;
@@ -110,6 +112,7 @@ export function addAsReferenceTarget(board: Board, selectedIds: string[]): { ok:
 export function addAsReference(board: Board, table: CapabilityTable, resultId: string, taskId: string, sourceLayer: number | null = null): Outcome {
   const node = board.nodes.find((n) => n.id === resultId);
   if (node?.type !== "result") return { ok: false, reason: "只能把结果节点加为参考图" };
+  if (isVideoResult(node)) return { ok: false, reason: "视频结果不能作为图片参考图" };
   if (sourceLayer !== null && !sourceLayerRecord(node.record, sourceLayer)) return { ok: false, reason: `图层${sourceLayer} 不在该结果的图层记录中` };
   const c = { source: resultId, sourceHandle: "out", target: taskId, targetHandle: `${IMAGE_PORT_PREFIX}${imageEdges(board, taskId).length}` };
   const verdict = canConnect(board, table, c);

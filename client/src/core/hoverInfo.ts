@@ -128,6 +128,7 @@ export function taskHoverInfo({
   modelName,
   sizeSpec,
   ratioNote = null,
+  showSize = true,
   paramsSummary = null,
   reasons,
   warnings,
@@ -137,7 +138,9 @@ export function taskHoverInfo({
   sizeSpec: SizeSpec;
   /** 宽高比的显示文本（自动状态为「自动（16:9 · 图1）」）；缺省按 size_spec 原样。 */
   ratioNote?: string | null;
-  /** 白话参数摘要（保存格式、AI 水印、提示词润色、只发原词等）；无非默认参数时可空。 */
+  /** 视频任务不展示图片 size_spec 行，由参数摘要展示分辨率/宽高比/时长/音频。 */
+  showSize?: boolean;
+  /** 白话参数摘要（保存格式、AI 水印、提示词润色、只发原词或视频参数）；无非默认参数时可空。 */
   paramsSummary?: string | null;
   /** 不可运行原因（取自生成任务视图）：错误标红，未就绪不标红。 */
   reasons: UnrunnableReason[];
@@ -146,7 +149,7 @@ export function taskHoverInfo({
 }): HoverInfo {
   return [
     line("模型", modelName),
-    line("尺寸", taskSizeText(sizeSpec, ratioNote)),
+    ...(showSize ? [line("尺寸", taskSizeText(sizeSpec, ratioNote))] : []),
     ...paramsLines(paramsSummary),
     ...(status ? statusLines(status) : []),
     ...reasons.map((r) => line(null, r.text, r.category === "error" ? { tone: "error" } : {})),

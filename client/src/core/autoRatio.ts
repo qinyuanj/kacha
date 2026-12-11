@@ -1,7 +1,7 @@
 // 自动宽高比：处于自动状态的生成任务，宽高比跟随参考图推测并缓存在任务节点上。
 // Board → Board 的纯函数；图片像素宽高由界面经 dims 提供（读不到 = undefined，保留上次算出的值）。
 import type { Board, TaskNode } from "./board";
-import { findModel, type CapabilityTable } from "./capabilities";
+import { findModel, isVideoModel, type CapabilityTable } from "./capabilities";
 import { imageEdges, imagePortIndex, workflowOf } from "./graph";
 import { autoSizeSpec, isAutoRatio, type SizeSpec } from "./size";
 
@@ -18,8 +18,10 @@ export function followedImage(board: Board, taskId: string): { image: number; no
 const sameSpec = (a: SizeSpec, b: SizeSpec) => JSON.stringify(a) === JSON.stringify(b);
 
 function synced(board: Board, table: CapabilityTable, task: TaskNode, dims: ImageDims): TaskNode {
+  const model = findModel(table, task.model);
+  if (isVideoModel(model)) return task;
   const spec = task.size_spec;
-  const rule = findModel(table, task.model)?.workflows[workflowOf(board, task.id)].size_rule;
+  const rule = model?.workflows[workflowOf(board, task.id)].size_rule;
   // 模型或分辨率档不认识时不动：沿用「（不支持）」标红，等用户选定后再算。
   if (!isAutoRatio(spec) || !rule || spec.tier === null || !(spec.tier in rule.tiers)) return task;
   const followed = followedImage(board, task.id);

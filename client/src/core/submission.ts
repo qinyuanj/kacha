@@ -1,8 +1,9 @@
 // 提交前的纯函数：脏判据快照、运行范围、二次确认清单。
 import type { OptimizePromptMode, OutputOptions } from "./gateway";
 import { defaultOptimizePromptMode, defaultOutputOptions, effectiveOutputOptions, isFlashShape, outputOptions, sameOutputOptionsValue, supportedOptimizePromptModes, supportsWatermarkParam } from "./gateway";
-import { findTask, copyTaskIds, runCopies, type Board, type Region, type TaskNode } from "./board";
-import { findModel, type CapabilityTable } from "./capabilities";
+import { findTask, copyTaskIds, runCopies, type Board, type Region, type TaskNode, type VideoParams } from "./board";
+import { findModel, isVideoModel, type CapabilityTable } from "./capabilities";
+import { defaultVideoParams } from "./video";
 import { chainedEdit, imageEdges, imageKey, imageSources, promptText } from "./graph";
 import { isDefaultPromptOptions, resolvePromptOptions, type PromptOptions, type SendPlan } from "./sendPlan";
 import { taskParamsSummary } from "./sendSummary";
@@ -28,6 +29,7 @@ export interface Snapshot {
   prompt_options?: PromptOptions;
   optimize_prompt_mode?: OptimizePromptMode;
   layer_size?: import("./gateway").LayerSize;
+  video?: VideoParams;
   images: SnapshotImage[];
 }
 
@@ -71,6 +73,7 @@ export function snapshotOf(board: Board, table: CapabilityTable, taskId: string)
     ...(task.layer_decomposition && flash ? { layer_size: task.layer_size ?? "auto" } : {}),
     ...snapshotOutputOptions(task, model),
     ...snapshotExperimentOptions(task, model),
+    ...(isVideoModel(model) ? { video: task.video ?? defaultVideoParams(model.video) } : {}),
     transparent_background: task.transparent_background,
     images,
   };
@@ -86,7 +89,7 @@ function canonical(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
-const SNAPSHOT_KEYS: (keyof Snapshot)[] = ["prompt", "negative_prompt", "model", "size_spec", "layer_decomposition", "layer_size", "transparent_background", "output_options", "prompt_options", "optimize_prompt_mode", "images"];
+const SNAPSHOT_KEYS: (keyof Snapshot)[] = ["prompt", "negative_prompt", "model", "size_spec", "layer_decomposition", "layer_size", "transparent_background", "output_options", "prompt_options", "optimize_prompt_mode", "video", "images"];
 
 export function isDirty(board: Board, table: CapabilityTable, taskId: string): boolean {
   const task = findTask(board, taskId);

@@ -5,8 +5,9 @@ import type { OptimizePromptMode, OutputOptions } from "./gateway";
 import { DEFAULT_OUTPUT_OPTIONS, defaultOptimizePromptMode, isLayerSize, isOptimizePromptMode, outputOptions, sameOutputOptionsValue, supportedOptimizePromptModes } from "./gateway";
 import { isDefaultPromptOptions, resolvePromptOptions, type PromptOptions } from "./sendPlan";
 import { syncAutoRatios } from "./autoRatio";
-import { taskCount, type Board, type BoardEdge, type PortRef, type PromptNode, type Region, type TaskNode } from "./board";
-import { findModel, type CapabilityTable } from "./capabilities";
+import { taskCount, type Board, type BoardEdge, type PortRef, type PromptNode, type Region, type TaskNode, type VideoParams } from "./board";
+import { findModel, isVideoModel, type CapabilityTable, type ModelCapability } from "./capabilities";
+import { defaultVideoParams, normalizeVideoParams } from "./video";
 import { attachReferences, newTask } from "./dragCreate";
 import { canConnect, connect, disconnect, forkPrompt, moveImagePort, removeNodes, splitReferenceRefusal, syncImagePorts, workflowOf, type Connection } from "./graph";
 import { countLabel, MERGE_PAUSE_MS, type UserChange } from "./history";
@@ -92,8 +93,10 @@ export type BoardChange =
   /** 份数：正整数；可选范围（不超过并发上限）由控件约束，核心不按页面设置改写。 */
   | { kind: "setCount"; taskId: string; count: number }
   | { kind: "setTaskFlag"; taskId: string; flag: "layer_decomposition" | "transparent_background" | "layer_text_recognition"; value: boolean }
-  /** 切换任务节点的模型，并记为画板最近选择。 */
+  /** 切换任务节点的模型，并记为画板最近选择（视频模型不写入画板最近选择）。 */
   | { kind: "setModel"; taskId: string; model: string }
+  /** 更新视频生成任务的参数（分辨率档、宽高比、时长、原生音频、输入模式）。 */
+  | { kind: "setVideoParams"; taskId: string; patch: Partial<VideoParams> }
   | { kind: "moveImagePort"; taskId: string; from: number; to: number }
   | { kind: "setRegion"; edge: EdgeRef; region: Region | null }
   /** 编辑已提交过的提示词节点，选「断开并分叉」。 */
@@ -447,9 +450,68 @@ function countDraft(board: Board, change: ChangeOf<"setCount" | "setTaskFlag">):
   }
 }
 
-function modelDraft(board: Board, change: ChangeOf<"setModel">): Draft {
-  const next = mapTask(board, change.taskId, (t) => (t.model === change.model ? t : { ...t, model: change.model }));
-  return { board: next === board ? board : { ...next, last_model: change.model }, step: { label: "切换模型" } };
+function stripImageOnlyFields(task: TaskNode): TaskNode {
+  const {
+    layer_size: _ls,
+    layer_max_images: _lm,
+    layer_text_recognition: _lr,
+    output_options: _oo,
+    prompt_options: _po,
+    optimize_prompt_mode: _opm,
+    ...rest
+  } = task;
+  return { ...rest, layer_decomposition: false, transparent_background: false };
+}
+
+function switchTaskModel(task: TaskNode, nextModelId: string, nextModel: ModelCapability | undefined): TaskNode {
+  if (task.model === nextModelId) return task;
+  if (isVideoModel(nextModel)) {
+    const cleaned = stripImageOnlyFields(task);
+    const wasVideo = task.video !== undefined;
+    const { count: _droppedCount, ...withoutCount } = cleaned;
+    const base = wasVideo ? cleaned : withoutCount;
+    const video = wasVideo ? normalizeVideoParams(nextModel.video, task.video) : defaultVideoParams(nextModel.video);
+    return { ...base, model: nextModelId, video };
+  }
+  const { video: _droppedVideo, ...rest } = task;
+  return { ...rest, model: nextModelId };
+}
+
+function modelDraft(board: Board, change: ChangeOf<"setModel">, env: EditEnv): Draft {
+  const target = findModel(env.table, change.model);
+  const next = mapTask(board, change.taskId, (t) => switchTaskModel(t, change.model, target));
+  if (next === board) return { board, step: { label: "切换模型" } };
+  // 视频模型不写入画板级 last_model，确保新建任务默认与回落始终保持图片模型。
+  const nextBoard = isVideoModel(target) ? next : { ...next, last_model: change.model };
+  return { board: nextBoard, step: { label: "切换模型" } };
+}
+
+function sameVideoParams(a: VideoParams | undefined, b: VideoParams): boolean {
+  return (
+    a !== undefined &&
+    a.mode === b.mode &&
+    a.resolution === b.resolution &&
+    a.aspect_ratio === b.aspect_ratio &&
+    a.duration === b.duration &&
+    a.audio === b.audio
+  );
+}
+
+function validDurationPatch(duration: VideoParams["duration"] | undefined): boolean {
+  if (duration === undefined || duration === "auto") return true;
+  return Number.isInteger(duration) && duration >= 1;
+}
+
+function videoParamsDraft(board: Board, change: ChangeOf<"setVideoParams">, env: EditEnv): Draft {
+  if (!validDurationPatch(change.patch.duration)) return { board };
+  const next = mapTask(board, change.taskId, (t) => {
+    const model = findModel(env.table, t.model);
+    if (!isVideoModel(model)) return t;
+    const current = t.video ?? defaultVideoParams(model.video);
+    const merged: VideoParams = { ...current, ...change.patch };
+    return sameVideoParams(t.video, merged) ? t : { ...t, video: merged };
+  });
+  return { board: next, step: { label: "修改视频参数" } };
 }
 
 function edgeDraft(board: Board, change: ChangeOf<"moveImagePort" | "setRegion">): Draft {
@@ -468,14 +530,16 @@ function edgeDraft(board: Board, change: ChangeOf<"moveImagePort" | "setRegion">
 
 const sameViewport = (a: Board["viewport"], b: Board["viewport"]) => a.x === b.x && a.y === b.y && a.zoom === b.zoom;
 
-function viewDraft(board: Board, change: ChangeOf<"viewport" | "lastModel" | "title">): Draft {
+function viewDraft(board: Board, change: ChangeOf<"viewport" | "lastModel" | "title">, env: EditEnv): Draft {
   switch (change.kind) {
     case "viewport": {
       const { x, y, zoom } = change.viewport;
       return { board: sameViewport(board.viewport, change.viewport) ? board : { ...board, viewport: { x, y, zoom } } };
     }
-    case "lastModel":
+    case "lastModel": {
+      if (isVideoModel(findModel(env.table, change.model))) return { board };
       return { board: board.last_model === change.model ? board : { ...board, last_model: change.model } };
+    }
     case "title":
       return { board: board.title === change.title ? board : { ...board, title: change.title } };
   }
@@ -520,6 +584,7 @@ const HANDLERS: DraftHandlers = {
   setCount: countDraft,
   setTaskFlag: countDraft,
   setModel: modelDraft,
+  setVideoParams: videoParamsDraft,
   moveImagePort: edgeDraft,
   setRegion: edgeDraft,
   viewport: viewDraft,
