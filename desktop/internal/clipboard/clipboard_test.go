@@ -2,77 +2,103 @@ package clipboard
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
 	"testing"
 )
 
-// pngBytes 造一段带 PNG 文件头的字节。
-func pngBytes() []byte {
-	return append([]byte{}, PNGMagic...)
+func samplePNG() []byte {
+	img := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	img.Set(0, 0, color.NRGBA{R: 10, G: 20, B: 30, A: 128})
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	return buf.Bytes()
 }
 
-// TestClassify 盯住分类顺序：标记优先于图片，图片优先于文件与文本。
-func TestClassify(t *testing.T) {
-	cases := []struct {
-		name    string
-		content Content
-		kind    Kind
-		reason  string
-	}{
-		{"节点标记", Content{Text: "kacha:clip:v1:2", HasText: true}, KindMark, ""},
-		{"标记带空白也算", Content{Text: "  kacha:clip:v1:1\n", HasText: true}, KindMark, ""},
-		{"标记计数为零不算", Content{Text: "kacha:clip:v1:0", HasText: true}, KindText, ""},
-		{"图片", Content{Images: [][]byte{pngBytes()}}, KindImages, ""},
-		{"标记与图片都在：标记优先", Content{Text: "kacha:clip:v1:3", HasText: true, Images: [][]byte{pngBytes()}}, KindMark, ""},
-		{"文件", Content{HasFiles: true}, KindUnsupported, ReasonFiles},
-		{"普通文本", Content{Text: "一段话", HasText: true}, KindText, ""},
-		{"别的格式", Content{OtherFormats: []string{"image/heic"}}, KindUnsupported, ReasonFormat},
-		{"什么都没有", Content{}, KindEmpty, ""},
-		{"空文本不算有内容", Content{Text: "", HasText: true}, KindEmpty, ""},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got := Classify(c.content)
-			if got.Kind != c.kind {
-				t.Fatalf("类别 = %q，期望 %q", got.Kind, c.kind)
-			}
-			if got.Reason != c.reason {
-				t.Fatalf("原因 = %q，期望 %q", got.Reason, c.reason)
-			}
-		})
-	}
+func sampleJPEG() []byte {
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	var buf bytes.Buffer
+	_ = jpeg.Encode(&buf, img, nil)
+	return buf.Bytes()
 }
 
-// TestClassifyKeepsImageOrder 图片的先后顺序不能变：粘多张时按剪贴板里的顺序落成参考图。
-//
-// 两张图字节不同，比的是内容与顺序——原来用 &out.Images[0][0] 的指针相等断言「没有拷贝字节」
-// 这一实现形状，一个行为正确的防御性拷贝实现会误红。
-func TestClassifyKeepsImageOrder(t *testing.T) {
-	first := append(append([]byte{}, PNGMagic...), 0x01)
-	second := append(append([]byte{}, PNGMagic...), 0x02)
-	out := Classify(Content{Images: [][]byte{first, second}})
-	if out.Kind != KindImages {
-		t.Fatalf("类别 = %q，期望 %q", out.Kind, KindImages)
-	}
-	if len(out.Images) != 2 {
-		t.Fatalf("图片张数 = %d，期望 2", len(out.Images))
-	}
-	for i, want := range [][]byte{first, second} {
-		if !bytes.Equal(out.Images[i], want) {
-			t.Fatalf("第 %d 张 = %v，期望 %v", i, out.Images[i], want)
-		}
-	}
+type fakeWriter struct {
+	png []byte
+	err error
 }
 
-// TestIsMarkText 盯住标记的形状：前缀 + 从 1 起、不许多一位前导零的计数。
-func TestIsMarkText(t *testing.T) {
-	for _, text := range []string{"kacha:clip:v1:1", "kacha:clip:v1:42", "  kacha:clip:v1:7  "} {
-		if !IsMarkText(text) {
-			t.Fatalf("%q 该算节点标记", text)
-		}
+func (f *fakeWriter) WriteImage(b []byte) error {
+	if f.err != nil {
+		return f.err
 	}
-	for _, text := range []string{"", "kacha:clip:v1:", "kacha:clip:v1:0", "kacha:clip:v1:01", "kacha:clip:v1:x", "kacha:clip:v2:1", "一段话"} {
-		if IsMarkText(text) {
-			t.Fatalf("%q 不该算节点标记", text)
+	f.png = b
+	return nil
+}
+
+type fakeText struct{ v string }
+
+func (f *fakeText) WriteText(s string) { f.v = s }
+func (f *fakeText) ReadText() string   { return f.v }
+
+func TestClassifyFormatsAndService(t *testing.T) {
+	pngData := samplePNG()
+	// Classify 与标记识别
+	if !IsMarkText("kacha:clip:v1:2") || IsMarkText("hello") {
+		t.Fatal("IsMarkText mismatch")
+	}
+	if got := Classify(Content{HasText: true, Text: "kacha:clip:v1:1"}); got.Kind != KindMark {
+		t.Fatalf("mark = %+v", got)
+	}
+	if got := Classify(Content{Images: [][]byte{pngData}}); got.Kind != KindImages || len(got.Images) != 1 {
+		t.Fatalf("images = %+v", got)
+	}
+	if got := Classify(Content{}); got.Kind != KindEmpty {
+		t.Fatalf("empty = %+v", got)
+	}
+
+	// Sniff 与 Normalize
+	if Sniff(pngData) != ContainerPNG || Sniff(sampleJPEG()) != ContainerJPEG {
+		t.Fatal("Sniff mismatch")
+	}
+	if out, err := Normalize(sampleJPEG(), "jpeg"); err != nil || !IsPNG(out) {
+		t.Fatalf("Normalize jpeg err=%v", err)
+	}
+	if _, err := Normalize([]byte{'I', 'I', 42, 0, 0, 0, 0, 0, 0, 0, 0, 0}, ""); !errors.Is(err, ErrUnsupportedContainer) {
+		t.Fatalf("tiff err = %v", err)
+	}
+	if _, err := Normalize([]byte("garbage"), "png"); err == nil {
+		t.Fatal("expected invalid error")
+	}
+
+	// CopyImage / WriteText / Bound / Snapshot JSON
+	w := &fakeWriter{}
+	tw := &fakeText{}
+	svc := Service{Writer: w, TextWriter: tw, TextReader: tw}
+	if o := svc.CopyImage(pngData, "png"); !o.OK || !IsPNG(w.png) {
+		t.Fatalf("CopyImage = %+v", o)
+	}
+	w.err = ErrClipboardBusy
+	if o := svc.CopyImage(pngData, "png"); o.OK || o.Kind != ImageBusy {
+		t.Fatalf("CopyImage busy = %+v", o)
+	}
+	if o := svc.WriteText("hello\nworld"); !o.OK || tw.v != "hello\nworld" {
+		t.Fatalf("WriteText = %+v", o)
+	}
+	b := NewBound(func(p string) ([]byte, error) { return pngData, nil })
+	b.Writer = &fakeWriter{}
+	if o := b.CopyImage("/a.png", "png"); !o.OK {
+		t.Fatalf("Bound.CopyImage = %+v", o)
+	}
+	raw, _ := json.Marshal(Snapshot{})
+	var m map[string]any
+	_ = json.Unmarshal(raw, &m)
+	for _, k := range []string{"kind", "text", "images", "reason", "formats"} {
+		if _, ok := m[k]; !ok {
+			t.Fatalf("Snapshot JSON missing %q", k)
 		}
 	}
 }

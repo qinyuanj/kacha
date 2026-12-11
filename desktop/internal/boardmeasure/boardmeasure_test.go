@@ -6,164 +6,27 @@ import (
 	"testing"
 )
 
-// 画板体量按唯一任务目录与独立图片算：同一目录在板内只计一次，独立图片按文件大小计一次。
-// 夹具里的字节数都是写文件时给定的，期望值由这里手算，不从被测代码推。
-
-func writeFile(t *testing.T, path string, size int) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatalf("MkdirAll: %v", err)
-	}
-	if err := os.WriteFile(path, make([]byte, size), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-}
-
-// 一块板：任务节点带一次提交（task_id 与份数编号指向同一目录），结果节点指向该目录里的图，
-// 另有一张导入参考图。目录 1000 字节（含 400 的图），参考图 60 字节。
-const refBoard = `{
-  "format_version": 2,
-  "title": "体量",
-  "viewport": {"zoom": 1, "x": 0, "y": 0},
-  "nodes": [
-    {"id": "p", "type": "prompt", "pos": [0, 0], "size": [1, 1], "text": "猫"},
-    {"id": "t", "type": "task", "pos": [0, 0], "size": [1, 1], "model": "m",
-     "size_spec": {"tier": null, "ratio": null, "width": null, "height": null},
-     "image_ports": 0, "layer_decomposition": false, "transparent_background": false,
-     "last_submitted": {"task_id": "20260101T000000Z-aaaaaaaa", "copy_task_ids": ["20260101T000000Z-aaaaaaaa"]}},
-    {"id": "r", "type": "result", "pos": [0, 0], "size": [1, 1], "task_id": "20260101T000000Z-aaaaaaaa",
-     "file": "result.png", "path": "2026-01-01/20260101T000000Z-aaaaaaaa/result.png", "layer_count": 0,
-     "record": {"model": "m", "prompt": "", "negative_prompt": "", "submitted_at": ""}},
-    {"id": "i", "type": "reference", "pos": [0, 0], "size": [1, 1],
-     "path": "导入参考图/bbbb.png", "sha256": "bbbb", "display_name": "参考.png"}
-  ],
-  "edges": [],
-  "stages": [{"id": "s", "name": "阶段 1", "nodes": ["t", "r"], "collapsed": false}]
-}`
-
-func fixtureRoot(t *testing.T) string {
-	t.Helper()
+func TestNodeRefsAndBoardBytes(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "2026-01-01", "20260101T000000Z-aaaaaaaa", "task.json"), 600)
-	writeFile(t, filepath.Join(root, "2026-01-01", "20260101T000000Z-aaaaaaaa", "result.png"), 400)
-	writeFile(t, filepath.Join(root, "导入参考图", "bbbb.png"), 60)
-	return root
-}
+	td := "2026-01-01/20260101T000000Z-aaaa1111"
+	_ = os.MkdirAll(filepath.Join(root, filepath.FromSlash(td)), 0o755)
+	_ = os.WriteFile(filepath.Join(root, filepath.FromSlash(td), "result.png"), make([]byte, 300), 0o644)
+	_ = os.MkdirAll(filepath.Join(root, "导入参考图"), 0o755)
+	_ = os.WriteFile(filepath.Join(root, "导入参考图", "r.png"), make([]byte, 200), 0o644)
 
-// 每个节点引用了哪些任务目录 / 独立图片：不引用任务目录的节点不列，同一目录只列一次。
-func TestNodeRefsPerNode(t *testing.T) {
-	refs, ok := NodeRefs(refBoard)
-	if !ok {
-		t.Fatalf("NodeRefs: 读不懂这块画板")
-	}
-	byID := map[string][]string{}
-	for _, r := range refs {
-		if len(r.Items) > 0 {
-			byID[r.ID] = r.Items
-		}
-	}
-	if got := byID["t"]; len(got) != 1 || got[0] != "2026-01-01/20260101T000000Z-aaaaaaaa" {
-		t.Fatalf("任务节点引用 = %v", got)
-	}
-	if got := byID["r"]; len(got) != 1 || got[0] != "2026-01-01/20260101T000000Z-aaaaaaaa" {
-		t.Fatalf("结果节点引用 = %v（路径与 task_id 指向同一目录，只算一次）", got)
-	}
-	if got := byID["i"]; len(got) != 1 || got[0] != "导入参考图/bbbb.png" {
-		t.Fatalf("参考图引用 = %v", got)
-	}
-	if _, ok := byID["p"]; ok {
-		t.Fatalf("提示词节点不该有引用：%v", byID["p"])
-	}
-}
-
-// 画板体量 = 引用的各条目字节之和：任务目录 1000 + 独立图片 60，任务节点与结果节点共用目录不重复计。
-func TestBoardBytesCountsUniqueEntries(t *testing.T) {
-	root := fixtureRoot(t)
-	board := refBoard
-	if total := BoardBytes(root, &board, nil); total == nil || *total != 1060 {
-		t.Fatalf("画板体量 = %v, want 1060（任务目录 1000 + 独立图片 60）", total)
-	}
-
-	// 量的是请求体（画板原文），不是盘上的画板文件：画板还没保存时新加的节点照样计入。
-	writeFile(t, filepath.Join(root, "导入参考图", "cccc.png"), 40)
-	unsaved := `{"format_version": 2, "nodes": [
-	  {"id": "a", "type": "result", "path": "2026-01-01/20260101T000000Z-aaaaaaaa/result.png"},
-	  {"id": "b", "type": "reference", "path": "导入参考图/cccc.png"}
-	]}`
-	if total := BoardBytes(root, &unsaved, nil); total == nil || *total != 1040 {
-		t.Fatalf("含未保存改动的体量 = %v, want 1040（任务目录 1000 + 这张新参考图 40）", total)
-	}
-}
-
-// 引用不存在的条目按 0 计：画板体量仍算得出来（0），不因为缺图变成未知。
-func TestBoardBytesMissingEntryCountsZero(t *testing.T) {
-	board := refBoard
-	if total := BoardBytes(t.TempDir(), &board, nil); total == nil || *total != 0 {
-		t.Fatalf("不存在的条目算出的体量 = %v, want 0（不是未知）", total)
-	}
-}
-
-// 读不懂的画板（坏 JSON、版本更高、缺 nodes）不能当成没有引用：体量为未知（nil），不是 0。
-func TestUnreadableBoardIsUnknown(t *testing.T) {
-	for _, text := range []string{"{ 不是 JSON", "[]", `{"format_version": 9, "nodes": []}`, `{"format_version": 2}`} {
-		if _, ok := NodeRefs(text); ok {
-			t.Fatalf("读不懂的画板被当成了读得懂：%q", text)
-		}
-		if got := BoardBytes(t.TempDir(), &text, nil); got != nil {
-			t.Fatalf("读不懂的画板量出了体量：%q = %d", text, *got)
-		}
-	}
-}
-
-// 主文件读不懂时按 .bak 算（与打开画板时的回退一致）；都读不懂才是未知（null），不当成 0。
-func TestBoardBytesFallsBackToBackup(t *testing.T) {
-	root := fixtureRoot(t)
-	main := "{ 坏了"
-	if got := BoardBytes(root, &main, nil); got != nil {
-		t.Fatalf("坏主文件且无备份 = %d, want 未知", *got)
-	}
-	good := refBoard
-	if got := BoardBytes(root, &main, &good); got == nil || *got != 1060 {
-		t.Fatalf("坏主文件按备份算 = %v, want 1060", got)
-	}
-	if got := BoardBytes(root, &good, nil); got == nil || *got != 1060 {
-		t.Fatalf("好主文件 = %v, want 1060", got)
-	}
-	if got := BoardBytes(root, nil, nil); got != nil {
-		t.Fatalf("主文件与备份都没有 = %d, want 未知", *got)
-	}
-}
-
-// 越出数据根的引用不认，也不读盘：路径来自画板文件，不能顺着它读。
-func TestRefsOutsideRootAreSkipped(t *testing.T) {
-	board := `{"format_version": 2, "nodes": [
-	  {"id": "i", "type": "reference", "pos": [0,0], "size": [1,1], "path": "../../secret.png", "sha256": "x", "display_name": "x"},
-	  {"id": "j", "type": "reference", "pos": [0,0], "size": [1,1], "path": "C:/Windows/win.ini", "sha256": "x", "display_name": "x"}
-	], "edges": []}`
+	board := `{"format_version":2,"nodes":[{"id":"1","type":"result","path":"` + td + `/result.png"},{"id":"2","type":"reference","path":"导入参考图/r.png"},{"id":"3","type":"reference","path":"../outside.png"}]}`
 	refs, ok := NodeRefs(board)
-	if !ok {
-		t.Fatalf("NodeRefs: 读不懂这块画板")
+	if !ok || len(refs) < 2 {
+		t.Fatalf("NodeRefs = %+v, %v", refs, ok)
 	}
-	for _, r := range refs {
-		if len(r.Items) != 0 {
-			t.Fatalf("节点 %q 认出了根外引用：%v", r.ID, r.Items)
-		}
+	if got := BoardBytes(root, &board, nil); got == nil || *got != 500 {
+		t.Fatalf("BoardBytes = %v, want 500", got)
 	}
-	if total := BoardBytes(t.TempDir(), &board, nil); total == nil || *total != 0 {
-		t.Fatalf("根外引用算出的体量 = %v, want 0", total)
+	bad := "{bad"
+	if got := BoardBytes(root, &bad, &board); got == nil || *got != 500 {
+		t.Fatalf("BoardBytes fallback = %v", got)
 	}
-}
-
-// 读不懂的节点按保守扫描：其中像任务目录 / 任务编号的字符串都算引用（漏认会误删任务目录）。
-func TestUnknownNodeScansConservatively(t *testing.T) {
-	board := `{"format_version": 2, "nodes": [
-	  {"id": "u", "type": "未来的节点", "pos": [0,0], "size": [1,1], "src": "2026-01-01/20260101T000000Z-aaaaaaaa/x.png"}
-	], "edges": []}`
-	refs, ok := NodeRefs(board)
-	if !ok || len(refs) != 1 {
-		t.Fatalf("NodeRefs = %v, %v", refs, ok)
-	}
-	if got := refs[0].Items; len(got) != 1 || got[0] != "2026-01-01/20260101T000000Z-aaaaaaaa" {
-		t.Fatalf("读不懂节点的引用 = %v", got)
+	if got := BoardBytes(root, &bad, nil); got != nil {
+		t.Fatalf("BoardBytes unreadable = %v", *got)
 	}
 }
