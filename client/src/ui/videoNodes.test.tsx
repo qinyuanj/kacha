@@ -5,16 +5,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { newBoard, type Board, type TaskNode } from "../core/board";
 import { findModel } from "../core/capabilities";
 import { editBoard, type BoardChange } from "../core/edit";
+import { FIRST_FRAME_PORT, IMAGE_PORT_PREFIX, LAST_FRAME_PORT } from "../core/graph";
 import { availableModels, PREFERRED_TASK_MODEL } from "../core/settings";
+import { buildConfirmItems } from "../core/submission";
 import {
   tableWithTestVideoModels,
   TEST_VIDEO_ECONOMY_ID,
   TEST_VIDEO_MODEL_ID,
 } from "../core/testing/videoCapabilities";
 import { createFakePort } from "../shell/testing/fakePort";
+import { canvasBoardActions } from "./canvasBoardActions";
 import { canvasNodes } from "./canvasNodes";
 import { BoardContext } from "./context";
 import { ModelInfo, ModelOptions, TaskNodeView, type TaskFlowNode } from "./nodes";
+import { RunConfirmDialog } from "./RunConfirmDialog";
 import { ShellProvider } from "./shell";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -24,6 +28,7 @@ vi.mock("@xyflow/react", async () => {
     NodeResizer: (props: { isVisible?: boolean }) => h("div", { "data-testid": "resizer", "data-visible": String(Boolean(props.isVisible)) }),
     Handle: (props: { id?: string }) => h("div", { "data-handle": props.id }),
     Position: { Left: "left", Right: "right", Top: "top", Bottom: "bottom" },
+    SelectionMode: { Partial: "partial", Full: "full" },
     useNodeId: () => "t1",
     useUpdateNodeInternals: () => () => {},
   };
@@ -210,5 +215,245 @@ describe("分区模型选择器与视频任务节点控件（#281 AC2 / AC4 / AC
     // 确认模型对象本身仍是受控测试视频模型
     const task = board.nodes.find((n) => n.id === taskId) as TaskNode;
     expect(findModel(table, task.model)?.media_type).toBe("video");
+  });
+});
+
+describe("视频输入模式端口、切换冲突确认与二次确认弹窗（#282 UI）", () => {
+  function buildTaskFlow(board: Board, table: ReturnType<typeof tableWithTestVideoModels>, discovery: ReturnType<typeof makeVideoBoardState>["discovery"], taskId: string): TaskFlowNode {
+    const rfNodes = canvasNodes({
+      board,
+      table,
+      userRoot: "/root",
+      selected: new Set([taskId]),
+      measured: {},
+      lineageNodes: new Set(),
+      drag: null,
+      focusPrompt: null,
+      promptDrafts: new Map(),
+      missing: new Set(),
+      imageInfos: new Map(),
+      alphaByNode: new Map(),
+      discovery,
+      concurrency: 4,
+      expanded: new Set([taskId]),
+      locked: new Set(),
+      runStateOf: () => undefined,
+      statusOf: () => null,
+      menuFacts: () => ({}) as never,
+    });
+    return rfNodes.find((n) => n.id === taskId) as TaskFlowNode;
+  }
+
+  it("keyframe 模式仅露出具名首帧/尾帧端口，multi_reference 模式露出有序图N端口", async () => {
+    const { board: initial, table, discovery, taskId } = makeVideoBoardState();
+    const env = { table, discovery, locked: new Set<string>(), imageSize: () => undefined, newId: () => "n_kf" };
+    const actions = {
+      table,
+      availableModels: availableModels(table, discovery),
+      concurrency: 4,
+      userRoot: "/root",
+      apply: vi.fn(),
+      switchModel: vi.fn(),
+      switchVideoMode: vi.fn(),
+      editRegion: vi.fn(),
+      previewNode: vi.fn(),
+      perform: vi.fn(),
+      setPromptDraft: vi.fn(),
+      takePromptFocus: vi.fn(),
+      relocate: vi.fn(),
+    } as never;
+
+    // 默认 keyframe 模式：有 first_frame / last_frame，没有 image:0
+    const kfFlow = buildTaskFlow(initial, table, discovery, taskId);
+    await show(
+      createElement(
+        BoardContext.Provider,
+        { value: actions },
+        createElement(TaskNodeView, { id: taskId, data: kfFlow.data, selected: true } as never),
+      ),
+    );
+    const kfHandles = [...container.querySelectorAll("[data-handle]")].map((el) => el.getAttribute("data-handle"));
+    expect(kfHandles).toContain(FIRST_FRAME_PORT);
+    expect(kfHandles).toContain(LAST_FRAME_PORT);
+    expect(kfHandles).not.toContain(`${IMAGE_PORT_PREFIX}0`);
+    expect(container.textContent).toContain("首帧");
+    expect(container.textContent).toContain("尾帧");
+
+    // 切到 multi_reference 模式：有 image:0，没有 first_frame / last_frame
+    const mrBoard = editBoard(initial, { kind: "setVideoParams", taskId, patch: { mode: "multi_reference" } }, env).board;
+    const mrFlow = buildTaskFlow(mrBoard, table, discovery, taskId);
+    await show(
+      createElement(
+        BoardContext.Provider,
+        { value: actions },
+        createElement(TaskNodeView, { id: taskId, data: mrFlow.data, selected: true } as never),
+      ),
+    );
+    const mrHandles = [...container.querySelectorAll("[data-handle]")].map((el) => el.getAttribute("data-handle"));
+    expect(mrHandles).toContain(`${IMAGE_PORT_PREFIX}0`);
+    expect(mrHandles).not.toContain(FIRST_FRAME_PORT);
+    expect(mrHandles).not.toContain(LAST_FRAME_PORT);
+  });
+
+  it("存在不兼容图片连线时切模式或切模型弹出确认，取消保持不变，确认后原子断开并切换", async () => {
+    const { board: base, table, discovery, taskId } = makeVideoBoardState();
+    let seq = 0;
+    const env = { table, discovery, locked: new Set<string>(), imageSize: () => undefined, newId: () => `img_${++seq}` };
+    let board = editBoard(
+      base,
+      {
+        kind: "addReferences",
+        images: [{ path: "refs/a.png", sha256: "sha-a", display_name: "a.png", width: 1280, height: 720 }],
+        at: [0, 120],
+        attach: null,
+      },
+      env,
+    ).board;
+    const refId = board.nodes[board.nodes.length - 1].id;
+    board = editBoard(
+      board,
+      { kind: "connect", connection: { source: refId, sourceHandle: "out", target: taskId, targetHandle: FIRST_FRAME_PORT } },
+      env,
+    ).board;
+
+    const port = createFakePort();
+    const ask = vi.spyOn(port.ui, "ask");
+    const applySpy = vi.fn();
+    const actions = canvasBoardActions({
+      table,
+      boardFile: "test.kacha.json",
+      userRoot: "/root",
+      discovery,
+      concurrency: 4,
+      apply: (change) => {
+        applySpy(change);
+        return null;
+      },
+      boardRef: { current: board },
+      selectedRef: { current: new Set([taskId]) },
+      lockedRef: { current: new Set() },
+      focusPromptRef: { current: null },
+      requestPromptFocus: vi.fn(),
+      setPromptDrafts: vi.fn(),
+      setExpandOverrides: vi.fn(),
+      showPreview: vi.fn(),
+      primeImageInfo: vi.fn(),
+      onRegenerate: vi.fn(),
+      toast: vi.fn(),
+      performRef: { current: vi.fn() },
+      port,
+    });
+
+    const taskFlow = buildTaskFlow(board, table, discovery, taskId);
+    await act(async () =>
+      root.render(
+        <ShellProvider port={port}>
+          <BoardContext.Provider value={actions}>
+            {createElement(TaskNodeView, { id: taskId, data: taskFlow.data, selected: true } as never)}
+          </BoardContext.Provider>
+        </ShellProvider>,
+      ),
+    );
+
+    const multiRefBtn = [...container.querySelectorAll('div[aria-label="视频输入模式"] button')].find(
+      (b) => b.textContent === "多参考",
+    ) as HTMLButtonElement;
+    const modelSelect = container.querySelector('select[aria-label="模型"]') as HTMLSelectElement;
+
+    // 切模式取消：不触发 apply
+    ask.mockResolvedValueOnce(false);
+    await act(async () => {
+      multiRefBtn.click();
+      await Promise.resolve();
+    });
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0][0]).toContain("首帧");
+    expect(applySpy).not.toHaveBeenCalled();
+
+    // 切模式确认：原子带 disconnectConflicts: true
+    ask.mockResolvedValueOnce(true);
+    await act(async () => {
+      multiRefBtn.click();
+      await Promise.resolve();
+    });
+    expect(applySpy).toHaveBeenCalledWith({
+      kind: "setVideoParams",
+      taskId,
+      patch: { mode: "multi_reference" },
+      disconnectConflicts: true,
+    });
+
+    // 切回不兼容图片模型：先取消再确认
+    applySpy.mockClear();
+    ask.mockResolvedValueOnce(false);
+    await act(async () => {
+      modelSelect.value = PREFERRED_TASK_MODEL;
+      modelSelect.dispatchEvent(new Event("change", { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(applySpy).not.toHaveBeenCalled();
+
+    ask.mockResolvedValueOnce(true);
+    await act(async () => {
+      modelSelect.value = PREFERRED_TASK_MODEL;
+      modelSelect.dispatchEvent(new Event("change", { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(applySpy).toHaveBeenCalledWith({
+      kind: "setModel",
+      taskId,
+      model: PREFERRED_TASK_MODEL,
+      disconnectConflicts: true,
+    });
+  });
+
+  it("RunConfirmDialog 醒目高亮展示视频本次份数（含并发上限截断）与单条视频时长，并与最终发送文本一致", async () => {
+    const { board: base, table, discovery, taskId } = makeVideoBoardState();
+    let seq = 0;
+    const env = { table, discovery, locked: new Set<string>(), imageSize: () => undefined, newId: () => `c_${++seq}` };
+    let board = editBoard(
+      base,
+      {
+        kind: "addReferences",
+        images: [{ path: "refs/start.png", sha256: "sha-start", display_name: "start.png", width: 1280, height: 720 }],
+        at: [0, 120],
+        attach: null,
+      },
+      env,
+    ).board;
+    const refId = board.nodes[board.nodes.length - 1].id;
+    board = editBoard(
+      board,
+      { kind: "connect", connection: { source: refId, sourceHandle: "out", target: taskId, targetHandle: FIRST_FRAME_PORT } },
+      env,
+    ).board;
+    board = editBoard(board, { kind: "setCount", taskId, count: 4 }, env).board;
+    board = editBoard(board, { kind: "setVideoParams", taskId, patch: { duration: 15 } }, env).board;
+
+    const items = buildConfirmItems(board, table, [taskId], {
+      missingNodes: new Set(),
+      alphaByNode: new Map(),
+      discovery,
+      concurrency: 2,
+    });
+
+    await show(
+      createElement(RunConfirmDialog, {
+        items,
+        scope: "selection",
+        onConfirm: vi.fn(),
+        onCancel: vi.fn(),
+      }),
+    );
+
+    const highlight = container.querySelector('[data-testid="video-confirm-highlight"]');
+    expect(highlight).not.toBeNull();
+    expect(highlight?.textContent).toContain("本次 2 份");
+    expect(highlight?.textContent).toContain("设定 4 份，受并发上限截断");
+    expect(highlight?.textContent).toContain("单条时长 15s");
+    expect(highlight?.textContent).toContain("首尾帧 · 仅首帧");
+    // 最终发送文本默认展开且与发送计划完全一致
+    const sendText = container.querySelector("pre.send-text");
+    expect(sendText?.textContent).toBe("夕阳海浪");
   });
 });

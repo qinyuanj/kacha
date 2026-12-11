@@ -157,6 +157,8 @@ body[data-port-drag="ok"] * { cursor: grabbing !important; }
 .ratio-combo-hint { position: absolute; z-index: var(--z-node-popover); left: 0; top: 100%; margin-top: 2px; padding: 2px 6px; white-space: nowrap; color: var(--warning-text); background: var(--warning-soft); border: 1px solid var(--warning); border-radius: 6px; font-size: 11px; }
 
 .video-params { display: flex; flex-direction: column; gap: 6px; }
+.video-mode-field { align-items: center; gap: 6px; }
+.video-mode-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
 .video-duration-field { align-items: center; gap: 4px; flex-wrap: wrap; }
 .video-duration-presets { display: flex; gap: 3px; flex-wrap: wrap; }
 .video-duration-preset { padding: 2px 6px; font-size: 11px; border: 1px solid var(--border); border-radius: 4px; background: transparent; color: var(--text-1); cursor: pointer; }

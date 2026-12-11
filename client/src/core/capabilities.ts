@@ -9,10 +9,11 @@ import {
   untestedVideoCapabilities,
   type MediaType,
   type VideoCapability,
+  type VideoWorkflow,
 } from "./videoCapability";
 
 export { MEDIA_TYPE_LABELS };
-export type { MediaType, VideoCapability };
+export type { MediaType, VideoCapability, VideoWorkflow };
 
 export const CAPABILITY_FORMAT_VERSION = 1;
 

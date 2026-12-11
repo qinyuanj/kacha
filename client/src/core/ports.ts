@@ -1,6 +1,6 @@
 // 端口与连线的视觉推导：拖线态合法端口集合、端口 / 连线的类型与类名。
 import type { Board, BoardEdge } from "./board";
-import { imageEdges, imagePortIndex, IMAGE_PORT_PREFIX, type Connection } from "./graph";
+import { imageEdges, imagePortIndex, IMAGE_PORT_PREFIX, isKeyframePort, KEYFRAME_PORTS, type Connection } from "./graph";
 
 /** 端口 / 连线的类型色；系统连线另有灰虚线。 */
 export type PortKind = "image" | "positive" | "negative";
@@ -25,7 +25,7 @@ export function connectablePorts(board: Board, from: DragFrom, isValid: (c: Conn
     for (const n of board.nodes) {
       if (n.type !== "task") continue;
       const images = imageEdges(board, n.id).length;
-      const handles = ["positive", "negative", ...Array.from({ length: images + 1 }, (_, i) => `${IMAGE_PORT_PREFIX}${i}`)];
+      const handles = ["positive", "negative", ...KEYFRAME_PORTS, ...Array.from({ length: images + 1 }, (_, i) => `${IMAGE_PORT_PREFIX}${i}`)];
       for (const h of handles) {
         if (isValid({ source: from.nodeId, sourceHandle: from.handleId, target: n.id, targetHandle: h })) keys.add(portKey(n.id, h));
       }
@@ -73,7 +73,7 @@ export function nodeClassName(nodeId: string, state: { lineage: boolean; selecti
 export function edgeKind(edge: BoardEdge): PortKind | "system" {
   if (edge.system) return "system";
   if (edge.to[1] === "positive" || edge.to[1] === "negative") return edge.to[1];
-  return imagePortIndex(edge.to[1]) !== null ? "image" : "system";
+  return imagePortIndex(edge.to[1]) !== null || isKeyframePort(edge.to[1]) ? "image" : "system";
 }
 
 /**

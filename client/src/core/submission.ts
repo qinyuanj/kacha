@@ -1,10 +1,10 @@
 // 提交前的纯函数：脏判据快照、运行范围、二次确认清单。
 import type { OptimizePromptMode, OutputOptions } from "./gateway";
 import { defaultOptimizePromptMode, defaultOutputOptions, effectiveOutputOptions, isFlashShape, outputOptions, sameOutputOptionsValue, supportedOptimizePromptModes, supportsWatermarkParam } from "./gateway";
-import { findTask, copyTaskIds, runCopies, type Board, type Region, type TaskNode, type VideoParams } from "./board";
-import { findModel, isVideoModel, type CapabilityTable } from "./capabilities";
-import { defaultVideoParams } from "./video";
-import { chainedEdit, imageEdges, imageKey, imageSources, promptText } from "./graph";
+import { findTask, copyTaskIds, runCopies, type Board, type Region, type TaskNode, type VideoInputMode, type VideoParams } from "./board";
+import { findModel, isVideoModel, type CapabilityTable, type VideoCapability } from "./capabilities";
+import { defaultVideoParams, videoDurationLabel, videoModeLabel } from "./video";
+import { chainedEdit, imageEdges, imageKey, imageSources, isKeyframePort, keyframeEdges, keyframePortLabel, promptText, taskImageEdges, type KeyframePort } from "./graph";
 import { isDefaultPromptOptions, resolvePromptOptions, type PromptOptions, type SendPlan } from "./sendPlan";
 import { taskParamsSummary } from "./sendSummary";
 import type { SizeSpec } from "./size";
@@ -14,8 +14,8 @@ import { groupCopies } from "./nodeCopies";
 import type { CopiesByNode, NodeRunState } from "./runner";
 
 export type SnapshotImage =
-  | { kind: "reference"; path: string; sha256: string; region: Region | null }
-  | { kind: "result"; task_id: string; file: string; source_layer: number | null; region: Region | null };
+  | { kind: "reference"; path: string; sha256: string; region: Region | null; port?: KeyframePort }
+  | { kind: "result"; task_id: string; file: string; source_layer: number | null; region: Region | null; port?: KeyframePort };
 
 /** 与 last_submitted 比较的字段（画板文件格式第 9.3 节，去掉 task_id）。 */
 export interface Snapshot {
@@ -58,10 +58,11 @@ export function snapshotOf(board: Board, table: CapabilityTable, taskId: string)
   if (!task) return null;
   const model = findModel(table, task.model);
   const flash = isFlashShape(model);
-  const images = imageEdges(board, taskId).flatMap((e): SnapshotImage[] => {
+  const images = taskImageEdges(board, taskId).flatMap((e): SnapshotImage[] => {
     const src = board.nodes.find((n) => n.id === e.from[0]);
-    if (src?.type === "reference") return [{ kind: "reference", path: src.path, sha256: src.sha256, region: e.region }];
-    if (src?.type === "result") return [{ kind: "result", task_id: src.task_id, file: src.file, source_layer: e.source_layer, region: e.region }];
+    const port = isKeyframePort(e.to[1]) ? { port: e.to[1] } : {};
+    if (src?.type === "reference") return [{ kind: "reference", path: src.path, sha256: src.sha256, region: e.region, ...port }];
+    if (src?.type === "result") return [{ kind: "result", task_id: src.task_id, file: src.file, source_layer: e.source_layer, region: e.region, ...port }];
     return [];
   });
   return {
@@ -205,6 +206,16 @@ export function runScope(board: Board, table: CapabilityTable, selectedIds: stri
     .map((n) => n.id);
 }
 
+/** 视频任务二次确认高亮所需的结构化信息：模式、份数（含截断）、单条时长与输入图摘要。 */
+export interface VideoConfirmInfo {
+  mode: VideoInputMode;
+  modeLabel: string;
+  durationLabel: string;
+  copiesSet: number;
+  copiesActual: number;
+  inputSummary: string;
+}
+
 export interface ConfirmItem {
   taskId: string;
   modelName: string;
@@ -213,6 +224,8 @@ export interface ConfirmItem {
   send: SendPlan | null;
   /** 白话参数摘要（保存格式、AI 水印、提示词润色、只发原词等）；无摘要时为 null。 */
   paramsSummary?: string | null;
+  /** 视频任务高亮展示信息（份数、截断与单条时长）；图片任务为 undefined。 */
+  video?: VideoConfirmInfo;
   /** 与实际发送同源的请求体 JSON 预览（image 为占位说明）。 */
   requestPreview?: RequestPreview | null;
   /** 生成任务视图的不可运行原因（两类都拦）；非空 = 不可勾选。 */
@@ -254,6 +267,29 @@ export async function collectRunFacts(
   return { missingNodes, alphaByNode };
 }
 
+function videoInputSummary(board: Board, taskId: string, mode: VideoInputMode): string {
+  if (mode === "keyframe") {
+    const labels = keyframeEdges(board, taskId).map((e) => keyframePortLabel(e.to[1] as KeyframePort));
+    if (labels.length === 0) return "文生视频";
+    return labels.length === 1 ? `仅${labels[0]}` : labels.join(" + ");
+  }
+  const refs = imageEdges(board, taskId).length;
+  return refs === 0 ? "文生视频" : `${refs} 张参考图`;
+}
+
+function buildVideoConfirmInfo(board: Board, task: TaskNode, video: VideoCapability, concurrency: number): VideoConfirmInfo {
+  const params = task.video ?? defaultVideoParams(video);
+  const copies = runCopies(task, concurrency);
+  return {
+    mode: params.mode,
+    modeLabel: videoModeLabel(params.mode),
+    durationLabel: videoDurationLabel(params.duration),
+    copiesSet: copies.set,
+    copiesActual: copies.actual,
+    inputSummary: videoInputSummary(board, task.id, params.mode),
+  };
+}
+
 /** 任务视图 + 发送计划 → 二次确认项；原因与警告原样取自任务视图，节点上显示的与这里拦下的是同一份。 */
 export function buildConfirmItems(board: Board, table: CapabilityTable, taskIds: string[], facts: TaskFacts): ConfirmItem[] {
   return taskIds.flatMap((taskId) => {
@@ -262,11 +298,11 @@ export function buildConfirmItems(board: Board, table: CapabilityTable, taskIds:
     if (!task || !view) return [];
     const prompt = promptText(board, taskId, "positive");
     const model = findModel(table, task.model);
-    const edges = imageEdges(board, taskId);
+    const allImages = taskImageEdges(board, taskId);
     const paramsSummary = taskParamsSummary(task, model, {
-      hasImages: edges.length > 0,
+      hasImages: allImages.length > 0,
       chained: chainedEdit(board, taskId),
-      hasRegions: edges.some((e) => (e.region?.rects.length ?? 0) > 0),
+      hasRegions: allImages.some((e) => (e.region?.rects.length ?? 0) > 0),
     });
     return [
       {
@@ -275,6 +311,7 @@ export function buildConfirmItems(board: Board, table: CapabilityTable, taskIds:
         firstLine: prompt.split("\n").find((line) => line.trim())?.trim() ?? "",
         send: sendPlanOf(board, table, taskId),
         paramsSummary,
+        ...(isVideoModel(model) ? { video: buildVideoConfirmInfo(board, task, model.video, facts.concurrency) } : {}),
         requestPreview: requestPreviewOf(board, table, taskId),
         reasons: view.reasons,
         warnings: view.warnings,
@@ -283,7 +320,7 @@ export function buildConfirmItems(board: Board, table: CapabilityTable, taskIds:
   });
 }
 
-/** 点「运行」后的分派：空 / 单项干净 / 单项标红不弹窗；单项仅有警告或两项及以上才弹二次确认。 */
+/** 点「运行」后的分派：空 / 单项标红不弹窗；单项视频任务、单项带警告或两项及以上均弹二次确认；单项干净图片任务直接提交。 */
 export type RunDispatch = { kind: "toast"; message: string } | { kind: "submit"; taskId: string } | { kind: "confirm" };
 
 export function runDispatch(items: ConfirmItem[]): RunDispatch {
@@ -294,7 +331,7 @@ export function runDispatch(items: ConfirmItem[]): RunDispatch {
     const more = item.reasons.length > 1 ? ` 等另外 ${item.reasons.length - 1} 项` : "";
     return { kind: "toast", message: `无法运行：${item.reasons[0].text}${more}` };
   }
-  return item.warnings.length > 0 ? { kind: "confirm" } : { kind: "submit", taskId: item.taskId };
+  return item.warnings.length > 0 || item.video ? { kind: "confirm" } : { kind: "submit", taskId: item.taskId };
 }
 
 /**

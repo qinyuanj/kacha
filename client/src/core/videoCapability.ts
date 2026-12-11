@@ -4,7 +4,7 @@ import type { InputImageRule, ModelCapability, TriState, WorkflowCapability } fr
 export type MediaType = "image" | "video";
 export const MEDIA_TYPE_LABELS: Record<MediaType, string> = { image: "图片", video: "视频" };
 
-type VideoWorkflowName = "text_to_video" | "keyframe" | "multi_reference";
+export type VideoWorkflow = "text_to_video" | "keyframe" | "multi_reference";
 type VideoResolution = "480P" | "720P" | "1080P" | "2K" | "4K";
 
 interface VideoDurationRule {
@@ -21,7 +21,7 @@ interface VideoAudioRule {
 }
 
 export interface VideoCapability {
-  workflows: VideoWorkflowName[];
+  workflows: VideoWorkflow[];
   resolutions: VideoResolution[];
   default_resolution: VideoResolution;
   ratios: string[];
