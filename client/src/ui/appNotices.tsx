@@ -1,35 +1,20 @@
-// 工作台的提示条（#137）：从 src/App.tsx 拆出的子组件，让 App 只留接线。
+// 工作台顶部提示条：更新状态、保存失败、配置告警、用量上限、归档与画板提示。
 import type { Board } from "../core/board";
 import type { SizeTier } from "../core/boardSize";
-import { ArchivedBar, SaveFailureBar, UpdateStatusBar, UsageLimitBar } from "./appBars";
+import { saveFailureNotice } from "./appHelpers";
+import { ARCHIVE_TEXT, MANAGE_BOARDS_TEXT, usageLimitText } from "./boardText";
 import type { UpdateStatusView } from "./updateView";
 
-/** 保存失败的画板：说明与操作按钮。 */
-export interface SaveFailure {
-  key: string;
-  board: Board;
-  saveError: string;
-  missing: boolean;
-  conflicted: boolean;
-}
+export interface SaveFailure { key: string; board: Board; saveError: string; missing: boolean; conflicted: boolean }
 
-/** 各条提示条要用的东西。 */
 export interface AppNoticesProps {
-  /** 保存失败的画板。 */
   failures: SaveFailure[];
-  /** 能力表覆盖文件读失败（或内容无效）的说明。 */
   tableError: string | null;
-  /** 设置文件的问题（newer / 读不到 / 损坏）。 */
   settingsFileProblem: string | null;
-  /** 设置面板开着时不重复提示。 */
   settingsOpen: boolean;
-  /** 用量提醒。 */
   usageNotice: { level: SizeTier; total: number; limit: number } | null;
-  /** 当前画板是归档画板（只读）。 */
   activeArchived: boolean;
-  /** 当前画板自己的提示（重命名失败、重新载入失败等）。 */
   boardNotice: string | null;
-  /** 更新状态提示条（#180）：发现 / 下载中 / 已就绪都在主界面看得见。 */
   updateStatus: UpdateStatusView;
   onDismissTableError(): void;
   onOpenSettings(): void;
@@ -38,7 +23,6 @@ export interface AppNoticesProps {
   onUnarchive(): void;
   onCopyArchived(): void;
   onDismissBoardNotice(): void;
-  /** 更新倒计时里的「稍后」：本轮不再自动装。 */
   onDeferUpdate(): void;
   onReload(key: string): void;
   onRetrySave(key: string): void;
@@ -46,29 +30,57 @@ export interface AppNoticesProps {
   onCloseMissing(key: string): void;
 }
 
-/** 保存失败的那些画板。 */
-function SaveFailures({ failures, onReload, onRetrySave, onExportPack, onCloseMissing }: { failures: SaveFailure[] } & Pick<AppNoticesProps, "onReload" | "onRetrySave" | "onExportPack" | "onCloseMissing">) {
+export function SaveFailureBar({ board, saveError, missing, conflicted, onReload, onRetry, onExport, onClose }: {
+  board: Board; saveError: string; missing: boolean; conflicted: boolean;
+  onReload(): void; onRetry(): void; onExport(): void; onClose(): void;
+}) {
+  const notice = saveFailureNotice({ saveError, missing, conflicted });
   return (
-    <>
-      {failures.map((f) => (
-        <SaveFailureBar
-          key={f.key}
-          board={f.board}
-          saveError={f.saveError}
-          missing={f.missing}
-          conflicted={f.conflicted}
-          onReload={() => onReload(f.key)}
-          onRetry={() => onRetrySave(f.key)}
-          onExport={() => onExportPack(f.key)}
-          onClose={() => onCloseMissing(f.key)}
-        />
-      ))}
-    </>
+    <div className="bar bar-error">
+      <span>「{board.title}」{saveError}{notice.note}</span>
+      {notice.actions.includes("reload") && <button onClick={onReload}>重新载入</button>}
+      {notice.actions.includes("retry") && <button onClick={onRetry}>重试保存</button>}
+      {notice.actions.includes("export") && <button onClick={onExport}>导出画板包</button>}
+      {notice.actions.includes("close") && <button onClick={onClose}>关闭</button>}
+    </div>
   );
 }
 
-/** 能力表与设置文件的问题提示。 */
-function ConfigWarnings({ tableError, settingsFileProblem, settingsOpen, onDismissTableError, onOpenSettings }: { tableError: string | null; settingsFileProblem: string | null; settingsOpen: boolean } & Pick<AppNoticesProps, "onDismissTableError" | "onOpenSettings">) {
+export function UsageLimitBar({ level, total, limit, onManage, onDismiss }: {
+  level: SizeTier; total: number; limit: number; onManage(trigger: HTMLElement): void; onDismiss(): void;
+}) {
+  return (
+    <div className={`bar ${level === "alert" ? "bar-alert" : "bar-warn"} usage-limit-notice`} role="status" data-usage-level={level}>
+      <span>{usageLimitText(level, total, limit)}</span>
+      <button onClick={(e) => onManage(e.currentTarget)}>{MANAGE_BOARDS_TEXT}</button>
+      <button className="link" aria-label="关闭用量提醒" onClick={onDismiss}>关闭</button>
+    </div>
+  );
+}
+
+export function ArchivedBar({ onUnarchive, onCopy }: { onUnarchive(): void; onCopy(): void }) {
+  return (
+    <div className="bar bar-info archived-notice" role="status">
+      <span>{ARCHIVE_TEXT.banner}</span>
+      <button onClick={onUnarchive}>{ARCHIVE_TEXT.unarchive}</button>
+      <button onClick={onCopy}>{ARCHIVE_TEXT.copy}</button>
+    </div>
+  );
+}
+
+function UpdateStatusBar({ view, onDefer }: { view: UpdateStatusView; onDefer(): void }) {
+  return (
+    <div className="bar bar-info update-status" role="status" data-update-phase={view.phase}>
+      <span>{view.text}</span>
+      {view.canDefer && <button onClick={onDefer}>稍后</button>}
+    </div>
+  );
+}
+
+function ConfigWarnings({ tableError, settingsFileProblem, settingsOpen, onDismissTableError, onOpenSettings }: {
+  tableError: string | null; settingsFileProblem: string | null; settingsOpen: boolean;
+  onDismissTableError(): void; onOpenSettings(): void;
+}) {
   return (
     <>
       {tableError && (
@@ -87,39 +99,31 @@ function ConfigWarnings({ tableError, settingsFileProblem, settingsOpen, onDismi
   );
 }
 
-/** 工作台的所有提示条。 */
 export function AppNotices(props: AppNoticesProps) {
-  const { failures, tableError, settingsFileProblem, settingsOpen, usageNotice, activeArchived, boardNotice } = props;
   return (
     <>
       {props.updateStatus.visible && <UpdateStatusBar view={props.updateStatus} onDefer={props.onDeferUpdate} />}
-      <SaveFailures
-        failures={failures}
-        onReload={props.onReload}
-        onRetrySave={props.onRetrySave}
-        onExportPack={props.onExportPack}
-        onCloseMissing={props.onCloseMissing}
-      />
+      {props.failures.map((f) => (
+        <SaveFailureBar
+          key={f.key} board={f.board} saveError={f.saveError} missing={f.missing} conflicted={f.conflicted}
+          onReload={() => props.onReload(f.key)} onRetry={() => props.onRetrySave(f.key)}
+          onExport={() => props.onExportPack(f.key)} onClose={() => props.onCloseMissing(f.key)}
+        />
+      ))}
       <ConfigWarnings
-        tableError={tableError}
-        settingsFileProblem={settingsFileProblem}
-        settingsOpen={settingsOpen}
-        onDismissTableError={props.onDismissTableError}
-        onOpenSettings={props.onOpenSettings}
+        tableError={props.tableError} settingsFileProblem={props.settingsFileProblem} settingsOpen={props.settingsOpen}
+        onDismissTableError={props.onDismissTableError} onOpenSettings={props.onOpenSettings}
       />
-      {usageNotice && (
+      {props.usageNotice && (
         <UsageLimitBar
-          level={usageNotice.level}
-          total={usageNotice.total}
-          limit={usageNotice.limit}
-          onManage={props.onManageBoards}
-          onDismiss={props.onDismissUsage}
+          level={props.usageNotice.level} total={props.usageNotice.total} limit={props.usageNotice.limit}
+          onManage={props.onManageBoards} onDismiss={props.onDismissUsage}
         />
       )}
-      {activeArchived && <ArchivedBar onUnarchive={props.onUnarchive} onCopy={props.onCopyArchived} />}
-      {boardNotice && (
+      {props.activeArchived && <ArchivedBar onUnarchive={props.onUnarchive} onCopy={props.onCopyArchived} />}
+      {props.boardNotice && (
         <div className="bar bar-warn">
-          <span>{boardNotice}</span>
+          <span>{props.boardNotice}</span>
           <button onClick={props.onDismissBoardNotice}>知道了</button>
         </div>
       )}

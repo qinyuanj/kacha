@@ -9,7 +9,7 @@ import type { BoardChange, EditResult } from "../core/edit";
 import { applySelection, type SelectChange } from "../core/selection";
 import { altDragPending, altDragSettle, altDragStart, type AltDrag } from "./altDrag";
 import { canvasFlowProps, ZOOM_DURATION_MS } from "./canvasPoint";
-import { canvasKeyCommand, pointerKeepsSelection, wheelPansCanvas, type CanvasKeyCommand, type KeyContext } from "./canvasKeys";
+import { canvasKeyCommand, pointerKeepsSelection, wheelPansCanvas, type CanvasKeyCommand, type KeyContext } from "./canvasKeyboard";
 
 type Ids = ReadonlySet<string>;
 

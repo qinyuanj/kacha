@@ -4,7 +4,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root as ReactRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Board } from "../core/board";
-import { ArchivedBar, SaveFailureBar, UsageLimitBar } from "./appBars";
+import { ArchivedBar, SaveFailureBar, UsageLimitBar } from "./appNotices";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
