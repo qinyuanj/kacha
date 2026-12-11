@@ -36,6 +36,7 @@ import {
   menuViewFor,
   openEdgeMenu,
   openNodeContextMenu,
+  openNodeTaskDirOf,
   openPaneContextMenu,
   openSelectionContextMenu,
   pickMenuAction,
@@ -223,10 +224,15 @@ export function BoardCanvas({
       }),
     [userRoot, toast, port],
   );
+  const openTaskDir = useCallback(
+    (nodeId: string) =>
+      openNodeTaskDirOf(nodeId, { board: boardRef.current, userRoot, toast, openTaskDir: (absPath) => port.media.openTaskDir(absPath) }),
+    [userRoot, toast, port],
+  );
 
   const commandDeps: CanvasCommandDeps = {
     apply, flow, selectedRef, lockedRef, actions, onUndo, onRedo, onRun, onCancelTask, onRegenerate, onViewSendText,
-    addPrompt, addTask, pickReferences, saveNodeAs, toast, readOnly,
+    addPrompt, addTask, pickReferences, saveNodeAs, openTaskDir, toast, readOnly,
     onCopy: (ids) => void executeCopySelection(boardRef.current, ids, port, toast),
     onPaste: (at) =>
       void executeCanvasPaste({

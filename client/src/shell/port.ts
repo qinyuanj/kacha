@@ -123,6 +123,7 @@ export interface MediaStore {
   readClipboard(): Promise<ClipboardContent | null>;
   saveCopyAs(absPath: string): Promise<SaveCopyOutcome>;
   downloadImage(path: string, name?: string): Promise<SaveCopyOutcome>;
+  openTaskDir(absPath: string): Promise<void>;
 }
 
 export interface PackStore {

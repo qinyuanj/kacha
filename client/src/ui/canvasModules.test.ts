@@ -1,13 +1,17 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
-import { newBoard } from "../core/board";
+import { newBoard, type Board, type ResultNode } from "../core/board";
+import { TEST_VIDEO_MODEL_ID as VIDEO_MODEL_ID, tableWithTestVideoModels } from "../core/testing/videoCapabilities";
+
+const TABLE_WITH_VIDEO = tableWithTestVideoModels();
 import { PortError } from "../shell/port";
 import { createFakePort } from "../shell/testing/fakePort";
 import { altDragPending, altDragSettle, altDragStart } from "./altDrag";
 import { archiveBlockedText, deleteBlockedText, deleteFailureState, isConflict, isMissing, isReadOnly, isSlotsFull, samePath, saveErrorFlags, saveErrorText } from "./boardSessions";
 import { formatBytes, slotsRefusal } from "./boardText";
+import { canvasBoardActions } from "./canvasBoardActions";
 import { isImageFile } from "./canvasDrop";
-import { imageNodeOf } from "./canvasPreview";
+import { imageNodeOf, nodePreviewRequest } from "./canvasPreview";
 import { confirmTextOf, performMove } from "./dataRootMove";
 import { createImageInfoCache } from "./imageInfoCache";
 
@@ -56,5 +60,74 @@ describe("画布与会话辅助模块契约", () => {
     const msgs: string[] = [];
     await performMove(port, { guard: () => ({ pending: 0, packBusy: false, moving: false }), prepare: async () => undefined, finish: vi.fn() }, (m) => msgs.push(m));
     expect(msgs.some((m) => m.includes("D:/new"))).toBe(true);
+  });
+
+  it("视频结果重定位旁路 inspectImage 且不弹图片选择器，nodePreviewRequest 构造视频审片元数据", async () => {
+    const videoNode: ResultNode = {
+      id: "v1",
+      type: "result",
+      pos: [0, 0],
+      size: [240, 160],
+      extra: {},
+      task_id: "20261211T120000Z-vid00001",
+      file: "result.mp4",
+      path: "old/result.mp4",
+      layer_count: 0,
+      media_type: "video",
+      poster: "2026-12-11/20261211T120000Z-vid00001/poster.jpg",
+      video: { duration_sec: 5, resolution: "720P", has_poster: true },
+      record: {
+        model: VIDEO_MODEL_ID,
+        prompt: "海鸥掠过海面",
+        negative_prompt: "",
+        size_spec: { tier: "1K", ratio: "16:9", width: null, height: null },
+        submitted_at: "2026-12-11T12:00:00Z",
+      },
+    };
+    const board: Board = { ...newBoard("v"), nodes: [videoNode], edges: [] };
+    const foundPath = "/root/2026-12-11/20261211T120000Z-vid00001/result.mp4";
+    const port = createFakePort({
+      userRoot: "/root",
+      files: { [foundPath]: new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]) },
+    });
+    const apply = vi.fn(() => ({ board, step: null }));
+    const toast = vi.fn();
+    const actions = canvasBoardActions({
+      table: TABLE_WITH_VIDEO,
+      boardFile: "b.ugcboard.json",
+      userRoot: "/root",
+      discovery: { source: "live", ids: [VIDEO_MODEL_ID], fetchedAt: "0" },
+      concurrency: 2,
+      apply,
+      boardRef: { current: board },
+      selectedRef: { current: new Set() },
+      lockedRef: { current: new Set() },
+      focusPromptRef: { current: null },
+      requestPromptFocus: vi.fn(),
+      setPromptDrafts: vi.fn(),
+      setExpandOverrides: vi.fn(),
+      showPreview: vi.fn(),
+      primeImageInfo: vi.fn(),
+      onRegenerate: vi.fn(),
+      toast,
+      performRef: { current: vi.fn() },
+      port,
+    });
+
+    actions.relocate("v1", "pick");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(port.calls.pickImages).toEqual([]);
+    expect(port.calls.inspectImage).toEqual([]);
+    expect(apply).toHaveBeenCalledWith(expect.objectContaining({
+      kind: "relocate",
+      nodeId: "v1",
+      path: "2026-12-11/20261211T120000Z-vid00001/result.mp4",
+      picked: false,
+    }));
+
+    const previewReq = nodePreviewRequest(board, TABLE_WITH_VIDEO, "/root", "v1");
+    expect(previewReq?.mediaType).toBe("video");
+    expect(previewReq?.posterPath).toBe("/root/2026-12-11/20261211T120000Z-vid00001/poster.jpg");
+    expect(previewReq?.videoMeta).toMatchObject({ durationSec: 5, resolution: "720P", prompt: "海鸥掠过海面" });
   });
 });

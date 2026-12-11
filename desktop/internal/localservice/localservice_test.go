@@ -100,3 +100,86 @@ func TestLocalServiceBoardsFilesMediaAndDialogs(t *testing.T) {
 		t.Fatalf("SaveResult missing = %+v, %v", o, err)
 	}
 }
+
+func TestLocalServiceVideoSaveAndOpenTaskDir(t *testing.T) {
+	root := t.TempDir()
+	svc := New(localstore.New(root))
+
+	taskDir := filepath.Join(root, "2026-12-11", "20261211T120000Z-vid00001")
+	if err := os.MkdirAll(taskDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	videoPath := filepath.Join(taskDir, "result.mp4")
+	videoBytes := []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 2, 0, 'i', 's', 'o', 'm', 'm', 'p', '4', '1'}
+	if err := os.WriteFile(videoPath, videoBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	origSave, origShow, origOpen := saveDialog, showItemInFolder, openPath
+	t.Cleanup(func() {
+		saveDialog = origSave
+		showItemInFolder = origShow
+		openPath = origOpen
+	})
+
+	// SaveCopyAs on .mp4 uses video filter and streams exact bytes
+	var copyFilter mygo.FileFilter
+	copyTarget := filepath.Join(t.TempDir(), "copied.mp4")
+	saveDialog = func(opts mygo.SaveDialogOptions) (string, error) {
+		if len(opts.Filters) > 0 {
+			copyFilter = opts.Filters[0]
+		}
+		return copyTarget, nil
+	}
+	if o, err := svc.SaveCopyAs(videoPath); err != nil || !o.OK {
+		t.Fatalf("SaveCopyAs(.mp4) = %+v, %v", o, err)
+	}
+	if copyFilter.Name != "视频" || len(copyFilter.Extensions) != 1 || copyFilter.Extensions[0] != "mp4" {
+		t.Fatalf("SaveCopyAs(.mp4) filter = %+v", copyFilter)
+	}
+	if got, err := os.ReadFile(copyTarget); err != nil || !bytes.Equal(got, videoBytes) {
+		t.Fatalf("copied mp4 mismatch: err=%v", err)
+	}
+
+	// SaveResult on .mp4 uses video filter
+	var resultFilter mygo.FileFilter
+	resultTarget := filepath.Join(t.TempDir(), "result-out.mp4")
+	saveDialog = func(opts mygo.SaveDialogOptions) (string, error) {
+		if len(opts.Filters) > 0 {
+			resultFilter = opts.Filters[0]
+		}
+		return resultTarget, nil
+	}
+	if o, err := svc.SaveResult(videoPath); err != nil || !o.OK {
+		t.Fatalf("SaveResult(.mp4) = %+v, %v", o, err)
+	}
+	if resultFilter.Name != "视频" || len(resultFilter.Extensions) != 1 || resultFilter.Extensions[0] != "mp4" {
+		t.Fatalf("SaveResult(.mp4) filter = %+v", resultFilter)
+	}
+
+	// OpenTaskDir highlights existing file in folder
+	var shown, opened string
+	showItemInFolder = func(p string) { shown = p }
+	openPath = func(p string) error { opened = p; return nil }
+	if o, err := svc.OpenTaskDir(videoPath); err != nil || !o.OK || shown != videoPath || opened != "" {
+		t.Fatalf("OpenTaskDir(existing) = %+v, err=%v, shown=%q, opened=%q", o, err, shown, opened)
+	}
+
+	// OpenTaskDir falls back to opening parent task directory when video file is missing
+	shown, opened = "", ""
+	missingVideo := filepath.Join(taskDir, "gone.mp4")
+	if o, err := svc.OpenTaskDir(missingVideo); err != nil || !o.OK || opened != taskDir || shown != "" {
+		t.Fatalf("OpenTaskDir(missing file, existing dir) = %+v, err=%v, opened=%q", o, err, opened)
+	}
+
+	// OpenTaskDir reports missing when neither file nor parent task dir exists
+	missingTask := filepath.Join(root, "2026-12-11", "does-not-exist", "result.mp4")
+	if o, err := svc.OpenTaskDir(missingTask); err != nil || o.OK || o.Kind != localstore.KindMissing {
+		t.Fatalf("OpenTaskDir(missing dir) = %+v, %v", o, err)
+	}
+
+	// OpenTaskDir rejects path escaping data root
+	if _, err := svc.OpenTaskDir(filepath.Join(filepath.Dir(root), "escape.mp4")); err == nil {
+		t.Fatal("expected OpenTaskDir outside root to fail")
+	}
+}

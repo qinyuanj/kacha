@@ -1,8 +1,9 @@
 // 预览弹窗头部、底部、舞台与图层侧栏组件。
 import { MAX_REGIONS, regionCss } from "../core/overlay";
 import type { LayerRecord } from "../core/taskDir";
+import { videoDurationLabel } from "../core/video";
 import type { ImageInfo } from "../shell/port";
-import type { RegionTarget } from "./PreviewDialog";
+import type { RegionTarget, VideoPreviewMeta } from "./PreviewDialog";
 import {
   alphaBadgeText, baseImageAlt, baseImagePath, exportOneLabel, layerName, layerOcrStyles,
   layerOcrText, layerStyleOf, overRegionLimit, pickedLayerIndex, targetLabel,
@@ -15,21 +16,23 @@ const CORNERS = ["nw", "ne", "sw", "se"] as const;
 export function PreviewHeader(props: {
   title: string; editing: RegionTarget | null; regionMode: RegionMode; onRegionMode(mode: RegionMode): void;
   solo: number | null; showOutlines: boolean; onShowOutlines(show: boolean): void; outlineCount: number; onClose(): void;
+  isVideo?: boolean;
 }) {
-  const { editing, regionMode, solo, showOutlines, outlineCount } = props;
+  const { editing, regionMode, solo, showOutlines, outlineCount, isVideo } = props;
   return (
     <div className="modal-head">
       <h2>{props.title}</h2>
-      {editing && <span className="badge">编辑区域：{editing.label}</span>}
-      {editing?.coordinateAvailable && (
+      {isVideo && <span className="badge">视频</span>}
+      {!isVideo && editing && <span className="badge">编辑区域：{editing.label}</span>}
+      {!isVideo && editing?.coordinateAvailable && (
         <label className="small">区域表达
           <select aria-label="区域表达" value={regionMode} onChange={(e) => props.onRegionMode(e.target.value as RegionMode)}>
             <option value="overlay">高亮叠加</option><option value="bbox">坐标框</option><option value="point">坐标点（框中心）</option>
           </select>
         </label>
       )}
-      {solo !== null && <span className="badge">单层：图层{solo + 1}</span>}
-      {outlineCount > 0 && !editing && (
+      {!isVideo && solo !== null && <span className="badge">单层：图层{solo + 1}</span>}
+      {!isVideo && outlineCount > 0 && !editing && (
         <label className="small" title="本次编辑框选的修改区域（只读）">
           <input type="checkbox" checked={showOutlines} onChange={(e) => props.onShowOutlines(e.target.checked)} />区域轮廓
         </label>
@@ -161,6 +164,47 @@ export function LayerSidebar(props: {
       <div className="preview-export">
         <button disabled={busy} onClick={props.onExportBase}>保存底图</button>
         <button disabled={busy} onClick={props.onExportAll} title="选一个目录，保存底图、全部图层与图层清单（重名自动加序号）">保存全部图层与清单</button>
+      </div>
+    </div>
+  );
+}
+
+export function VideoPreviewStage({ src, poster, title }: { src: string; poster?: string; title: string }) {
+  return (
+    <div className="preview-stage preview-stage-video nodrag">
+      <video className="preview-video" src={src} poster={poster} controls preload="metadata" aria-label={title} />
+    </div>
+  );
+}
+
+function formatSubmittedAt(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+}
+
+export function VideoMetaSidebar(props: {
+  meta: VideoPreviewMeta | undefined;
+  busy: boolean;
+  onSave(): void;
+  onOpenTaskDir(): void;
+}) {
+  const { meta, busy } = props;
+  return (
+    <div className="preview-side preview-video-meta">
+      <div className="muted small">成片信息</div>
+      {meta && (
+        <dl className="video-meta-list">
+          <div className="video-meta-row"><dt>模型</dt><dd>{meta.model}</dd></div>
+          {meta.durationSec != null && <div className="video-meta-row"><dt>时长</dt><dd>{videoDurationLabel(meta.durationSec)}</dd></div>}
+          {meta.resolution && <div className="video-meta-row"><dt>分辨率</dt><dd>{meta.resolution}</dd></div>}
+          {meta.prompt && <div className="video-meta-row video-meta-prompt"><dt>提示词</dt><dd>{meta.prompt}</dd></div>}
+          {meta.submittedAt && <div className="video-meta-row"><dt>时间</dt><dd>{formatSubmittedAt(meta.submittedAt)}</dd></div>}
+          {meta.taskId && <div className="video-meta-row"><dt>任务</dt><dd className="mono">{meta.taskId}</dd></div>}
+        </dl>
+      )}
+      <div className="preview-export">
+        <button disabled={busy} onClick={props.onSave}>另存为…</button>
+        <button disabled={busy} onClick={props.onOpenTaskDir}>打开所在任务目录</button>
       </div>
     </div>
   );

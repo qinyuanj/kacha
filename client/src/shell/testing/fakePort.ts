@@ -69,6 +69,7 @@ export interface FakeCalls {
   pickImages: { multiple: boolean; files: File[] }[];
   pickPackFile: (File | null)[];
   saveCopyAs: string[];
+  openTaskDir: string[];
   log: { kind: string; fields: Record<string, unknown> }[];
   uploadReference: File[];
   inspectImage: string[];
@@ -113,7 +114,7 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
   const calls: FakeCalls = {
     write: [], read: [], rename: [], remove: [], archive: [], unarchive: [], import: [],
     updateCheck: 0, updateInstall: 0, copyImage: [], copyText: [], pickImages: [], pickPackFile: [],
-    saveCopyAs: [], log: [], uploadReference: [], inspectImage: [], list: 0, uiStateWrites: [],
+    saveCopyAs: [], openTaskDir: [], log: [], uploadReference: [], inspectImage: [], list: 0, uiStateWrites: [],
     exportDiagnostics: 0, feedback: [], diagnosticsPack: 0, nativeTheme: [], downloadToFile: [],
   };
   const slots = options.slots ?? { used: 0, total: 20 };
@@ -213,6 +214,7 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
     readClipboard: async () => options.clipboard ?? null,
     saveCopyAs: async (absPath) => { calls.saveCopyAs.push(absPath); return { kind: "saved" }; },
     downloadImage: async (path) => { calls.downloadImage = [...(calls.downloadImage ?? []), path]; return { kind: "saved" }; },
+    openTaskDir: async (absPath) => { calls.openTaskDir.push(absPath); },
   };
 
   const pack: PackStore = {

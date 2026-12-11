@@ -108,7 +108,9 @@ export const pasteRefusalText = (reason: PasteRefusal): string => (reason === "r
 /** 「另存为」（参考图 / 结果节点）的提示：结果带图层时本机存储打的是 zip。 */
 export const SAVE_TEXT = {
   started: "已保存图片副本",
+  videoStarted: "已保存视频副本",
   failed: (reason: string) => `另存失败：${reason}`,
+  openTaskDirFailed: (reason: string) => `打开任务目录失败：${reason}`,
 } as const;
 
 /** 「生成变体」：父任务已不在画板上（菜单置灰规则之外，这里可能刚被撤销掉）。 */
@@ -140,6 +142,7 @@ export const DELETE_TASK_TEXT = {
 /** 缺图节点重新定位的提示：根目录内没找到（可改手动选文件）、找到了却读不了。 */
 export const RELOCATE_TEXT = {
   missing: (name: string) => `在数据根内没有找到 ${name}，可改为手动选择文件`,
+  videoMissing: (name: string) => `在数据根内没有找到 ${name}`,
   unreadable: (name: string, reason: string) => `无法读取 ${name}：${reason}`,
 } as const;
 

@@ -2,13 +2,14 @@
 // 结果 = 模型、提示词全文（限 6 行）、尺寸、时间、任务号、透明 / 图层数、缺图原因；参考图 = 文件名与路径、像素尺寸、透明、警告原因；
 // 参考图与作为任务输入的结果另带发送时的自动处理说明与不可修复的警告（按下游模型的输入规则）；
 // 任务 = 模型、尺寸、不可运行原因、状态详情；连线 = 区域数、来源图层；置灰动作 = 不可用原因。提示词节点无。
-import type { BoardEdge, ReferenceNode, ResultNode } from "./board";
+import { isVideoResult, type BoardEdge, type ReferenceNode, type ResultNode } from "./board";
 import type { MenuItem } from "./contextMenu";
 import { imagePortIndex, isKeyframePort, keyframePortLabel } from "./graph";
 import type { TaskStatus } from "./run";
 import { recordParamsSummary } from "./sendSummary";
 import type { SizeSpec } from "./size";
 import type { UnrunnableReason } from "./taskView";
+import { videoDurationLabel } from "./video";
 
 export interface HoverLine {
   /** 行首字段名；null = 整行是一句话（原因、提示）。 */
@@ -31,6 +32,7 @@ type ImageFacts = { width: number; height: number; has_alpha?: boolean } | null 
 
 const line = (label: string | null, text: string, extra: Partial<HoverLine> = {}): HoverLine => ({ label, text, ...extra });
 const missingLine = (path: string) => line(null, `图片缺失：${path}，可重新定位或选文件`, { tone: "error" });
+const missingVideoLine = (path: string) => line(null, `视频缺失：${path}，可重新定位`, { tone: "error" });
 const alphaLines = (image: ImageFacts) => (image?.has_alpha ? [line("透明", "带透明通道")] : []);
 /** 发送时的自动处理说明（不标黄）在前，不可修复的警告在后。 */
 const adviceLines = (notes: string[], warnings: string[]) => [...notes.map((n) => line(null, n)), ...warnings.map((w) => line(null, w, { tone: "warn" as const }))];
@@ -62,13 +64,28 @@ export function resultHoverInfo({
 }): HoverInfo {
   const { record } = node;
   const time = new Date(record.submitted_at);
+  const timeLine = line("时间", Number.isNaN(time.getTime()) ? record.submitted_at : formatTime(time));
+  if (isVideoResult(node)) {
+    const duration = node.video?.duration_sec;
+    const resolution = node.video?.resolution;
+    return [
+      ...(missing ? [missingVideoLine(node.path)] : []),
+      line("模型", modelName),
+      line("提示词", record.prompt, { clamp: PROMPT_CLAMP_LINES }),
+      ...(duration != null ? [line("时长", videoDurationLabel(duration))] : []),
+      ...(resolution ? [line("分辨率", resolution)] : []),
+      ...paramsLines(recordParamsSummary(record)),
+      timeLine,
+      line("任务", node.task_id, { mono: true }),
+    ];
+  }
   return [
     ...(missing ? [missingLine(node.path)] : []),
     line("模型", modelName),
     line("提示词", record.prompt, { clamp: PROMPT_CLAMP_LINES }),
     line("尺寸", sizeSpecText(record.size_spec)),
     ...paramsLines(recordParamsSummary(record)),
-    line("时间", Number.isNaN(time.getTime()) ? record.submitted_at : formatTime(time)),
+    timeLine,
     line("任务", node.task_id, { mono: true }),
     ...alphaLines(image),
     ...(node.layer_count > 0 ? [line("图层", `${node.layer_count} 个图层`)] : []),

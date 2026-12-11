@@ -1,18 +1,29 @@
 package localservice
 
 import (
+	"path/filepath"
+	"strings"
+
 	"github.com/egoist/mygo"
 
 	"github.com/qinyuanj/kacha/desktop/internal/localstore"
 	"github.com/qinyuanj/kacha/desktop/internal/resultsave"
 )
 
+func saveResultFilters(name string) []mygo.FileFilter {
+	ext := strings.TrimPrefix(filepath.Ext(name), ".")
+	if isVideoExt(ext) {
+		return []mygo.FileFilter{{Name: "视频", Extensions: []string{strings.ToLower(ext)}}}
+	}
+	return []mygo.FileFilter{{Name: "图片、视频或结果包", Extensions: []string{"png", "jpg", "jpeg", "webp", "gif", "mp4", "zip"}}}
+}
+
 func (s *Service) SaveResult(path string) (Outcome, error) {
 	name := resultsave.SuggestedName(s.store.Root(), path)
 	target, err := saveDialog(mygo.SaveDialogOptions{
 		Title:       "保存结果",
 		DefaultPath: name,
-		Filters:     []mygo.FileFilter{{Name: "图片或结果包", Extensions: []string{"png", "jpg", "jpeg", "webp", "gif", "zip"}}},
+		Filters:     saveResultFilters(name),
 	})
 	if err != nil {
 		return Outcome{}, err
