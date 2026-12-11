@@ -304,119 +304,63 @@ export function App({ version }: AppProps) {
 
   const updateNotice = updateNoticeOf(ready, versionOrEmpty(version), state.lastSeenVersion, shouldShowUpdateNotice);
   const modalOpen = modalOpenOf({
-    settingsOpen: state.settingsOpen,
-    changelogOpen: state.changelogOpen,
-    boardListOpen: state.boardListOpen,
-    confirmOpen: state.confirm !== null,
-    sendTextOpen: state.sendText !== null,
-    packDialogOpen: pack.dialog !== null,
-    packMenuOpen: state.packMenu !== null,
-    feedbackOpen,
+    settingsOpen: state.settingsOpen, changelogOpen: state.changelogOpen, boardListOpen: state.boardListOpen,
+    confirmOpen: state.confirm !== null, sendTextOpen: state.sendText !== null, packDialogOpen: pack.dialog !== null,
+    packMenuOpen: state.packMenu !== null, feedbackOpen,
   });
+  const activeRun = runState.board(orEmpty(activeKey));
   return (
-
     <>
       <AppShell
-        view={view}
-        sessions={sessions}
-        activeKey={activeKey}
-        userRoot={userRoot}
-        ready={ready}
-        version={versionOrEmpty(version)}
-        updateNotice={updateNotice}
-        packMenu={state.packMenu}
-        boardListOpen={state.boardListOpen}
-        manageBoards={state.manageBoards}
-        settingsLoaded={settingsEnabled(settings.loaded, userRoot)}
-        tableError={state.tableError}
-        settingsFileProblem={settings.fileProblem}
-        settingsOpen={state.settingsOpen}
-        usageNotice={usageNotice}
-        updateStatus={updateStatus}
-        update={update}
-        onDeferUpdate={autoInstall.defer}
+        view={view} sessions={sessions} activeKey={activeKey} userRoot={userRoot} ready={ready}
+        version={versionOrEmpty(version)} updateNotice={updateNotice} packMenu={state.packMenu}
+        boardListOpen={state.boardListOpen} manageBoards={state.manageBoards}
+        settingsLoaded={settingsEnabled(settings.loaded, userRoot)} tableError={state.tableError}
+        settingsFileProblem={settings.fileProblem} settingsOpen={state.settingsOpen}
+        usageNotice={usageNotice} updateStatus={updateStatus} update={update} onDeferUpdate={autoInstall.defer}
         runIndicator={{
-          active: runState.active,
-          activity: runState.activity,
-          titleOf: view.titleOf,
+          active: runState.active, activity: runState.activity, titleOf: view.titleOf,
           onJump: (t) => jumpToTask(boards.setActiveKey, store.setFocus, state.focus, t),
           onCancelCopy: (taskId) => runner.cancel({ kind: "copy", taskId }),
           onCancelWaiting: () => runner.cancel({ kind: "waiting" }),
         }}
         canvasProps={{
-          board: canvasBoard(view.active, EMPTY_BOARD),
-          boardFile: boardFileOf(view.active),
-          table,
-          userRoot: orEmpty(userRoot),
-          apply: onCanvasApply,
-          check: onCanvasCheck,
-          locked: lockedOf(runState.board(orEmpty(activeKey)).locked),
-          onUndo: onCanvasUndo,
-          onRedo: onCanvasRedo,
-          undoLabel: view.undoLabel,
-          redoLabel: view.redoLabel,
-          toast,
-          discovery: settings.discovery,
-          concurrency: settings.settings.concurrency,
-          runNodes: runState.board(orEmpty(activeKey)).nodes,
-          handled: handledOf(runState.board(orEmpty(activeKey)).handled),
-          onRun: onCanvasRun,
-          onCancelTask: cancelTask,
-          onRegenerate: doRegenerate,
-          onViewSendText: onCanvasViewSendText,
-          toolbarSlot,
-          theme: theme.effective,
-          readOnly: view.activeArchived,
-          modalOpen,
-          focus: focusFor(state.focus, view.active),
+          board: canvasBoard(view.active, EMPTY_BOARD), boardFile: boardFileOf(view.active), table, userRoot: orEmpty(userRoot),
+          apply: onCanvasApply, check: onCanvasCheck, locked: lockedOf(activeRun.locked),
+          onUndo: onCanvasUndo, onRedo: onCanvasRedo, undoLabel: view.undoLabel, redoLabel: view.redoLabel, toast,
+          discovery: settings.discovery, concurrency: settings.settings.concurrency,
+          runNodes: activeRun.nodes, handled: handledOf(activeRun.handled),
+          onRun: onCanvasRun, onCancelTask: cancelTask, onRegenerate: doRegenerate, onViewSendText: onCanvasViewSendText,
+          toolbarSlot, theme: theme.effective, readOnly: view.activeArchived, modalOpen, focus: focusFor(state.focus, view.active),
         }}
         onActivate={(key) => activateBoard(boards.setActiveKey, () => store.setFocus(null), key)}
-        onCloseTab={(key) => void closeOne(key)}
-        onRename={(key, title) => void boards.renameBoard(key, title)}
-        onCreate={() => void createOne()}
-        onOpenList={() => openBoardList(boards.flushAll, store.setBoardListOpen)}
-        onExportPack={(key) => void pack.prepareExport(key)}
-        onOpenChangelog={openChangelog}
+        onCloseTab={(key) => void closeOne(key)} onRename={(key, title) => void boards.renameBoard(key, title)}
+        onCreate={() => void createOne()} onOpenList={() => openBoardList(boards.flushAll, store.setBoardListOpen)}
+        onExportPack={(key) => void pack.prepareExport(key)} onOpenChangelog={openChangelog}
         onCloseUpdateNotice={() => store.setLastSeenVersion(versionOrUndefined(version))}
         onOpenListItem={(path) => openFromList(openPath, toast, path)}
-        onCloseBoardList={() => {
-          closeBoardList(store.setBoardListOpen, store.setManageBoards);
-          usageLimit.refresh();
-        }}
-        onDeleteBoard={deleteBoardAt}
-        onArchiveBoard={archiveBoardAtPath}
-        onUnarchiveBoard={boards.unarchiveBoard}
-        onCopyBoard={boards.copyAsNewBoard}
+        onCloseBoardList={() => { closeBoardList(store.setBoardListOpen, store.setManageBoards); usageLimit.refresh(); }}
+        onDeleteBoard={deleteBoardAt} onArchiveBoard={archiveBoardAtPath}
+        onUnarchiveBoard={boards.unarchiveBoard} onCopyBoard={boards.copyAsNewBoard}
         onExportBoard={(path) => void exportBoardAt(path).catch((e) => toast(errorText(e)))}
         onTogglePackMenu={(at) => store.setPackMenu(togglePackMenu(state.packMenu, at))}
         onPackMenuPick={(action) => packMenuPick(action, view.active, () => void pack.importPack(), (k) => void pack.prepareExport(k))}
-        onPackMenuClose={() => store.setPackMenu(null)}
-        onDismissTableError={() => store.setTableError(null)}
+        onPackMenuClose={() => store.setPackMenu(null)} onDismissTableError={() => store.setTableError(null)}
         onOpenSettings={() => store.setSettingsOpen(true)}
         onManageBoards={() => openManageBoards(boards.flushAll, store.setManageBoards, store.setBoardListOpen)}
         onDismissUsage={() => store.setUsageDismissed(usageNotice?.level ?? null)}
         onUnarchive={() => void archivedAction(view.archived, boards.unarchiveBoard, toast)}
         onCopyArchived={() => void archivedAction(view.archived, boards.copyAsNewBoard, toast)}
         onDismissBoardNotice={() => dismissBoardNotice(view.active, boards.dismissNotice)}
-        onReload={(key) => void boards.reload(key)}
-        onRetrySave={(key) => void boards.retrySave(key)}
-        onExportFailure={(key) => void pack.prepareExport(key)}
-        onCloseMissing={(key) => void discardMissingBoard(key)}
-        onImportPack={() => void pack.importPack()}
-        onOpenFeedback={() => setFeedbackOpen(true)}
-        theme={theme}
-        onToolbarSlot={setToolbarSlot}
+        onReload={(key) => void boards.reload(key)} onRetrySave={(key) => void boards.retrySave(key)}
+        onExportFailure={(key) => void pack.prepareExport(key)} onCloseMissing={(key) => void discardMissingBoard(key)}
+        onImportPack={() => void pack.importPack()} onOpenFeedback={() => setFeedbackOpen(true)}
+        theme={theme} onToolbarSlot={setToolbarSlot}
       />
       <AppOverlays
-        settings={settings}
-        settingsOpen={state.settingsOpen}
-        onSettingsClose={() => store.setSettingsOpen(false)}
-        changelogOpen={state.changelogOpen}
-        version={versionOrEmpty(version)}
-        onChangelogClose={() => store.setChangelogOpen(false)}
-        build={versionOrEmpty(version)}
-        feedbackOpen={feedbackOpen}
-        onFeedbackClose={() => setFeedbackOpen(false)}
+        settings={settings} settingsOpen={state.settingsOpen} onSettingsClose={() => store.setSettingsOpen(false)}
+        changelogOpen={state.changelogOpen} version={versionOrEmpty(version)} onChangelogClose={() => store.setChangelogOpen(false)}
+        build={versionOrEmpty(version)} feedbackOpen={feedbackOpen} onFeedbackClose={() => setFeedbackOpen(false)}
         feedbackBoardName={activeKey ? view.titleOf(activeKey) : ""}
         confirm={state.confirm}
         onConfirmCancel={() => store.setConfirm(null)}

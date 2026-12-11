@@ -7,8 +7,8 @@ import { shownRects, type Drag, type RegionMode } from "./previewLogic";
 
 import { clearRects, regionChange, removeSelected, toggleChecked, toggleSolo } from "./previewLogic";
 import { PreviewFooter, PreviewHeader } from "./previewViews";
-import { PreviewStage } from "./previewStage";
-import { LayerSidebar, type PreviewLayer } from "./previewSidebar";
+import { PreviewStage } from "./previewViews";
+import { LayerSidebar, type PreviewLayer } from "./previewViews";
 import { exportAllImages, exportOneImage } from "./previewLogic";
 import { dragPoint, editStateOf, pointAt, rectsAfter, startDragAt } from "./previewLogic";
 import { initialEditTarget, previewLayers, previewOutlines, previewTargets } from "./previewLogic";

@@ -134,94 +134,23 @@ function BoardListBody({
   );
 }
 
-function DeleteConfirm({
-  title,
-  busy,
-  error,
-  onExport,
-  onConfirm,
-  onCancel,
-}: {
-  title: string;
-  busy: boolean;
-  error: string | null;
-  onExport(): void;
-  onConfirm(): void;
-  onCancel(): void;
+function ConfirmModal({ label, heading, busy, error, errorPrefix, confirmClass, confirmLabel, onExport, onConfirm, onCancel, children }: {
+  label: string; heading: string; busy: boolean; error: string | null; errorPrefix: string;
+  confirmClass: string; confirmLabel: string; onExport?: () => void; onConfirm(): void; onCancel(): void; children: React.ReactNode;
 }) {
   return (
-    <div
-      className="modal-backdrop"
-      onClick={(e) => {
-        e.stopPropagation();
-        if (!busy) onCancel();
-      }}
-    >
-      <div className="modal" role="dialog" aria-label="删除画板" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop" onClick={(e) => { e.stopPropagation(); if (!busy) onCancel(); }}>
+      <div className="modal" role="dialog" aria-label={label} onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <h2>删除画板「{title}」？</h2>
-          <button className="icon-button" aria-label="关闭" onClick={onCancel} disabled={busy}>
-            <CloseIcon />
-          </button>
+          <h2>{heading}</h2>
+          <button className="icon-button" aria-label="关闭" onClick={onCancel} disabled={busy}><CloseIcon /></button>
         </div>
-        <ul className="delete-notes">
-          <li>画板里的生成结果仍保留在任务目录中，删除画板不会删除图片。</li>
-          <li>删除后不能在客户端撤销，请先备份数据根。</li>
-        </ul>
-        {error && <div className="bar bar-error">删除失败：{error}</div>}
+        {children}
+        {error && <div className="bar bar-error">{errorPrefix}：{error}</div>}
         <div className="modal-foot">
-          <button onClick={onExport} disabled={busy}>
-            先导出画板包
-          </button>
-          <button className="danger" onClick={onConfirm} disabled={busy}>
-            {busy ? "正在删除…" : "删除"}
-          </button>
-          <button onClick={onCancel} disabled={busy}>
-            取消
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function ArchiveConfirm({
-  title,
-  busy,
-  error,
-  onConfirm,
-  onCancel,
-}: {
-  title: string;
-  busy: boolean;
-  error: string | null;
-  onConfirm(): void;
-  onCancel(): void;
-}) {
-  return (
-    <div
-      className="modal-backdrop"
-      onClick={(e) => {
-        e.stopPropagation();
-        if (!busy) onCancel();
-      }}
-    >
-      <div className="modal" role="dialog" aria-label="归档画板" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-head">
-          <h2>归档画板「{title}」？</h2>
-          <button className="icon-button" aria-label="关闭" onClick={onCancel} disabled={busy}>
-            <CloseIcon />
-          </button>
-        </div>
-        <p className="archive-confirm-text">{ARCHIVE_TEXT.confirm}</p>
-        {error && <div className="bar bar-error">归档失败：{error}</div>}
-        <div className="modal-foot">
-          <button className="primary" onClick={onConfirm} disabled={busy}>
-            {busy ? "正在归档…" : ARCHIVE_TEXT.action}
-          </button>
-          <button onClick={onCancel} disabled={busy}>
-            取消
-          </button>
+          {onExport && <button onClick={onExport} disabled={busy}>先导出画板包</button>}
+          <button className={confirmClass} onClick={onConfirm} disabled={busy}>{confirmLabel}</button>
+          <button onClick={onCancel} disabled={busy}>取消</button>
         </div>
       </div>
     </div>
@@ -246,23 +175,18 @@ function useBoardListing() {
 function useBoardConfirm(refresh: () => void) {
   const [deleting, setDeleting] = useState<PendingAction | null>(null);
   const [archiving, setArchiving] = useState<PendingAction | null>(null);
-  const confirmDelete = async (onDelete: (path: string) => Promise<void>) => {
-    if (!deleting || deleting.busy) return;
-    setDeleting({ ...deleting, busy: true, error: null });
-    const result = await runConfirm(deleting, (entry) => onDelete(entry.path));
-    if (result.ok) setDeleting(null);
-    else setDeleting({ ...deleting, busy: false, error: result.error });
+  const run = async (pending: PendingAction | null, set: (v: PendingAction | null) => void, fn: (path: string) => Promise<void>) => {
+    if (!pending || pending.busy) return;
+    set({ ...pending, busy: true, error: null });
+    const res = await runConfirm(pending, (e) => fn(e.path));
+    set(res.ok ? null : { ...pending, busy: false, error: res.error });
     refresh();
   };
-  const confirmArchive = async (onArchive: (path: string) => Promise<void>) => {
-    if (!archiving || archiving.busy) return;
-    setArchiving({ ...archiving, busy: true, error: null });
-    const result = await runConfirm(archiving, (entry) => onArchive(entry.path));
-    if (result.ok) setArchiving(null);
-    else setArchiving({ ...archiving, busy: false, error: result.error });
-    refresh();
+  return {
+    deleting, setDeleting, archiving, setArchiving,
+    confirmDelete: (fn: (path: string) => Promise<void>) => run(deleting, setDeleting, fn),
+    confirmArchive: (fn: (path: string) => Promise<void>) => run(archiving, setArchiving, fn),
   };
-  return { deleting, setDeleting, archiving, setArchiving, confirmDelete, confirmArchive };
 }
 
 export function BoardListDialog({ openPaths, onOpen, onDelete, onExport, onClose, onArchive, onUnarchive, onCopy, manage = false, at, trigger }: Props) {
@@ -291,42 +215,23 @@ export function BoardListDialog({ openPaths, onOpen, onDelete, onExport, onClose
       <div ref={popoverRef} className="board-list-popover" role="dialog" aria-label={title} style={popoverStyleOf(at)}>
         <div className="modal-head">
           <h2>{title}</h2>
-          <button className="icon-button" aria-label="关闭" onClick={onClose}>
-            <CloseIcon />
-          </button>
+          <button className="icon-button" aria-label="关闭" onClick={onClose}><CloseIcon /></button>
         </div>
         <p className="muted">{listDescription(manage)}</p>
         {error && <div className="bar bar-error">读取画板列表失败：{error}</div>}
-        {actionError && (
-          <div className="bar bar-error" role="alert">
-            <span>{actionError}</span>
-            <button className="link" onClick={() => setActionError(null)}>知道了</button>
-          </div>
-        )}
+        {actionError && <div className="bar bar-error" role="alert"><span>{actionError}</span><button className="link" onClick={() => setActionError(null)}>知道了</button></div>}
         <BoardListBody listing={listing} error={error} manage={manage} openPaths={openPaths} onOpen={onOpen} onClose={onClose} actions={actions} />
-        <div className="modal-foot">
-          <button onClick={refresh}>刷新</button>
-          <button onClick={onClose}>关闭</button>
-        </div>
+        <div className="modal-foot"><button onClick={refresh}>刷新</button><button onClick={onClose}>关闭</button></div>
       </div>
       {deleting && (
-        <DeleteConfirm
-          title={boardRow(deleting.entry, openPaths, listing).title}
-          busy={deleting.busy}
-          error={deleting.error}
-          onExport={() => onExport(deleting.entry.path)}
-          onConfirm={() => void confirm.confirmDelete(onDelete)}
-          onCancel={() => setDeleting(null)}
-        />
+        <ConfirmModal label="删除画板" heading={`删除画板「${boardRow(deleting.entry, openPaths, listing).title}」？`} busy={deleting.busy} error={deleting.error} errorPrefix="删除失败" confirmClass="danger" confirmLabel={deleting.busy ? "正在删除…" : "删除"} onExport={() => onExport(deleting.entry.path)} onConfirm={() => void confirm.confirmDelete(onDelete)} onCancel={() => setDeleting(null)}>
+          <ul className="delete-notes"><li>画板里的生成结果仍保留在任务目录中，删除画板不会删除图片。</li><li>删除后不能在客户端撤销，请先备份数据根。</li></ul>
+        </ConfirmModal>
       )}
       {archiving && (
-        <ArchiveConfirm
-          title={boardRow(archiving.entry, openPaths, listing).title}
-          busy={archiving.busy}
-          error={archiving.error}
-          onConfirm={() => void confirm.confirmArchive(onArchive)}
-          onCancel={() => setArchiving(null)}
-        />
+        <ConfirmModal label="归档画板" heading={`归档画板「${boardRow(archiving.entry, openPaths, listing).title}」？`} busy={archiving.busy} error={archiving.error} errorPrefix="归档失败" confirmClass="primary" confirmLabel={archiving.busy ? "正在归档…" : ARCHIVE_TEXT.action} onConfirm={() => void confirm.confirmArchive(onArchive)} onCancel={() => setArchiving(null)}>
+          <p className="archive-confirm-text">{ARCHIVE_TEXT.confirm}</p>
+        </ConfirmModal>
       )}
     </>
   );

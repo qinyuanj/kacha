@@ -1,20 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import { useShell } from "./shell";
-import { CloseIcon } from "./icons";
+import { DEFAULT_SETTINGS, MAX_CONCURRENCY, MIN_CONCURRENCY, normalizeBaseUrl } from "../core/settings";
 import { DataRootSection } from "./DataRootSection";
 import type { DataRootActions } from "./dataRootMove";
 import { DiagnosticsSection } from "./DiagnosticsSection";
-import { DEFAULT_SETTINGS, MAX_CONCURRENCY, MIN_CONCURRENCY, normalizeBaseUrl } from "../core/settings";
-import { UsageSection } from "./UsageSection";
-import type { ConnectionResult, useSettings } from "./useSettings";
+import { CloseIcon } from "./icons";
 import { concurrencyOnBlur, connectionText, discoveryText, settingsPanelView, settingsToSave } from "./settingsPanelView";
+import { useShell } from "./shell";
+import { UsageSection } from "./UsageSection";
 import { closeOnBackdrop, useModalFocus } from "./useModalFocus";
+import type { ConnectionResult, useSettings } from "./useSettings";
 
-interface Props {
-  settings: ReturnType<typeof useSettings>;
-  onClose: () => void;
-  dataRoot?: DataRootActions;
-}
+interface Props { settings: ReturnType<typeof useSettings>; onClose: () => void; dataRoot?: DataRootActions }
 
 function GatewayRow({ baseUrl, urlError, plainHttp, onChange }: { baseUrl: string; urlError: string | null; plainHttp: boolean; onChange(value: string): void }) {
   return (
@@ -29,40 +25,16 @@ function GatewayRow({ baseUrl, urlError, plainHttp, onChange }: { baseUrl: strin
   );
 }
 
-function ConnectionRow({
-  testResult,
-  canTest,
-  testLabel,
-  onTest,
-}: {
-  testResult: ConnectionResult | null;
-  canTest: boolean;
-  testLabel: string;
-  onTest(): void;
-}) {
+function ConnectionRow({ testResult, canTest, testLabel, onTest }: { testResult: ConnectionResult | null; canTest: boolean; testLabel: string; onTest(): void }) {
   return (
-    <>
-      <div className="form-row">
-        <button onClick={onTest} disabled={!canTest}>{testLabel}</button>
-        {testResult && <span className={testResult.ok ? "ok-text" : "form-error"}>{connectionText(testResult)}</span>}
-      </div>
-    </>
+    <div className="form-row">
+      <button onClick={onTest} disabled={!canTest}>{testLabel}</button>
+      {testResult && <span className={testResult.ok ? "ok-text" : "form-error"}>{connectionText(testResult)}</span>}
+    </div>
   );
 }
 
-function ConcurrencyRow({
-  draft,
-  highConcurrency,
-  concurrencyHint,
-  onChange,
-  onBlur,
-}: {
-  draft: string;
-  highConcurrency: boolean;
-  concurrencyHint: string;
-  onChange(value: string): void;
-  onBlur(): void;
-}) {
+function ConcurrencyRow({ draft, highConcurrency, concurrencyHint, onChange, onBlur }: { draft: string; highConcurrency: boolean; concurrencyHint: string; onChange(value: string): void; onBlur(): void }) {
   return (
     <>
       <label className="form-row">
@@ -76,48 +48,29 @@ function ConcurrencyRow({
 }
 
 function panelActions(input: {
-  settings: ReturnType<typeof useSettings>;
-  view: ReturnType<typeof settingsPanelView>;
-  baseUrl: string;
-  concurrencyDraft: string;
-  apiKeyDraft: string;
-  setApiKeyDraft(value: string): void;
-  setTesting(value: boolean): void;
-  setTestResult(value: ConnectionResult | null): void;
-  setSaving(value: boolean): void;
-  setError(value: string | null): void;
-  onClose(): void;
+  settings: ReturnType<typeof useSettings>; view: ReturnType<typeof settingsPanelView>;
+  baseUrl: string; concurrencyDraft: string; apiKeyDraft: string;
+  setApiKeyDraft(v: string): void; setTesting(v: boolean): void; setTestResult(v: ConnectionResult | null): void;
+  setSaving(v: boolean): void; setError(v: string | null): void; onClose(): void;
 }) {
-  const { settings, view, baseUrl, concurrencyDraft, apiKeyDraft } = input;
-  const { setApiKeyDraft, setTesting, setTestResult, setSaving, setError, onClose } = input;
-
+  const { settings, view, baseUrl, concurrencyDraft, apiKeyDraft, setApiKeyDraft, setTesting, setTestResult, setSaving, setError, onClose } = input;
+  const runSave = async (next: ReturnType<typeof settingsToSave>, key: string, onDone: () => void) => {
+    setSaving(true); setError(null);
+    const problem = await settings.save(next, key);
+    setSaving(false);
+    if (problem) return setError(problem);
+    onDone();
+  };
   const test = async () => {
-    setTesting(true);
-    setTestResult(null);
+    setTesting(true); setTestResult(null);
     setTestResult(await settings.testConnection(normalizeBaseUrl(baseUrl), apiKeyDraft));
     setTesting(false);
   };
-
-  const submit = async () => {
-    if (view.urlError) return;
-    setSaving(true);
-    setError(null);
-    const problem = await settings.save(settingsToSave(settings.settings, baseUrl, concurrencyDraft), apiKeyDraft);
-    setSaving(false);
-    if (problem) return setError(problem);
-    onClose();
+  return {
+    test,
+    submit: () => (view.urlError ? Promise.resolve() : runSave(settingsToSave(settings.settings, baseUrl, concurrencyDraft), apiKeyDraft, onClose)),
+    clearKey: () => runSave(settings.settings, "", () => setApiKeyDraft("")),
   };
-
-  const clearKey = async () => {
-    setSaving(true);
-    setError(null);
-    const problem = await settings.save(settings.settings, "");
-    setSaving(false);
-    if (problem) return setError(problem);
-    setApiKeyDraft("");
-  };
-
-  return { test, submit, clearKey };
 }
 
 export function SettingsPanel({ settings, onClose, dataRoot }: Props) {
@@ -132,33 +85,10 @@ export function SettingsPanel({ settings, onClose, dataRoot }: Props) {
   const [version, setVersion] = useState<string | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const modalProps = useModalFocus({ onClose: saving ? undefined : onClose, initialFocusRef: closeRef });
-  useEffect(() => {
-    void port.ui.version().then(setVersion, () => undefined);
-  }, []);
+  useEffect(() => { void port.ui.version().then(setVersion, () => undefined); }, []);
 
-  const view = settingsPanelView({
-    baseUrl,
-    concurrencyDraft,
-    savedConcurrency: settings.settings.concurrency,
-    file: settings.file,
-    apiKey: apiKeyDraft,
-    testing,
-    saving,
-  });
-  const { discovery } = settings;
-  const { test, submit, clearKey } = panelActions({
-    settings,
-    view,
-    baseUrl,
-    concurrencyDraft,
-    apiKeyDraft,
-    setApiKeyDraft,
-    setTesting,
-    setTestResult,
-    setSaving,
-    setError,
-    onClose,
-  });
+  const view = settingsPanelView({ baseUrl, concurrencyDraft, savedConcurrency: settings.settings.concurrency, file: settings.file, apiKey: apiKeyDraft, testing, saving });
+  const { test, submit, clearKey } = panelActions({ settings, view, baseUrl, concurrencyDraft, apiKeyDraft, setApiKeyDraft, setTesting, setTestResult, setSaving, setError, onClose });
 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => closeOnBackdrop(e, saving ? undefined : onClose)}>
@@ -169,11 +99,7 @@ export function SettingsPanel({ settings, onClose, dataRoot }: Props) {
           <button ref={closeRef} className="icon-button" aria-label="关闭" onClick={onClose}><CloseIcon /></button>
         </div>
         {settings.fileProblem && <div className="notice notice-warn">{settings.fileProblem}</div>}
-
-        <div className="settings-section">
-          <GatewayRow baseUrl={baseUrl} urlError={view.urlError} plainHttp={view.plainHttp} onChange={setBaseUrl} />
-        </div>
-
+        <div className="settings-section"><GatewayRow baseUrl={baseUrl} urlError={view.urlError} plainHttp={view.plainHttp} onChange={setBaseUrl} /></div>
         <div className="settings-section">
           <label className="form-row">
             <span className="form-row-label">API 密钥</span>
@@ -182,35 +108,16 @@ export function SettingsPanel({ settings, onClose, dataRoot }: Props) {
           </label>
           <div className="muted small form-hint">密钥仅保存在本机并受系统保护，不会导出到设置或诊断包。</div>
         </div>
-
         <div className="settings-section">
           <ConnectionRow testResult={testResult} canTest={view.canTest} testLabel={view.testLabel} onTest={() => void test()} />
-          <div className="muted small form-hint">{discoveryText(discovery)}</div>
+          <div className="muted small form-hint">{discoveryText(settings.discovery)}</div>
         </div>
-
         <div className="settings-section">
-          <ConcurrencyRow
-            draft={concurrencyDraft}
-            highConcurrency={view.highConcurrency}
-            concurrencyHint={view.concurrencyHint}
-            onChange={setConcurrencyDraft}
-            onBlur={() => setConcurrencyDraft(concurrencyOnBlur(concurrencyDraft, settings.settings.concurrency))}
-          />
+          <ConcurrencyRow draft={concurrencyDraft} highConcurrency={view.highConcurrency} concurrencyHint={view.concurrencyHint} onChange={setConcurrencyDraft} onBlur={() => setConcurrencyDraft(concurrencyOnBlur(concurrencyDraft, settings.settings.concurrency))} />
         </div>
-
-        {dataRoot && (
-          <div className="settings-section">
-            <DataRootSection actions={dataRoot} />
-          </div>
-        )}
-
-        <div className="settings-section">
-          <DiagnosticsSection />
-        </div>
-
-        <div className="settings-section">
-          <UsageSection />
-        </div>
+        {dataRoot && <div className="settings-section"><DataRootSection actions={dataRoot} /></div>}
+        <div className="settings-section"><DiagnosticsSection /></div>
+        <div className="settings-section"><UsageSection /></div>
         {error && <div className="form-alert form-alert-error">{error}</div>}
         <div className="modal-foot">
           <button onClick={onClose}>取消</button>

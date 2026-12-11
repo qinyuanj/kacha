@@ -18,7 +18,7 @@ import {
   jumpToTask, openBoardList, openFromList, openManageBoards, packMenuPick, redoOn, togglePackMenu, undoOn,
 } from "./appCallbacks";
 import { AppNotices, ArchivedBar, SaveFailureBar, UsageLimitBar } from "./appNotices";
-import { AppPackMenu, AppWorkspace } from "./appPanels";
+import { AppPackMenu, AppWorkspace } from "./appShell";
 import { AppShell } from "./appShell";
 import { appView, archivedAction, canvasBoard, createBoardOrExplain, dismissBoardNotice, focusFor, handledOf, lockedOf, orEmpty, settingsEnabled, updateNoticeOf, usageEnabled, usageNoticeOf, versionOrEmpty, versionOrUndefined } from "./appView";
 import { BoardContext, knownImageInfo, primeImageInfo, useBoardActions, useImageInfo, useImageInfos, useMissingImages, useStoredStatuses } from "./context";
