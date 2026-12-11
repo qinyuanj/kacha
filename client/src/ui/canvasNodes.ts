@@ -2,7 +2,7 @@
 // 只做派生，不写盘；画布组件把状态接线成 CanvasNodeInput，这里只按事实算出节点。
 import type { Node } from "@xyflow/react";
 import type { Board, BoardNode, PromptNode, ReferenceNode, ResultNode, TaskNode } from "../core/board";
-import { findModel, type CapabilityTable, type InputImageRule } from "../core/capabilities";
+import { findModel, isVideoModel, type CapabilityTable, type InputImageRule } from "../core/capabilities";
 import type { MenuFacts, MenuItem } from "../core/contextMenu";
 import { TASK_BUSY } from "../core/iterate";
 import {
@@ -13,9 +13,13 @@ import {
   imagePortIndex,
   imagePortSlots,
   inputRulesFor,
+  KEYFRAME_PORTS,
+  keyframeEdges,
+  keyframePortLabel,
   taskPorts,
   workflowOf,
 } from "../core/graph";
+import { videoModeOf } from "../core/video";
 import { renderedImageSize } from "../core/nodeSize";
 import { resolveFromRoot } from "../core/paths";
 import { nodeClassName, promptPortKind, type DragState } from "../core/ports";
@@ -25,7 +29,7 @@ import { nodeCopyDetail, nodeSummary, summaryTone, type NodeRunState } from "../
 import { defaultTaskModel, type Discovery } from "../core/settings";
 import { requestPreviewOf, sendPlanOf, taskView } from "../core/taskView";
 import type { ImageInfo } from "../shell/port";
-import type { ImagePortInfo, ImageSlotInfo, PromptReferenceGuideTask } from "./nodes";
+import type { ImagePortInfo, ImageSlotInfo, KeyframeSlotInfo, PromptReferenceGuideTask } from "./nodes";
 
 /** 尚未回传测量结果的节点：非空即可让 React Flow 保留内部已测得的 handleBounds（见 baseNodeOf 的 measured）。 */
 const NOT_MEASURED: { width?: number; height?: number } = {};
@@ -88,8 +92,13 @@ function isPromptPortEdge(edge: { from: [string, string]; to: [string, string] }
   return edge.from[0] === promptId && (edge.to[1] === "positive" || edge.to[1] === "negative");
 }
 
-/** 某任务接了哪些图片（按端口升序）：「图N」的序号与来源标签；读不到路径的来源不成为条目（叠加图不可点）。 */
+/** 某任务接了哪些图片（按端口升序）：「图N」的序号与来源标签；视频首尾帧模式不提供「图N」引导。 */
 function guideImagesOf(input: IndexedCanvasInput, taskId: string): PromptReferenceGuideTask["images"] {
+  const task = input.nodeById.get(taskId);
+  if (task?.type === "task") {
+    const model = findModel(input.table, task.model);
+    if (isVideoModel(model) && videoModeOf(task, model) !== "multi_reference") return [];
+  }
   return imageEdges(input.board, taskId).flatMap((imageEdge, index) => {
     const info = labelOf(input, imageEdge.from[0]);
     return info.absPath ? [{ port: index + 1, label: info.label, absPath: info.absPath, rects: imageEdge.region?.rects ?? [] }] : [];
@@ -186,7 +195,20 @@ function slotOf(input: IndexedCanvasInput, taskId: string, s: PortSlot): ImageSl
   };
 }
 
-/** 生成任务节点：端口、任务视图、锁定、工作流、端口槽、区域渲染、状态摘要、展开与运行按钮（与菜单同一条目）。 */
+function keyframeSlotsOf(input: IndexedCanvasInput, taskId: string): KeyframeSlotInfo[] {
+  const edges = keyframeEdges(input.board, taskId);
+  return KEYFRAME_PORTS.map((port) => {
+    const edge = edges.find((e) => e.to[1] === port);
+    return {
+      port,
+      label: keyframePortLabel(port),
+      filled: edge ? labelOf(input, edge.from[0]) : null,
+      edgeRef: edge ? { from: edge.from, to: edge.to } : null,
+    };
+  });
+}
+
+/** 生成任务节点：端口、任务视图、锁定、工作流、端口槽、关键帧槽、区域渲染、状态摘要、展开与运行按钮（与菜单同一条目）。 */
 function taskNodeOf(input: IndexedCanvasInput, n: TaskNode): Node {
   // 节点用缓存事实；运行前 App 逐张重新探测，同样的事实得出同样的原因。
   const view = taskView(input.board, input.table, n.id, { missingNodes: input.missing, alphaByNode: input.alphaByNode, discovery: input.discovery, concurrency: input.concurrency })!;
@@ -194,6 +216,7 @@ function taskNodeOf(input: IndexedCanvasInput, n: TaskNode): Node {
   const runState = input.runStateOf(n.id);
   const summary = nodeSummary(runState);
   const slots: ImageSlotInfo[] = imagePortSlots(input.board, input.table, n.id).map((s) => slotOf(input, n.id, s));
+  const keyframeSlots = keyframeSlotsOf(input, n.id);
   const locked = input.locked.has(n.id);
   const run: MenuItem = { action: "run", label: "运行", disabledReason: locked ? TASK_BUSY : null };
   return {
@@ -209,6 +232,7 @@ function taskNodeOf(input: IndexedCanvasInput, n: TaskNode): Node {
       sendPlan: sendPlanOf(input.board, input.table, n.id),
       requestPreview: requestPreviewOf(input.board, input.table, n.id),
       slots,
+      keyframeSlots,
       regionRender: render,
       hasPositive: input.board.edges.some((e) => e.to[0] === n.id && e.to[1] === "positive"),
       status: input.statusOf(n.id),

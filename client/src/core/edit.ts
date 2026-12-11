@@ -8,6 +8,7 @@ import { syncAutoRatios } from "./autoRatio";
 import { taskCount, type Board, type BoardEdge, type PortRef, type PromptNode, type Region, type TaskNode, type VideoParams } from "./board";
 import { findModel, isVideoModel, type CapabilityTable, type ModelCapability } from "./capabilities";
 import { defaultVideoParams, normalizeVideoParams } from "./video";
+import { modelSwitchConflict, videoModeSwitchConflict } from "./videoSwitch";
 import { attachReferences, newTask } from "./dragCreate";
 import { canConnect, connect, disconnect, forkPrompt, moveImagePort, removeNodes, splitReferenceRefusal, syncImagePorts, workflowOf, type Connection } from "./graph";
 import { countLabel, MERGE_PAUSE_MS, type UserChange } from "./history";
@@ -93,10 +94,10 @@ export type BoardChange =
   /** 份数：正整数；可选范围（不超过并发上限）由控件约束，核心不按页面设置改写。 */
   | { kind: "setCount"; taskId: string; count: number }
   | { kind: "setTaskFlag"; taskId: string; flag: "layer_decomposition" | "transparent_background" | "layer_text_recognition"; value: boolean }
-  /** 切换任务节点的模型，并记为画板最近选择（视频模型不写入画板最近选择）。 */
-  | { kind: "setModel"; taskId: string; model: string }
-  /** 更新视频生成任务的参数（分辨率档、宽高比、时长、原生音频、输入模式）。 */
-  | { kind: "setVideoParams"; taskId: string; patch: Partial<VideoParams> }
+  /** 切换任务节点的模型，并记为画板最近选择（视频模型不写入画板最近选择）；disconnectConflicts 为 true 时原子断开不兼容图片连线。 */
+  | { kind: "setModel"; taskId: string; model: string; disconnectConflicts?: boolean }
+  /** 更新视频生成任务的参数（分辨率档、宽高比、时长、原生音频、输入模式）；切模式时 disconnectConflicts 为 true 才原子断开互斥连线。 */
+  | { kind: "setVideoParams"; taskId: string; patch: Partial<VideoParams>; disconnectConflicts?: boolean }
   | { kind: "moveImagePort"; taskId: string; from: number; to: number }
   | { kind: "setRegion"; edge: EdgeRef; region: Region | null }
   /** 编辑已提交过的提示词节点，选「断开并分叉」。 */
@@ -478,8 +479,11 @@ function switchTaskModel(task: TaskNode, nextModelId: string, nextModel: ModelCa
 }
 
 function modelDraft(board: Board, change: ChangeOf<"setModel">, env: EditEnv): Draft {
+  const conflict = modelSwitchConflict(board, env.table, change.taskId, change.model);
+  if (conflict && !change.disconnectConflicts) return { board, hint: conflict.message };
   const target = findModel(env.table, change.model);
-  const next = mapTask(board, change.taskId, (t) => switchTaskModel(t, change.model, target));
+  const baseBoard = conflict ? { ...board, edges: disconnect(board, conflict.edges) } : board;
+  const next = mapTask(baseBoard, change.taskId, (t) => switchTaskModel(t, change.model, target));
   if (next === board) return { board, step: { label: "切换模型" } };
   // 视频模型不写入画板级 last_model，确保新建任务默认与回落始终保持图片模型。
   const nextBoard = isVideoModel(target) ? next : { ...next, last_model: change.model };
@@ -504,14 +508,22 @@ function validDurationPatch(duration: VideoParams["duration"] | undefined): bool
 
 function videoParamsDraft(board: Board, change: ChangeOf<"setVideoParams">, env: EditEnv): Draft {
   if (!validDurationPatch(change.patch.duration)) return { board };
-  const next = mapTask(board, change.taskId, (t) => {
-    const model = findModel(env.table, t.model);
-    if (!isVideoModel(model)) return t;
+  const task = board.nodes.find((n): n is TaskNode => n.id === change.taskId && n.type === "task");
+  const model = task && findModel(env.table, task.model);
+  if (!task || !isVideoModel(model)) return { board };
+  const nextMode = change.patch.mode;
+  if (nextMode !== undefined && !model.video.workflows.includes(nextMode)) {
+    return { board, hint: "当前模型不支持该视频输入模式" };
+  }
+  const conflict = nextMode !== undefined ? videoModeSwitchConflict(board, env.table, change.taskId, nextMode) : null;
+  if (conflict && !change.disconnectConflicts) return { board, hint: conflict.message };
+  const baseBoard = conflict ? { ...board, edges: disconnect(board, conflict.edges) } : board;
+  const next = mapTask(baseBoard, change.taskId, (t) => {
     const current = t.video ?? defaultVideoParams(model.video);
     const merged: VideoParams = { ...current, ...change.patch };
     return sameVideoParams(t.video, merged) ? t : { ...t, video: merged };
   });
-  return { board: next, step: { label: "修改视频参数" } };
+  return { board: next, step: { label: nextMode !== undefined ? "切换视频输入模式" : "修改视频参数" } };
 }
 
 function edgeDraft(board: Board, change: ChangeOf<"moveImagePort" | "setRegion">): Draft {

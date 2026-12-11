@@ -2,7 +2,7 @@
 // 行与勾选集合的更新各自收成小单元：父组件只管「谁勾着、谁展开着」，判断留在纯函数里。
 import { useState } from "react";
 import { toggled } from "../core/collections";
-import type { ConfirmItem } from "../core/submission";
+import type { ConfirmItem, VideoConfirmInfo } from "../core/submission";
 import { ItemProblems, SendTextBody } from "./SendTextDialog";
 import { closeOnBackdrop, useModalFocus } from "./useModalFocus";
 
@@ -24,7 +24,27 @@ function selectedTaskIds(items: ConfirmItem[], checked: ReadonlySet<string>): st
   return items.filter((item) => item.reasons.length === 0 && checked.has(item.taskId)).map((item) => item.taskId);
 }
 
-/** 一行任务：勾选框、编号、模型、首行、参考图角标、阻断原因与可折叠的完整发送文本。 */
+function VideoConfirmHighlight({ video }: { video: VideoConfirmInfo }) {
+  const truncated = video.copiesActual < video.copiesSet;
+  return (
+    <div className="confirm-video-highlight" data-testid="video-confirm-highlight">
+      <span className="confirm-video-pill confirm-video-copies">
+        本次 <strong>{video.copiesActual} 份</strong>
+        {truncated && (
+          <span className="confirm-video-truncated">（设定 {video.copiesSet} 份，受并发上限截断）</span>
+        )}
+      </span>
+      <span className="confirm-video-pill confirm-video-duration">
+        单条时长 <strong>{video.durationLabel}</strong>
+      </span>
+      <span className="confirm-video-meta muted small">
+        {video.modeLabel} · {video.inputSummary}
+      </span>
+    </div>
+  );
+}
+
+/** 一行任务：勾选框、编号、模型、首行、参考图/视频角标、阻断原因与可折叠的完整发送文本。 */
 function RunConfirmRow(input: {
   item: ConfirmItem;
   index: number;
@@ -43,8 +63,13 @@ function RunConfirmRow(input: {
         <span className="muted">#{index + 1}</span>
         <strong>{item.modelName}</strong>
         <span className="confirm-line">{item.firstLine || <span className="muted">（无提示词）</span>}</span>
-        {references > 0 && <span className="badge">{references} 张参考图</span>}
+        {item.video ? (
+          <span className="badge">{item.video.inputSummary}</span>
+        ) : (
+          references > 0 && <span className="badge">{references} 张参考图</span>
+        )}
       </label>
+      {item.video && <VideoConfirmHighlight video={item.video} />}
       <ItemProblems item={item} />
       <button className="link small" onClick={onExpand}>
         {open ? "收起发送文本" : "展开完整发送文本"}
@@ -56,7 +81,7 @@ function RunConfirmRow(input: {
 
 export function RunConfirmDialog({ items, scope, onConfirm, onCancel }: Props) {
   const [checked, setChecked] = useState(() => runnableTaskIds(items));
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(items.filter((item) => item.video).map((item) => item.taskId)));
   const modalProps = useModalFocus({ onClose: onCancel });
   const blocked = items.filter((item) => item.reasons.length > 0).length;
   const toggleCheck = (taskId: string) => setChecked((current) => toggled(current, taskId));

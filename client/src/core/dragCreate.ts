@@ -3,7 +3,7 @@
 import type { Board, ReferenceNode, TaskNode } from "./board";
 import { findModel, type CapabilityTable } from "./capabilities";
 import type { MenuItem } from "./contextMenu";
-import { canConnect, connect, IMAGE_PORT_PREFIX, imageEdges, imagePortIndex, syncImagePorts, type Connection, type Verdict } from "./graph";
+import { canConnect, connect, imageEdges, imagePortIndex, isKeyframePort, nextImageTargetHandle, syncImagePorts, type Connection, type Verdict } from "./graph";
 import { LOCKED_HINT, userEdge, type Outcome } from "./iterate";
 import { COLUMN_GAP, placeNear, TASK_NODE_SIZE } from "./layout";
 import { defaultTaskModel, type Discovery } from "./settings";
@@ -23,8 +23,12 @@ export function dragCreateItems(board: Board, from: DragFrom): MenuItem[] {
     if (node.type === "prompt") return [{ action: "newTask", label: "新建生成任务", disabledReason: null }];
     return [];
   }
-  if (node.type === "task" && imagePortIndex(from.handleId) === imageEdges(board, node.id).length) {
-    return [{ action: "addReferences", label: "添加参考图…", disabledReason: null }];
+  if (node.type === "task") {
+    const emptyImagePort = imagePortIndex(from.handleId) === imageEdges(board, node.id).length;
+    const emptyKeyframePort = isKeyframePort(from.handleId) && !board.edges.some((e) => e.to[0] === node.id && e.to[1] === from.handleId);
+    if (emptyImagePort || emptyKeyframePort) {
+      return [{ action: "addReferences", label: "添加参考图…", disabledReason: null }];
+    }
   }
   return [];
 }
@@ -42,7 +46,7 @@ export function cardDropConnection(
 ): { ok: true; connection: Connection } | Extract<Verdict, { ok: false }> | null {
   if (from.type !== "source" || board.nodes.find((n) => n.id === cardId)?.type !== "task") return null;
   const source = board.nodes.find((n) => n.id === from.nodeId);
-  const targetHandle = source?.type === "prompt" ? "positive" : source?.type === "reference" || source?.type === "result" ? `${IMAGE_PORT_PREFIX}${imageEdges(board, cardId).length}` : null;
+  const targetHandle = source?.type === "prompt" ? "positive" : source?.type === "reference" || source?.type === "result" ? nextImageTargetHandle(board, table, cardId) : null;
   if (targetHandle === null) return null;
   if (locked.has(cardId)) return { ok: false, reason: LOCKED_HINT };
   const connection: Connection = { source: from.nodeId, sourceHandle: from.handleId, target: cardId, targetHandle };
@@ -98,7 +102,7 @@ export function attachReferences(
   let next: Board = { ...board, nodes: [...board.nodes, ...placed] };
   if (locked.has(taskId)) return { board: next, reason: LOCKED_HINT };
   for (const ref of placed) {
-    const c: Connection = { source: ref.id, sourceHandle: "out", target: taskId, targetHandle: `${IMAGE_PORT_PREFIX}${imageEdges(next, taskId).length}` };
+    const c: Connection = { source: ref.id, sourceHandle: "out", target: taskId, targetHandle: nextImageTargetHandle(next, table, taskId) };
     const verdict = canConnect(next, table, c);
     if (!verdict.ok) return { board: syncImagePorts(next), reason: verdict.reason };
     next = { ...next, edges: connect(next, c) };

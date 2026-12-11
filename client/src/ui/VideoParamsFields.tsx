@@ -1,9 +1,9 @@
 // 视频生成任务节点的参数控件：分辨率档、宽高比（含无图自动解析展示）、时长（快捷档 / 自动 / 整秒）与原生音频开关。
 import { useEffect, useRef, useState } from "react";
-import type { TaskNode, VideoDuration, VideoParams } from "../core/board";
+import type { TaskNode, VideoDuration, VideoInputMode, VideoParams } from "../core/board";
 import { isSupported, type VideoCapability } from "../core/capabilities";
 import type { BoardChange } from "../core/edit";
-import { defaultVideoParams } from "../core/video";
+import { defaultVideoParams, VIDEO_INPUT_MODES, videoModeLabel } from "../core/video";
 
 function commitSecondsDraft(draft: string | null, current: VideoDuration, min: number, max: number): number | null {
   const trimmed = draft?.trim() ?? "";
@@ -72,9 +72,10 @@ interface VideoParamsFieldsProps {
   hasImages: boolean;
   locked: boolean;
   apply: (change: BoardChange) => void;
+  onSwitchMode: (mode: VideoInputMode) => void;
 }
 
-export function VideoParamsFields({ node, video, hasImages, locked, apply }: VideoParamsFieldsProps) {
+export function VideoParamsFields({ node, video, hasImages, locked, apply, onSwitchMode }: VideoParamsFieldsProps) {
   const params: VideoParams = node.video ?? defaultVideoParams(video);
   const patch = (next: Partial<VideoParams>) => apply({ kind: "setVideoParams", taskId: node.id, patch: next });
   const autoRatioText = hasImages ? "自动（跟随输入图）" : `自动（${video.fallback_ratio}）`;
@@ -83,6 +84,31 @@ export function VideoParamsFields({ node, video, hasImages, locked, apply }: Vid
 
   return (
     <div className="video-params nodrag">
+      <div className="field video-mode-field">
+        <span className="field-label">输入</span>
+        <div className="video-mode-tabs" role="group" aria-label="视频输入模式">
+          {VIDEO_INPUT_MODES.map((mode) => {
+            const supported = video.workflows.includes(mode);
+            const active = params.mode === mode;
+            return (
+              <button
+                key={mode}
+                type="button"
+                className={`video-duration-preset ${active ? "active" : ""}`}
+                aria-pressed={active}
+                disabled={locked || !supported}
+                title={supported ? undefined : `当前模型不支持${videoModeLabel(mode)}模式`}
+                onClick={() => {
+                  if (!active) onSwitchMode(mode);
+                }}
+              >
+                {videoModeLabel(mode)}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       <div className="field size-field">
         <select
           aria-label="分辨率档"

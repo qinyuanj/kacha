@@ -1,7 +1,21 @@
 // 视频任务参数的安全默认值、归一化、无图自动比例解析、校验与白话摘要。
 // 供 edit / taskView / submission / sendSummary / VideoParamsFields 共用。
-import type { VideoDuration, VideoInputMode, VideoParams } from "./board";
-import { isSupported, type VideoCapability } from "./capabilities";
+import type { TaskNode, VideoDuration, VideoInputMode, VideoParams } from "./board";
+import { isSupported, isVideoModel, type ModelCapability, type VideoCapability } from "./capabilities";
+
+/** 视频输入模式列表（顺序与界面分段控件一致）。 */
+export const VIDEO_INPUT_MODES: readonly VideoInputMode[] = ["keyframe", "multi_reference"];
+
+/** 视频输入模式的中文展示名。 */
+export function videoModeLabel(mode: VideoInputMode): string {
+  return mode === "keyframe" ? "首尾帧" : "多参考";
+}
+
+/** 推导视频任务节点当前的有效输入模式；非视频模型为 null。 */
+export function videoModeOf(task: TaskNode, model: ModelCapability | undefined): VideoInputMode | null {
+  if (!isVideoModel(model)) return null;
+  return task.video?.mode ?? defaultVideoMode(model.video);
+}
 
 /** 模型默认的视频输入模式：声明了关键帧则取 keyframe，否则取 multi_reference。 */
 export function defaultVideoMode(video: VideoCapability): VideoInputMode {

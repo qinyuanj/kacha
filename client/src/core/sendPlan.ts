@@ -2,10 +2,12 @@
 // 不认识画板、不认识 task.json：调用方给出模型与已展开的端口槽（画板上由 expandImageEdges、重新生成时由 slotsFromReferences 构造）。
 // 两套序号：用户序号（「图N」，只数用户图片连线）与发送序号（叠加图紧随原图的实际发送顺序）；发送文本里一律是发送序号。
 // 文本改写与引用校验共用同一正则、同一组固定句、同一张用户序号 → 发送序号换算表。
-import { isSupported, workflowFor, type ModelCapability, type WorkflowName } from "./capabilities";
+import type { VideoInputMode } from "./board";
+import { isSupported, isVideoModel, workflowFor, type ModelCapability, type VideoCapability, type VideoWorkflow, type WorkflowName } from "./capabilities";
 import { isFlashShape } from "./gateway";
 import { REGION_COLORS } from "./overlay";
 import { firstRegionOf, type SlotRef } from "./region";
+import { defaultVideoMode } from "./video";
 
 export type PromptLanguage = "zh" | "en";
 
@@ -23,9 +25,11 @@ export interface SendPlan {
   /** 走请求体原生字段的负向提示词；负向拼进文本或为空时为 null。 */
   nativeNegativePrompt: string | null;
   workflow: WorkflowName;
+  /** 视频模型实际工作流（文生视频 / 首尾帧 / 多参考）；图片模型为 undefined。 */
+  videoWorkflow?: VideoWorkflow;
   /** 该工作流下模型不支持原生负向：负向（非空时）拼进发送文本。 */
   negativeInlined: boolean;
-  /** 实际发给模型的参考图张数（含叠加图）。 */
+  /** 实际发给模型的参考图（或关键帧）张数（图片模型含叠加图）。 */
   referenceCount: number;
   referenceProblems: ReferenceProblems;
 }
@@ -83,6 +87,10 @@ export interface PlanOptions {
   chained?: boolean;
   /** 显式控制各类自动拼接的前后缀；缺省全部开启。 */
   promptOptions?: Partial<PromptOptions>;
+  /** 视频输入模式（仅视频模型生效；缺省按模型默认模式）。 */
+  videoMode?: VideoInputMode;
+  /** 视频关键帧模式下接入的关键帧张数（0–2；仅用于推导文生视频 vs 关键帧工作流与计数）。 */
+  keyframeCount?: number;
 }
 
 /**
@@ -106,13 +114,59 @@ function planNote(model: ModelCapability, slots: SlotRef[], language: ReturnType
   return single ? singleImageNote(language) : referenceNote(slots.length, language);
 }
 
-/** 负向提示词内联到正文的尾巴；服务端支持原生负向时不内联。 */
+/** 负向提示词内联到正文的尾巴；服务端支持原生负向或负向为空时不内联。 */
 function negativeSuffix(negativeInlined: boolean, negativePrompt: string, language: ReturnType<typeof promptLanguage>): string {
-  if (!negativeInlined || !negativePrompt) return "";
+  if (!negativeInlined || !negativePrompt.trim()) return "";
   return `\n${language === "en" ? "Avoid: " : "避免出现："}${negativePrompt}`;
 }
 
+const EMPTY_REF_PROBLEMS: ReferenceProblems = { issues: [], warnings: [], unreferenced: [] };
+
+/**
+ * 视频发送计划：跳过图片编辑专属参考图说明前缀、区域固定句与链式一致性句；
+ * 无原生负向字段时沿用既有规则将非空负向内联拼入发送文本；
+ * 仅在 multi_reference 模式下校验「图N」引用越界与未引用，keyframe 模式不要求出现「图N」。
+ */
+function planVideoSend(
+  model: ModelCapability & { video: VideoCapability },
+  slots: SlotRef[],
+  prompt: string,
+  negativePrompt: string,
+  options: PlanOptions,
+): SendPlan {
+  const language = promptLanguage(prompt);
+  const mode = options.videoMode ?? defaultVideoMode(model.video);
+  const negativeInlined = !isSupported(model.video.supports_negative_prompt);
+  const suffix = negativeSuffix(negativeInlined, negativePrompt, language);
+  const nativeNegativePrompt = !negativeInlined && negativePrompt.trim() ? negativePrompt : null;
+  if (mode === "keyframe") {
+    const referenceCount = options.keyframeCount ?? 0;
+    return {
+      text: `${prompt}${suffix}`,
+      nativeNegativePrompt,
+      workflow: workflowFor(referenceCount),
+      videoWorkflow: referenceCount > 0 ? "keyframe" : "text_to_video",
+      negativeInlined,
+      referenceCount,
+      referenceProblems: EMPTY_REF_PROBLEMS,
+    };
+  }
+  const map = imageRefMap(slots);
+  const referenceCount = map.length;
+  const body = rewriteImageRefs(prompt, map);
+  return {
+    text: `${body}${suffix}`,
+    nativeNegativePrompt,
+    workflow: workflowFor(referenceCount),
+    videoWorkflow: referenceCount > 0 ? "multi_reference" : "text_to_video",
+    negativeInlined,
+    referenceCount,
+    referenceProblems: referenceProblemsOf(model, slots, prompt, false),
+  };
+}
+
 export function planSend(model: ModelCapability, slots: SlotRef[], prompt: string, negativePrompt: string, options: PlanOptions = {}): SendPlan {
+  if (isVideoModel(model)) return planVideoSend(model, slots, prompt, negativePrompt, options);
   const language = promptLanguage(prompt);
   const workflow = workflowFor(slots.length);
   const negativeInlined = !isSupported(model.workflows[workflow].supports_negative_prompt);
@@ -147,9 +201,9 @@ function injectedReferences(model: ModelCapability | undefined, slots: SlotRef[]
   });
 }
 
-/** 红是硬阻断，只认用户明确写的 @图N；「地图5」之类的普通文字不拦。 */
+/** 红是硬阻断：Flash 与视频多参考认图N / @图N / Image N（排除「地图5」等词），其余图片模型只认明确写的 @图N。 */
 function taggedIndexes(model: ModelCapability | undefined, prompt: string): number[] {
-  const pattern = isFlashShape(model) ? REFERENCE : TAG;
+  const pattern = isFlashShape(model) || isVideoModel(model) ? REFERENCE : TAG;
   return [...prompt.matchAll(pattern)].map((m) => Number(m.groups ? m.groups.tagged ?? m.groups.zhN ?? m.groups.enN : m[1]));
 }
 
