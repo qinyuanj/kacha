@@ -1,0 +1,152 @@
+// 预览弹窗的矩形几何、区域拖拽、图层样式与导出逻辑。
+import { toggled } from "../core/collections";
+import { errorText } from "../core/errors";
+import type { TextRunStyle } from "../core/gateway";
+import { MAX_REGIONS } from "../core/overlay";
+import type { LayerRecord } from "../core/taskDir";
+import type { ImageInfo, SaveCopyOutcome } from "../shell/port";
+import type { RegionTarget } from "./PreviewDialog";
+
+export type Rect01 = [number, number, number, number];
+export interface Point01 { x: number; y: number }
+export type Corner = "nw" | "ne" | "sw" | "se";
+export type RegionMode = "overlay" | "bbox" | "point";
+
+export type Drag =
+  | { kind: "draw"; start: Point01; current: Point01 }
+  | { kind: "move"; index: number; start: Point01; origin: Rect01; current: Point01 }
+  | { kind: "resize"; index: number; corner: Corner; origin: Rect01; current: Point01 };
+
+export interface DragHandle { index: number; corner?: Corner }
+export interface PreviewEditState { editing: RegionTarget | null; regionMode: RegionMode; rects: Rect01[]; selected: number | null; drag: Drag | null }
+export interface PreviewExportPort { saveCopyAs(absPath: string): Promise<SaveCopyOutcome>; downloadImage(path: string): Promise<SaveCopyOutcome> }
+export interface LayerStyle { visibility?: "hidden"; inset?: string; left?: string; top?: string; width?: string; height?: string; zIndex?: number }
+
+export const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+export const dragRect = (a: Point01, b: Point01): Rect01 => [clamp01(Math.min(a.x, b.x)), clamp01(Math.min(a.y, b.y)), clamp01(Math.max(a.x, b.x)), clamp01(Math.max(a.y, b.y))];
+export const isMeaningful = (r: Rect01, min = 0.01): boolean => r[2] - r[0] >= min && r[3] - r[1] >= min;
+
+export function moveRect(r: Rect01, dx: number, dy: number): Rect01 {
+  const w = r[2] - r[0], h = r[3] - r[1];
+  const x1 = Math.min(1 - w, Math.max(0, r[0] + dx)), y1 = Math.min(1 - h, Math.max(0, r[1] + dy));
+  return [x1, y1, x1 + w, y1 + h];
+}
+
+export function resizeRect(r: Rect01, corner: Corner, to: Point01): Rect01 {
+  const x = clamp01(to.x), y = clamp01(to.y), [x1, y1, x2, y2] = r;
+  const xs: [number, number] = corner === "nw" || corner === "sw" ? [x, x2] : [x1, x];
+  const ys: [number, number] = corner === "nw" || corner === "ne" ? [y, y2] : [y1, y];
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+}
+
+export function dragHandleOf(target: EventTarget | null): DragHandle | null {
+  const handle = target instanceof Element ? target.closest<HTMLElement>("[data-rect-index]") : null;
+  if (!handle) return null;
+  const index = Number(handle.dataset.rectIndex);
+  const corner = handle.dataset.corner as Corner | undefined;
+  return corner ? { index, corner } : { index };
+}
+
+export function startDrag(handle: DragHandle | null, rects: readonly Rect01[], at: Point01): Drag {
+  if (handle?.corner) return { kind: "resize", index: handle.index, corner: handle.corner, origin: rects[handle.index], current: at };
+  if (handle) return { kind: "move", index: handle.index, start: at, origin: rects[handle.index], current: at };
+  return { kind: "draw", start: at, current: at };
+}
+
+export function rectsAfterDrag(drag: Drag, rects: readonly Rect01[], at: Point01): Rect01[] {
+  if (drag.kind === "draw") {
+    const drawn = dragRect(drag.start, at);
+    return isMeaningful(drawn) ? [...rects, drawn] : [...rects];
+  }
+  if (drag.kind === "move") {
+    const moved = moveRect(drag.origin, at.x - drag.start.x, at.y - drag.start.y);
+    return rects.map((r, i) => (i === drag.index ? moved : r));
+  }
+  const resized = resizeRect(drag.origin, drag.corner, at);
+  return rects.map((r, i) => (i === drag.index ? resized : r));
+}
+
+export function shownRects(drag: Drag | null, rects: readonly Rect01[]): Rect01[] {
+  const shown = rects.map((r, i) => {
+    if (drag?.kind === "move" && drag.index === i) return moveRect(drag.origin, drag.current.x - drag.start.x, drag.current.y - drag.start.y);
+    if (drag?.kind === "resize" && drag.index === i) return resizeRect(drag.origin, drag.corner, drag.current);
+    return r;
+  });
+  if (drag?.kind === "draw") shown.push(dragRect(drag.start, drag.current));
+  return shown;
+}
+
+export const regionModeOf = (t: { render: string; coordinateKind?: "point" | "bbox" }): RegionMode =>
+  t.render === "bbox_tag" ? (t.coordinateKind ?? "bbox") : "overlay";
+
+export const regionSetting = (rects: readonly Rect01[], mode: RegionMode) =>
+  !rects.length ? null : mode === "overlay" ? { rects: [...rects], render: "highlight_overlay" as const } : { rects: [...rects], render: "bbox_tag" as const, coordinate_kind: mode };
+
+export const overRegionLimit = (count: number): boolean => count > MAX_REGIONS;
+export const startEditState = (target: RegionTarget): PreviewEditState => ({
+  editing: target, regionMode: regionModeOf(target), rects: target.rects.map((r) => [...r] as Rect01), selected: null, drag: null,
+});
+export const editStateOf = (target: RegionTarget) => {
+  const { editing, regionMode, rects, selected } = startEditState(target);
+  return { editing, regionMode, rects, selected };
+};
+export const initialEditTarget = (req: { edit?: RegionTarget }) =>
+  req.edit ? editStateOf(req.edit) : { editing: null, regionMode: "overlay" as RegionMode, rects: [] as Rect01[] };
+
+export function pointAt(stage: { current: HTMLImageElement | null }, e: { clientX: number; clientY: number }): Point01 {
+  const box = stage.current!.getBoundingClientRect();
+  return { x: clamp01((e.clientX - box.left) / box.width), y: clamp01((e.clientY - box.top) / box.height) };
+}
+
+export function startDragAt(state: PreviewEditState, target: EventTarget | null, at: Point01): { selected: number | null; drag: Drag } {
+  const handle = dragHandleOf(target);
+  return { selected: handle ? handle.index : null, drag: startDrag(handle, state.rects, at) };
+}
+
+export const dragPoint = (drag: Drag, at: Point01): Drag => ({ ...drag, current: at });
+export const rectsAfter = (drag: Drag, rects: Rect01[], at: Point01): Rect01[] => rectsAfterDrag(drag, rects, at);
+export const toggleChecked = (checked: ReadonlySet<number>, index: number): Set<number> => toggled(checked, index);
+export const toggleSolo = (solo: number | null, index: number): number | null => (solo === index ? null : index);
+export const removeSelected = (rects: Rect01[], selected: number | null): Rect01[] => (selected === null ? rects : rects.filter((_, i) => i !== selected));
+export const clearRects = (): Rect01[] => [];
+export const regionChange = (edge: RegionTarget["edgeRef"], rects: Rect01[], mode: RegionMode) => ({ kind: "setRegion" as const, edge, region: regionSetting(rects, mode) });
+export const targetLabel = (t: RegionTarget): string => (t.rects.length > 0 ? `${t.label}（${t.rects.length} 区域）` : t.label);
+export const pickedLayerIndex = (pickSource: number, layerCount: number): number | null => (pickSource <= 0 || pickSource > layerCount ? null : pickSource);
+export const previewLayers = (layers: { record: LayerRecord; absPath: string }[] | undefined) => layers ?? [];
+export const previewTargets = (targets: RegionTarget[] | undefined) => targets ?? [];
+export const previewOutlines = (outlines: Rect01[] | undefined) => outlines ?? [];
+export const exportOneLabel = "保存";
+export const alphaBadgeText = "透明";
+
+export function layerStyleOf(layer: LayerRecord, baseInfo: ImageInfo | null | undefined): LayerStyle | undefined {
+  const box = layer.bounding_box;
+  if (Array.isArray(box)) return undefined;
+  if (!baseInfo) return { visibility: "hidden" };
+  const [l, t, r, b] = box.absolute;
+  return { inset: "auto", left: `${(l / baseInfo.width) * 100}%`, top: `${(t / baseInfo.height) * 100}%`, width: `${((r - l) / baseInfo.width) * 100}%`, height: `${((b - t) / baseInfo.height) * 100}%`, zIndex: layer.z_index };
+}
+
+const OCR_STYLE_LABELS: [keyof TextRunStyle, string][] = [["bold", "粗体"], ["italic", "斜体"], ["underline", "下划线"], ["strikethrough", "删除线"], ["shadow", "阴影"], ["translucent", "半透明"]];
+export const layerName = (layer: LayerRecord, index: number): string => layer.name ?? `图层${index + 1}`;
+export const layerOcrText = (layer: LayerRecord): string | null => layer.text_recognition?.text.trim() || null;
+export const layerOcrStyles = (layer: LayerRecord): string[] => {
+  const runs = layer.text_recognition?.lines.flatMap((line) => line.runs) ?? [];
+  return OCR_STYLE_LABELS.filter(([k]) => runs.some((r) => r.style?.[k] === true)).map(([, label]) => label);
+};
+export const baseImagePath = (req: { absPath: string }, layers: readonly { absPath: string }[], solo: number | null): string =>
+  solo === null ? req.absPath : layers[solo].absPath;
+export const baseImageAlt = (req: { title: string }, layers: readonly { record: LayerRecord }[], solo: number | null): string =>
+  solo === null ? req.title : layers[solo].record.file;
+
+async function runExport(toast: (m: string) => void, setBusy: (b: boolean) => void, fn: () => Promise<string | null>) {
+  setBusy(true);
+  try { const done = await fn(); if (done) toast(done); }
+  catch (e) { toast(`导出失败：${errorText(e)}`); }
+  finally { setBusy(false); }
+}
+
+export const exportOneImage = (port: PreviewExportPort, toast: (m: string) => void, setBusy: (b: boolean) => void, absPath: string) =>
+  runExport(toast, setBusy, async () => ((await port.saveCopyAs(absPath)).kind === "cancelled" ? null : "已开始下载"));
+
+export const exportAllImages = (port: PreviewExportPort, toast: (m: string) => void, setBusy: (b: boolean) => void, absPath: string) =>
+  runExport(toast, setBusy, async () => ((await port.downloadImage(absPath)).kind === "cancelled" ? null : "已保存：底图、全部图层与图层清单（zip）"));

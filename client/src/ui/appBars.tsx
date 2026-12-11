@@ -2,7 +2,7 @@
 import type { Board } from "../core/board";
 import type { SizeTier } from "../core/boardSize";
 import { ARCHIVE_TEXT, MANAGE_BOARDS_TEXT, usageLimitText } from "./boardText";
-import { saveFailureNotice } from "./appUiState";
+import { saveFailureNotice } from "./appHelpers";
 import type { UpdateStatusView } from "./updateView";
 
 /** 保存失败的画板：说明与操作按钮。 */

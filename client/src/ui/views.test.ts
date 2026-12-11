@@ -12,6 +12,14 @@ import { dismissible, estimateText, exportButtonLabel, exportSummary, progressMa
 import { applyPasteEffect, decideClipboardPaste, pasteEffect, pastePosition } from "./canvasPasteApply";
 import { canvasClassName, canvasEdges, canvasThemeProps, clientPointOf, dropTargetAt, edgeIdOf, posOf } from "./canvasPoint";
 import { copyOutcome, imageCopyFailureText, imageFormatOf } from "./copySelection";
+import { decideRegenerate, decideRun, modalOpenOf, packExportDisabled, readStartup, restorePlan, saveFailureNotice, shouldRecordVersion, uiStateOf, uiStateText, usageNoticeVisible } from "./appHelpers";
+import {
+  baseImageAlt, baseImagePath, clearRects, dragPoint, editStateOf, exportAllImages, exportOneImage,
+  initialEditTarget, layerName, layerOcrStyles, layerOcrText, layerStyleOf, overRegionLimit,
+  pickedLayerIndex, pointAt, previewLayers, previewOutlines, previewTargets, rectsAfter, regionChange,
+  removeSelected, shownRects, startDragAt, targetLabel, toggleChecked, toggleSolo,
+} from "./previewLogic";
+import { BUILTIN_TABLE } from "../core/capabilities";
 import { concurrencyOnBlur, connectionText, discoveryText, settingsFileProblem, settingsPanelView, settingsToSave } from "./settingsPanelView";
 import { updateButtonView, updateSectionView, updateStatusView } from "./updateView";
 import { canClean, cleanUnreferenced, cleanupNote, limitDraftOf, parseLimitDraft, unreadableNotice, unreferencedSummary, usageBreakdown, usageByDate, usageNoticeOf } from "./usageView";
@@ -226,5 +234,98 @@ describe("UI 视图与纯逻辑合集", () => {
     document.elementFromPoint = vi.fn(() => panel);
     expect(dropTargetAt({ x: 0, y: 0 })).toBeNull();
     rf.remove();
+  });
+
+  it("previewLogic 与 appHelpers", async () => {
+    const target = { label: "图1", edgeRef: { from: ["r1", "out"] as [string, string], to: ["t1", "image:0"] as [string, string] }, rects: [[0.1, 0.1, 0.5, 0.5] as [number, number, number, number]], render: "bbox_tag" as const, coordinateKind: "point" as const, firstRegion: 0 };
+    const st = editStateOf(target);
+    expect(st.regionMode).toBe("point");
+    expect(initialEditTarget({}).editing).toBeNull();
+    expect(initialEditTarget({ edit: target }).editing).toBe(target);
+    expect(targetLabel(target)).toContain("1 区域");
+    expect(targetLabel({ ...target, rects: [] })).toBe("图1");
+    expect(overRegionLimit(99)).toBe(true);
+    expect(regionChange(target.edgeRef, [], "overlay").region).toBeNull();
+    expect(regionChange(target.edgeRef, [[0, 0, 1, 1]], "overlay").region?.render).toBe("highlight_overlay");
+    expect(regionChange(target.edgeRef, [[0, 0, 1, 1]], "bbox").region?.render).toBe("bbox_tag");
+    expect(clearRects()).toEqual([]);
+    expect(removeSelected([[0, 0, 1, 1]], null)).toHaveLength(1);
+    expect(removeSelected([[0, 0, 1, 1]], 0)).toHaveLength(0);
+    expect(toggleChecked(new Set([0]), 0).size).toBe(0);
+    expect(toggleSolo(1, 1)).toBeNull();
+    expect(toggleSolo(null, 1)).toBe(1);
+    expect(pickedLayerIndex(0, 2)).toBeNull();
+    expect(pickedLayerIndex(1, 2)).toBe(1);
+    expect(previewLayers(undefined)).toEqual([]);
+    expect(previewTargets(undefined)).toEqual([]);
+    expect(previewOutlines(undefined)).toEqual([]);
+
+    const el = document.createElement("div");
+    el.dataset.rectIndex = "0";
+    const cornerEl = document.createElement("div");
+    cornerEl.dataset.rectIndex = "0";
+    cornerEl.dataset.corner = "nw";
+    const fullState = { ...st, drag: null };
+    const drawD = startDragAt(fullState, null, { x: 0.2, y: 0.2 }).drag;
+    const moveD = startDragAt(fullState, el, { x: 0.2, y: 0.2 }).drag;
+    const resD = startDragAt(fullState, cornerEl, { x: 0.2, y: 0.2 }).drag;
+    expect(shownRects(dragPoint(drawD, { x: 0.4, y: 0.4 }), st.rects)).toHaveLength(2);
+    expect(shownRects(dragPoint(moveD, { x: 0.3, y: 0.3 }), st.rects)).toHaveLength(1);
+    expect(shownRects(dragPoint(resD, { x: 0.05, y: 0.05 }), st.rects)).toHaveLength(1);
+    expect(rectsAfter(drawD, st.rects, { x: 0.4, y: 0.4 })).toHaveLength(2);
+    expect(rectsAfter(drawD, st.rects, { x: 0.2, y: 0.2 })).toHaveLength(1);
+    expect(rectsAfter(moveD, st.rects, { x: 0.3, y: 0.3 })).toHaveLength(1);
+    expect(rectsAfter(resD, st.rects, { x: 0.05, y: 0.05 })).toHaveLength(1);
+    const img = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }) } as unknown as HTMLImageElement;
+    expect(pointAt({ current: img }, { clientX: 50, clientY: 50 })).toEqual({ x: 0.5, y: 0.5 });
+
+    const layer = { index: 1, file: "l1.png", z_index: 2, has_alpha: true, bounding_box: { absolute: [10, 20, 50, 60] as [number, number, number, number], normalized: [0, 0, 1, 1] as [number, number, number, number] }, text_recognition: { text: " Hi ", lines: [{ text: "Hi", runs: [{ text: "Hi", style: { bold: true } }] }] } };
+    expect(layerStyleOf({ ...layer, bounding_box: [0, 0, 1, 1] }, null)).toBeUndefined();
+    expect(layerStyleOf(layer, null)).toEqual({ visibility: "hidden" });
+    expect(layerStyleOf(layer, { sha256: "s", bytes: 1, width: 100, height: 100, format: "png", has_alpha: true })?.left).toBe("10%");
+    expect(layerName(layer, 0)).toBe("图层1");
+    expect(layerOcrText(layer)).toBe("Hi");
+    expect(layerOcrStyles(layer)).toEqual(["粗体"]);
+    expect(baseImagePath({ absPath: "/base.png" }, [{ absPath: "/l1.png" }], null)).toBe("/base.png");
+    expect(baseImagePath({ absPath: "/base.png" }, [{ absPath: "/l1.png" }], 0)).toBe("/l1.png");
+    expect(baseImageAlt({ title: "T" }, [{ record: layer }], null)).toBe("T");
+    expect(baseImageAlt({ title: "T" }, [{ record: layer }], 0)).toBe("l1.png");
+
+    const toasts: string[] = [];
+    const eport = { saveCopyAs: vi.fn(async () => ({ kind: "saved" as const })), downloadImage: vi.fn(async () => ({ kind: "cancelled" as const })) };
+    await exportOneImage(eport, (m) => toasts.push(m), vi.fn(), "/a.png");
+    await exportAllImages(eport, (m) => toasts.push(m), vi.fn(), "/a.png");
+    eport.saveCopyAs.mockRejectedValueOnce(new Error("io"));
+    await exportOneImage(eport, (m) => toasts.push(m), vi.fn(), "/a.png");
+    expect(toasts).toEqual(["已开始下载", "导出失败：io"]);
+
+    // appHelpers
+    const sr = await readStartup({ capabilityOverride: async () => { throw new Error("nope"); }, uiState: async () => { throw new Error("nope"); } });
+    expect(sr.tableError).toContain("nope");
+    expect(sr.uiReadFailed).toBe(true);
+    expect(restorePlan({ open_boards: ["/a", "/b", "/c"], active_board: "/b" }, ["/a"], ["/c"])).toEqual({ opened: ["/a"], notices: ["找不到画板文件：/b"], activate: "/a" });
+    expect(shouldRecordVersion("1.0", undefined, false)).toBe(true);
+    expect(uiStateText(uiStateOf({ sessions: [{ key: "k", path: "/a" }], activeKey: "k" }, "1.0"))).toContain("/a");
+    expect(usageNoticeVisible("warn", "warn")).toBe(false);
+    expect(usageNoticeVisible("alert", "warn")).toBe(true);
+    expect(modalOpenOf({ settingsOpen: false, changelogOpen: false, boardListOpen: false, confirmOpen: false, sendTextOpen: false, packDialogOpen: false })).toBe(false);
+    expect(packExportDisabled(undefined)).toBe("没有打开的画板");
+    expect(packExportDisabled({ status: "corrupt" })).toContain("不能导出");
+    expect(packExportDisabled({ status: "ok" })).toBeNull();
+    expect(saveFailureNotice({ saveError: "e", missing: true, conflicted: false }).actions).toContain("close");
+    expect(saveFailureNotice({ saveError: "e", missing: false, conflicted: true }).actions).toContain("reload");
+    expect(saveFailureNotice({ saveError: "e", missing: false, conflicted: false }).actions).toContain("retry");
+    expect(decideRun([], 0, true).kind).toBe("toast");
+    const cleanItem = { taskId: "t1", modelName: "m", firstLine: "p", refCount: 0, sizeText: "1K", copies: 1, reasons: [], warnings: [], notes: [], send: null } as never;
+    expect(decideRun([cleanItem], 0, false)).toEqual({ kind: "needKey" });
+    expect(decideRun([cleanItem], 0, true)).toEqual({ kind: "submit", taskId: "t1" });
+    expect(decideRun([cleanItem, { ...(cleanItem as object), taskId: "t2" } as never], 1, true)).toMatchObject({ kind: "confirm", scope: "selection" });
+    const taskBoard: Board = {
+      ...newBoard("t"),
+      nodes: [{ id: "t1", type: "task", pos: [0, 0], size: [200, 200], extra: {}, model: "qwen-image-3.0-pro", size_spec: { tier: "1K", ratio: "1:1", width: null, height: null }, image_ports: 0, layer_decomposition: false, transparent_background: false, count: 2, last_submitted: null }],
+    };
+    expect(decideRegenerate(taskBoard, BUILTIN_TABLE, "t1", 3, "from1")).toEqual({ kind: "regenerate", copies: 1 });
+    expect(decideRegenerate(taskBoard, BUILTIN_TABLE, "t1", 3).kind).toBe("confirm");
+    expect(decideRegenerate(taskBoard, BUILTIN_TABLE, "t1", 1)).toEqual({ kind: "regenerate", copies: 1 });
   });
 });

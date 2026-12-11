@@ -4,7 +4,7 @@ import type { Board } from "../core/board";
 import type { SizeTier } from "../core/boardSize";
 import { errorText } from "../core/errors";
 import type { Session } from "./useBoardSessions";
-import { packExportDisabled, usageNoticeVisible } from "./appUiState";
+import { packExportDisabled, usageNoticeVisible } from "./appHelpers";
 import { activeSession, archivedPath, boardNoticeText, boardOpenState, boardTitleOf, failingSessions, historyLabels, type FailingSession } from "./appCallbacks";
 
 /** 工作台此刻的样子：所有派生值一次算好。 */

@@ -1,9 +1,9 @@
 // 预览舞台的各层（#137）：从 ui/PreviewDialog.tsx 拆出的子组件，让舞台本体只留接线。
 import type { ImageInfo } from "../shell/port";
 import { regionCss } from "../core/overlay";
-import type { Rect01 } from "./rects";
-import type { RegionMode } from "./previewRegion";
-import { baseImageAlt, baseImagePath, layerStyleOf } from "./previewLayers";
+import type { Rect01 } from "./previewLogic";
+import type { RegionMode } from "./previewLogic";
+import { baseImageAlt, baseImagePath, layerStyleOf } from "./previewLogic";
 
 /** 舞台的角柄位置。 */
 export const CORNERS = ["nw", "ne", "sw", "se"] as const;

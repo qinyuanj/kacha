@@ -5,16 +5,16 @@ import { useEffect, useRef, useState } from "react";
 import type { PortRef, RegionRender } from "../core/board";
 import { useBoardActions, useImageInfos } from "./context";
 import { useShell } from "./shell";
-import type { Rect01 } from "./rects";
-import { shownRects, type Drag, type RegionMode } from "./previewRegion";
+import type { Rect01 } from "./previewLogic";
+import { shownRects, type Drag, type RegionMode } from "./previewLogic";
 
-import { clearRects, regionChange, removeSelected, toggleChecked, toggleSolo } from "./previewState";
+import { clearRects, regionChange, removeSelected, toggleChecked, toggleSolo } from "./previewLogic";
 import { PreviewFooter, PreviewHeader } from "./previewViews";
 import { PreviewStage } from "./previewStage";
 import { LayerSidebar, type PreviewLayer } from "./previewSidebar";
-import { exportAllImages, exportOneImage } from "./previewExport";
-import { dragPoint, editStateOf, pointAt, rectsAfter, startDragAt } from "./previewDrag";
-import { initialEditTarget, previewLayers, previewOutlines, previewTargets } from "./previewHandlers";
+import { exportAllImages, exportOneImage } from "./previewLogic";
+import { dragPoint, editStateOf, pointAt, rectsAfter, startDragAt } from "./previewLogic";
+import { initialEditTarget, previewLayers, previewOutlines, previewTargets } from "./previewLogic";
 import { closeOnBackdrop, useModalFocus } from "./useModalFocus";
 
 /** 弹窗里可编辑区域的一条目标连线（任务端口行单条，或参考图 / 结果扇出的多条）。 */

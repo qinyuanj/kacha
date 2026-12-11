@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type SetStateAction } from "r
 import type { SizeTier } from "../core/boardSize";
 import type { ConfirmItem } from "../core/submission";
 import type { UiState } from "../core/uiState";
-import { readStartup, restorePlan, shouldRecordVersion } from "./appStartup";
+import { readStartup, restorePlan, shouldRecordVersion } from "./appHelpers";
 
 /** 工作台的状态与它的变更入口。 */
 export interface AppState {

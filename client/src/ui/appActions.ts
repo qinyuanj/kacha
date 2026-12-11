@@ -3,8 +3,8 @@
 import type { Board } from "../core/board";
 import type { RegenerateRequest, RunTarget } from "../core/runner";
 import { buildConfirmItems, collectRunFacts, copiesByNode, runScope, type ConfirmItem } from "../core/submission";
-import { copyTextDone, copyTextFailed, decideRegenerate, decideRun, NEED_KEY_TEXT } from "./appRun";
-import { boardMissingText, discardMissingText, stopTasksText, errorMessage } from "./appStartup";
+import { copyTextDone, copyTextFailed, decideRegenerate, decideRun, NEED_KEY_TEXT } from "./appHelpers";
+import { boardMissingText, discardMissingText, stopTasksText, errorMessage } from "./appHelpers";
 
 /** 确认项要用的上下文。 */
 export interface ConfirmContext {

@@ -4,7 +4,7 @@ import type { Board } from "../core/board";
 import type { BoardChange } from "../core/edit";
 import type { RunTarget } from "../core/runner";
 import type { Session } from "./useBoardSessions";
-import { boardRenamedText } from "./appStartup";
+import { boardRenamedText } from "./appHelpers";
 import { errorText } from "../core/errors";
 import { isArchivedPath } from "../core/archive";
 import { redoLabel, undoLabel } from "../core/history";

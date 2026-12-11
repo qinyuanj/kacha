@@ -46,7 +46,7 @@ import { useShell } from "./shell";
 import { HoverButton, HoverSpan, useHover } from "./hoverInfo";
 import { ChevronDownIcon, ChevronRightIcon, GripIcon, InfoIcon, PlayIcon, RegionIcon } from "./icons";
 import { Port } from "./ports";
-import type { Rect01 } from "./rects";
+import type { Rect01 } from "./previewLogic";
 import { usePopoverDismiss } from "./useModalFocus";
 
 /** recorded：直接下游有已提交过的任务，编辑时三选；autoFocus：「以此继续编辑」刚新建的空提示词；draft：等待三选一的未提交文本（画布保管）。 */

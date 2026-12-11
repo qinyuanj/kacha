@@ -1,9 +1,9 @@
 // 放大预览弹窗的头与尾（#137）：从 ui/PreviewDialog.tsx 拆出的子组件，让弹窗本体只留接线。
 import { MAX_REGIONS } from "../core/overlay";
-import { overRegionLimit } from "./previewRegion";
-import { targetLabel } from "./previewState";
-import type { Rect01 } from "./rects";
-import type { RegionMode } from "./previewRegion";
+import { overRegionLimit } from "./previewLogic";
+import { targetLabel } from "./previewLogic";
+import type { Rect01 } from "./previewLogic";
+import type { RegionMode } from "./previewLogic";
 import type { RegionTarget } from "./PreviewDialog";
 
 /** 弹窗头：标题、编辑状态、区域表达、单层标记与区域轮廓开关。 */

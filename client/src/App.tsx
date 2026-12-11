@@ -17,7 +17,7 @@ import { useShell } from "./ui/shell";
 import { useUpdate } from "./ui/useUpdate";
 import { useUpdateAutoInstall } from "./ui/useUpdateAutoInstall";
 import { updateStatusView } from "./ui/updateView";
-import { modalOpenOf, uiStateOf, uiStateText } from "./ui/appUiState";
+import { modalOpenOf, uiStateOf, uiStateText } from "./ui/appHelpers";
 import { AppOverlays } from "./ui/appDialogs";
 import { createDataRootActions } from "./ui/dataRootMove";
 import { AppShell } from "./ui/appShell";
