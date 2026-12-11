@@ -257,7 +257,7 @@ export async function cancelVideoTask(
   remote: Pick<RemoteTaskRecord, "remote_task_id" | "request_shape">,
   model?: ModelCapability,
 ): Promise<VideoCancelResult> {
-  if (model?.video && !isSupported(model.video.supports_remote_cancel)) {
+  if (!model?.video || !isSupported(model.video.supports_remote_cancel)) {
     return { supported: false, cancelled: false, requestId: null };
   }
   const shape = VIDEO_REQUEST_SHAPES[remote.request_shape];

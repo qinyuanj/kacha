@@ -3,9 +3,14 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
-import { newBoard, serializeBoard } from "../core/board";
+import { newBoard, serializeBoard, type Board, type ResultNode } from "../core/board";
+import { BUILTIN_TABLE } from "../core/capabilities";
+import { REMOTE_TASK_FILE } from "../core/remoteTask";
+import { TASK_RECORD_FILE, taskFilePath } from "../core/taskDir";
+import { makeTestVideoModelRaw, TEST_VIDEO_MODEL_ID } from "../core/testing/videoCapabilities";
 import { THEME_MIRROR_KEY } from "../core/theme";
 import { emptySnapshot } from "../core/update";
+import { VIDEO_RESULT_FILE } from "../core/videoRun";
 import type { BoardListing } from "../shell/port";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
 import { ShellProvider } from "./shell";
@@ -97,5 +102,137 @@ describe("App 工作台集成", () => {
     expect(localStorage.getItem(THEME_MIRROR_KEY)).toBe("dark");
     expect(port.calls.nativeTheme.at(-1)).toBe("dark");
     expect(writes.some((w) => w.includes('"dark"'))).toBe(true);
+  });
+
+  it("冷启动自动续查未完成异步视频任务（不重复 POST）并打通工作台视频结果生成变体入口", async () => {
+    const userRoot = "/~";
+    const bPath = "/~/画板/视频续查.ugcboard.json";
+    const existingTaskId = "20260416T080000Z-aabbccdd";
+    const taskNodeId = "t-video-1";
+    const board: Board = {
+      ...newBoard("视频续查"),
+      nodes: [
+        { id: "p-1", type: "prompt", pos: [0, 0], size: [200, 120], extra: {}, text: "晨雾中的竹林" },
+        {
+          id: taskNodeId,
+          type: "task",
+          pos: [300, 0],
+          size: [260, 200],
+          extra: {},
+          model: TEST_VIDEO_MODEL_ID,
+          size_spec: { tier: "720P", ratio: "16:9", width: null, height: null },
+          image_ports: 0,
+          layer_decomposition: false,
+          transparent_background: false,
+          video: { mode: "keyframe", duration: 5, resolution: "720P", aspect_ratio: "16:9", audio: false },
+          last_submitted: {
+            task_id: existingTaskId,
+            prompt: "晨雾中的竹林",
+            negative_prompt: "",
+            model: TEST_VIDEO_MODEL_ID,
+            size_spec: { tier: "720P", ratio: "16:9", width: null, height: null },
+            layer_decomposition: false,
+            transparent_background: false,
+            video: { mode: "keyframe", duration: 5, resolution: "720P", aspect_ratio: "16:9", audio: false },
+            images: [],
+          },
+        },
+      ],
+      edges: [{ from: ["p-1", "out"], to: [taskNodeId, "positive"], source_layer: null, region: null, system: false, extra: {} }],
+    };
+
+    const enc = (v: unknown) => new TextEncoder().encode(`${JSON.stringify(v)}\n`);
+    const taskRecord = {
+      task_id: existingTaskId,
+      submitted_at: "2026-04-16T08:00:00.000Z",
+      workflow: "text_to_video",
+      model: TEST_VIDEO_MODEL_ID,
+      capability_format_version: BUILTIN_TABLE.format_version,
+      capability_table_sha256: "digest",
+      prompt: "晨雾中的竹林",
+      negative_prompt: "",
+      send_text: "晨雾中的竹林",
+      size_spec: { tier: "720P", ratio: "16:9", width: null, height: null },
+      size: { width: 1280, height: 720 },
+      layer_decomposition: false,
+      transparent_background: false,
+      video: { mode: "keyframe", duration: 5, resolution: "720P", aspect_ratio: "16:9", audio: false },
+      references: [],
+    };
+    const remoteRecord = {
+      remote_task_id: "remote-ui-resume-1",
+      submitted_at: "2026-04-16T08:00:01.000Z",
+      request_shape: "happywan_video_async",
+      model: TEST_VIDEO_MODEL_ID,
+    };
+    const jpg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00]);
+    const files: Record<string, Uint8Array> = {
+      [taskFilePath(userRoot, existingTaskId, TASK_RECORD_FILE)!]: enc(taskRecord),
+      [taskFilePath(userRoot, existingTaskId, REMOTE_TASK_FILE)!]: enc(remoteRecord),
+    };
+
+    const postUrls: string[] = [];
+    const pollUrls: string[] = [];
+    const port = createFakePort({
+      userRoot,
+      boards: [{ path: bPath, main: serializeBoard(board), version: "v1" }],
+      files,
+      extractVideoPoster: async () => ({ posterBytes: jpg, durationSec: 5, resolution: "1280x720" }),
+    });
+    port.meta.readUiState = async () => JSON.stringify({ open_boards: [bPath], active_board: bPath });
+    port.board.list = async () => listing([{ name: "视频续查.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
+    port.meta.readCapabilityOverride = async () => JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [makeTestVideoModelRaw()] });
+    port.core.settingsPorts.readSettings = async () => JSON.stringify({ format_version: 1, base_url: "https://gw.test", concurrency: 2, theme: "light" });
+    port.core.settingsPorts.readApiKey = async () => "sk-ui-video-test";
+    port.core.runDeps.now = () => new Date("2026-04-16T08:05:00.000Z");
+    port.core.runDeps.videoPollPolicy = { initialIntervalMs: 1, maxIntervalMs: 5, transientBackoffMs: [1], maxWaitMs: 10_000 };
+    port.core.runDeps.fetch = async (url, init) => {
+      if (init.method === "POST") {
+        postUrls.push(url);
+        return {
+          status: 200,
+          headers: { get: () => "application/json" },
+          text: async () => JSON.stringify({ output: { task_id: "remote-ui-variant-2", task_status: "PENDING" } }),
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
+      pollUrls.push(url);
+      return {
+        status: 200,
+        headers: { get: () => "application/json" },
+        text: async () => JSON.stringify({ output: { task_status: "SUCCEEDED", video_url: "https://cdn.example.invalid/ok.mp4", duration_sec: 5 } }),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    };
+
+    await renderApp(port);
+    await vi.waitFor(() => {
+      const current = canvas.props?.board as Board | undefined;
+      expect(current?.nodes.filter((n): n is ResultNode => n.type === "result")).toHaveLength(1);
+    });
+
+    // 续查阶段绝不发 POST，仅轮询已有远端任务编号
+    expect(postUrls).toEqual([]);
+    expect(pollUrls).toEqual(["https://gw.test/api/v1/tasks/remote-ui-resume-1"]);
+    const resumedBoard = canvas.props?.board as Board;
+    const firstVideo = resumedBoard.nodes.find((n): n is ResultNode => n.type === "result")!;
+    expect(firstVideo.task_id).toBe(existingTaskId);
+    expect(firstVideo.file).toBe(VIDEO_RESULT_FILE);
+    expect(firstVideo.media_type).toBe("video");
+
+    // 通过工作台 onRegenerate(taskNodeId, fromTaskId) 触发视频结果「生成变体」
+    const onRegenerate = canvas.props?.onRegenerate as (taskId: string, fromTaskId?: string) => Promise<void>;
+    await act(async () => {
+      await onRegenerate(taskNodeId, firstVideo.task_id);
+    });
+    await vi.waitFor(() => {
+      const current = canvas.props?.board as Board | undefined;
+      expect(current?.nodes.filter((n): n is ResultNode => n.type === "result")).toHaveLength(2);
+    });
+
+    expect(postUrls).toHaveLength(1);
+    const finalBoard = canvas.props?.board as Board;
+    const taskNode = finalBoard.nodes.find((n) => n.id === taskNodeId);
+    expect(taskNode?.type === "task" ? taskNode.last_submitted?.task_id : null).toBe(existingTaskId);
   });
 });
