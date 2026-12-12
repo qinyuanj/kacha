@@ -520,7 +520,7 @@ export function ModelOptions({ table, available }: { table: CapabilityTable; ava
         const models = g.models.filter((m) => ids.has(m.model_id) && (!m.speed_variant_of || !ids.has(m.speed_variant_of)));
         return (
           models.length > 0 && (
-            <optgroup key={`${g.mediaType}:${g.tier}`} label={`${MEDIA_TYPE_LABELS[g.mediaType]} · ${TIER_LABELS[g.tier]}`}>
+            <optgroup key={g.label} label={g.label}>
               {models.map((m) => (
                 <option key={m.model_id} value={m.model_id}>
                   {m.display_name}
@@ -582,6 +582,11 @@ function ModelPricingBlock({ model }: { model: ModelCapability }) {
   );
 }
 
+function ModelTierRow({ model }: { model: ModelCapability }) {
+  if (isVideoModel(model)) return null;
+  return <div>模型档位：{model.tier ? TIER_LABELS[model.tier] : "未上架"}</div>;
+}
+
 export function ModelInfo({ modelId, onClose, triggerRef }: { modelId: string; onClose: () => void; triggerRef?: React.RefObject<HTMLElement | null> }) {
   const port = useShell();
   const { table } = useBoardActions();
@@ -601,7 +606,7 @@ export function ModelInfo({ modelId, onClose, triggerRef }: { modelId: string; o
       </div>
       <div className="mono muted">{model.model_id}</div>
       <div>媒体类型：{MEDIA_TYPE_LABELS[mediaTypeOf(model)]}</div>
-      <div>模型档位：{model.tier ? TIER_LABELS[model.tier] : "未上架"}</div>
+      <ModelTierRow model={model} />
       <div>参考图上限：{video ? video.max_references : model.workflows.image_edit.max_references}</div>
       {video && (
         <>

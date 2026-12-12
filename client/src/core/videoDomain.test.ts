@@ -147,17 +147,27 @@ describe("视频能力表 schema、校验与覆盖合并（#281 AC1 / AC5）", (
 });
 
 describe("分区模型选择器数据与图片模型默认/回落隔离（#281 AC2）", () => {
-  it("modelsByMediaAndTier 先按图片 / 视频分区，区内按旗舰 / 经济分组", () => {
+  it("modelsByMediaAndTier 先按图片 / 视频分区：图片按旗舰 / 经济分组，视频合并为单一「视频」分组", () => {
     const table = tableWithTestVideoModels();
     const groups = modelsByMediaAndTier(table);
-    expect(groups.map((g) => `${g.mediaType}:${g.tier}`)).toEqual([
-      "image:flagship",
-      "image:economy",
-      "video:flagship",
-      "video:economy",
+    expect(groups.map((g) => g.label)).toEqual([
+      "图片 · 旗舰",
+      "图片 · 经济",
+      "视频",
     ]);
-    expect(groups[2].models.map((m) => m.model_id)).toEqual(["happywan-prime", TEST_VIDEO_MODEL_ID]);
-    expect(groups[3].models.map((m) => m.model_id)).toEqual(["happywan", TEST_VIDEO_ECONOMY_ID]);
+    expect(groups[2].tier).toBeNull();
+    expect(groups[2].models.map((m) => m.model_id)).toEqual([
+      "happywan-prime",
+      TEST_VIDEO_MODEL_ID,
+      "happywan",
+      TEST_VIDEO_ECONOMY_ID,
+    ]);
+
+    const imageOnly = modelsByMediaAndTier({
+      ...BUILTIN_TABLE,
+      models: BUILTIN_TABLE.models.filter((m) => mediaTypeOf(m) === "image"),
+    });
+    expect(imageOnly.map((g) => g.label)).toEqual(["图片 · 旗舰", "图片 · 经济"]);
   });
 
   it("新建生成任务与图片迭代动作默认与回落只选用图片模型，不继承或误切视频模型", () => {

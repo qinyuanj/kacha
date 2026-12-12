@@ -54,10 +54,13 @@ describe("内置模型链接校准、计费规则 schema 与运行前成本预�
       expect(model.help_url, model.model_id).not.toContain("/image-generation-api");
       expect(model.help_url, model.model_id).not.toMatch(/\/video-generation$/);
       expect(model.help_url, model.model_id).not.toContain("platform.qianwenai.com");
+      expect(model.help_url, model.model_id).not.toContain("help.aliyun.com");
       if (model.model_id.startsWith("doubao-seedream-")) {
         expect(model.help_url).toMatch(/^https:\/\/docs\.volcengine\.com\/docs\/ark\/seedream-/);
+      } else if (model.model_id.startsWith("happywan")) {
+        expect(model.help_url).toBe("https://docs.bailian.console.aliyun.com/zh/model-studio/happywan-guide");
       } else {
-        expect(model.help_url).toMatch(/^https:\/\/help\.aliyun\.com\/zh\/model-studio\//);
+        expect(model.help_url).toMatch(/^https:\/\/docs\.bailian\.console\.aliyun\.com\/zh\/model-studio\/qwen-image-/);
       }
       expect(model.pricing, model.model_id).toBeTruthy();
       expect(modelPricingLines(model).length, model.model_id).toBeGreaterThan(0);

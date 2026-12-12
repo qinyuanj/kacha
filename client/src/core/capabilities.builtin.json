@@ -81,7 +81,7 @@
       "model_id": "qwen-image-3.0-pro",
       "display_name": "qwen-image-3.0-pro",
       "tier": "flagship",
-      "help_url": "https://help.aliyun.com/zh/model-studio/qwen-image-3-0-pro",
+      "help_url": "https://docs.bailian.console.aliyun.com/zh/model-studio/qwen-image-3-0-pro",
       "pricing": {
         "kind": "image",
         "input_per_image": 0.02,
@@ -148,7 +148,7 @@
       "model_id": "qwen-image-3.0",
       "display_name": "qwen-image-3.0",
       "tier": "economy",
-      "help_url": "https://help.aliyun.com/zh/model-studio/qwen-image-3-0",
+      "help_url": "https://docs.bailian.console.aliyun.com/zh/model-studio/qwen-image-3-0",
       "pricing": {
         "kind": "image",
         "input_per_image": 0.02,
@@ -367,7 +367,7 @@
       "tier": "flagship",
       "speed_variant_of": "happywan",
       "media_type": "video",
-      "help_url": "https://help.aliyun.com/zh/model-studio/happywan-prime",
+      "help_url": "https://docs.bailian.console.aliyun.com/zh/model-studio/happywan-guide",
       "pricing": {
         "kind": "video",
         "per_second": { "480P": 0.45, "720P": 0.9, "1080P": 1.8 }
@@ -413,7 +413,7 @@
       "display_name": "HappyWan",
       "tier": "economy",
       "media_type": "video",
-      "help_url": "https://help.aliyun.com/zh/model-studio/happywan",
+      "help_url": "https://docs.bailian.console.aliyun.com/zh/model-studio/happywan-guide",
       "pricing": {
         "kind": "video",
         "per_second": { "480P": 0.3, "720P": 0.6, "1080P": 1.2 }
