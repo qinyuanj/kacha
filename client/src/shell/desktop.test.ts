@@ -30,9 +30,13 @@ describe("port / bridge / boot", () => {
     await b.info();
     await b.setTheme?.("dark");
     await b.local.readBoard("a");
+    await b.local.pickVideo();
+    await b.local.openTaskDir("C:/data/2026-12-11/t1/result.mp4");
     await b.clipboard.read();
     await b.pack.exportPack("t", { texts: [], task_dirs: [], files: [], omitted: [] }, true);
     await b.gateway.readApiKey();
+    await b.gateway.downloadToFile({ url: "http://gw/v.mp4", target_path: "C:/data/2026-12-11/t1/result.mp4" });
+    await b.gateway.cancelDownload("dl-1");
     await b.usage.usage();
     await b.update?.check();
     await b.diagnostics.export();
@@ -41,7 +45,7 @@ describe("port / bridge / boot", () => {
     await b.feedback.authStatus();
     await b.dataRoot.status();
     const names = runtime.call.mock.calls.map((c) => c[0]);
-    expect(names).toEqual(expect.arrayContaining(["Shell.Info", "Shell.SetTheme", "Local.ReadBoard", "Clipboard.Read", "Pack.Export", "Gateway.ReadApiKey", "Usage.Usage", "Update.Check", "Diagnostics.Export", "Diagnostics.Bundle", "Diagnostics.Log", "Feedback.AuthStatus", "Storage.Status"]));
+    expect(names).toEqual(expect.arrayContaining(["Shell.Info", "Shell.SetTheme", "Local.ReadBoard", "Local.PickVideo", "Local.OpenTaskDir", "Clipboard.Read", "Pack.Export", "Gateway.ReadApiKey", "Gateway.DownloadToFile", "Gateway.CancelDownload", "Usage.Usage", "Update.Check", "Diagnostics.Export", "Diagnostics.Bundle", "Diagnostics.Log", "Feedback.AuthStatus", "Storage.Status"]));
     runtime.call.mockRejectedValueOnce(new Error("ignore"));
     b.diagnostics.log("system", {});
   });
@@ -86,6 +90,8 @@ describe("desktopStores / desktopClipboard / createDesktopPort", () => {
     expect(await port.board.listNames("d")).toEqual(["a.ugcboard.json"]);
     expect((await port.board.list()).boards[0].path.replace(/\\/g, "/")).toBe("C:/data/画板/a.ugcboard.json");
     expect(await port.files.readFile("a")).toEqual(PNG_1X1);
+    vi.mocked(bridge.local.readFile).mockRejectedValueOnce(new Error("missing: open remote.json: file not found"));
+    await expect(port.files.readFile("remote.json")).rejects.toMatchObject({ kind: "missing", code: "missing" });
     await port.files.writeNewFile("a", PNG_1X1);
     expect(await port.files.isFile("a")).toBe(true);
     expect(await port.files.listDir("d")).toEqual([{ name: "x.png", is_dir: false }]);
@@ -103,6 +109,11 @@ describe("desktopStores / desktopClipboard / createDesktopPort", () => {
     expect(port.media.imageUrl("C:/data/a.png")).toBe("http://kacha.localhost/a.png");
     expect(port.media.thumbUrl("C:/data/a.png")).toBe("http://kacha.localhost/a.png");
     expect((await port.media.pickImages(true)).length).toBe(1);
+    expect(await port.media.pickVideo()).toEqual({ path: "导入参考图/v.mp4", name: "v.mp4", sha256: "sha-v" });
+    vi.mocked(bridge.local.pickVideo).mockResolvedValueOnce({ ok: false, kind: "cancelled", message: "已取消", version: "", path: "", name: "", sha256: "" });
+    expect(await port.media.pickVideo()).toBeNull();
+    vi.mocked(bridge.local.pickVideo).mockResolvedValueOnce({ ok: false, kind: "invalid", message: "不支持的视频格式", version: "", path: "", name: "", sha256: "" });
+    await expect(port.media.pickVideo()).rejects.toMatchObject({ kind: "invalid" });
     const refFile = new File([PNG_1X1], "x.png", { type: "image/png" });
     expect((await port.media.uploadReference(refFile)).path).toContain("导入参考图/");
     // uploadReference 去重与非 alreadyExists 错误
@@ -125,6 +136,9 @@ describe("desktopStores / desktopClipboard / createDesktopPort", () => {
     expect(await port.media.downloadImage("p")).toEqual({ kind: "cancelled" });
     vi.mocked(bridge.local.saveCopyAs).mockResolvedValueOnce({ ok: false, kind: "missing", message: "gone", version: "" });
     await expect(port.media.saveCopyAs("p")).rejects.toMatchObject({ kind: "missing" });
+    await port.media.openTaskDir("C:/data/2026-12-11/t1/result.mp4");
+    vi.mocked(bridge.local.openTaskDir).mockResolvedValueOnce({ ok: false, kind: "missing", message: "目录不存在", version: "" });
+    await expect(port.media.openTaskDir("C:/data/2026-12-11/missing/result.mp4")).rejects.toMatchObject({ kind: "missing" });
 
     // gateway + core
     expect(await port.core.settingsPorts.readApiKey()).toBe("sk-1");
@@ -140,6 +154,69 @@ describe("desktopStores / desktopClipboard / createDesktopPort", () => {
     vi.mocked(bridge.gateway.request).mockResolvedValueOnce({ status: 200, headers: {}, body: "", body_base64: base64Of(PNG_1X1) });
     const bin = await port.core.runDeps.fetch("http://gw/img", { method: "GET", headers: {} });
     expect(new Uint8Array(await bin.arrayBuffer())).toEqual(PNG_1X1);
+
+    // downloadToFile 透传、错误映射、预取消与进行中取消转发
+    const dlRes = await port.core.runDeps.downloadToFile({
+      url: "https://cdn.example/v.mp4",
+      targetPath: "C:/data/2026-12-11/20261211T120000Z-abcdef01/result.mp4",
+      headers: { Accept: "video/mp4" },
+      maxBytes: 64 * 1024 * 1024,
+    });
+    expect(dlRes).toEqual({ bytes: 1024, format: "mp4", status: 200 });
+    expect(bridge.gateway.downloadToFile).toHaveBeenCalledWith(expect.objectContaining({
+      url: "https://cdn.example/v.mp4",
+      target_path: "C:/data/2026-12-11/20261211T120000Z-abcdef01/result.mp4",
+      headers: { Accept: "video/mp4" },
+      max_bytes: 64 * 1024 * 1024,
+      download_id: expect.any(String),
+    }));
+
+    const kindCases: [string, string, number][] = [
+      ["moving", "conflict", 0],
+      ["tooLarge", "tooLarge", 200],
+      ["invalid", "invalid", 0],
+      ["alreadyExists", "alreadyExists", 0],
+      ["cancelled", "cancelled", 0],
+      ["timeout", "timeout", 0],
+      ["network", "network", 0],
+      ["unauthenticated", "unauthenticated", 401],
+      ["forbidden", "forbidden", 403],
+      ["notFound", "notFound", 404],
+      ["weird", "failed", 500],
+    ];
+    for (const [goKind, portKind, status] of kindCases) {
+      vi.mocked(bridge.gateway.downloadToFile).mockResolvedValueOnce({ ok: false, kind: goKind, message: "err-" + goKind, status });
+      await expect(port.core.runDeps.downloadToFile({ url: "https://cdn.example/v.mp4", targetPath: "C:/data/2026-12-11/t/result.mp4" }))
+        .rejects.toMatchObject({ kind: portKind, status });
+    }
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const callsBefore = vi.mocked(bridge.gateway.downloadToFile).mock.calls.length;
+    await expect(port.core.runDeps.downloadToFile({
+      url: "https://cdn.example/v.mp4",
+      targetPath: "C:/data/2026-12-11/t/result.mp4",
+      signal: preAborted.signal,
+    })).rejects.toMatchObject({ kind: "cancelled" });
+    expect(vi.mocked(bridge.gateway.downloadToFile).mock.calls.length).toBe(callsBefore);
+
+    const inflightController = new AbortController();
+    let resolveInflight!: (v: { ok: boolean; kind: string; message: string }) => void;
+    let capturedId = "";
+    vi.mocked(bridge.gateway.downloadToFile).mockImplementationOnce((req) => {
+      capturedId = req.download_id ?? "";
+      return new Promise((r) => { resolveInflight = r; });
+    });
+    const inflightPromise = port.core.runDeps.downloadToFile({
+      url: "https://cdn.example/slow.mp4",
+      targetPath: "C:/data/2026-12-11/t/result.mp4",
+      signal: inflightController.signal,
+    });
+    inflightController.abort();
+    expect(bridge.gateway.cancelDownload).toHaveBeenCalledWith(capturedId);
+    resolveInflight({ ok: false, kind: "cancelled", message: "已取消下载" });
+    await expect(inflightPromise).rejects.toMatchObject({ kind: "cancelled" });
+
     const cancel = port.core.runDeps.schedule(1000, () => undefined);
     cancel();
     expect(port.core.runDeps.now()).toBeInstanceOf(Date);

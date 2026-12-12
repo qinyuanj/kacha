@@ -1,0 +1,180 @@
+{
+  "schema_version": 1,
+  "verified_at": "2026-12-12",
+  "gateway": {
+    "base_url": "http://lzxsvn:3001",
+    "version": "X-New-Api-Version: v1.0.0-rc.52",
+    "plugin": "alibaba_happywan@1.0.0",
+    "authentication": { "header": "Authorization", "scheme": "Bearer" },
+    "response_headers": ["X-New-Api-Version", "X-Oneapi-Request-Id"]
+  },
+  "interfaces": {
+    "models": {
+      "path": "/v1/models",
+      "method": "GET",
+      "exchanges": [
+        {
+          "evidence": "models-success.json",
+          "summary": "HTTP 200 (initial probe): 12 models exposed; happywan present, happywan-prime absent. Re-verified later on 2026-12-12 after gateway update: 13 models exposed with both happywan and happywan-prime present."
+        },
+        {
+          "evidence": "models-auth-error.json",
+          "summary": "HTTP 401 Invalid token on bogus Bearer credential."
+        }
+      ]
+    },
+    "video_create": {
+      "path": "/v1/videos",
+      "method": "POST",
+      "exchanges": [
+        {
+          "evidence": "t2v-adaptive-submit.json",
+          "summary": "Text-to-video (480P, ratio=adaptive, duration=2): HTTP 200 queued task id."
+        },
+        {
+          "evidence": "keyframe-first-submit.json",
+          "summary": "First-frame only via Base64 PNG data-URL (first_frame_url, 480P, ratio=16:9, duration=2): HTTP 200 queued."
+        },
+        {
+          "evidence": "keyframe-last-submit.json",
+          "summary": "Last-frame only via Base64 PNG data-URL (last_frame_url, 480P, ratio=adaptive, duration=2): HTTP 200 queued."
+        },
+        {
+          "evidence": "keyframe-first-last-submit.json",
+          "summary": "First + last frames via Base64 PNG data-URLs (first_frame_url + last_frame_url, 480P, ratio=adaptive, duration=2): HTTP 200 queued."
+        },
+        {
+          "evidence": "async-failed-submit.json",
+          "summary": "Unreachable media URL accepted at submit (HTTP 200 queued) and failed asynchronously during execution."
+        },
+        {
+          "evidence": "video-auth-error.json",
+          "summary": "HTTP 401 Invalid token on bogus Bearer credential."
+        },
+        {
+          "evidence": "video-prime-404.json",
+          "summary": "Historical (prior to gateway update on 2026-12-12): happywan-prime returned HTTP 404 model_not_found."
+        },
+        {
+          "evidence": "29-prime-t2v-create.json",
+          "summary": "happywan-prime text-to-video after gateway update (480P, ratio=adaptive, duration=2, audio=false): HTTP 200 queued task id."
+        },
+        {
+          "evidence": "video-reference-rejected-400.json",
+          "summary": "reference_image hard-rejected with HTTP 400: HappyWan reference_image is not supported by this plugin."
+        },
+        {
+          "evidence": "video-mixed-keyframe-ref-400.json",
+          "summary": "Mixing first_frame_url and reference_image rejected with HTTP 400 by plugin."
+        },
+        {
+          "evidence": "video-invalid-duration-400.json",
+          "summary": "duration=1 rejected with HTTP 400: must be -1 or an integer between 2 and 45."
+        },
+        {
+          "evidence": "video-invalid-resolution-400.json",
+          "summary": "resolution=240P rejected with HTTP 400: must be one of 480P, 720P, 1080P."
+        },
+        {
+          "evidence": "video-invalid-size-400.json",
+          "summary": "size=999x999 rejected with HTTP 400; omit size and use resolution + ratio (including adaptive)."
+        },
+        {
+          "evidence": "video-images-too-many-400.json",
+          "summary": "images array with 3 entries rejected with HTTP 400: at most a first and last frame."
+        },
+        {
+          "evidence": "video-large-body-400.json",
+          "summary": "4 MiB Base64 JSON body bypassed proxy limits and reached parameter validation (HTTP 400 on duration=1); no 413."
+        }
+      ]
+    },
+    "video_poll": {
+      "path": "/v1/videos/{id}",
+      "method": "GET",
+      "exchanges": [
+        {
+          "evidence": "t2v-adaptive-poll-queued.json",
+          "summary": "HTTP 200 status=queued (task_status=PENDING, progress=0)."
+        },
+        {
+          "evidence": "t2v-adaptive-poll-running.json",
+          "summary": "HTTP 200 status=in_progress (task_status=RUNNING, progress=30)."
+        },
+        {
+          "evidence": "t2v-adaptive-poll-completed.json",
+          "summary": "HTTP 200 status=completed (task_status=SUCCEEDED, seconds=\"2\", size=\"832x480\", output_format=\"mp4\", video_url)."
+        },
+        {
+          "evidence": "30-prime-t2v-poll-completed.json",
+          "summary": "happywan-prime T2V completed (HTTP 200, status=completed, task_status=SUCCEEDED, seconds=\"2\", size=\"480x832\", output_format=\"mp4\")."
+        },
+        {
+          "evidence": "keyframe-first-poll-completed.json",
+          "summary": "First-frame only task completed (HTTP 200, status=completed, output_format=mp4)."
+        },
+        {
+          "evidence": "keyframe-last-poll-completed.json",
+          "summary": "Last-frame only task completed (HTTP 200, status=completed, output_format=mp4)."
+        },
+        {
+          "evidence": "keyframe-first-last-poll-completed.json",
+          "summary": "First + last frame task completed (HTTP 200, status=completed, output_format=mp4)."
+        },
+        {
+          "evidence": "async-failed-poll-failed.json",
+          "summary": "Async execution failure: HTTP 200 status=failed (task_status=FAILED, error={code:\"InvalidParameter\", message:\"Unable to inspect media[0]\"})."
+        },
+        {
+          "evidence": "task-not-exist-400.json",
+          "summary": "Unknown task ID returns HTTP 400 {\"code\":\"task_not_exist\",\"message\":\"task_not_exist\",\"data\":null}."
+        }
+      ]
+    },
+    "video_content": {
+      "path": "/v1/videos/{id}/content",
+      "method": "GET",
+      "exchanges": [
+        {
+          "evidence": "t2v-adaptive-content-noauth-401.json",
+          "summary": "Without Authorization header, /content returns HTTP 401 Invalid token."
+        },
+        {
+          "evidence": "t2v-adaptive-content-200.json",
+          "summary": "With Bearer auth, /content streams HTTP 200 video/mp4 (no 302 redirect, Content-Length, Accept-Ranges: bytes). MP4 is isom H.264 High@L3.0 (avc1) + AAC (mp4a), 854x480, 2.042s; direct video_url without auth returned identical 760427 bytes. Passing audio=false still produced full ~128kbps AAC track."
+        },
+        {
+          "evidence": "31-prime-t2v-content-summary.json",
+          "summary": "happywan-prime /content with Bearer auth returned HTTP 200 video/mp4 (Accept-Ranges: bytes, 1210358 bytes, isom, avc1 + mp4a); audio=false still produced an AAC track."
+        }
+      ]
+    },
+    "video_cancel": {
+      "path": "/v1/videos/{id}/cancel",
+      "method": "POST",
+      "exchanges": [
+        {
+          "evidence": "cancel-post-404.json",
+          "summary": "POST /v1/videos/{id}/cancel returns HTTP 404 Invalid URL."
+        },
+        {
+          "evidence": "cancel-delete-405.json",
+          "summary": "DELETE /v1/videos/{id} returns HTTP 405."
+        }
+      ]
+    }
+  },
+  "behaviors": {
+    "happywan_standard": { "status": "supported", "note": "Exposed in /v1/models and verified across text-to-video, first-frame, last-frame, and first+last-frame." },
+    "happywan_prime": { "status": "supported", "note": "Added on team gateway on 2026-12-12 (/v1/models lists 13 models including happywan and happywan-prime). Verified 480P/2s T2V create, poll completed, and Bearer /content MP4 stream (1,210,358 B, isom avc1+mp4a); shares exact alibaba_happywan@1.0.0 plugin validation rules (reference_image still 400 rejected, audio=false still emits AAC)." },
+    "multi_reference": { "status": "unsupported", "note": "reference_image hard-rejected with HTTP 400 by alibaba_happywan@1.0.0 plugin." },
+    "remote_cancel": { "status": "unsupported", "note": "POST /cancel returns 404, DELETE returns 405; local cancel only." },
+    "auto_ratio": { "status": "supported", "note": "ratio=adaptive accepted when size is omitted." },
+    "auto_duration": { "status": "untested", "note": "duration=-1 accepted by plugin validation and pre-authorizes 45s per gateway maintainer, not billed-tested live; keep supports_auto=false in default catalog." },
+    "audio_toggle": { "status": "unsupported", "note": "Sending audio=false still produced a ~128kbps AAC audio track (32526 B vs 33032 B for audio=true)." },
+    "native_negative_prompt": { "status": "unsupported", "note": "Accepted without 400 but effectiveness not evidenced and upstream lacks native negative_prompt; keep inline fallback." },
+    "cpu_overload_503": { "status": "documented_by_gateway", "note": "Gateway 90% CPU/RAM guard returns HTTP 503 {\"code\":\"system_cpu_overloaded\"}; retryable with backoff." },
+    "poll_unknown_non_terminal": { "status": "documented_by_gateway", "note": "Gateway plugin maps unrecognized upstream status to HTTP 200 status=\"unknown\" (non-terminal; continue polling)." },
+    "content_retention_24h": { "status": "supported", "note": "Task records persist for cross-session resume; OSS video URL and /content expire 24h after creation (Expires = created + 86400s)." }
+  }
+}

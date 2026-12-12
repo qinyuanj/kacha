@@ -113,11 +113,17 @@ export async function startRun(deps: SubmitDeps, board: Board, taskIds: string[]
   if (problems.length) deps.toast(`${problems.length} 个任务提交失败：${problems[0]}`);
 }
 
-export async function confirmStopTasks(ask: (text: string, options: Record<string, unknown>) => Promise<boolean>, count: number): Promise<boolean> {
-  return ask(stopTasksText(count), {
+export async function confirmStopTasks(
+  ask: (text: string, options: Record<string, unknown>) => Promise<boolean>,
+  count: number,
+  resumable = 0,
+): Promise<boolean> {
+  const videoCount = Math.min(count, Math.max(0, resumable));
+  const okLabel = videoCount === 0 ? "取消全部并关闭" : videoCount === count ? "关闭画板" : "确认关闭";
+  return ask(stopTasksText(count, videoCount), {
     title: "任务未完成",
     kind: "warning",
-    okLabel: "取消全部并关闭",
+    okLabel,
     cancelLabel: "留在画板",
   });
 }
@@ -125,20 +131,25 @@ export async function confirmStopTasks(ask: (text: string, options: Record<strin
 export async function closeBoard(
   deps: {
     pending(key: string): number;
+    resumablePending?(key: string): number;
     ask(text: string, options: Record<string, unknown>): Promise<boolean>;
     closeRunner(key: string): void;
     closeSessions(key: string): Promise<void>;
   },
   key: string,
 ): Promise<void> {
-  if (!(await mayStopTasks(deps.pending(key), deps.ask))) return;
+  if (!(await mayStopTasks(deps.pending(key), deps.ask, deps.resumablePending?.(key) ?? 0))) return;
   deps.closeRunner(key);
   await deps.closeSessions(key);
 }
 
-export async function mayStopTasks(count: number, ask: (text: string, options: Record<string, unknown>) => Promise<boolean>): Promise<boolean> {
+export async function mayStopTasks(
+  count: number,
+  ask: (text: string, options: Record<string, unknown>) => Promise<boolean>,
+  resumable = 0,
+): Promise<boolean> {
   if (count === 0) return true;
-  return confirmStopTasks(ask, count);
+  return confirmStopTasks(ask, count, resumable);
 }
 
 export async function deleteBoardAt(

@@ -2,6 +2,19 @@
 // 内置 JSON + 同 schema 覆盖文件，按 model_id 整条合并；不按模型名猜能力。
 import type { RegionRender } from "./board";
 import builtinJson from "./capabilities.builtin.json";
+import {
+  checkVideoCapability,
+  MEDIA_TYPE_LABELS,
+  normalizeVideoModel,
+  untestedVideoCapabilities,
+  type MediaType,
+  type VideoCapability,
+  type VideoResolution,
+  type VideoWorkflow,
+} from "./videoCapability";
+
+export { MEDIA_TYPE_LABELS };
+export type { MediaType, VideoCapability, VideoResolution, VideoWorkflow };
 
 export const CAPABILITY_FORMAT_VERSION = 1;
 
@@ -97,6 +110,10 @@ export interface ModelCapability {
   model_id: string;
   display_name: string;
   tier: Tier | null;
+  /** 作为某主模型的极速变体（如 happywan-prime 归属 happywan）：不与主模型在下拉并列，由节点内「标准 / 极速」切换。 */
+  speed_variant_of?: string;
+  /** 产出媒体类型；缺省兼容 "image"。 */
+  media_type?: MediaType;
   help_url: string | null;
   request_shape: string;
   fixed_params: Record<string, unknown>;
@@ -109,6 +126,8 @@ export interface ModelCapability {
   native_mask: TriState;
   transparent_background: TriState;
   workflows: Record<WorkflowName, WorkflowCapability>;
+  /** 视频模型专属能力声明（media_type === "video" 时必填）。 */
+  video?: VideoCapability;
 }
 
 export interface CapabilityTable {
@@ -120,6 +139,16 @@ export type ParseResult = { ok: true; table: CapabilityTable } | { ok: false; er
 
 export function isSupported(value: TriState): boolean {
   return value === "supported";
+}
+
+/** 模型的产出媒体类型；旧条目省略时兼容为 image。 */
+export function mediaTypeOf(model: Pick<ModelCapability, "media_type">): MediaType {
+  return model.media_type ?? "image";
+}
+
+/** 是否为视频生成模型（已通过 schema 校验，确保带 video 能力声明）。 */
+export function isVideoModel(model: ModelCapability | undefined): model is ModelCapability & { media_type: "video"; video: VideoCapability } {
+  return model !== undefined && mediaTypeOf(model) === "video" && model.video !== undefined;
 }
 
 /** 工作流由参考图张数决定：0 张 = 文生图，≥1 张 = 图片编辑。 */
@@ -135,6 +164,7 @@ export type InputScene = "generate" | "layer_split";
  * 老模型两条都没声明时逐级回落到模型级，行为与改动前一致。
  */
 export function inputImageRuleOf(model: ModelCapability, workflow: WorkflowName, scene: InputScene = "generate"): InputImageRule {
+  if (isVideoModel(model)) return model.video.input_image_rule ?? model.input_image_rule;
   const declared = model.workflows[workflow];
   if (scene === "layer_split" && declared.layer_split) return declared.layer_split.input_image_rule;
   return declared.input_image_rule ?? model.input_image_rule;
@@ -167,11 +197,42 @@ export function findModel(table: CapabilityTable, modelId: string): ModelCapabil
   return table.models.find((m) => m.model_id === modelId);
 }
 
+/** 模型的「标准 / 极速」配对：主模型与声明 speed_variant_of 指向它的极速变体成对返回。 */
+export interface SpeedVariantPair {
+  base: ModelCapability;
+  fast: ModelCapability;
+  isFast: boolean;
+}
+
+/** 查询当前模型所属的「标准 / 极速」配对；无对应极速变体时返回 null。 */
+export function speedVariantPair(table: CapabilityTable, modelId: string): SpeedVariantPair | null {
+  const current = findModel(table, modelId);
+  if (!current) return null;
+  if (current.speed_variant_of) {
+    const base = findModel(table, current.speed_variant_of);
+    return base ? { base, fast: current, isFast: true } : null;
+  }
+  const fast = table.models.find((m) => m.speed_variant_of === current.model_id && m.tier !== null);
+  return fast ? { base: current, fast, isFast: false } : null;
+}
+
 /** 模型选择器：只按模型档位分组展示上架模型（有模型档位 = 上架，ADR 0005）。 */
 export function modelsByTier(table: CapabilityTable): { tier: Tier; models: ModelCapability[] }[] {
   return (["flagship", "economy"] as const)
     .map((tier) => ({ tier, models: table.models.filter((m) => m.tier === tier) }))
     .filter((group) => group.models.length > 0);
+}
+
+/** 分区模型选择器：先按媒体类型（图片 / 视频）分区，区内按模型档位（旗舰 / 经济）分组。 */
+export function modelsByMediaAndTier(table: CapabilityTable): { mediaType: MediaType; tier: Tier; models: ModelCapability[] }[] {
+  const out: { mediaType: MediaType; tier: Tier; models: ModelCapability[] }[] = [];
+  for (const mediaType of ["image", "video"] as const) {
+    for (const tier of ["flagship", "economy"] as const) {
+      const models = table.models.filter((m) => m.tier === tier && mediaTypeOf(m) === mediaType);
+      if (models.length > 0) out.push({ mediaType, tier, models });
+    }
+  }
+  return out;
 }
 
 const REGION_LABELS: Record<RegionRender, string> = {
@@ -190,6 +251,7 @@ function untestedPerWorkflow(model: ModelCapability, pick: (workflow: WorkflowCa
 
 /** 模型说明浮层列出的「待测」能力。 */
 export function untestedCapabilities(model: ModelCapability): string[] {
+  if (isVideoModel(model)) return untestedVideoCapabilities(model.video);
   const out: string[] = [];
   if (model.reference_phrasing.en_verified === "untested") out.push("英文序号措辞");
   for (const kind of Object.keys(REGION_LABELS) as RegionRender[]) {
@@ -310,12 +372,22 @@ function checkWorkflow(value: unknown, path: string, errors: string[]): void {
   checkSizeRule(value.size_rule, path, errors);
 }
 
+function checkSpeedVariant(value: Record<string, unknown>, path: string, errors: string[]): void {
+  if (value.speed_variant_of === undefined) return;
+  if (typeof value.speed_variant_of !== "string" || !value.speed_variant_of) {
+    errors.push(`${path}.speed_variant_of 必须是非空字符串`);
+  } else if (value.speed_variant_of === value.model_id) {
+    errors.push(`${path}.speed_variant_of 不能指向自身`);
+  }
+}
+
 /** 身份与展示字段。 */
 function checkModelIdentity(value: Record<string, unknown>, path: string, errors: string[]): void {
   if (typeof value.model_id !== "string" || !value.model_id) errors.push(`${path}.model_id 必须是非空字符串`);
   if (typeof value.display_name !== "string") errors.push(`${path}.display_name 必须是字符串`);
   if (value.tier !== null && value.tier !== "flagship" && value.tier !== "economy") errors.push(`${path}.tier 必须是 flagship / economy / null`);
   if (value.help_url !== null && typeof value.help_url !== "string") errors.push(`${path}.help_url 必须是字符串或 null`);
+  checkSpeedVariant(value, path, errors);
 }
 
 /** 请求形态与固定参数。 */
@@ -353,34 +425,70 @@ function checkModelWorkflows(value: unknown, path: string, errors: string[]): vo
   checkWorkflow(workflows.image_edit, `${path}.workflows.image_edit`, errors);
 }
 
-function checkModel(value: unknown, path: string, errors: string[]): void {
-  if (!isObject(value)) return void errors.push(`${path} 必须是对象`);
-  checkModelIdentity(value, path, errors);
-  checkModelShape(value, path, errors);
+/** 校验媒体类型：省略按 image，显式只能是 image / video。 */
+function checkMediaType(value: unknown, path: string, errors: string[]): MediaType | null {
+  if (value === undefined) return "image";
+  if (value === "image" || value === "video") return value;
+  errors.push(`${path}.media_type 必须是 image 或 video`);
+  return null;
+}
+
+function checkImageModelFields(value: Record<string, unknown>, path: string, errors: string[]): void {
+  if (value.video !== undefined) errors.push(`${path}.video 只允许声明在视频模型上`);
   checkInputImageRule(value.input_image_rule, `${path}.input_image_rule`, errors);
   checkModelHints(value, path, errors);
   checkModelWorkflows(value.workflows, path, errors);
 }
 
-export function parseCapabilityTable(raw: unknown): ParseResult {
-  if (!isObject(raw)) return { ok: false, errors: ["能力表必须是 JSON 对象"] };
+function checkVideoModelFields(value: Record<string, unknown>, path: string, errors: string[]): void {
+  checkVideoCapability(value.video, `${path}.video`, errors, { checkTri, checkInputImageRule });
+  if (value.input_image_rule !== undefined) checkInputImageRule(value.input_image_rule, `${path}.input_image_rule`, errors);
+  if (value.workflows !== undefined) checkModelWorkflows(value.workflows, path, errors);
+}
+
+function checkModel(value: unknown, path: string, errors: string[]): void {
+  if (!isObject(value)) return void errors.push(`${path} 必须是对象`);
+  checkModelIdentity(value, path, errors);
+  checkModelShape(value, path, errors);
+  const mediaType = checkMediaType(value.media_type, path, errors);
+  if (mediaType === "video") checkVideoModelFields(value, path, errors);
+  else if (mediaType === "image") checkImageModelFields(value, path, errors);
+}
+
+function validateTableEnvelope(raw: unknown): { version: number; models: unknown[] } | string {
+  if (!isObject(raw)) return "能力表必须是 JSON 对象";
   const version = raw.format_version;
-  if (!Number.isInteger(version) || (version as number) < 1) return { ok: false, errors: ["format_version 必须是正整数"] };
+  if (!Number.isInteger(version) || (version as number) < 1) return "format_version 必须是正整数";
   if ((version as number) > CAPABILITY_FORMAT_VERSION) {
-    return { ok: false, errors: [`能力表 format_version ${version} 高于本应用支持的 ${CAPABILITY_FORMAT_VERSION}，请升级应用`] };
+    return `能力表 format_version ${version} 高于本应用支持的 ${CAPABILITY_FORMAT_VERSION}，请升级应用`;
   }
-  if (!Array.isArray(raw.models)) return { ok: false, errors: ["models 必须是数组"] };
+  if (!Array.isArray(raw.models)) return "models 必须是数组";
+  return { version: version as number, models: raw.models };
+}
+
+function collectModelErrors(models: unknown[]): string[] {
   const errors: string[] = [];
   const seen = new Set<string>();
-  raw.models.forEach((model, index) => {
+  models.forEach((model, index) => {
     checkModel(model, `models[${index}]`, errors);
     const id = isObject(model) ? model.model_id : undefined;
-    if (typeof id === "string") {
-      if (seen.has(id)) errors.push(`models[${index}].model_id 重复：${id}`);
-      seen.add(id);
-    }
+    if (typeof id !== "string") return;
+    if (seen.has(id)) errors.push(`models[${index}].model_id 重复：${id}`);
+    seen.add(id);
   });
-  return errors.length ? { ok: false, errors } : { ok: true, table: raw as unknown as CapabilityTable };
+  return errors;
+}
+
+export function parseCapabilityTable(raw: unknown): ParseResult {
+  const envelope = validateTableEnvelope(raw);
+  if (typeof envelope === "string") return { ok: false, errors: [envelope] };
+  const errors = collectModelErrors(envelope.models);
+  if (errors.length) return { ok: false, errors };
+  const models = envelope.models.map((m) => {
+    const obj = m as Record<string, unknown>;
+    return obj.media_type === "video" ? normalizeVideoModel(obj) : (m as ModelCapability);
+  });
+  return { ok: true, table: { format_version: envelope.version, models } };
 }
 
 function loadBuiltin(): CapabilityTable {

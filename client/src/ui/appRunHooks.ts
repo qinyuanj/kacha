@@ -1,11 +1,14 @@
 // 工作台的运行相关接线（#137）：从 src/App.tsx 拆出的 hook，让 App 只留界面。
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef } from "react";
+import { isArchivedPath } from "../core/archive";
 import type { Board } from "../core/board";
 import type { CapabilityTable } from "../core/capabilities";
 import type { Runner, RunTarget } from "../core/runner";
-import type { ConfirmItem } from "../core/submission";
+import { interruptedCandidates, storedStatuses, type ConfirmItem } from "../core/submission";
 import type { Discovery } from "../core/settings";
+import { storedStatusFs } from "./context";
 import { useShell } from "./shell";
+import type { Session } from "./useBoardSessions";
 import { confirmItemsOf, copySendText, openRunConfirm, regenerate as regenerateAction, startRun } from "./appActions";
 
 /** 运行与确认需要的上下文。 */
@@ -225,4 +228,85 @@ function useRunActions(options: {
   const text = useTextActions({ activeKey, userRoot, boards, ctx, toast, setSendText });
   const regen = useRegenerateActions({ activeKey, userRoot, apiKey, boards, runner, ctx, targetOf, toast, openSettings });
   return { openRun: open.openRun, viewSendText: text.viewSendText, copyText: text.copyText, doRegenerate: regen.doRegenerate };
+}
+
+type OkSession = Extract<Session, { status: "ok" }>;
+
+function resumableSessions(sessions: readonly Session[], userRoot: string | null): OkSession[] {
+  if (!userRoot) return [];
+  return sessions.filter((s): s is OkSession => s.status === "ok" && !isArchivedPath(userRoot, s.path));
+}
+
+function scanSessionForResume(input: {
+  session: OkSession;
+  fs: ReturnType<typeof storedStatusFs>;
+  userRoot: string;
+  hasApiKey: boolean;
+  runner: Runner;
+  isAlive(): boolean;
+  targetOf(boardKey: string): RunTarget;
+  notifiedBoards: Set<string>;
+  onNeedsApiKey?: (count: number) => void;
+}): void {
+  const { session, fs, userRoot, hasApiKey, runner, isAlive, targetOf, notifiedBoards, onNeedsApiKey } = input;
+  const handled = runner.getSnapshot().board(session.key).handled;
+  if (interruptedCandidates(session.board, handled).length === 0) return;
+  const boardFile = session.path.slice(session.path.lastIndexOf("/") + 1);
+  void storedStatuses(fs, session.board, handled, userRoot, boardFile, { apiKeyConfigured: hasApiKey }).then(({ resumable }) => {
+    if (!isAlive() || resumable.length === 0) return;
+    const toResume = hasApiKey ? resumable : resumable.filter((r) => r.hasLocalVideo);
+    if (toResume.length > 0) void runner.resume(targetOf(session.key), session.board, toResume);
+    const remotePending = hasApiKey ? 0 : resumable.length - toResume.length;
+    if (remotePending > 0 && !notifiedBoards.has(session.key)) {
+      notifiedBoards.add(session.key);
+      onNeedsApiKey?.(remotePending);
+    }
+  }, () => undefined);
+}
+
+/** 扫描已打开的非归档画板：发现可续查的视频任务时自动纳入运行器，缺 API 密钥则提示配置后自动续查（#285）。 */
+export function useResumeVideoTasks(options: {
+  sessions: readonly Session[];
+  userRoot: string | null;
+  enabled: boolean;
+  hasApiKey: boolean;
+  runner: Runner;
+  targetOf(boardKey: string): RunTarget;
+  onNeedsApiKey?: (count: number) => void;
+}): void {
+  const { sessions, userRoot, enabled, hasApiKey, runner, targetOf, onNeedsApiKey } = options;
+  const port = useShell();
+  const open = resumableSessions(sessions, userRoot);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const targetRef = useRef(targetOf);
+  targetRef.current = targetOf;
+  const notifyRef = useRef(onNeedsApiKey);
+  notifyRef.current = onNeedsApiKey;
+  const notifiedBoardsRef = useRef(new Set<string>());
+  if (hasApiKey && notifiedBoardsRef.current.size > 0) notifiedBoardsRef.current.clear();
+  const signature = enabled
+    ? JSON.stringify([userRoot, hasApiKey, open.map((s) => [s.key, interruptedCandidates(s.board, new Set())])])
+    : "";
+  useEffect(() => {
+    if (!enabled || !userRoot || !signature) return;
+    let alive = true;
+    const fs = storedStatusFs(port);
+    for (const session of openRef.current) {
+      scanSessionForResume({
+        session,
+        fs,
+        userRoot,
+        hasApiKey,
+        runner,
+        isAlive: () => alive,
+        targetOf: (k) => targetRef.current(k),
+        notifiedBoards: notifiedBoardsRef.current,
+        onNeedsApiKey: (n) => notifyRef.current?.(n),
+      });
+    }
+    return () => {
+      alive = false;
+    };
+  }, [enabled, hasApiKey, userRoot, signature, runner, port]);
 }

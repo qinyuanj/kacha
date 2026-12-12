@@ -2,7 +2,7 @@ import {
   PortError, portFailureOf, type BrowserOptions, type ClipboardContent, type DiagnosticsOutcome,
   type DiagnosticsPackOutcome, type FeedbackAuthStart, type FeedbackAuthStatus, type FeedbackOutcome,
   type FeedbackSpec, type ImageCopyFailure, type ImageCopyResult, type ImageInfo, type LogKind,
-  type MediaStore, type RecycleEntry, type SaveCopyOutcome, type ShellFeatures, type ShellPort,
+  type MediaStore, type PickedVideo, type RecycleEntry, type SaveCopyOutcome, type ShellFeatures, type ShellPort,
   type UpdatePort, type UsageCandidate,
 } from "./port";
 import type { PackEntryFact, PackExportSpec } from "../core/boardPack";
@@ -21,6 +21,7 @@ import {
 import { createDesktopPack } from "./desktopPack";
 import { imageCodec } from "./imageCodec";
 import { composeOverlay } from "./overlay";
+import { createDesktopVideoPosterExtractor } from "./videoPoster";
 import { createGatewayPorts } from "./desktopGateway";
 import { DEFAULT_SETTINGS } from "../core/settings";
 
@@ -35,6 +36,7 @@ export interface DesktopInfo {
   features: { update?: boolean };
 }
 export interface DesktopPickedImage { name: string; data: string }
+export interface DesktopPickedVideoOutcome extends DesktopOutcome { path: string; name: string; sha256: string }
 export interface DesktopLocalBridge {
   readBoard(path: string): Promise<{ main: string | null; bak: string | null; version: string | null }>;
   writeBoard(path: string, text: string, options: { version?: string; create_only?: boolean }): Promise<DesktopOutcome>;
@@ -46,9 +48,11 @@ export interface DesktopLocalBridge {
   unarchiveBoard(from: string, to: string): Promise<DesktopOutcome>;
   readFile(path: string): Promise<string>;
   pickImages(multiple: boolean): Promise<DesktopPickedImage[]>;
+  pickVideo(): Promise<DesktopPickedVideoOutcome>;
   writeNewFileBase64(path: string, data: string): Promise<DesktopOutcome>;
   saveCopyAs(path: string): Promise<DesktopOutcome>;
   saveResult(path: string): Promise<DesktopOutcome>;
+  openTaskDir(path: string): Promise<DesktopOutcome>;
   isFile(path: string): Promise<boolean>;
   listDir(path: string): Promise<{ name: string; is_dir: boolean }[]>;
   fileSha256(path: string): Promise<string>;
@@ -106,8 +110,25 @@ export interface DesktopUsageBridge {
   purgeExpired(): Promise<DesktopUsageOutcome>;
 }
 export interface DesktopGatewayResponse { status: number; headers: Record<string, string>; body: string; body_base64?: string }
+export interface DesktopDownloadRequest {
+  url: string;
+  headers?: Record<string, string>;
+  target_path: string;
+  max_bytes?: number;
+  download_id?: string;
+}
+export interface DesktopDownloadOutcome {
+  ok: boolean;
+  kind: string;
+  message: string;
+  status?: number;
+  bytes?: number;
+  format?: string;
+}
 export interface DesktopGatewayBridge {
   request(url: string, method: string, headers: Record<string, string>, body?: string): Promise<DesktopGatewayResponse>;
+  downloadToFile(req: DesktopDownloadRequest): Promise<DesktopDownloadOutcome>;
+  cancelDownload(downloadId: string): Promise<boolean>;
   readApiKey(): Promise<string | null>;
   writeApiKey(key: string): Promise<void>;
   deleteApiKey(): Promise<void>;
@@ -175,6 +196,13 @@ async function pickLocalImages(local: DesktopLocalBridge, multiple: boolean): Pr
     const bytes = base64ToBytes(image.data);
     return bytesToFile(bytes, image.name, sniffImage(bytes)?.mediaType ?? "");
   });
+}
+
+async function pickLocalVideo(local: DesktopLocalBridge): Promise<PickedVideo | null> {
+  const outcome = await localRun(() => local.pickVideo());
+  if (outcome.kind === "cancelled") return null;
+  if (!outcome.ok) checked(outcome);
+  return { path: outcome.path, name: outcome.name, sha256: outcome.sha256 };
 }
 
 async function saveThroughLocal(fn: () => Promise<DesktopOutcome>): Promise<SaveCopyOutcome> {
@@ -246,12 +274,14 @@ export async function createDesktopPort(bridge: DesktopBridge): Promise<DesktopS
     ...desktopMediaStore(info.user_data_root),
     pickPackFile: () => desktopPack.pickPackFile(),
     pickImages: (multiple) => pickLocalImages(local, multiple),
+    pickVideo: () => pickLocalVideo(local),
     uploadReference: (file) => uploadReference(local, info.user_data_root, file),
     readClipboard: async (): Promise<ClipboardContent | null> => clipboardContentOf(await localRun(() => clipboard.read())),
     copyText: (text) => copyText(clipboard, text),
     copyImage: (absPath, format = "") => copyImage(clipboard, absPath, format),
     saveCopyAs: (absPath) => saveThroughLocal(() => local.saveCopyAs(absPath)),
     downloadImage: (absPath) => saveThroughLocal(() => local.saveResult(absPath)),
+    openTaskDir: async (absPath) => { checked(await localRun(() => local.openTaskDir(absPath))); },
   };
 
   const port: ShellPort = {
@@ -271,7 +301,9 @@ export async function createDesktopPort(bridge: DesktopBridge): Promise<DesktopS
       taskFs: { writeNewFile: files.writeNewFile, readFile: files.readFile },
       runDeps: {
         imageCodec, composeOverlay, writeNewFile: files.writeNewFile, readFile: files.readFile, isFile: files.isFile,
-        fetch: gatewayPorts.fetch, now: () => new Date(),
+        fetch: gatewayPorts.fetch, downloadToFile: gatewayPorts.downloadToFile,
+        extractVideoPoster: createDesktopVideoPosterExtractor(info.user_data_root),
+        now: () => new Date(),
         schedule: (ms, fn) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
       },
       relocateFs: { listDir: files.listDir, isFile: files.isFile, sha256: files.sha256 },

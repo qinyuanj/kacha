@@ -2,17 +2,22 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { newBoard } from "../core/board";
+import { newBoard, type TaskNode } from "../core/board";
+import { BUILTIN_TABLE, findModel } from "../core/capabilities";
+import type { BoardChange } from "../core/edit";
 import { emptyHistory } from "../core/history";
+import { DEFAULT_PROMPT_OPTIONS } from "../core/sendPlan";
 import { emptySnapshot, type UpdatePhase } from "../core/update";
 import type { BoardListing } from "../shell/port";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
 import { BoardListDialog } from "./BoardListDialog";
+import { BoardPackDialog, type PackDialogState } from "./BoardPackDialog";
 import { BoardToolbar } from "./BoardToolbar";
 import { redoHint, selectedLabel, toolbarHint, undoHint } from "./boardToolbarText";
 import { CanvasToolbar } from "./canvasToolbar";
 import { ShellProvider } from "./shell";
 import { TabBar } from "./TabBar";
+import { CollapsiblePayloadPreview, RequestPayloadPreview, TaskDebugDetails, TaskPromptAssembly, TaskRequestParams } from "./TaskSendDetails";
 import { ThemeSwitch } from "./ThemeSwitch";
 import { UpdateToolbarControl } from "./UpdateToolbarControl";
 import type { Session } from "./useBoardSessions";
@@ -138,5 +143,177 @@ describe("工作台列表、标签栏、工具栏、主题与更新入口", () =
     }));
     expect(container.querySelector(".topbar-update-install")).toBeNull();
     expect(container.textContent).toContain("net");
+  });
+
+  it("TaskSendDetails 参数面板、提示词补充、纯文本预览与调试详情契约", async () => {
+    const port = createFakePort();
+    const seedream = findModel(BUILTIN_TABLE, "doubao-seedream-5-0-pro-260628")!;
+    const flash = findModel(BUILTIN_TABLE, "doubao-seedream-5-5-261028")!;
+    const happywan = findModel(BUILTIN_TABLE, "happywan")!;
+    const makeTask = (model: string, patch: Partial<TaskNode> = {}): TaskNode => ({
+      id: "t1", type: "task", pos: [0, 0], size: [200, 200], extra: {},
+      model, size_spec: { tier: "1K", ratio: "1:1", width: null, height: null },
+      image_ports: 1, layer_decomposition: false, transparent_background: false, count: 1, last_submitted: null,
+      ...patch,
+    });
+    const setSelect = async (el: HTMLSelectElement, val: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(el, val);
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    };
+
+    const applied: BoardChange[] = [];
+    const apply = (c: BoardChange) => { applied.push(c); };
+
+    // TaskRequestParams: 视频模型返回空，Seedream 露出保存格式/水印/润色
+    await renderIn(port, createElement(TaskRequestParams, { node: makeTask("happywan"), model: happywan, locked: false, apply }));
+    expect(container.innerHTML).toBe("");
+
+    await renderIn(port, createElement(TaskRequestParams, { node: makeTask("doubao-seedream-5-0-pro-260628"), model: seedream, locked: false, apply }));
+    const fmtSelect = container.querySelector('select[aria-label="保存格式"]') as HTMLSelectElement;
+    expect(fmtSelect).toBeTruthy();
+    await setSelect(fmtSelect, "jpeg");
+    const watermarkCb = container.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    await act(async () => watermarkCb.click());
+    const optSelect = container.querySelector('select[aria-label="提示词润色"]') as HTMLSelectElement | null;
+    if (optSelect && optSelect.options.length > 1) {
+      await setSelect(optSelect, optSelect.options[1].value);
+    }
+    expect(applied.some((c) => c.kind === "setOutputOptions" && c.options.output_format === "jpeg")).toBe(true);
+    expect(applied.some((c) => c.kind === "setOutputOptions" && c.options.watermark === true)).toBe(true);
+
+    // TaskPromptAssembly & PromptPlainPreview: 预览展开/收起、只发原词/恢复默认、视频隐藏
+    applied.length = 0;
+    await renderIn(port, createElement(TaskPromptAssembly, {
+      node: makeTask("happywan"), model: happywan, locked: false, chained: true, imageCount: 1, hasRegions: true,
+      sendPlan: null, previewOpen: false, onTogglePreview: vi.fn(), apply,
+    }));
+    expect(container.innerHTML).toBe("");
+
+    const togglePreview = vi.fn();
+    await renderIn(port, createElement(TaskPromptAssembly, {
+      node: makeTask("doubao-seedream-5-0-pro-260628"), model: seedream, locked: false, chained: true, imageCount: 1, hasRegions: true,
+      sendPlan: {
+        text: "测试提示词", nativeNegativePrompt: "不要模糊", workflow: "image_edit",
+        negativeInlined: false, referenceCount: 1, referenceProblems: { issues: [], warnings: [], unreferenced: [] },
+      },
+      previewOpen: true, onTogglePreview: togglePreview, apply,
+    }));
+    expect(container.textContent).toContain("测试提示词");
+    expect(container.textContent).toContain("负向：不要模糊");
+    const rawBtn = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("只发原词"))!;
+    await act(async () => rawBtn.click());
+    expect(applied.some((c) => c.kind === "setPromptOptions" && c.options.reference_note === false)).toBe(true);
+    const firstToggle = container.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    await act(async () => firstToggle.click());
+    expect(applied.filter((c) => c.kind === "setPromptOptions").length).toBeGreaterThanOrEqual(2);
+
+    // 全关时显示「恢复默认」且 sendPlan=null 时显示无法预览提示
+    await renderIn(port, createElement(TaskPromptAssembly, {
+      node: makeTask("doubao-seedream-5-0-pro-260628", {
+        prompt_options: { ...DEFAULT_PROMPT_OPTIONS, reference_note: false, chain_phrase: false, region_phrases: false },
+      }),
+      model: seedream, locked: false, chained: true, imageCount: 1, hasRegions: true,
+      sendPlan: null, previewOpen: true, onTogglePreview: togglePreview, apply,
+    }));
+    expect(container.textContent).toContain("恢复默认");
+    expect(container.textContent).toContain("无法预览提示词");
+
+    // TaskDebugDetails / DebugProtocolControls / RequestPayloadPreview / CollapsiblePayloadPreview
+    const onCopy = vi.fn();
+    const onToggle = vi.fn();
+    await renderIn(port, createElement(TaskDebugDetails, {
+      node: makeTask("doubao-seedream-5-5-261028", { output_options: { response_format: "b64_json", output_format: "png", watermark: false } }),
+      model: flash, locked: false, chained: false,
+      preview: { path: "/v1/images/generations", body: { model: "doubao-seedream-5-5-261028" }, error: null },
+      open: true, onToggle, onCopy, apply,
+    }));
+    expect(container.textContent).toContain("已调整");
+    expect(container.textContent).toContain("POST /v1/images/generations");
+    const respSelect = container.querySelector('select[aria-label="返回格式"]') as HTMLSelectElement;
+    await setSelect(respSelect, "url");
+    const normCb = container.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    await act(async () => normCb.click());
+    const copyBtn = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("复制 JSON"))!;
+    await act(async () => copyBtn.click());
+    expect(onCopy).toHaveBeenCalledWith(expect.stringContaining("doubao-seedream-5-5-261028"));
+    expect(container.textContent).toContain("已复制");
+
+    // Seedream 链式 opaque 开关 + RequestPayloadPreview 错误分支 + CollapsiblePayloadPreview 展开
+    await renderIn(port, createElement(TaskDebugDetails, {
+      node: makeTask("doubao-seedream-5-0-pro-260628"), model: seedream, locked: false, chained: true,
+      preview: { path: "/v1/images/generations", body: null, error: "缺少提示词" },
+      open: true, onToggle, apply,
+    }));
+    expect(container.textContent).toContain("background: opaque");
+    expect(container.textContent).toContain("缺少提示词");
+    await act(async () => (container.querySelector('input[type="checkbox"]') as HTMLInputElement).click());
+
+    await renderIn(port, createElement(CollapsiblePayloadPreview, {
+      preview: { path: "/v1/videos", body: { model: "happywan" }, error: null }, onCopy,
+    }));
+    await act(async () => container.querySelector("button.debug-toggle")!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(container.textContent).toContain("POST /v1/videos");
+    await renderIn(port, createElement(RequestPayloadPreview, { preview: null }));
+    expect(container.innerHTML).toBe("");
+  });
+
+  it("BoardPackDialog 导出确认、进度取消与导入冲突清单契约", async () => {
+    const port = createFakePort();
+    let emitProgress: ((p: { done: number; total: number }) => void) | null = null;
+    port.ui.onPackProgress = async (cb) => {
+      emitProgress = cb;
+      return () => { emitProgress = null; };
+    };
+    const onExport = vi.fn();
+    const onCancel = vi.fn();
+    const onClose = vi.fn();
+
+    // 1. 导出确认：缺失图片 vs 缺失视频文案分支
+    const baseConfirm: Extract<PackDialogState, { stage: "confirmExport" }> = {
+      stage: "confirmExport",
+      boardFile: "demo.ugcboard.json",
+      plan: {
+        board: newBoard("demo"),
+        taskDirs: ["2026-12-12/t1"],
+        files: [{ source: "/root/references/a.png", entry: "references/a.png" }],
+        missing: [{ nodeId: "r1", path: "references/missing.png" }],
+      },
+      contents: { duplicates: {}, bytes: 1024, totalBytes: 2048 },
+    };
+    await renderIn(port, createElement(BoardPackDialog, { state: baseConfirm, onExport, onCancelProgress: onCancel, onClose }));
+    expect(container.textContent).toContain("张图片缺失");
+    await act(async () => container.querySelector("button.primary")!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(onExport).toHaveBeenCalledTimes(1);
+
+    const videoMissingConfirm: Extract<PackDialogState, { stage: "confirmExport" }> = {
+      ...baseConfirm,
+      plan: { ...baseConfirm.plan, missing: [{ nodeId: "v1", path: "2026-12-12/t1/result.mp4" }] },
+    };
+    await renderIn(port, createElement(BoardPackDialog, { state: videoMissingConfirm, onExport, onCancelProgress: onCancel, onClose }));
+    expect(container.textContent).toContain("个文件缺失");
+
+    // 2. 进度阶段：接收进度更新并点击取消
+    await renderIn(port, createElement(BoardPackDialog, {
+      state: { stage: "progress", title: "正在导出", detail: "打包媒体文件" },
+      onExport, onCancelProgress: onCancel, onClose,
+    }));
+    await act(async () => emitProgress?.({ done: 2, total: 5 }));
+    expect(container.textContent).toContain("打包媒体文件");
+    const cancelBtn = container.querySelector("button")!;
+    await act(async () => cancelBtn.click());
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(cancelBtn.disabled).toBe(true);
+
+    // 3. 导入结局：显示 notice 与冲突清单，点击知道了关闭
+    await renderIn(port, createElement(BoardPackDialog, {
+      state: { stage: "importDone", message: "导入完成（部分跳过）", conflicts: ["2026-12-12/t1"], notice: "请核对版本" },
+      onExport, onCancelProgress: onCancel, onClose,
+    }));
+    expect(container.textContent).toContain("请核对版本");
+    expect(container.textContent).toContain("2026-12-12/t1");
+    await act(async () => container.querySelector("button.primary")!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

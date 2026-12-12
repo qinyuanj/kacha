@@ -51,6 +51,7 @@ export interface CanvasCommandDeps {
   /** attachTo = 任务节点 id：只选一张，接到该任务的空图片端口。 */
   pickReferences: (at?: { x: number; y: number }, attachTo?: string) => void;
   saveNodeAs: (nodeId: string) => void | Promise<void>;
+  openTaskDir: (nodeId: string) => void | Promise<void>;
   /** 复制选中的节点或单张图片（与 Ctrl+C 同一套语义）。 */
   onCopy: (selectedIds: string[]) => void;
   /** 从剪贴板粘贴图片或节点（at = 落点画布坐标，缺省 = 视口中央）。 */
@@ -107,6 +108,8 @@ const redoCommand: CommandFactory = (deps) => () => deps.onRedo();
 const previewCommand: CommandFactory = (deps) => onNode(deps, (d, id) => d.actions.previewNode(id));
 const copyCommand: CommandFactory = (deps) => onSelection(deps, (d, ids) => d.onCopy(ids));
 const saveAsCommand: CommandFactory = (deps) => onNode(deps, (d, id) => void d.saveNodeAs(id));
+const openTaskDirCommand: CommandFactory = (deps) => onNode(deps, (d, id) => void d.openTaskDir(id));
+const relocateCommand: CommandFactory = (deps) => onNode(deps, (d, id) => d.actions.relocate(id, "search"));
 const continueEditingCommand: CommandFactory = (deps) => onNode(deps, (d, id) => d.actions.continueEditing(id));
 const addAsReferenceCommand: CommandFactory = (deps) => onNode(deps, (d, id) => d.actions.addAsReference(id));
 const generateVariantCommand: CommandFactory = (deps) => onNode(deps, (d, id) => d.actions.generateVariant(id));
@@ -140,6 +143,8 @@ export function canvasCommands(deps: CanvasCommandDeps): CanvasCommandTable {
     preview: entry("preview", previewCommand),
     copy: entry("copy", copyCommand),
     saveAs: entry("saveAs", saveAsCommand),
+    openTaskDir: entry("openTaskDir", openTaskDirCommand),
+    relocate: entry("relocate", relocateCommand),
     continueEditing: entry("continueEditing", continueEditingCommand),
     addAsReference: entry("addAsReference", addAsReferenceCommand),
     generateVariant: entry("generateVariant", generateVariantCommand),

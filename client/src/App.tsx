@@ -10,7 +10,7 @@ import { useRunner } from "./ui/useRunner";
 import { useSettings } from "./ui/useSettings";
 import { useAppTheme } from "./ui/useTheme";
 import { useBoardPack } from "./ui/useBoardPack";
-import { useRunCallbacks } from "./ui/appRunHooks";
+import { useResumeVideoTasks, useRunCallbacks } from "./ui/appRunHooks";
 import { useBoardSessions } from "./ui/useBoardSessions";
 import { errorText } from "./core/errors";
 import { useShell } from "./ui/shell";
@@ -150,6 +150,16 @@ export function App({ version }: AppProps) {
     setSendText: (item) => store.setSendText(item),
   });
 
+  useResumeVideoTasks({
+    sessions,
+    userRoot,
+    enabled: settings.loaded && state.metadataReady,
+    hasApiKey: Boolean(settings.apiKey),
+    runner,
+    targetOf,
+    onNeedsApiKey: (n) => toast(`有 ${n} 个视频任务待续查，请先配置 API 密钥，配置后将自动续查`),
+  });
+
   const cancelTask = useCallback((taskNodeId: string) => cancelTaskOn(runner, activeKey, taskNodeId), [runner, activeKey]);
   const canvasHandlersRef = useRef({ apply, check, undoBoard, redoBoard, activeKey, openRun, viewSendText });
   canvasHandlersRef.current = { apply, check, undoBoard, redoBoard, activeKey, openRun, viewSendText };
@@ -165,6 +175,7 @@ export function App({ version }: AppProps) {
       await closeBoardAction(
         {
           pending: (k) => runner.getSnapshot().pending(k),
+          resumablePending: (k) => runner.getSnapshot().resumablePending(k),
           ask: (text, options) => port.ui.ask(text, options),
           closeRunner: (k) => runner.closeBoard(k),
           closeSessions: (k) => boards.closeBoard(k),
@@ -330,6 +341,7 @@ export function App({ version }: AppProps) {
           onUndo: onCanvasUndo, onRedo: onCanvasRedo, undoLabel: view.undoLabel, redoLabel: view.redoLabel, toast,
           discovery: settings.discovery, concurrency: settings.settings.concurrency,
           runNodes: activeRun.nodes, handled: handledOf(activeRun.handled),
+          apiKeyConfigured: !settings.loaded || Boolean(settings.apiKey),
           onRun: onCanvasRun, onCancelTask: cancelTask, onRegenerate: doRegenerate, onViewSendText: onCanvasViewSendText,
           toolbarSlot, theme: theme.effective, readOnly: view.activeArchived, modalOpen, focus: focusFor(state.focus, view.active),
         }}

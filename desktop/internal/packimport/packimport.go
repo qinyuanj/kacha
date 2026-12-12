@@ -16,6 +16,7 @@ import (
 	"github.com/qinyuanj/kacha/desktop/internal/localstore"
 	"github.com/qinyuanj/kacha/desktop/internal/pathguard"
 	"github.com/qinyuanj/kacha/desktop/internal/taskref"
+	"github.com/qinyuanj/kacha/desktop/internal/videomedia"
 )
 
 const (
@@ -597,10 +598,23 @@ func summarize(outcomes []Outcome, units []unit, boards []string, bytes int64, m
 	}
 	missingText := ""
 	if len(report.Missing) > 0 {
-		missingText = fmt.Sprintf("，%d 张图片缺失（保留占位）", len(report.Missing))
+		if hasVideoPath(report.Missing) {
+			missingText = fmt.Sprintf("，%d 个文件缺失（保留占位）", len(report.Missing))
+		} else {
+			missingText = fmt.Sprintf("，%d 张图片缺失（保留占位）", len(report.Missing))
+		}
 	}
 	report.Message = fmt.Sprintf("导入 %d 个任务，跳过 %d 个%s%s", report.Imported, report.Skipped, conflictText, missingText)
 	return report
+}
+
+func hasVideoPath(paths []string) bool {
+	for _, p := range paths {
+		if videomedia.IsVideoExt(path.Ext(p)) {
+			return true
+		}
+	}
+	return false
 }
 
 func missingImages(boards []packBoard, root string) []string {

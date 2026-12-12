@@ -56,6 +56,12 @@ const isAbsolute = (p: string) => /^[a-zA-Z]:[\\/]/.test(p) || p.startsWith("\\\
 const extensionOf = (p: string) => { const n = basename(p); const dot = n.lastIndexOf("."); return dot > 0 ? n.slice(dot + 1).toLowerCase() : "png"; };
 interface NodePlanResult { node: BoardNode; taskDirs: string[]; files: { source: string; entry: string }[]; missing: { nodeId: string; path: string }[] }
 
+const normalizePoster = (node: ResultNode, userRoot: string): ResultNode => {
+  if (!node.poster) return node;
+  const posterRel = toRootRelative(userRoot, node.poster);
+  return posterRel === node.poster ? node : { ...node, poster: posterRel };
+};
+
 async function planDirNode(node: ResultNode | ReferenceNode, rel: string, absPath: string, dir: string, userRoot: string, fs: PackFs): Promise<NodePlanResult> {
   const missing: NodePlanResult["missing"] = [];
   if (!(await fs.isFile(absPath).catch(() => false))) missing.push({ nodeId: node.id, path: node.path });
@@ -65,14 +71,16 @@ async function planDirNode(node: ResultNode | ReferenceNode, rel: string, absPat
       if (!(await fs.isFile(resolveFromRoot(userRoot, layerRel)).catch(() => false))) missing.push({ nodeId: node.id, path: layerRel });
     }
   }
-  return { node: rel === node.path ? node : { ...node, path: rel }, taskDirs: [dir], files: [], missing };
+  const withPath = rel === node.path ? node : { ...node, path: rel };
+  const mapped: BoardNode = withPath.type === "result" ? normalizePoster(withPath, userRoot) : withPath;
+  return { node: mapped, taskDirs: [dir], files: [], missing };
 }
 
-async function planExternalNode(node: ResultNode | ReferenceNode, rel: string, absPath: string, fs: PackFs): Promise<NodePlanResult> {
+async function planExternalNode(node: ResultNode | ReferenceNode, rel: string, absPath: string, userRoot: string, fs: PackFs): Promise<NodePlanResult> {
   const sha256 = await fs.sha256(absPath).catch(() => null);
   if (sha256 === null) return { node, taskDirs: [], files: [], missing: [{ nodeId: node.id, path: node.path }] };
   const entry = `${IMPORTED_REFERENCES_DIR}/${sha256}.${extensionOf(rel)}`;
-  const mapped: BoardNode = node.type === "reference" ? { ...node, path: entry, sha256 } : { ...node, path: entry };
+  const mapped: BoardNode = node.type === "reference" ? { ...node, path: entry, sha256 } : normalizePoster({ ...node, path: entry }, userRoot);
   return { node: mapped, taskDirs: [], files: [{ source: absPath, entry }], missing: [] };
 }
 
@@ -84,7 +92,7 @@ async function planNode(node: BoardNode, userRoot: string, fs: PackFs): Promise<
   const rel = toRootRelative(userRoot, node.path);
   const absPath = resolveFromRoot(userRoot, rel);
   const dir = isAbsolute(rel) ? null : taskDirOfRelPath(rel);
-  return dir ? planDirNode(node, rel, absPath, dir, userRoot, fs) : planExternalNode(node, rel, absPath, fs);
+  return dir ? planDirNode(node, rel, absPath, dir, userRoot, fs) : planExternalNode(node, rel, absPath, userRoot, fs);
 }
 
 export async function planExport(board: Board, userRoot: string, fs: PackFs): Promise<ExportPlan> {

@@ -2,13 +2,15 @@
 // 队列跨画板 FIFO；429 自动退避重试，其余错误不重试。任务状态按任务编号记录、按（画板键, 任务节点 id）聚合，只在内存。
 // 时钟、文件、网关、画板写入与日志都经端口注入；运行器不直接调 Date.now() / setTimeout。
 import type { Board, TaskNode } from "./board";
-import type { CapabilityTable } from "./capabilities";
+import { isVideoModel, type CapabilityTable } from "./capabilities";
 import type { BoardChange } from "./edit";
 import { GatewayError, isFlashShape } from "./gateway";
-import { CancelledError, executeJob, failureOf, prepareJob, prepareRegenerate, writeJob, type Prepared, type PreparedJob, type RunDeps, type TaskStatus, type WrittenJob } from "./run";
+import type { RemoteTaskRecord } from "./remoteTask";
+import { CancelledError, executeJob, failureOf, prepareJob, prepareRegenerate, prepareResumeJob, writeJob, type Prepared, type PreparedJob, type RunDeps, type TaskStatus, type WrittenJob } from "./run";
 import { groupCopies, type NodeCopyEntry } from "./nodeCopies";
 import { tableDigest, writeOutcome, type TaskOutcome } from "./taskDir";
 import { errorText } from "./errors";
+import { cancelVideoTask } from "./videoGateway";
 
 /** 第 1、2、3 次 429 后的等待；第 4 次按失败。 */
 export const BACKOFF_MS = [30_000, 60_000, 120_000];
@@ -73,6 +75,7 @@ export function nodeStatus(node: NodeRunState | undefined): TaskStatus | null {
 const SUMMARY_PARTS: [string, TaskStatus["kind"][]][] = [
   ["执行中", ["running"]],
   ["排队", ["queued", "backoff"]],
+  ["待续查", ["awaiting_resume"]],
   ["失败", ["failed"]],
   ["已取消", ["cancelled"]],
   ["已中断", ["interrupted"]],
@@ -113,6 +116,8 @@ function copyText(status: TaskStatus): string {
       return "已取消";
     case "interrupted":
       return "已中断";
+    case "awaiting_resume":
+      return status.detail;
   }
 }
 
@@ -161,6 +166,8 @@ export interface RunnerSnapshot {
   active: readonly ActiveTask[];
   /** 读图中、排队、执行、退避的任务数；关闭画板 / 退出前确认用。 */
   pending(boardKey?: string): number;
+  /** 其中会在重开画板时自动续查的异步视频任务数（不因关闭画板而被取消）。 */
+  resumablePending(boardKey?: string): number;
   /** 同一个忙闲判断的分阶段展开：运行指示与迁移 / 更新准备都读这一份。 */
   activity: TaskActivity;
 }
@@ -182,14 +189,27 @@ export type RegenerateRequest = { kind: "regenerate"; copies?: number } | { kind
 /** 任务节点 id → 本次实际份数（调用方经 core 的 runCopies / copiesByNode 算出，提交时固化）；缺省为 1。 */
 export type CopiesByNode = Readonly<Record<string, number>>;
 
+/** 跨会话续查请求：已有 remote.json 且尚无成片与结局记录的异步视频任务（#285）。 */
+export interface ResumeRequest {
+  taskNodeId: string;
+  taskId: string;
+  remote: RemoteTaskRecord;
+  /** 本次提交展开的总份数（缺省为 1）。 */
+  total?: number;
+  /** 任务目录内已落盘 result.mp4（仅需补截封面并产出结果节点，无需联网轮询）。 */
+  hasLocalVideo?: boolean;
+}
+
 export interface Runner {
   /** 按顺序读参考图并入队，每个节点按 copies 展开为输入相同的若干个生成任务；board 是二次确认时的画板。
    *  返回本地提交失败的说明（不含密钥与提示词）。 */
   submit(target: RunTarget, board: Board, taskNodeIds: string[], copies?: CopiesByNode): Promise<string[]>;
   /** 重新生成 / 生成变体（见 RegenerateRequest，缺省为重新生成一份）；board 是当前画板。返回本地失败说明：多份失败时为「N 份失败：首份原因」。 */
   regenerate(target: RunTarget, board: Board, taskNodeId: string, request?: RegenerateRequest): Promise<string | null>;
+  /** 跨会话自动续查（#285）：以已有 remote.json 纳入全局队列恢复轮询，绝不重复向网关 POST 创建。 */
+  resume(target: RunTarget, board: Board, tasks: readonly ResumeRequest[]): Promise<string[]>;
   cancel(filter: CancelFilter): void;
-  /** 关闭画板：取消该画板的任务并遗忘它的状态与经手过的任务编号。 */
+  /** 关闭画板：分离已有 remote.json 的异步任务（不写结局、不发远端取消），取消其余未落远端编号的任务并释放内存态。 */
   closeBoard(boardKey: string): void;
   /** 更新准备的提交守护（ADR 0016）：挂上后 submit / regenerate 一律拒绝，
    *  包含已经在等能力表摘要的异步间隙；传 null 解除。 */
@@ -217,10 +237,14 @@ interface Job {
   dispatched?: string[];
   /** 任务目录已写、提交记录已落地后的任务（429 重试不再写）。 */
   written?: WrittenJob;
+  /** 异步视频任务已落盘的远端任务记录（一旦存在，轮询失败不再退回全队列重试）。 */
+  remoteTask?: RemoteTaskRecord;
   /** 已自动重试的次数（仅 429）。 */
   retries: number;
   startedAt: number;
   controller: AbortController;
+  /** 是否因关闭画板而会话分离（而非用户主动点击取消）。 */
+  detached?: boolean;
 }
 
 
@@ -264,9 +288,18 @@ function activityOf(live: readonly Job[], pendingWrites: number): TaskActivity {
   };
 }
 
+function isVideoJob(job: Job): boolean {
+  return job.remoteTask !== undefined || isVideoModel(job.prepared?.input.model);
+}
+
 /** 未完成份数；不给画板键时是整条队列（跨画板唯一）。 */
 function pendingOf(live: readonly Job[], key: string | undefined): number {
   return live.filter((j) => key === undefined || j.target.boardKey === key).length;
+}
+
+/** 会在重开画板时自动续查的视频任务数（关闭画板时走会话分离而非取消）。 */
+function resumablePendingOf(live: readonly Job[], key: string | undefined): number {
+  return live.filter((j) => (key === undefined || j.target.boardKey === key) && isVideoJob(j)).length;
 }
 
 /** 运行指示的一行。 */
@@ -309,7 +342,7 @@ function withCopyTaskIds(job: Job): TaskNode["last_submitted"] {
 /** 任务迁移事件带画板文件名 + 任务节点 id。 */
 function taskFields(job: Job) {
   const p = job.prepared!;
-  return { task_id: p.taskId, board_file: job.target.boardFile, task_node_id: job.taskNodeId, model: p.plan.model, workflow: p.plan.send.workflow };
+  return { task_id: p.taskId, board_file: job.target.boardFile, task_node_id: job.taskNodeId, model: p.plan.model, workflow: p.plan.send.videoWorkflow ?? p.plan.send.workflow };
 }
 
 /** 快照：画板状态、运行指示与忙闲判断都从同一份任务集合算出。 */
@@ -319,6 +352,7 @@ function snapshotOf(boards: ReadonlyMap<string, BoardRunState>, jobs: Iterable<J
     board: (key) => boards.get(key) ?? EMPTY_BOARD,
     active: [...running.map(rowOf("running")), ...waiting.map(rowOf("waiting"))],
     pending: (key) => pendingOf(live, key),
+    resumablePending: (key) => resumablePendingOf(live, key),
     activity: activityOf(live, pendingWrites),
   };
 }
@@ -376,12 +410,30 @@ class RunnerImpl implements Runner {
     this.submissionGuard = guard;
   }
 
+  /** 会话分离：仅停止本地轮询 / 下载并释放并发槽位，绝不写 outcome.json、绝不发远端取消（#285）。 */
+  private detachJob(job: Job) {
+    job.detached = true;
+    job.controller.abort();
+    const was = job.phase;
+    this.removeJob(job);
+    this.clearBackoffIfLast(was);
+    if (job.prepared) {
+      this.logTransition(job, was === "waiting" ? "queued" : was, "detached", { remote_task_id: job.remoteTask?.remote_task_id });
+    }
+  }
+
   closeBoard(boardKey: string) {
     this.closed.add(boardKey);
-    this.cancel({ kind: "board", boardKey });
+    for (const job of [...this.jobs]) {
+      if (job.target.boardKey !== boardKey) continue;
+      job.submission.cancelled = true;
+      // 视频任务无论 remote.json 是否已落盘，关闭画板均走会话分离（绝不写 cancelled outcome.json）。
+      if (isVideoJob(job)) this.detachJob(job);
+      else this.cancelJob(job);
+    }
     this.finished.delete(boardKey);
     this.handled.delete(boardKey);
-    this.publish();
+    this.pump();
   }
 
   private now() {
@@ -399,11 +451,14 @@ class RunnerImpl implements Runner {
   }
 
   /** 记下一份的终态（按任务编号；读图失败时没有编号）。 */
+  private recordFinished(boardKey: string, taskNodeId: string, total: number, taskId: string | null, status: TaskStatus) {
+    let list = this.finished.get(boardKey);
+    if (!list) this.finished.set(boardKey, (list = []));
+    list.push({ taskNodeId, total, copy: { taskId, status } });
+  }
+
   private setFinished(job: Job, status: TaskStatus) {
-    const key = job.target.boardKey;
-    let list = this.finished.get(key);
-    if (!list) this.finished.set(key, (list = []));
-    list.push({ taskNodeId: job.taskNodeId, total: job.total, copy: { taskId: job.prepared?.taskId ?? null, status } });
+    this.recordFinished(job.target.boardKey, job.taskNodeId, job.total, job.prepared?.taskId ?? null, status);
   }
 
   /** 重新运行前清掉该节点上次的终态（每次提交每个节点一次，见 expand）。 */
@@ -481,9 +536,10 @@ class RunnerImpl implements Runner {
     this.pendingWrites++;
     try {
       job.written = await writeJob(this.deps, target.userRoot, job.prepared!);
-      // 写目录期间被取消：取消时目录还没写，这里只补记结局，不再覆盖画板上的 last_submitted。
+      // 写目录期间被用户取消：取消时目录还没写，这里只补记结局，不再覆盖画板上的 last_submitted；
+      // 关闭画板会话分离（detached）绝不写 cancelled 结局。
       if (this.aborted(job)) {
-        this.recordOutcome(job, { kind: "cancelled", gatewayMayContinue: false });
+        if (!job.detached) this.recordOutcome(job, { kind: "cancelled", gatewayMayContinue: false });
         return;
       }
       if (job.lastSubmitted !== undefined) this.ports.apply(target.boardKey, { kind: "submitted", taskId: job.taskNodeId, lastSubmitted: withCopyTaskIds(job) });
@@ -492,7 +548,7 @@ class RunnerImpl implements Runner {
     }
   }
 
-  /** 调网关取结果；下载事件逐张记日志。 */
+  /** 调网关取结果；下载事件逐张记日志，视频任务记录远端编号、轮询重试与封面降级日志。 */
   private runGateway(job: Job, written: WrittenJob) {
     return executeJob(this.deps, {
       job: written,
@@ -501,6 +557,20 @@ class RunnerImpl implements Runner {
       apiKey: job.target.apiKey,
       signal: job.controller.signal,
       onDownload: (r) => this.logDownload(written, r),
+      video: {
+        existingRemote: job.remoteTask,
+        isUserCancelled: () => this.aborted(job) && !job.detached,
+        onRemoteTask: (remote) => {
+          job.remoteTask = remote;
+          this.ports.log("task", { ...taskFields(job), from_status: "running", to_status: "running", remote_task_id: remote.remote_task_id });
+        },
+        onPollRetry: ({ attempt, waitMs, error }) => {
+          this.ports.log("rate_limit", { ...taskFields(job), attempt, wait_ms: waitMs, outcome: "retry", ...errorFields(error) });
+        },
+        onPosterWarning: (warning) => {
+          this.ports.log("download", { task_id: written.taskId, model: written.plan.model, ok: false, stage: "video_poster", message: warning });
+        },
+      },
     });
   }
 
@@ -510,10 +580,10 @@ class RunnerImpl implements Runner {
     this.ports.apply(job.target.boardKey, { kind: "runResult", result });
   }
 
-  /** 取消 / 已取消的错误不算失败；429 且非 Flash 退避重试，其余直接失败。 */
+  /** 取消 / 已取消的错误不算失败；429 且未创建远端异步任务且非 Flash 时退避重试，其余直接失败。 */
   private handleError(job: Job, e: unknown) {
     if (this.aborted(job) || e instanceof CancelledError) return;
-    if (e instanceof GatewayError && e.category === "rate_limited" && !isFlashShape(job.prepared?.input.model)) {
+    if (e instanceof GatewayError && e.category === "rate_limited" && !job.remoteTask && !isFlashShape(job.prepared?.input.model)) {
       this.rateLimited(job, e);
       return;
     }
@@ -607,6 +677,18 @@ class RunnerImpl implements Runner {
     return true;
   }
 
+  private markHandled(boardKey: string, taskId: string) {
+    let h = this.handled.get(boardKey);
+    if (!h) this.handled.set(boardKey, (h = new Set()));
+    h.add(taskId);
+  }
+
+  private alreadyTracked(boardKey: string, board: Board, taskId: string): boolean {
+    if (this.handled.get(boardKey)?.has(taskId)) return true;
+    if ([...this.jobs].some((j) => j.prepared?.taskId === taskId)) return true;
+    return board.nodes.some((n) => n.type === "result" && n.task_id === taskId);
+  }
+
   /** 读参考图并入队；读的期间被取消、关画板或挂上提交守护则撤掉不入队。返回本地失败说明。 */
   private async enqueue(job: Job, stopped: () => boolean, prepare: () => Promise<Prepared>): Promise<string | null> {
     const { target } = job;
@@ -616,9 +698,7 @@ class RunnerImpl implements Runner {
       job.prepared = prepared.job;
       job.lastSubmitted = prepared.lastSubmitted;
       job.phase = "waiting";
-      let h = this.handled.get(target.boardKey);
-      if (!h) this.handled.set(target.boardKey, (h = new Set()));
-      h.add(prepared.job.taskId);
+      this.markHandled(target.boardKey, prepared.job.taskId);
       this.waiting.push(job);
       this.logTransition(job, null, "queued");
       this.pump();
@@ -632,23 +712,41 @@ class RunnerImpl implements Runner {
     }
   }
 
+  private notifyRemoteCancel(job: Job) {
+    if (!job.remoteTask) return;
+    void cancelVideoTask(
+      { baseUrl: job.target.baseUrl, apiKey: job.target.apiKey, fetch: this.deps.fetch },
+      job.remoteTask,
+      job.prepared?.input.model,
+      this.deps.videoProtocol,
+    ).catch(() => undefined);
+  }
+
+  private clearBackoffIfLast(was: Phase) {
+    if (was === "backoff" && ![...this.jobs].some((j) => j.phase === "backoff")) this.pausedUntil = 0;
+  }
+
+  private finalizeCancelledJob(job: Job, was: Phase) {
+    const mayContinue = (was === "running" || job.remoteTask !== undefined) && job.written !== undefined;
+    const cancelled = { kind: "cancelled" as const, gatewayMayContinue: mayContinue };
+    this.logTransition(job, was === "waiting" ? "queued" : was, "cancelled", { gateway_may_continue: mayContinue });
+    this.setFinished(job, cancelled);
+    this.recordOutcome(job, cancelled);
+    if (was === "running" || job.remoteTask !== undefined) this.notifyRemoteCancel(job);
+  }
+
   private cancelJob(job: Job) {
     job.controller.abort();
     const was = job.phase;
     this.removeJob(job);
-    // 暂停是这一份在等重试：最后一份退避的份没了，队列立刻恢复派发，不连累其他任务。
-    if (was === "backoff" && ![...this.jobs].some((j) => j.phase === "backoff")) this.pausedUntil = 0;
+    this.clearBackoffIfLast(was);
     if (was === "reading") return;
-    if (was === "waiting") {
+    if (was === "waiting" && !job.written) {
       // 从未派发：画板与任务目录都没动过，不留痕迹。
       this.logTransition(job, "queued", "cancelled", { gateway_may_continue: false });
       return;
     }
-    // 执行中：请求可能已发出；限流退避中：网关没接这次请求。
-    const cancelled = { kind: "cancelled" as const, gatewayMayContinue: was === "running" && job.written !== undefined };
-    this.logTransition(job, was, "cancelled", { gateway_may_continue: cancelled.gatewayMayContinue });
-    this.setFinished(job, cancelled);
-    this.recordOutcome(job, cancelled);
+    this.finalizeCancelledJob(job, was);
   }
 
   cancel(filter: CancelFilter) {
@@ -698,6 +796,70 @@ class RunnerImpl implements Runner {
     // 与运行一样汇总本地失败：多份给份数与首份原因，一份只给原因。
     if (problems.length > 1) return `${problems.length} 份失败：${problems[0]}`;
     return problems[0] ?? null;
+  }
+
+  private async resumeOne(target: RunTarget, req: ResumeRequest, submission: Job["submission"], stopped: () => boolean): Promise<string | null> {
+    try {
+      const written = await prepareResumeJob(this.deps, {
+        table: target.table,
+        userRoot: target.userRoot,
+        taskNodeId: req.taskNodeId,
+        taskId: req.taskId,
+        remote: req.remote,
+      });
+      if (this.closed.has(target.boardKey)) return null;
+      if (stopped()) {
+        this.handled.get(target.boardKey)?.delete(req.taskId);
+        return null;
+      }
+      const job: Job = {
+        target,
+        taskNodeId: req.taskNodeId,
+        phase: "waiting",
+        submission,
+        total: req.total ?? 1,
+        prepared: written,
+        written,
+        remoteTask: req.remote,
+        retries: 0,
+        startedAt: 0,
+        controller: new AbortController(),
+      };
+      this.jobs.add(job);
+      this.waiting.push(job);
+      this.logTransition(job, null, "queued", { resumed: true, remote_task_id: req.remote.remote_task_id });
+      this.pump();
+      return null;
+    } catch (e) {
+      if (stopped() || this.closed.has(target.boardKey)) return null;
+      this.recordFinished(target.boardKey, req.taskNodeId, req.total ?? 1, req.taskId, failureOf(e));
+      this.publish();
+      return errorText(e);
+    }
+  }
+
+  private checkResumeAllowed(boardKey: string, count: number): boolean {
+    if (count === 0 || this.closed.has(boardKey)) return false;
+    if (!this.submissionGuard) return true;
+    this.submissionGuard();
+    return false;
+  }
+
+  async resume(target: RunTarget, board: Board, tasks: readonly ResumeRequest[]): Promise<string[]> {
+    const problems: string[] = [];
+    if (!this.checkResumeAllowed(target.boardKey, tasks.length)) return problems;
+    const generation = this.submissionGeneration;
+    const stopped = () => generation !== this.submissionGeneration || this.closed.has(target.boardKey);
+    const submission = { cancelled: false };
+    for (const req of tasks) {
+      if (submission.cancelled || stopped()) break;
+      if (this.alreadyTracked(target.boardKey, board, req.taskId)) continue;
+      // 同步占坑，防止异步读 task.json 期间被同一画板重入触发重复续查。
+      this.markHandled(target.boardKey, req.taskId);
+      const problem = await this.resumeOne(target, req, submission, () => generation !== this.submissionGeneration);
+      if (problem) problems.push(problem);
+    }
+    return problems;
   }
 }
 

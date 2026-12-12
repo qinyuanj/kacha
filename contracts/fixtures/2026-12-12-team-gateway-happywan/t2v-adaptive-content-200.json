@@ -1,0 +1,73 @@
+{
+  "interface": "video_content",
+  "recorded_at": "2026-12-12T05:52:49.071026+00:00",
+  "note": "content-download-with-bearer-200-and-direct-oss-check",
+  "request": {
+    "method": "GET",
+    "path": "/v1/videos/task_redacted_t2v_01/content",
+    "headers": {
+      "Authorization": "[REDACTED]",
+      "Connection": "close"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Accept-Ranges": "bytes",
+      "Cache-Control": "private, no-store",
+      "Content-Disposition": "attachment",
+      "Content-Length": "760427",
+      "Content-Security-Policy": "sandbox; default-src 'none'",
+      "Content-Type": "video/mp4",
+      "Etag": "\"52DB088C7672C11D22E11C6B00000000\"",
+      "Last-Modified": "Sat, 12 Dec 2026 05:52:34 GMT",
+      "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff",
+      "X-New-Api-Version": "v1.0.0-rc.52",
+      "X-Oneapi-Request-Id": "202612120552485832528008268d9d64EE3Cn67",
+      "Date": "Sat, 12 Dec 2026 05:52:49 GMT",
+      "Connection": "close"
+    },
+    "body": "[REDACTED_VIDEO_MP4_BYTES]"
+  },
+  "verified_media": {
+    "content_mp4": {
+      "bytes": 760427,
+      "ftyp": "isom",
+      "brands": [
+        "isom",
+        "iso2",
+        "avc1",
+        "mp41"
+      ],
+      "codecs": [
+        "avc1",
+        "mp4a"
+      ],
+      "handlers": [
+        "vide",
+        "soun"
+      ],
+      "video_dims": [
+        "854x480"
+      ],
+      "duration_sec": 2.042
+    },
+    "h264_avc_profile_level": [
+      100,
+      30
+    ],
+    "direct_video_url_noauth": {
+      "status": 200,
+      "bytes": 760427,
+      "matches_content_bytes": true,
+      "content_type": "video/mp4",
+      "accept_ranges": "bytes"
+    },
+    "audio_flag_probe": {
+      "t2v_audio_true_soun_bytes": 33032,
+      "keyframe_first_audio_false_soun_bytes": 32526,
+      "conclusion": "audio=false still returned a full ~128kbps AAC audio track (97 samples); audio toggle is not verified as effective on alibaba_happywan@1.0.0"
+    }
+  }
+}

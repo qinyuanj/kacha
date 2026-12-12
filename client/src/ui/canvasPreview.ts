@@ -1,6 +1,6 @@
 // 放大预览与「框选修改区域」的请求构造：从画板与能力表拼出弹窗要的标题、绝对路径、图层、
 // 扇出任务的可编辑区域与本次编辑的区域轮廓。纯构造，不碰 React；画布动作把结果交给弹窗状态。
-import type { Board, BoardEdge, BoardNode } from "../core/board";
+import { isVideoResult, type Board, type BoardEdge, type BoardNode } from "../core/board";
 import { findModel, type CapabilityTable } from "../core/capabilities";
 import type { EdgeRef } from "../core/edit";
 import { firstRegionOfEdge, imagePortIndex } from "../core/graph";
@@ -64,6 +64,27 @@ export function nodePreviewRequest(board: Board, table: CapabilityTable, userRoo
   const node = imageNodeOf(board, nodeId);
   if (!node) return null;
   const abs = resolveFromRoot(userRoot, node.path);
+  if (node.type === "result" && isVideoResult(node)) {
+    const modelName = findModel(table, node.record.model)?.display_name ?? node.record.model;
+    return {
+      title: node.file,
+      absPath: abs,
+      mediaType: "video",
+      posterPath: node.poster ? resolveFromRoot(userRoot, node.poster) : undefined,
+      videoMeta: {
+        model: modelName,
+        prompt: node.record.prompt,
+        durationSec: node.video?.duration_sec ?? null,
+        resolution: node.video?.resolution ?? null,
+        submittedAt: node.record.submitted_at,
+        taskId: node.task_id,
+      },
+      layers: [],
+      resultId: node.id,
+      regionTargets: [],
+      regionOutlines: [],
+    };
+  }
   const recordLayers = node.type === "result" ? (node.record.layers ?? []) : [];
   const producer = node.type === "result" ? producerOf(board, node.id) : undefined;
   const snapshotImages = (producer?.last_submitted as { images?: SnapshotImage[] } | null)?.images ?? [];
@@ -93,7 +114,7 @@ export function regionEditRequest(board: Board, table: CapabilityTable, userRoot
   const target = regionTargetsOf(board, table, ref.from[0]).find((t) => t.edgeRef.to[0] === taskId && t.edgeRef.to[1] === ref.to[1]);
   if (!target) return { kind: "refuse" };
   const src = imageNodeOf(board, ref.from[0]);
-  if (!src) return { kind: "ignore" };
+  if (!src || (src.type === "result" && isVideoResult(src))) return { kind: "ignore" };
   const name = src.type === "reference" ? src.display_name : src.file;
   return {
     kind: "preview",

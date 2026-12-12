@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/qinyuanj/kacha/desktop/internal/pathguard"
+	"github.com/qinyuanj/kacha/desktop/internal/videomedia"
 )
 
 const (
@@ -38,13 +39,30 @@ type zipItem struct {
 	path string
 }
 
+func resultNoun(path string) string {
+	if videomedia.IsVideoPath(path) {
+		return "结果视频"
+	}
+	return "结果图片"
+}
+
 func SaveResult(root, src, target string) *Error {
 	if !pathguard.Inside(root, src) {
 		return &Error{Kind: KindForbidden, Message: "结果不在数据根内，不能另存"}
 	}
+	noun := resultNoun(src)
 	info, err := os.Lstat(src)
-	if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return missingf("结果图片读不出来：%s", filepath.Base(src))
+	if err != nil {
+		if os.IsPermission(err) {
+			return failedf("没有权限读取%s：%s", noun, filepath.Base(src))
+		}
+		return missingf("%s读不出来：%s", noun, filepath.Base(src))
+	}
+	if info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return missingf("%s读不出来：%s", noun, filepath.Base(src))
+	}
+	if videomedia.IsVideoPath(src) {
+		return copyTo(src, target)
 	}
 	layers, failure := layerItems(src)
 	if failure != nil {
@@ -58,7 +76,7 @@ func SaveResult(root, src, target string) *Error {
 }
 
 func SuggestedName(root, src string) string {
-	if pathguard.Inside(root, src) {
+	if !videomedia.IsVideoPath(src) && pathguard.Inside(root, src) {
 		if layers, failure := layerItems(src); failure == nil && len(layers) > 0 {
 			return filepath.Base(filepath.Dir(src)) + ".zip"
 		}
@@ -98,7 +116,11 @@ func layerItems(result string) ([]zipItem, *Error) {
 func copyTo(src, target string) *Error {
 	in, err := os.Open(src)
 	if err != nil {
-		return missingf("结果图片读不出来：%v", err)
+		noun := resultNoun(src)
+		if os.IsPermission(err) {
+			return failedf("没有权限读取%s：%v", noun, err)
+		}
+		return missingf("%s读不出来：%v", noun, err)
 	}
 	defer in.Close()
 	out, failure := openTemp(target)

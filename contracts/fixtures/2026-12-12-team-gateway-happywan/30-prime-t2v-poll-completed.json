@@ -1,0 +1,27 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/videos/video_happywan_prime_redacted_01"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "completed_at": 1797070187,
+      "created_at": 1797070142,
+      "end_time": "2026-12-12 18:09:41.558",
+      "id": "video_happywan_prime_redacted_01",
+      "model": "happywan-prime",
+      "object": "video",
+      "orig_prompt": "Minimal calm ocean wave at sunrise",
+      "output_format": "mp4",
+      "progress": 100,
+      "scheduled_time": "2026-12-12 18:09:02.309",
+      "seconds": "2",
+      "size": "480x832",
+      "status": "completed",
+      "submit_time": "2026-12-12 18:09:02.234",
+      "task_status": "SUCCEEDED",
+      "video_url": "https://oss.example.invalid/redacted/video.mp4?Expires=0&Signature=REDACTED"
+    }
+  }
+}

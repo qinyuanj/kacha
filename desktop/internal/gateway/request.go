@@ -26,6 +26,9 @@ func timeoutFor(method string, url string) time.Duration {
 	if method == http.MethodPost && strings.Contains(url, "/images/") {
 		return generationTimeout
 	}
+	if method == http.MethodPost && strings.Contains(url, "/videos") {
+		return downloadTimeout
+	}
 	if method == http.MethodGet && !strings.Contains(url, "/models") {
 		return downloadTimeout
 	}

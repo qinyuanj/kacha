@@ -18,6 +18,7 @@ import {
   jumpToTask, openBoardList, openFromList, openManageBoards, packMenuPick, redoOn, togglePackMenu, undoOn,
 } from "./appCallbacks";
 import { AppNotices, ArchivedBar, SaveFailureBar, UsageLimitBar } from "./appNotices";
+import { loadSendTextForNode } from "./appRunHooks";
 import { AppPackMenu, AppWorkspace } from "./appShell";
 import { AppShell } from "./appShell";
 import { appView, archivedAction, canvasBoard, createBoardOrExplain, dismissBoardNotice, focusFor, handledOf, lockedOf, orEmpty, settingsEnabled, updateNoticeOf, usageEnabled, usageNoticeOf, versionOrEmpty, versionOrUndefined } from "./appView";
@@ -117,6 +118,13 @@ describe("工作台动作、回调、视图、外壳与上下文", () => {
     };
     const ctx = { table: BUILTIN_TABLE, discovery: { source: "live" as const, ids: ["qwen-image-3.0-pro"], fetchedAt: "0" }, concurrency: 3, probe: { inspectImage: vi.fn() } };
     expect((await confirmItemsOf(ctx, b, ["t1"], "/root")).length).toBe(1);
+    const setSendText = vi.fn();
+    await loadSendTextForNode({ activeKey: null, userRoot: "/root", boards: { getBoard: () => b }, ctx, setSendText }, "t1");
+    expect(setSendText).not.toHaveBeenCalled();
+    await loadSendTextForNode({ activeKey: "k1", userRoot: "/root", boards: { getBoard: () => null }, ctx, setSendText }, "t1");
+    expect(setSendText).not.toHaveBeenCalled();
+    await loadSendTextForNode({ activeKey: "k1", userRoot: "/root", boards: { getBoard: () => b }, ctx, setSendText }, "t1");
+    expect(setSendText).toHaveBeenCalledWith(expect.objectContaining({ taskId: "t1" }));
     const toast = vi.fn(), openSettings = vi.fn(), start = vi.fn(), confirm = vi.fn();
     const runDeps = { activeKey: "k1", userRoot: "/root", hasApiKey: true, board: b, locked: new Set<string>(), selectedIds: [], ctx, startRun: start, toast, openSettings, confirm };
     await openRunConfirm(runDeps);
@@ -136,6 +144,18 @@ describe("工作台动作、回调、视图、外壳与上下文", () => {
     await startRun({ userRoot: "/root", target: {} as never, concurrency: 2, submit: async () => ["fail"], toast }, b, ["t1"]);
     expect(await mayStopTasks(0, vi.fn())).toBe(true);
     expect(await mayStopTasks(1, async () => false)).toBe(false);
+    const askVideoOnly = vi.fn(async () => true);
+    await closeBoard({ pending: () => 2, resumablePending: () => 2, ask: askVideoOnly, closeRunner: vi.fn(), closeSessions: async () => undefined }, "k1");
+    expect(askVideoOnly).toHaveBeenCalledWith(
+      expect.stringContaining("重开画板时会自动续查"),
+      expect.objectContaining({ okLabel: "关闭画板" }),
+    );
+    const askMixed = vi.fn(async () => true);
+    await closeBoard({ pending: () => 3, resumablePending: () => 1, ask: askMixed, closeRunner: vi.fn(), closeSessions: async () => undefined }, "k1");
+    expect(askMixed).toHaveBeenCalledWith(
+      expect.stringContaining("重开画板时会自动续查"),
+      expect.objectContaining({ okLabel: "确认关闭" }),
+    );
     await closeBoard({ pending: () => 0, ask: async () => true, closeRunner: vi.fn(), closeSessions: async () => undefined }, "k1");
     await discardMissing({ ask: async () => true, closeRunner: vi.fn(), dropSession: vi.fn() }, "k1");
     await deleteBoardAt({ keyOf: () => "k1", pending: () => 0, ask: async () => true, closeRunner: vi.fn(), deleteSessions: async () => undefined, removeDirect: async () => undefined }, "/a");

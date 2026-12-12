@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import type { PortRef, RegionRender } from "../core/board";
+import { errorText } from "../core/errors";
+import { SAVE_TEXT } from "./boardText";
 import { useBoardActions, useImageInfos } from "./context";
 import { useShell } from "./shell";
 import type { Rect01 } from "./previewLogic";
 import { shownRects, type Drag, type RegionMode } from "./previewLogic";
 
 import { clearRects, regionChange, removeSelected, toggleChecked, toggleSolo } from "./previewLogic";
-import { PreviewFooter, PreviewHeader } from "./previewViews";
-import { PreviewStage } from "./previewViews";
-import { LayerSidebar, type PreviewLayer } from "./previewViews";
+import {
+  LayerSidebar, PreviewFooter, PreviewHeader, PreviewStage, type PreviewLayer,
+  VideoMetaSidebar, VideoPreviewFooter, VideoPreviewHeader, VideoPreviewStage,
+} from "./previewViews";
 import { exportAllImages, exportOneImage } from "./previewLogic";
 import { dragPoint, editStateOf, pointAt, rectsAfter, startDragAt } from "./previewLogic";
 import { initialEditTarget, previewLayers, previewOutlines, previewTargets } from "./previewLogic";
@@ -24,9 +27,21 @@ export interface RegionTarget {
   firstRegion: number;
 }
 
+export interface VideoPreviewMeta {
+  model: string;
+  prompt: string;
+  durationSec: number | null;
+  resolution: string | null;
+  submittedAt: string;
+  taskId: string;
+}
+
 export interface PreviewRequest {
   title: string;
   absPath: string;
+  mediaType?: "image" | "video";
+  posterPath?: string;
+  videoMeta?: VideoPreviewMeta;
   layers?: PreviewLayer[];
   resultId?: string;
   regionTargets?: RegionTarget[];
@@ -134,7 +149,55 @@ function useRegionEditing(req: { edit?: RegionTarget }) {
   return { stage, editing, regionMode, setRegionMode, rects, selected, startEdit, exitEdit, onPointerDown, removeOne, clearAll, shown: shownRects(drag, rects) };
 }
 
-export function PreviewDialog({ req, toast, onClose }: Props) {
+function VideoPreviewDialog({ req, toast, onClose }: Props) {
+  const port = useShell();
+  const modalProps = useModalFocus({ onClose });
+  const [busy, setBusy] = useState(false);
+
+  const saveVideoCopy = async () => {
+    setBusy(true);
+    try {
+      const outcome = await port.media.saveCopyAs(req.absPath);
+      if (outcome.kind !== "cancelled") toast(SAVE_TEXT.videoStarted);
+    } catch (e) {
+      toast(SAVE_TEXT.failed(errorText(e)));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openVideoTaskDir = async () => {
+    try {
+      await port.media.openTaskDir(req.absPath);
+    } catch (e) {
+      toast(SAVE_TEXT.openTaskDirFailed(errorText(e)));
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(e) => closeOnBackdrop(e, onClose)}>
+      <div {...modalProps} className="modal modal-preview modal-preview-wide" aria-label={req.title}>
+        <VideoPreviewHeader title={req.title} onClose={onClose} />
+        <div className="preview-body">
+          <VideoPreviewStage
+            src={port.media.imageUrl(req.absPath)}
+            poster={req.posterPath ? port.media.imageUrl(req.posterPath) : undefined}
+            title={req.title}
+          />
+          <VideoMetaSidebar
+            meta={req.videoMeta}
+            busy={busy}
+            onSave={() => void saveVideoCopy()}
+            onOpenTaskDir={() => void openVideoTaskDir()}
+          />
+        </div>
+        <VideoPreviewFooter onClose={onClose} />
+      </div>
+    </div>
+  );
+}
+
+function ImagePreviewDialog({ req, toast, onClose }: Props) {
   const port = useShell();
   const { apply, addAsReference, continueEditing } = useBoardActions();
   const region = useRegionEditing(req);
@@ -233,4 +296,8 @@ export function PreviewDialog({ req, toast, onClose }: Props) {
       </div>
     </div>
   );
+}
+
+export function PreviewDialog(props: Props) {
+  return props.req.mediaType === "video" ? <VideoPreviewDialog {...props} /> : <ImagePreviewDialog {...props} />;
 }

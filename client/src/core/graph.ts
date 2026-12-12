@@ -1,23 +1,39 @@
 // 节点图规则：连线合法性、任务节点按能力露出的端口与开关、提示词与图片来源。
 // 全部是 Board → 结果的纯函数；换模型绝不自动删线或改设置。不可运行原因见 taskView。
-import { findTask, type Board, type BoardEdge, type BoardNode, type LayerRecord, type ResultRecord, type TaskNode } from "./board";
+import { findTask, isVideoResult, type Board, type BoardEdge, type BoardNode, type LayerRecord, type ResultRecord, type TaskNode, type VideoInputMode } from "./board";
 import {
   findModel,
   inputImageRuleOf,
   isSupported,
+  isVideoModel,
   maxReferencesOf,
   workflowFor,
   type CapabilityTable,
   type InputImageRule,
   type InputScene,
+  type ModelCapability,
+  type VideoCapability,
   type WorkflowName,
 } from "./capabilities";
 import { resolveFromRoot } from "./paths";
 import type { ReferenceSource } from "./taskDir";
 import { expandImageEdges, type PortSlot } from "./region";
 import { imageFormatOf, imageRuleViolations } from "./imageRule";
+import { videoModeOf } from "./video";
 
 export const IMAGE_PORT_PREFIX = "image:";
+export const FIRST_FRAME_PORT = "first_frame";
+export const LAST_FRAME_PORT = "last_frame";
+export type KeyframePort = typeof FIRST_FRAME_PORT | typeof LAST_FRAME_PORT;
+export const KEYFRAME_PORTS: readonly KeyframePort[] = [FIRST_FRAME_PORT, LAST_FRAME_PORT];
+
+export function isKeyframePort(handle: string): handle is KeyframePort {
+  return handle === FIRST_FRAME_PORT || handle === LAST_FRAME_PORT;
+}
+
+export function keyframePortLabel(port: KeyframePort): string {
+  return port === FIRST_FRAME_PORT ? "首帧" : "尾帧";
+}
 
 export interface Connection {
   source: string;
@@ -41,6 +57,30 @@ export function imageEdges(board: Board, taskId: string): BoardEdge[] {
   return board.edges
     .filter((e) => e.to[0] === taskId && imagePortIndex(e.to[1]) !== null)
     .sort((a, b) => imagePortIndex(a.to[1])! - imagePortIndex(b.to[1])!);
+}
+
+/** 某任务节点的关键帧连线，按「首帧 → 尾帧」顺序返回。 */
+export function keyframeEdges(board: Board, taskId: string): BoardEdge[] {
+  const rank = (port: string) => (port === FIRST_FRAME_PORT ? 0 : 1);
+  return board.edges
+    .filter((e) => e.to[0] === taskId && isKeyframePort(e.to[1]))
+    .sort((a, b) => rank(a.to[1]) - rank(b.to[1]));
+}
+
+/** 某任务节点的全部图片输入连线（关键帧连线 + 有序参考图连线）。 */
+export function taskImageEdges(board: Board, taskId: string): BoardEdge[] {
+  return [...keyframeEdges(board, taskId), ...imageEdges(board, taskId)];
+}
+
+/** 将新图片接到任务卡片 / 附加参考图时应落的目标端口（首尾帧模式优先取首个空闲关键帧端口）。 */
+export function nextImageTargetHandle(board: Board, table: CapabilityTable, taskId: string): string {
+  const task = findTask(board, taskId);
+  const model = task && findModel(table, task.model);
+  if (task && isVideoModel(model) && videoModeOf(task, model) === "keyframe") {
+    const occupied = new Set(keyframeEdges(board, taskId).map((e) => e.to[1]));
+    return KEYFRAME_PORTS.find((p) => !occupied.has(p)) ?? LAST_FRAME_PORT;
+  }
+  return `${IMAGE_PORT_PREFIX}${imageEdges(board, taskId).length}`;
 }
 
 /** 该图片线第一个区域的区域编号（0 起）：排在它前面的图片线上的区域都先编号。 */
@@ -93,6 +133,8 @@ export interface ImageSource {
   absPath: string | null;
   /** 接的是结果节点的第几图层（1 起）；底图 / 参考图为 null。缺图与透明探测按它分键，互不株连。 */
   sourceLayer: number | null;
+  /** 端口中文名（如「首帧」「尾帧」「图1」），用于缺图与无效图层提示。 */
+  portLabel: string;
 }
 
 /** 来源图层身份解析：正整数序号、在结果记录的图层表内、记录带文件名；否则为 null（无效身份）。 */
@@ -118,26 +160,33 @@ export interface NodeImage {
   absPath: string;
 }
 
-/** 图片节点的全部图片文件：参考图是它本身；结果节点是底图，再按序跟结果记录里的各图层。其余节点没有图片。 */
+/** 图片节点的全部图片文件：参考图是它本身；图片结果节点是底图再跟各图层。视频结果与其余节点没有图片。 */
 export function nodeImages(node: BoardNode, userRoot: string): NodeImage[] {
   if (node.type !== "reference" && node.type !== "result") return [];
+  if (node.type === "result" && isVideoResult(node)) return [];
   const main = { key: imageKey(node.id, null), absPath: resolveFromRoot(userRoot, node.path) };
   if (node.type !== "result") return [main];
   return [main, ...(node.record.layers ?? []).map((layer, i) => ({ key: imageKey(node.id, i + 1), absPath: resolveFromRoot(userRoot, layerRelPath(node, layer.file)) }))];
 }
 
-/** 任务的参考图来源，按端口顺序；结果节点回灌的是文件本身，不带会话参数。 */
+function edgePortLabel(edge: BoardEdge, refIndex: number): string {
+  return isKeyframePort(edge.to[1]) ? keyframePortLabel(edge.to[1]) : `图${refIndex + 1}`;
+}
+
+/** 任务的全部图片输入来源（关键帧在前、有序参考图在后）；结果节点回灌的是文件本身，不带会话参数。 */
 export function imageSources(board: Board, taskId: string, userRoot: string): ImageSource[] {
-  return imageEdges(board, taskId).flatMap((e): ImageSource[] => {
+  let refIdx = 0;
+  return taskImageEdges(board, taskId).flatMap((e): ImageSource[] => {
+    const portLabel = isKeyframePort(e.to[1]) ? edgePortLabel(e, 0) : edgePortLabel(e, refIdx++);
     const src = board.nodes.find((n) => n.id === e.from[0]);
-    if (src?.type === "reference") return [{ nodeId: src.id, label: src.display_name, absPath: resolveFromRoot(userRoot, src.path), sourceLayer: null }];
+    if (src?.type === "reference") return [{ nodeId: src.id, label: src.display_name, absPath: resolveFromRoot(userRoot, src.path), sourceLayer: null, portLabel }];
     if (src?.type === "result") {
       // 接了某一图层：路径以结果记录里的图层记录为准（记录无效 = 身份无效，不给路径），标签点明图层序号。
       if (e.source_layer !== null) {
         const layer = sourceLayerRecord(src.record, e.source_layer);
-        return [{ nodeId: src.id, label: `${src.file} 图层${e.source_layer}`, absPath: layer ? resolveFromRoot(userRoot, layerRelPath(src, layer.file)) : null, sourceLayer: e.source_layer }];
+        return [{ nodeId: src.id, label: `${src.file} 图层${e.source_layer}`, absPath: layer ? resolveFromRoot(userRoot, layerRelPath(src, layer.file)) : null, sourceLayer: e.source_layer, portLabel }];
       }
-      return [{ nodeId: src.id, label: src.file, absPath: resolveFromRoot(userRoot, src.path), sourceLayer: null }];
+      return [{ nodeId: src.id, label: src.file, absPath: resolveFromRoot(userRoot, src.path), sourceLayer: null, portLabel }];
     }
     return [];
   });
@@ -177,20 +226,55 @@ function connectionTopologyVerdict(board: Board, c: Connection): Verdict {
   return { ok: true };
 }
 
+function imageSourceVerdict(source: BoardNode): Verdict {
+  if (source.type === "prompt") return no("图片端口只接参考图或结果节点");
+  if (source.type === "result" && isVideoResult(source)) return no("视频结果不能接入图片端口");
+  return { ok: true };
+}
+
+function keyframeConnectionVerdict(board: Board, model: ModelCapability | undefined, target: TaskNode, source: BoardNode): Verdict {
+  const srcVerdict = imageSourceVerdict(source);
+  if (!srcVerdict.ok) return srcVerdict;
+  if (!isVideoModel(model) || !model.video.workflows.includes("keyframe")) return no("当前模型不支持首尾帧模式");
+  if (videoModeOf(target, model) !== "keyframe") return no("当前为多参考模式，请先切换到首尾帧模式");
+  if (imageEdges(board, target.id).length > 0) return no("首尾帧与多参考端口互斥，请先断开已有参考图连线");
+  return { ok: true };
+}
+
+function videoReferenceVerdict(board: Board, model: ModelCapability & { video: VideoCapability }, target: TaskNode): Verdict {
+  if (!model.video.workflows.includes("multi_reference")) return no("当前模型不支持多参考模式");
+  if (videoModeOf(target, model) !== "multi_reference") return no("当前为首尾帧模式，请先切换到多参考模式");
+  if (keyframeEdges(board, target.id).length > 0) return no("首尾帧与多参考端口互斥，请先断开已有关键帧连线");
+  return { ok: true };
+}
+
+function promptPortVerdict(targetHandle: string, source: BoardNode, ports: TaskPorts): Verdict {
+  if (source.type !== "prompt") return no("提示词端口只接提示词节点");
+  if (targetHandle === "negative" && !ports.negative) return no("模型不支持负向提示词");
+  return { ok: true };
+}
+
+function imageTargetVerdict(board: Board, table: CapabilityTable, target: TaskNode, model: ModelCapability | undefined, source: BoardNode, imageIndex: number): Verdict {
+  const srcVerdict = imageSourceVerdict(source);
+  if (!srcVerdict.ok) return srcVerdict;
+  if (isVideoModel(model)) {
+    const videoVerdict = videoReferenceVerdict(board, model, target);
+    if (!videoVerdict.ok) return videoVerdict;
+  } else if (keyframeEdges(board, target.id).length > 0) {
+    return no("首尾帧与多参考端口互斥，请先断开已有关键帧连线");
+  }
+  return imageConnectionVerdict(board, table, target.id, imageIndex, referencePolicy(board, table, target.id), source);
+}
+
 /** 节点身份和来源端口通过后，按目标端口种类检查输入。 */
 function targetPortVerdict(board: Board, table: CapabilityTable, c: Connection, source: BoardNode, target: TaskNode): Verdict {
   const ports = taskPorts(board, table, target.id);
+  const model = findModel(table, target.model);
+  if (c.targetHandle === "positive" || c.targetHandle === "negative") return promptPortVerdict(c.targetHandle, source, ports);
+  if (isKeyframePort(c.targetHandle)) return keyframeConnectionVerdict(board, model, target, source);
   const imageIndex = imagePortIndex(c.targetHandle);
-  if (c.targetHandle === "positive" || c.targetHandle === "negative") {
-    if (source.type !== "prompt") return no("提示词端口只接提示词节点");
-    if (c.targetHandle === "negative" && !ports.negative) return no("模型不支持负向提示词");
-  } else if (imageIndex !== null) {
-    if (source.type === "prompt") return no("图片端口只接参考图或结果节点");
-    return imageConnectionVerdict(board, table, target.id, imageIndex, referencePolicy(board, table, target.id), source);
-  } else {
-    return no("目标端口无效");
-  }
-  return { ok: true };
+  if (imageIndex !== null) return imageTargetVerdict(board, table, target, model, source, imageIndex);
+  return no("目标端口无效");
 }
 
 function imageConnectionVerdict(board: Board, table: CapabilityTable, taskId: string, imageIndex: number, policy: ReferencePolicy | null, source: BoardNode): Verdict {
@@ -303,31 +387,69 @@ export interface TaskPorts {
   /** 露出的图片端口行数：已接线数 + 未达上限时 1 个空位。 */
   imageSlots: number;
   maxReferences: number;
+  /** 视频任务当前的输入模式；非视频模型为 null。 */
+  videoMode: VideoInputMode | null;
+  /** 是否露出具名「首帧」「尾帧」端口。 */
+  keyframePorts: boolean;
   /** 开关是否露出：能力支持，或已打开（保留以便标红）。 */
   layerDecomposition: boolean;
   transparentBackground: boolean;
+}
+
+function videoTaskPorts(task: TaskNode, model: ModelCapability & { video: VideoCapability }, count: number, hasKeyframes: boolean): TaskPorts {
+  const mode = videoModeOf(task, model)!;
+  const maxReferences = model.video.max_references;
+  const keyframeActive = mode === "keyframe" && model.video.workflows.includes("keyframe");
+  const multiRefActive = mode === "multi_reference" && model.video.workflows.includes("multi_reference");
+  return {
+    // 视频模型始终允许接入负向提示词端口：原生不支持时由发送计划自动内联拼入正文。
+    negative: true,
+    imageSlots: multiRefActive && count < maxReferences ? count + 1 : count,
+    maxReferences,
+    videoMode: mode,
+    keyframePorts: keyframeActive || hasKeyframes,
+    layerDecomposition: false,
+    transparentBackground: false,
+  };
+}
+
+function imageTaskPorts(board: Board, table: CapabilityTable, task: TaskNode, model: ModelCapability, count: number, hasKeyframes: boolean, hasNegativeEdge: boolean): TaskPorts {
+  const wf = model.workflows[workflowOf(board, task.id)];
+  // 名额按场景取（#176）：拆分开关打开就是拆分场景，只给声明里的那一张留空位。
+  const maxReferences = referencePolicy(board, table, task.id)?.maxReferences ?? 0;
+  const expanded = expandImageEdges(imageEdges(board, task.id), model).length;
+  return {
+    negative: isSupported(wf.supports_negative_prompt) || hasNegativeEdge,
+    // 空位露出同样按展开后名额：区域叠加图占满后不再给新空位。
+    imageSlots: expanded < maxReferences ? count + 1 : count,
+    maxReferences,
+    videoMode: null,
+    keyframePorts: hasKeyframes,
+    layerDecomposition: isSupported(wf.layer_decomposition) || task.layer_decomposition,
+    transparentBackground: isSupported(model.transparent_background) || task.transparent_background,
+  };
 }
 
 export function taskPorts(board: Board, table: CapabilityTable, taskId: string): TaskPorts {
   const task = findTask(board, taskId);
   const model = task && findModel(table, task.model);
   const count = imageEdges(board, taskId).length;
+  const hasKeyframes = keyframeEdges(board, taskId).length > 0;
   const hasNegativeEdge = board.edges.some((e) => e.to[0] === taskId && e.to[1] === "negative");
   if (!task || !model) {
-    return { negative: hasNegativeEdge, imageSlots: count, maxReferences: 0, layerDecomposition: !!task?.layer_decomposition, transparentBackground: !!task?.transparent_background };
+    return {
+      negative: hasNegativeEdge,
+      imageSlots: count,
+      maxReferences: 0,
+      videoMode: null,
+      keyframePorts: hasKeyframes,
+      layerDecomposition: !!task?.layer_decomposition,
+      transparentBackground: !!task?.transparent_background,
+    };
   }
-  const wf = model.workflows[workflowOf(board, taskId)];
-  // 名额按场景取（#176）：拆分开关打开就是拆分场景，只给声明里的那一张留空位。
-  const maxReferences = referencePolicy(board, table, taskId)?.maxReferences ?? 0;
-  const expanded = expandImageEdges(imageEdges(board, taskId), model).length;
-  return {
-    negative: isSupported(wf.supports_negative_prompt) || hasNegativeEdge,
-    // 空位露出同样按展开后名额：区域叠加图占满后不再给新空位。
-    imageSlots: expanded < maxReferences ? count + 1 : count,
-    maxReferences,
-    layerDecomposition: isSupported(wf.layer_decomposition) || task.layer_decomposition,
-    transparentBackground: isSupported(model.transparent_background) || task.transparent_background,
-  };
+  return isVideoModel(model)
+    ? videoTaskPorts(task, model, count, hasKeyframes)
+    : imageTaskPorts(board, table, task, model, count, hasKeyframes, hasNegativeEdge);
 }
 
 // ---- 编辑已提交过的提示词节点 ----
@@ -376,6 +498,14 @@ export function referencePolicy(board: Board, table: CapabilityTable, taskId: st
   const task = findTask(board, taskId);
   const model = task && findModel(table, task.model);
   if (!task || !model) return null;
+  if (isVideoModel(model)) {
+    return {
+      scene: "generate",
+      maxReferences: model.video.max_references,
+      rule: model.video.input_image_rule ?? model.input_image_rule,
+      layerDeclared: false,
+    };
+  }
   const layerDeclared = model.workflows.image_edit.layer_split != null;
   const scene: InputScene = task.layer_decomposition ? "layer_split" : "generate";
   return { scene, maxReferences: maxReferencesOf(model, "image_edit", scene), rule: inputImageRuleOf(model, "image_edit", scene), layerDeclared };

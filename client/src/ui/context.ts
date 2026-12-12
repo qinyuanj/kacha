@@ -1,5 +1,5 @@
 import { createContext, useEffect, useMemo, useState } from "react";
-import type { Board, PortRef } from "../core/board";
+import type { Board, PortRef, VideoInputMode } from "../core/board";
 import type { CapabilityTable, ModelCapability } from "../core/capabilities";
 import type { BoardAction, MenuTarget } from "../core/contextMenu";
 import type { BoardChange } from "../core/edit";
@@ -7,7 +7,7 @@ import type { NodeImage } from "../core/graph";
 import type { NodeRunState } from "../core/runner";
 import { createInterruptedLog, interruptedCandidates, storedStatuses } from "../core/submission";
 import type { TaskFs } from "../core/taskDir";
-import type { ImageInfo } from "../shell/port";
+import type { ImageInfo, ShellPort } from "../shell/port";
 import { useShell } from "./shell";
 import { useRequiredContext } from "./shell";
 import { CACHE_CAPACITY, createImageInfoCache, setBounded } from "./imageInfoCache";
@@ -18,6 +18,8 @@ export interface BoardActions {
   availableModels: ModelCapability[];
   concurrency: number;
   apply: (change: BoardChange) => void;
+  switchModel: (taskId: string, model: string) => void;
+  switchVideoMode: (taskId: string, mode: VideoInputMode) => void;
   continueEditing: (nodeId: string, sourceLayer?: number | null, at?: { x: number; y: number }) => void;
   addAsReference: (resultId: string, sourceLayer?: number | null) => void;
   generateVariant: (resultId: string) => void;
@@ -86,6 +88,44 @@ export function useMissingImages(images: readonly NodeImage[], imageInfos: Reado
   }, [images, imageInfos]);
 }
 
+const fileRecheckListeners = new Set<() => void>();
+
+/** 视频等非图片资产重新定位后触发一次存在性复查（同路径修复时 signature 不变也能清掉缺失占位）。 */
+export function notifyFileRelocated(): void {
+  for (const fn of fileRecheckListeners) fn();
+}
+
+/** 非图片结果（如视频）按文件存在性判活，旁路 inspectImage 避免将合法媒体误判为缺图。 */
+export function useMissingFiles(files: readonly NodeImage[]): ReadonlySet<string> {
+  const port = useShell();
+  const [missing, setMissing] = useState<ReadonlySet<string>>(() => new Set());
+  const [rev, setRev] = useState(0);
+  useEffect(() => {
+    const bump = () => setRev((n) => n + 1);
+    fileRecheckListeners.add(bump);
+    return () => {
+      fileRecheckListeners.delete(bump);
+    };
+  }, []);
+  const signature = JSON.stringify(files);
+  useEffect(() => {
+    if (files.length === 0) {
+      setMissing((prev) => (prev.size === 0 ? prev : new Set()));
+      return;
+    }
+    let alive = true;
+    void Promise.all(
+      files.map(async ({ key, absPath }) => ((await port.files.isFile(absPath).catch(() => false)) ? null : key)),
+    ).then((keys) => {
+      if (alive) setMissing(new Set(keys.filter((k): k is string => k !== null)));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [signature, rev]);
+  return missing;
+}
+
 const fileReads = new Map<string, Promise<Uint8Array>>();
 export function cachedReadFs(
   taskFs: Pick<TaskFs, "readFile">,
@@ -107,13 +147,27 @@ export function cachedReadFs(
 
 const interruptedLog = createInterruptedLog();
 
-export function useStoredStatuses(board: Board, boardFile: string, userRoot: string, handled: ReadonlySet<string>): ReadonlyMap<string, NodeRunState> {
+/** 读结局 / remote.json 与检查视频成片存在性的统一端口封装。 */
+export function storedStatusFs(port: Pick<ShellPort, "core" | "files">) {
+  return {
+    ...cachedReadFs(port.core.taskFs),
+    isFile: (abs: string) => port.files.isFile(abs).catch(() => false),
+  };
+}
+
+export function useStoredStatuses(
+  board: Board,
+  boardFile: string,
+  userRoot: string,
+  handled: ReadonlySet<string>,
+  apiKeyConfigured = true,
+): ReadonlyMap<string, NodeRunState> {
   const port = useShell();
   const [statuses, setStatuses] = useState<ReadonlyMap<string, NodeRunState>>(new Map());
-  const signature = JSON.stringify([userRoot, boardFile, interruptedCandidates(board, handled)]);
+  const signature = JSON.stringify([userRoot, boardFile, apiKeyConfigured, interruptedCandidates(board, handled)]);
   useEffect(() => {
     let alive = true;
-    void storedStatuses(cachedReadFs(port.core.taskFs), board, handled, userRoot, boardFile).then(({ statuses, interruptedEvents }) => {
+    void storedStatuses(storedStatusFs(port), board, handled, userRoot, boardFile, { apiKeyConfigured }).then(({ statuses, interruptedEvents }) => {
       for (const event of interruptedLog.take(interruptedEvents)) port.ui.log("task", { ...event });
       if (alive) setStatuses(statuses);
     }, () => {

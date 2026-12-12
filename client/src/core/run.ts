@@ -1,18 +1,25 @@
 // 单个任务从提交到出结果的内部件：读参考图（提交）→ 写任务目录（派发，不可变）→ 调网关 → 存结果图。
 // 副作用全部由调用方注入；调用顺序与状态由任务运行器（runner.ts）负责，界面不直接调用。
 import type { Board, ResultRecord, TaskNode } from "./board";
-import { findModel, inputImageRuleOf, isRetiredModel, isSupported, LITE_RETIRED_HINT, maxReferencesOf, transparentRuleOf, workflowFor, type CapabilityTable, type InputImageRule, type ModelCapability } from "./capabilities";
+import { findModel, inputImageRuleOf, isRetiredModel, isSupported, isVideoModel, LITE_RETIRED_HINT, maxReferencesOf, transparentRuleOf, workflowFor, type CapabilityTable, type InputImageRule, type ModelCapability, type VideoCapability } from "./capabilities";
 import { fitImage, type FittedBytes, type ImageCodec } from "./fitImage";
 import { ERROR_CATEGORY_LABELS, fetchResultImage, GatewayError, generate, isFlashShape, type FetchLike, type GenerationInput, type LayerMetadata, validLayerBox } from "./gateway";
-import { chainedEdit, chainedSubmission, imagePortSlots, imageSources, imageRuleViolations, referencePolicy, workflowOf } from "./graph";
+import { chainedEdit, chainedSubmission, imagePortSlots, imageSources, imageRuleViolations, keyframeEdges, referencePolicy, workflowOf, type KeyframePort } from "./graph";
 import type { RunResult } from "./layout";
 import { firstRegionOf, slotsFromReferences } from "./region";
 import { planSend, resolvePromptOptions } from "./sendPlan";
 import { isAutoRatio, resolveSize } from "./size";
 import { snapshotOf } from "./submission";
 import { layerSplitReferenceText, missingImageText, submissionBlockers } from "./taskView";
-import { LocalError, newTaskId, readSubmission, taskDirOfTaskId, saveLayers, saveResult, sniffImage, writeSubmission, type LayerRecord, type ReferenceSource, type SubmissionPlan, type TaskFailure, type TaskFs } from "./taskDir";
-import { errorText } from "./errors";
+import { LocalError, newTaskId, readSubmission, readTaskRecord, taskDirOfTaskId, saveLayers, saveResult, sniffImage, writeSubmission, type LayerRecord, type ReferenceSource, type SubmissionPlan, type TaskFailure, type TaskFs, type TaskRecord } from "./taskDir";
+import type { RemoteTaskRecord } from "./remoteTask";
+import { CancelledError, errorText } from "./errors";
+import { defaultVideoParams, videoModeOf } from "./video";
+import type { VideoGatewayProtocol } from "./videoGateway";
+import type { VideoPosterExtractor } from "./videoPoster";
+import { executeVideoJob, videoNominalSize, type VideoExecutionCallbacks, type VideoPollPolicy } from "./videoRun";
+
+export { CancelledError };
 
 export type TaskStatus =
   | { kind: "queued" }
@@ -23,7 +30,25 @@ export type TaskStatus =
   /** 已取消；gatewayMayContinue = 请求已发出，网关侧可能仍在计算（限流退避中取消则不会）。 */
   | { kind: "cancelled"; gatewayMayContinue: boolean }
   /** 上次程序非正常退出时仍在排队 / 执行；重开时推导，不持久化。 */
-  | { kind: "interrupted" };
+  | { kind: "interrupted" }
+  /** 存在可续查的远端视频任务，但当前未配置 API 密钥；配置后自动续查。 */
+  | { kind: "awaiting_resume"; detail: string };
+
+export interface DownloadToFileRequest {
+  url: string;
+  targetPath: string;
+  headers?: Record<string, string>;
+  maxBytes?: number;
+  signal?: AbortSignal;
+}
+
+export interface DownloadToFileResult {
+  bytes: number;
+  format: string;
+  status: number;
+}
+
+export type DownloadToFileLike = (request: DownloadToFileRequest) => Promise<DownloadToFileResult>;
 
 /** readFile 兼读画板上的源图与任务目录。 */
 export interface RunDeps extends TaskFs {
@@ -37,6 +62,14 @@ export interface RunDeps extends TaskFs {
   imageCodec?: ImageCodec;
   /** 数据根里的文件在不在（与界面探针同源）；有它时缺图按界面同一句话拒绝，不等读取报错。 */
   isFile?(absPath: string): Promise<boolean>;
+  /** 流式下载大体积视频成片直写任务目录（不经前端内存与 base64 IPC）。 */
+  downloadToFile?: DownloadToFileLike;
+  /** 零依赖提取视频首帧封面（壳层原生 <video> + <canvas> 实现）；未注入时降级为无封面。 */
+  extractVideoPoster?: VideoPosterExtractor;
+  /** 异步视频轮询策略覆写（缺省取 DEFAULT_VIDEO_POLL_POLICY）。 */
+  videoPollPolicy?: Partial<VideoPollPolicy>;
+  /** 异步视频网关协议覆写（供测试注入受控协议或定制网关接入）。 */
+  videoProtocol?: VideoGatewayProtocol;
 }
 
 export interface PreparedJob {
@@ -52,11 +85,8 @@ export interface PreparedJob {
 /** 任务目录已写的任务；relDir 由写提交带出（相对数据根）。 */
 export interface WrittenJob extends PreparedJob {
   relDir: string;
-}
-
-/** 执行中被取消：不存结果、不加结果节点。 */
-export class CancelledError extends Error {
-  override name = "CancelledError";
+  /** 与 input.references 同序的关键帧端口标记（用于视频首尾帧映射，不侵入图片 ReferenceImage 类型）。 */
+  referencePorts?: (KeyframePort | undefined)[];
 }
 
 export function failureLabel(error: unknown): string {
@@ -100,14 +130,19 @@ function validImageDimensions(image: { width: number; height: number }): boolean
   return Number.isInteger(image.width) && Number.isInteger(image.height) && image.width > 0 && image.height > 0;
 }
 
-/** 拆分场景的参考图：格式 / 字节 / 像素下限全按能力表的拆分声明验（#176），不在这里写死 262144。 */
-async function validateLayerReference(deps: RunDeps, bytes: Uint8Array, rule: InputImageRule): Promise<void> {
-  if (!deps.imageCodec) throw new LocalError("Flash 图层参考图需要实际图片解码校验");
+function layerSourceFormat(bytes: Uint8Array, rule: InputImageRule): string {
   const kind = sniffImage(bytes);
   const format = kind ? (kind.ext === "jpg" ? "jpeg" : kind.ext) : "";
   if (!kind || !rule.formats.includes(format) || (rule.max_bytes !== null && bytes.length > rule.max_bytes)) {
     throw new LocalError(`图层拆分参考图只接受 ${rule.formats.map((f) => f.toUpperCase()).join(" / ")}`);
   }
+  return format;
+}
+
+/** 拆分场景的参考图：格式 / 字节 / 像素下限全按能力表的拆分声明验（#176），不在这里写死 262144。 */
+async function validateLayerReference(deps: RunDeps, bytes: Uint8Array, rule: InputImageRule): Promise<void> {
+  if (!deps.imageCodec) throw new LocalError("Flash 图层参考图需要实际图片解码校验");
+  const format = layerSourceFormat(bytes, rule);
   const decoded = await deps.imageCodec.decode(bytes);
   try {
     if (!validImageDimensions(decoded)) throw new LocalError("图层参考图尺寸无效");
@@ -179,7 +214,7 @@ async function readSourceImages(deps: RunDeps, sources: ReturnType<typeof imageS
     // 无效来源图层身份：明确失败，不回落底图、不猜 layers/NN 路径。
     if (src.absPath === null) throw new LocalError(`图${i + 1}（${src.label}）的来源图层身份无效`);
     // 缺图说界面标的同一句话（missingImageText）：界面标红与提交拦下一致，不是两套说法。
-    if (deps.isFile && !(await deps.isFile(src.absPath))) throw new LocalError(missingImageText(i, src.label));
+    if (deps.isFile && !(await deps.isFile(src.absPath))) throw new LocalError(missingImageText(i, src.label, src.portLabel));
     let bytes: Uint8Array;
     try {
       bytes = await deps.readFile(src.absPath);
@@ -218,6 +253,68 @@ async function prepareReferences(deps: RunDeps, slots: ReturnType<typeof imagePo
   return references;
 }
 
+/** 视频关键帧模式按 snapshot.images 与已读源图一一配对，保留 first_frame / last_frame 端口角色。 */
+function prepareKeyframeReferences(snapshot: NonNullable<ReturnType<typeof snapshotOf>>, sourceBytes: FittedBytes[]): SubmissionPlan["references"] {
+  return snapshot.images.map((image, i) => {
+    const source: ReferenceSource =
+      image.kind === "reference"
+        ? { kind: "reference", path: image.path, sha256: image.sha256 }
+        : { kind: "result", task_id: image.task_id, file: image.file, ...(image.source_layer !== null ? { source_layer: image.source_layer } : {}) };
+    return { ...sourceBytes[i], source, ...(image.port ? { port: image.port } : {}) };
+  });
+}
+
+async function prepareVideoJob(
+  deps: RunDeps,
+  args: {
+    board: Board;
+    table: CapabilityTable;
+    tableSha256: string;
+    userRoot: string;
+    taskNodeId: string;
+    task: TaskNode;
+    snapshot: NonNullable<ReturnType<typeof snapshotOf>>;
+    model: ModelCapability & { video: VideoCapability };
+    submittedAt?: Date;
+  },
+): Promise<Prepared> {
+  const { board, table, userRoot, taskNodeId, task, snapshot, model } = args;
+  const video = snapshot.video ?? defaultVideoParams(model.video);
+  const videoMode = videoModeOf(task, model)!;
+  const sources = imageSources(board, taskNodeId, userRoot);
+  const slots = videoMode === "multi_reference" ? imagePortSlots(board, table, taskNodeId) : [];
+  validateSubmissionInputs(board, table, taskNodeId, sources.length, slots.length, false);
+  const sourceBytes = await readSourceImages(deps, sources, model, false);
+  const references =
+    videoMode === "keyframe"
+      ? prepareKeyframeReferences(snapshot, sourceBytes)
+      : await prepareReferences(deps, slots, snapshot, sourceBytes, model);
+  const send = planSend(model, slots, snapshot.prompt, snapshot.negative_prompt, {
+    videoMode,
+    keyframeCount: keyframeEdges(board, taskNodeId).length,
+  });
+  const { size, sizeSpec } = videoNominalSize(model.video, video, sources.length > 0);
+  const submittedAt = args.submittedAt ?? deps.now();
+  const taskId = newTaskId(submittedAt);
+  const plan: SubmissionPlan = {
+    taskId,
+    submittedAt,
+    model: model.model_id,
+    prompt: snapshot.prompt,
+    negativePrompt: snapshot.negative_prompt,
+    send,
+    sizeSpec,
+    size,
+    layerDecomposition: false,
+    transparentBackground: false,
+    video,
+    capabilityFormatVersion: table.format_version,
+    capabilityTableSha256: args.tableSha256,
+    references,
+  };
+  return { job: jobOf(taskNodeId, plan, model, false), lastSubmitted: { task_id: taskId, ...snapshot } };
+}
+
 /**
  * 提交：读参考图、组装任务目录内容（快照在此固化于内存，与上游节点脱钩），返回派发时要写的 last_submitted。调用前应已通过二次确认（任务无标红）。
  * 不写盘：任务目录与画板上的 last_submitted 都在派发时落地，排队中取消不留痕迹。
@@ -228,6 +325,9 @@ export async function prepareJob(
 ): Promise<Prepared> {
   const { board, table, userRoot, taskNodeId } = args;
   const { task, snapshot, model } = submissionContext(board, table, taskNodeId);
+  if (isVideoModel(model)) {
+    return prepareVideoJob(deps, { board, table, tableSha256: args.tableSha256, userRoot, taskNodeId, task, snapshot, model, submittedAt: args.submittedAt });
+  }
   const flashLayers = isFlashShape(model) && task.layer_decomposition;
   // 尺寸解析失败明确失败；图层拆分同样不静默兜底——写进 task.json 的尺寸必须是用户选的。
   const size = resolveSize(model.workflows[workflowOf(board, taskNodeId)].size_rule, task.size_spec);
@@ -325,6 +425,7 @@ function jobOf(taskNodeId: string, plan: SubmissionPlan, model: ModelCapability,
       ...(plan.outputOptions ? { output_options: plan.outputOptions } : {}),
       ...(plan.promptOptions ? { prompt_options: plan.promptOptions } : {}),
       ...(plan.optimizePromptMode ? { optimize_prompt_mode: plan.optimizePromptMode } : {}),
+      ...(plan.video ? { video: plan.video } : {}),
       submitted_at: plan.submittedAt.toISOString(),
     },
   };
@@ -346,7 +447,7 @@ function regenerationContext(board: Board, taskNodeId: string, sourceTaskId: str
   const task = board.nodes.find((n) => n.id === taskNodeId);
   const last = task?.type === "task" ? task.last_submitted : null;
   const fromTaskId = sourceTaskId ?? last?.task_id;
-  if (!last || typeof fromTaskId !== "string" || !taskDirOfTaskId(fromTaskId)) throw new LocalError("任务节点没有可重新生成的提交");
+  if ((sourceTaskId === undefined && !last) || typeof fromTaskId !== "string" || !taskDirOfTaskId(fromTaskId)) throw new LocalError("任务节点没有可重新生成的提交");
 
   return { task, last, fromTaskId };
 }
@@ -359,6 +460,130 @@ function regenerateSize(task: Board["nodes"][number] | undefined, fromTaskId: st
       ? { sizeSpec: { tier: current.tier, ratio: current.ratio, width: current.width, height: current.height }, size: currentSize }
       : { sizeSpec: previous.size_spec, size: previous.size };
   return sized;
+}
+
+function prepareVideoRegenerate(
+  deps: RunDeps,
+  args: {
+    table: CapabilityTable;
+    tableSha256: string;
+    taskNodeId: string;
+    last: TaskNode["last_submitted"];
+    fromTaskId?: string;
+    model: ModelCapability & { video: VideoCapability };
+    previous: Awaited<ReturnType<typeof readSubmission>>["record"];
+    snapshots: Uint8Array[];
+    submittedAt?: Date;
+  },
+): Prepared {
+  const { model, previous, snapshots } = args;
+  const video = previous.video ?? defaultVideoParams(model.video);
+  const references: SubmissionPlan["references"] = previous.references.map((ref, i) => ({
+    bytes: snapshots[i],
+    source: ref.source,
+    ...(ref.port ? { port: ref.port } : {}),
+    ...(ref.region ? { region: ref.region } : {}),
+  }));
+  const send = videoSendPlanFromRecord(model, previous, video);
+  const sized = videoNominalSize(model.video, video, references.length > 0);
+  const submittedAt = args.submittedAt ?? deps.now();
+  const taskId = newTaskId(submittedAt);
+  const plan: SubmissionPlan = {
+    taskId,
+    submittedAt,
+    model: previous.model,
+    prompt: previous.prompt,
+    negativePrompt: previous.negative_prompt,
+    send,
+    ...sized,
+    layerDecomposition: false,
+    transparentBackground: false,
+    video,
+    capabilityFormatVersion: args.table.format_version,
+    capabilityTableSha256: args.tableSha256,
+    references,
+  };
+  const lastSubmitted = args.fromTaskId !== undefined ? undefined : { ...args.last!, task_id: taskId, size_spec: sized.sizeSpec };
+  return { job: jobOf(args.taskNodeId, plan, model, false), lastSubmitted };
+}
+
+function videoSendPlanFromRecord(
+  model: ModelCapability & { video: VideoCapability },
+  previous: TaskRecord,
+  video: ReturnType<typeof defaultVideoParams>,
+) {
+  const isKeyframe = video.mode === "keyframe";
+  const slots = isKeyframe ? [] : slotsFromReferences(previous.references);
+  const keyframeCount = isKeyframe ? previous.references.filter((r) => r.port === "first_frame" || r.port === "last_frame").length : 0;
+  return planSend(model, slots, previous.prompt, previous.negative_prompt, { videoMode: video.mode, keyframeCount });
+}
+
+function resumeSubmittedAt(previous: TaskRecord, remote: RemoteTaskRecord): Date {
+  const fromRecord = new Date(previous.submitted_at);
+  if (!Number.isNaN(fromRecord.getTime())) return fromRecord;
+  const fromRemote = new Date(remote.submitted_at);
+  return Number.isNaN(fromRemote.getTime()) ? new Date(0) : fromRemote;
+}
+
+/**
+ * 跨会话续查准备（#285）：只读已有任务目录的 task.json（不读参考图快照、不写磁盘），
+ * 还原成可直接交由 executeVideoJob 轮询与落盘的 WrittenJob。
+ */
+export async function prepareResumeJob(
+  deps: Pick<TaskFs, "readFile">,
+  args: { table: CapabilityTable; userRoot: string; taskNodeId: string; taskId: string; remote: RemoteTaskRecord },
+): Promise<WrittenJob> {
+  const relDir = taskDirOfTaskId(args.taskId);
+  if (!relDir) throw new LocalError(`续查任务的任务编号无效：${args.taskId}`);
+  const previous = await readTaskRecord(deps, args.userRoot, args.taskId);
+  const modelId = previous.model || args.remote.model;
+  const model = findModel(args.table, modelId);
+  if (!model || !isVideoModel(model)) throw new LocalError(`续查任务的视频模型 ${modelId} 已不在能力表内`);
+  const video = previous.video ?? defaultVideoParams(model.video);
+  const plan: SubmissionPlan = {
+    taskId: args.taskId,
+    submittedAt: resumeSubmittedAt(previous, args.remote),
+    model: model.model_id,
+    prompt: previous.prompt,
+    negativePrompt: previous.negative_prompt,
+    send: videoSendPlanFromRecord(model, previous, video),
+    sizeSpec: previous.size_spec,
+    size: previous.size,
+    layerDecomposition: false,
+    transparentBackground: false,
+    video,
+    capabilityFormatVersion: previous.capability_format_version,
+    capabilityTableSha256: previous.capability_table_sha256,
+    references: [],
+  };
+  return { ...jobOf(args.taskNodeId, plan, model, false), relDir };
+}
+
+function regeneratedPlan(
+  previous: TaskRecord,
+  send: ReturnType<typeof planSend>,
+  sized: Pick<SubmissionPlan, "sizeSpec" | "size">,
+  references: SubmissionPlan["references"],
+  meta: { taskId: string; submittedAt: Date; table: CapabilityTable; tableSha256: string },
+): SubmissionPlan {
+  return {
+    taskId: meta.taskId,
+    submittedAt: meta.submittedAt,
+    model: previous.model,
+    prompt: previous.prompt,
+    negativePrompt: previous.negative_prompt,
+    send,
+    ...sized,
+    layerDecomposition: previous.layer_decomposition,
+    ...layerOptions(previous.layer_decomposition, previous.layer_size, previous.layer_max_images, previous.layer_text_recognition),
+    ...(previous.output_options ? { outputOptions: previous.output_options } : {}),
+    ...(previous.prompt_options ? { promptOptions: previous.prompt_options } : {}),
+    ...(previous.optimize_prompt_mode ? { optimizePromptMode: previous.optimize_prompt_mode } : {}),
+    transparentBackground: previous.transparent_background,
+    capabilityFormatVersion: meta.table.format_version,
+    capabilityTableSha256: meta.tableSha256,
+    references,
+  };
 }
 
 /**
@@ -379,12 +604,11 @@ export async function prepareRegenerate(
   if (isRetiredModel(previous.model)) throw new LocalError(LITE_RETIRED_HINT);
   const model = findModel(args.table, previous.model);
   if (!model) throw new LocalError(`模型 ${previous.model} 已不在能力表内`);
-  // 快照已按规则处理过，原样重发，不再处理；本次没处理，新任务记录不带 fitted。
+  if (isVideoModel(model)) {
+    return prepareVideoRegenerate(deps, { table: args.table, tableSha256: args.tableSha256, taskNodeId, last, fromTaskId: args.fromTaskId, model, previous, snapshots, submittedAt: args.submittedAt });
+  }
   const references: SubmissionPlan["references"] = previous.references.map((ref, i) => ({ bytes: snapshots[i], source: ref.source, ...(ref.region ? { region: ref.region } : {}) }));
   await validateRegeneratedReferences(deps, model, references, previous.layer_decomposition);
-  // 按当前规则重算发送计划，不重放 task.json 里的 send_text：旧任务可能按「叠加图占用户序号」的旧口径存（#113），
-  // 固定句也要按当前能力表模板重建。
-  // 链式与否按那次提交的参考图来源判断：重新生成不看画板当前内容。
   const chained = chainedSubmission(previous.references);
   const send = layerSend(
     planSend(model, slotsFromReferences(previous.references), previous.prompt, previous.negative_prompt, { chained, promptOptions: previous.prompt_options }),
@@ -394,31 +618,12 @@ export async function prepareRegenerate(
   );
   if (isFlashShape(model) && send.referenceProblems.issues.length) throw new LocalError(send.referenceProblems.issues.join("；"));
 
-  // 自动宽高比（仅重新生成，生成变体始终按那次提交）：按节点当前的分辨率档与算出的宽高比；换算不出时仍按上次提交。
   const sized = regenerateSize(task, args.fromTaskId, model, send.workflow, previous);
-
   const submittedAt = args.submittedAt ?? deps.now();
   const taskId = newTaskId(submittedAt);
-  const plan: SubmissionPlan = {
-    taskId,
-    submittedAt,
-    model: previous.model,
-    prompt: previous.prompt,
-    negativePrompt: previous.negative_prompt,
-    send,
-    ...sized,
-    layerDecomposition: previous.layer_decomposition,
-    ...layerOptions(previous.layer_decomposition, previous.layer_size, previous.layer_max_images, previous.layer_text_recognition),
-    ...(previous.output_options ? { outputOptions: previous.output_options } : {}),
-    ...(previous.prompt_options ? { promptOptions: previous.prompt_options } : {}),
-    ...(previous.optimize_prompt_mode ? { optimizePromptMode: previous.optimize_prompt_mode } : {}),
-    transparentBackground: previous.transparent_background,
-    capabilityFormatVersion: args.table.format_version,
-    capabilityTableSha256: args.tableSha256,
-    references,
-  };
+  const plan = regeneratedPlan(previous, send, sized, references, { taskId, submittedAt, table: args.table, tableSha256: args.tableSha256 });
   await validateTransparency(deps, plan, model);
-  const lastSubmitted = args.fromTaskId !== undefined ? undefined : { ...last, task_id: taskId, size_spec: sized.sizeSpec };
+  const lastSubmitted = args.fromTaskId !== undefined ? undefined : { ...last!, task_id: taskId, size_spec: sized.sizeSpec };
   return { job: jobOf(taskNodeId, plan, model, chained), lastSubmitted };
 }
 
@@ -426,7 +631,9 @@ export async function prepareRegenerate(
 export async function writeJob(deps: RunDeps, userRoot: string, job: PreparedJob): Promise<WrittenJob> {
   try {
     const { relDir, references } = await writeSubmission(deps, userRoot, job.plan);
-    return { ...job, relDir, input: { ...job.input, references: references.map(ref => ({ ...ref, ...(job.plan.transparentBackground ? { hasAlpha: true } : {}) })) } };
+    const referencePorts = references.map((ref) => ref.port);
+    const cleanRefs = references.map(({ port: _port, ...ref }) => ({ ...ref, ...(job.plan.transparentBackground ? { hasAlpha: true } : {}) }));
+    return { ...job, relDir, referencePorts, input: { ...job.input, references: cleanRefs } };
   } catch (e) {
     throw new LocalError(`写任务目录失败：${errorText(e)}`);
   }
@@ -529,7 +736,7 @@ async function saveResultLayers(deps: RunDeps, userRoot: string, job: WrittenJob
   return layers;
 }
 
-/** 调网关并存结果图；返回落盘的结果（由画板编辑加成结果节点）。生成请求只发一次。 */
+/** 调网关并存结果；视频模型走异步提交 / 轮询 / 流式下载 / 首帧封面提取，图片模型生成请求只发一次。 */
 export async function executeJob(
   deps: RunDeps,
   args: {
@@ -538,11 +745,24 @@ export async function executeJob(
     baseUrl: string;
     apiKey: string;
     signal?: AbortSignal;
-    /** 结果图下载结束（日志用）；取消不回调。 */
+    /** 结果下载结束（日志用）；取消不回调。 */
     onDownload?: (result: { ok: true; images: number } | { ok: false; error: unknown }) => void;
+    /** 视频异步执行回调（落盘 remote.json、轮询重试、封面降级告警等）。 */
+    video?: VideoExecutionCallbacks;
   },
 ): Promise<RunResult> {
   const { job, signal } = args;
+  if (isVideoModel(job.input.model)) {
+    return executeVideoJob(deps, {
+      job,
+      model: job.input.model,
+      userRoot: args.userRoot,
+      baseUrl: args.baseUrl,
+      apiKey: args.apiKey,
+      signal,
+      callbacks: { ...args.video, onDownload: args.onDownload ?? args.video?.onDownload },
+    });
+  }
   // 网关侧的计算停不下来；取消只是不再等待、不落结果。
   const { images } = await generate({ baseUrl: args.baseUrl, apiKey: args.apiKey, fetch: deps.fetch }, job.input);
   if (signal?.aborted) throw new CancelledError();

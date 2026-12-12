@@ -1,6 +1,7 @@
 // 画板文件：数据根/画板/<标题>.ugcboard.json。
 // 任务目录是真源、画板只是视图；本模块只负责文件格式的读写、版本与未知字段保留、文件名派生。
 import policy from "../../../contracts/board-policy.json" with { type: "json" };
+import type { MediaType } from "./capabilities";
 import { isLayerSize, isOptimizePromptMode, LAYER_SIZES_TEXT, OPTIMIZE_PROMPT_MODES, type LayerSize, type OptimizePromptMode, type OutputOptions } from "./gateway";
 import type { PromptOptions } from "./sendPlan";
 import type { AutoRatio, SizeSpec } from "./size";
@@ -43,6 +44,29 @@ export interface ReferenceNode extends NodeBase {
   display_name: string;
 }
 
+/** 视频生成任务的输入模式：关键帧（首/尾帧或文生）或多参考图（#281 / #282）。 */
+export type VideoInputMode = "keyframe" | "multi_reference";
+/** 视频时长：整秒（正整数）或 "auto"（由模型自动决定）。 */
+export type VideoDuration = number | "auto";
+
+/** 生成任务节点的视频专属可选参数；非视频任务节点不落入此字段。 */
+export interface VideoParams {
+  mode: VideoInputMode;
+  resolution: string;
+  aspect_ratio: string;
+  duration: VideoDuration;
+  audio: boolean;
+  [key: string]: unknown;
+}
+
+/** 视频结果节点的结构化元数据。 */
+export interface VideoResultMeta {
+  duration_sec: number | null;
+  resolution: string | null;
+  has_poster: boolean;
+  [key: string]: unknown;
+}
+
 export interface TaskNode extends NodeBase {
   type: "task";
   model: string;
@@ -61,6 +85,8 @@ export interface TaskNode extends NodeBase {
   layer_max_images?: number;
   /** 拆分图层时顺带要回富文本 OCR（#178）；缺省关闭，没声明 OCR 的模型不落这个键。 */
   layer_text_recognition?: boolean;
+  /** 视频生成任务的专属参数（#281）；非视频任务节点不落入此键。 */
+  video?: VideoParams;
   /** 份数：一次运行 / 重新生成展开出的生成任务个数（正整数）；缺省 = 1。不进脏判据，不随页面并发上限改写。 */
   count?: number;
   /** 脏判据快照；未提交过为 null。本切片只读写不解释。 */
@@ -98,6 +124,12 @@ export interface ResultNode extends NodeBase {
   /** 相对数据根，主引用。 */
   path: string;
   layer_count: number;
+  /** 产出媒体类型；旧画板缺省按 "image" 处理且写回不补此键。 */
+  media_type?: MediaType;
+  /** 视频封面相对路径（相对数据根）。 */
+  poster?: string;
+  /** 视频元数据（时长、分辨率、是否有封面）。 */
+  video?: VideoResultMeta;
   record: ResultRecord;
 }
 
@@ -131,6 +163,16 @@ export interface Board {
   /** 画板级最近选择的模型，新建任务节点默认用它；缺省 = 从未选过。 */
   last_model?: string | null;
   extra: Json;
+}
+
+/** 结果节点的媒体类型；旧画板省略 media_type 时缺省视为图片。 */
+export function resultMediaType(node: Pick<ResultNode, "media_type">): MediaType {
+  return node.media_type ?? "image";
+}
+
+/** 是否为视频结果节点。 */
+export function isVideoResult(node: Pick<ResultNode, "media_type">): boolean {
+  return resultMediaType(node) === "video";
 }
 
 /** 按节点身份查生成任务；同 id 的其他节点类型不作为任务。 */
@@ -225,8 +267,8 @@ function autoRatio(raw: unknown): AutoRatio | null {
 const NODE_KEYS = {
   prompt: ["id", "type", "pos", "size", "text"],
   reference: ["id", "type", "pos", "size", "path", "sha256", "display_name", "source_board"],
-  task: ["id", "type", "pos", "size", "model", "size_spec", "image_ports", "layer_decomposition", "transparent_background", "output_options", "prompt_options", "optimize_prompt_mode", "layer_size", "layer_max_images", "layer_text_recognition", "count", "last_submitted"],
-  result: ["id", "type", "pos", "size", "task_id", "file", "path", "layer_count", "record", "final"],
+  task: ["id", "type", "pos", "size", "model", "size_spec", "image_ports", "layer_decomposition", "transparent_background", "output_options", "prompt_options", "optimize_prompt_mode", "layer_size", "layer_max_images", "layer_text_recognition", "video", "count", "last_submitted"],
+  result: ["id", "type", "pos", "size", "task_id", "file", "path", "layer_count", "media_type", "poster", "video", "record", "final"],
 } as const;
 
 /** 图层尺寸的封闭取值；画板里出现别的值视为损坏，不静默断言。 */
@@ -268,6 +310,35 @@ function optimizePromptModeOf(raw: unknown): OptimizePromptMode {
   return need<OptimizePromptMode>(isOptimizePromptMode(raw), raw, `optimize_prompt_mode 必须是 ${OPTIMIZE_PROMPT_MODES.join(" / ")}`);
 }
 
+function videoDurationOf(raw: unknown): VideoDuration {
+  if (raw === "auto") return "auto";
+  return need<number>(Number.isInteger(raw) && (raw as number) >= 1, raw, "video.duration 必须是正整数或 auto");
+}
+
+function videoParamsOf(raw: unknown): VideoParams {
+  const o = need<Json>(isObject(raw), raw, "video 必须是对象");
+  const mode = need<VideoInputMode>(o.mode === "keyframe" || o.mode === "multi_reference", o.mode, "video.mode 必须是 keyframe / multi_reference");
+  const resolution = need<string>(typeof o.resolution === "string" && o.resolution.length > 0, o.resolution, "video.resolution 必须是非空字符串");
+  const aspectRatio = need<string>(typeof o.aspect_ratio === "string" && o.aspect_ratio.length > 0, o.aspect_ratio, "video.aspect_ratio 必须是非空字符串");
+  const duration = videoDurationOf(o.duration);
+  const audio = need<boolean>(typeof o.audio === "boolean", o.audio, "video.audio 必须是布尔值");
+  return { ...o, mode, resolution, aspect_ratio: aspectRatio, duration, audio };
+}
+
+function resultMediaTypeOf(raw: unknown): MediaType {
+  return need<MediaType>(raw === "image" || raw === "video", raw, "media_type 必须是 image / video");
+}
+
+function videoResultMetaOf(raw: unknown): VideoResultMeta {
+  const o = need<Json>(isObject(raw), raw, "result.video 必须是对象");
+  const dur = o.duration_sec ?? null;
+  const durationSec = need<number | null>(dur === null || (typeof dur === "number" && Number.isFinite(dur) && dur >= 0), dur, "result.video.duration_sec 无效");
+  const res = o.resolution ?? null;
+  const resolution = need<string | null>(res === null || typeof res === "string", res, "result.video.resolution 无效");
+  const hasPoster = need<boolean>(typeof o.has_poster === "boolean", o.has_poster, "result.video.has_poster 必须是布尔值");
+  return { ...o, duration_sec: durationSec, resolution, has_poster: hasPoster };
+}
+
 function parseNode(raw: unknown): BoardNode {
   const o = need<Json>(isObject(raw), raw, "节点必须是对象");
   const id = str(o, "id");
@@ -307,6 +378,7 @@ function parseTaskNode(o: Json, base: NodeBase): TaskNode {
     ...(o.output_options === undefined ? {} : { output_options: outputOptionsOf(o.output_options) }),
     ...(o.prompt_options === undefined ? {} : { prompt_options: promptOptionsOf(o.prompt_options) }),
     ...(o.optimize_prompt_mode === undefined ? {} : { optimize_prompt_mode: optimizePromptModeOf(o.optimize_prompt_mode) }),
+    ...(o.video === undefined ? {} : { video: videoParamsOf(o.video) }),
     ...(o.count === undefined ? {} : { count: need<number>(Number.isInteger(o.count) && (o.count as number) >= 1, o.count, "count 必须是正整数") }),
     last_submitted: nullableObj(o, "last_submitted"),
   };
@@ -321,6 +393,9 @@ function parseResultNode(o: Json, base: NodeBase): ResultNode {
     file: str(o, "file"),
     path: str(o, "path"),
     layer_count: num(o, "layer_count"),
+    ...(o.media_type === undefined ? {} : { media_type: resultMediaTypeOf(o.media_type) }),
+    ...(o.poster === undefined ? {} : { poster: str(o, "poster") }),
+    ...(o.video === undefined ? {} : { video: videoResultMetaOf(o.video) }),
     record: {
       ...record,
       model: str(record, "model"),

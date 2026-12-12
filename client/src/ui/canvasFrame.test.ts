@@ -5,7 +5,7 @@ import { BUILTIN_TABLE } from "../core/capabilities";
 import {
   blockNativeContextMenu, connectionAllowed, connectionLineStyle, deleteKeyCodeFor, dragFromOf,
   edgeHoverMove, isOverlayBlocked, menuEntriesOf, menuViewFor, openEdgeMenu, openNodeContextMenu,
-  openPaneContextMenu, openSelectionContextMenu, pickMenuAction, pickReferencesOf, pruneMeasured, saveNodeAsOf,
+  openNodeTaskDirOf, openPaneContextMenu, openSelectionContextMenu, pickMenuAction, pickReferencesOf, pruneMeasured, saveNodeAsOf,
 } from "./canvasFrame";
 
 const resNode = (id: string): ResultNode => ({
@@ -55,6 +55,18 @@ describe("canvasFrame 菜单、另存为、选图与连线辅助", () => {
     await saveNodeAsOf("r1", { board: b, userRoot: "/root", toast, save });
     save.mockRejectedValueOnce(new Error("io"));
     await saveNodeAsOf("r1", { board: b, userRoot: "/root", toast, save });
+
+    const videoNode: ResultNode = { ...resNode("vid1"), file: "a.mp4", path: "2026-12-11/t/a.mp4", media_type: "video" };
+    const bWithVideo: Board = { ...b, nodes: [...b.nodes, videoNode] };
+    await saveNodeAsOf("vid1", { board: bWithVideo, userRoot: "/root", toast, save });
+    expect(toast).toHaveBeenCalledWith("已保存视频副本");
+
+    const openTaskDir = vi.fn(async () => undefined);
+    await openNodeTaskDirOf("vid1", { board: bWithVideo, userRoot: "/root", toast, openTaskDir });
+    expect(openTaskDir).toHaveBeenCalledWith("/root/2026-12-11/t/a.mp4");
+    openTaskDir.mockRejectedValueOnce(new Error("missing"));
+    await openNodeTaskDirOf("vid1", { board: bWithVideo, userRoot: "/root", toast, openTaskDir });
+    expect(toast).toHaveBeenCalledWith("打开任务目录失败：missing");
 
     const importFiles = vi.fn(async () => undefined);
     await pickReferencesOf({ pickImages: async () => [], importFiles, centerPosition: () => ({ x: 0, y: 0 }) });

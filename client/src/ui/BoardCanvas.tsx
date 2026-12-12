@@ -36,6 +36,7 @@ import {
   menuViewFor,
   openEdgeMenu,
   openNodeContextMenu,
+  openNodeTaskDirOf,
   openPaneContextMenu,
   openSelectionContextMenu,
   pickMenuAction,
@@ -82,6 +83,7 @@ interface Props {
   concurrency: number;
   runNodes: ReadonlyMap<string, NodeRunState>;
   handled: ReadonlySet<string>;
+  apiKeyConfigured?: boolean;
   onRun: (selectedIds: string[]) => void;
   onCancelTask: (taskId: string) => void;
   onRegenerate: (taskId: string, fromTaskId?: string) => void;
@@ -110,6 +112,7 @@ export function BoardCanvas({
   concurrency,
   runNodes,
   handled,
+  apiKeyConfigured = true,
   onRun,
   onCancelTask,
   onRegenerate,
@@ -135,7 +138,7 @@ export function BoardCanvas({
     expanded, setExpandOverrides, focusPrompt, focusPromptRef, requestPromptFocus, promptDrafts, setPromptDrafts,
   } = canvasSelection;
   const apply = useCanvasApply({ applyChange, toast, readOnly, setSelectedNodes, setSelectedEdges });
-  const canvasData = useCanvasData({ board, boardFile, userRoot, table, locked, handled, runNodes, applyChange });
+  const canvasData = useCanvasData({ board, boardFile, userRoot, table, locked, handled, runNodes, apiKeyConfigured, applyChange });
   const overlays = useCanvasOverlaysState({ flow, selectedRef, setSelectedNodes, clearPromptFocus: () => requestPromptFocus(null) });
   const overlayBlocked = isOverlayBlocked(overlays.dialogOpen, modalOpen);
   const overlayBlockedRef = useRef(overlayBlocked);
@@ -223,10 +226,15 @@ export function BoardCanvas({
       }),
     [userRoot, toast, port],
   );
+  const openTaskDir = useCallback(
+    (nodeId: string) =>
+      openNodeTaskDirOf(nodeId, { board: boardRef.current, userRoot, toast, openTaskDir: (absPath) => port.media.openTaskDir(absPath) }),
+    [userRoot, toast, port],
+  );
 
   const commandDeps: CanvasCommandDeps = {
     apply, flow, selectedRef, lockedRef, actions, onUndo, onRedo, onRun, onCancelTask, onRegenerate, onViewSendText,
-    addPrompt, addTask, pickReferences, saveNodeAs, toast, readOnly,
+    addPrompt, addTask, pickReferences, saveNodeAs, openTaskDir, toast, readOnly,
     onCopy: (ids) => void executeCopySelection(boardRef.current, ids, port, toast),
     onPaste: (at) =>
       void executeCanvasPaste({

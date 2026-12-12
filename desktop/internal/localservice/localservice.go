@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +19,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"github.com/qinyuanj/kacha/desktop/internal/localstore"
+	"github.com/qinyuanj/kacha/desktop/internal/videomedia"
 )
 
 const maxScanPixels = 1 << 20
@@ -150,10 +153,17 @@ func (s *Service) UnarchiveBoard(from, to string) Outcome {
 	return Outcome{OK: result.OK, Kind: result.Kind, Message: result.Message, Version: result.Version}
 }
 
+func wrapReadErr(err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%s: %w", localstore.KindMissing, err)
+	}
+	return err
+}
+
 func (s *Service) ReadFile(path string) (string, error) {
 	data, err := s.store.ReadFile(path)
 	if err != nil {
-		return "", err
+		return "", wrapReadErr(err)
 	}
 	return base64.StdEncoding.EncodeToString(data), nil
 }
@@ -173,6 +183,33 @@ func (s *Service) WriteNewFileBase64(path, data string) (Outcome, error) {
 
 var saveDialog = func(opts mygo.SaveDialogOptions) (string, error) { return mygo.Dialog.Save(opts) }
 
+func isVideoExt(ext string) bool {
+	return videomedia.IsVideoExt(ext)
+}
+
+func saveCopyFilter(ext string) mygo.FileFilter {
+	ext = strings.ToLower(strings.TrimPrefix(ext, "."))
+	if isVideoExt(ext) {
+		return mygo.FileFilter{Name: "视频", Extensions: []string{ext}}
+	}
+	return mygo.FileFilter{Name: "图片", Extensions: []string{ext}}
+}
+
+func sourceNoun(path string) string {
+	if isVideoExt(filepath.Ext(path)) {
+		return "源视频"
+	}
+	return "源图片"
+}
+
+func missingSourceMessage(path string, unreadable bool) string {
+	noun := sourceNoun(path)
+	if unreadable {
+		return noun + "读不出来：" + filepath.Base(path)
+	}
+	return noun + "不存在：" + filepath.Base(path)
+}
+
 func (s *Service) SaveCopyAs(path string) (Outcome, error) {
 	src, err := s.store.Resolve(path)
 	if err != nil {
@@ -181,21 +218,24 @@ func (s *Service) SaveCopyAs(path string) (Outcome, error) {
 	info, err := os.Stat(src)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return Outcome{OK: false, Kind: localstore.KindMissing, Message: "源图片不存在：" + filepath.Base(src)}, nil
+			return Outcome{OK: false, Kind: localstore.KindMissing, Message: missingSourceMessage(src, false)}, nil
+		}
+		if os.IsPermission(err) {
+			return Outcome{OK: false, Kind: localstore.KindFailed, Message: "没有权限读取" + sourceNoun(src) + "：" + filepath.Base(src)}, nil
 		}
 		return Outcome{}, err
 	}
 	if info.IsDir() {
-		return Outcome{OK: false, Kind: localstore.KindMissing, Message: "源图片读不出来：" + filepath.Base(src)}, nil
+		return Outcome{OK: false, Kind: localstore.KindMissing, Message: missingSourceMessage(src, true)}, nil
 	}
-	ext := strings.TrimPrefix(filepath.Ext(path), ".")
+	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(path), "."))
 	if ext == "" {
 		ext = "png"
 	}
 	target, err := saveDialog(mygo.SaveDialogOptions{
 		Title:       "另存为",
 		DefaultPath: filepath.Base(path),
-		Filters:     []mygo.FileFilter{{Name: "图片", Extensions: []string{ext}}},
+		Filters:     []mygo.FileFilter{saveCopyFilter(ext)},
 	})
 	if err != nil {
 		return Outcome{}, err
@@ -203,20 +243,25 @@ func (s *Service) SaveCopyAs(path string) (Outcome, error) {
 	if target == "" {
 		return Outcome{OK: false, Kind: "cancelled", Message: "已取消另存为"}, nil
 	}
-	data, err := s.store.ReadFile(path)
-	if err != nil {
+	if err := copyFileAtomic(src, target); err != nil {
 		if os.IsNotExist(err) {
-			return Outcome{OK: false, Kind: localstore.KindMissing, Message: "源图片不存在：" + filepath.Base(src)}, nil
+			return Outcome{OK: false, Kind: localstore.KindMissing, Message: missingSourceMessage(src, false)}, nil
 		}
-		return Outcome{}, err
-	}
-	if err := writeAtomicCopy(target, data); err != nil {
+		if os.IsPermission(err) {
+			return Outcome{OK: false, Kind: localstore.KindFailed, Message: "没有权限写入目标位置：" + filepath.Base(target)}, nil
+		}
 		return Outcome{OK: false, Kind: localstore.KindFailed, Message: err.Error()}, nil
 	}
 	return Outcome{OK: true}, nil
 }
 
-func writeAtomicCopy(target string, data []byte) error {
+func copyFileAtomic(src, target string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+
 	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -233,7 +278,7 @@ func writeAtomicCopy(target string, data []byte) error {
 			_ = os.Remove(tmpName)
 		}
 	}()
-	if _, err := tmp.Write(data); err != nil {
+	if _, err := io.Copy(tmp, in); err != nil {
 		return err
 	}
 	if err := tmp.Sync(); err != nil {
@@ -256,7 +301,7 @@ func (s *Service) IsFile(path string) bool {
 func (s *Service) ListDir(path string) ([]DirEntry, error) {
 	entries, err := s.store.ListDir(path)
 	if err != nil {
-		return nil, err
+		return nil, wrapReadErr(err)
 	}
 	out := make([]DirEntry, 0, len(entries))
 	for _, e := range entries {
@@ -266,13 +311,17 @@ func (s *Service) ListDir(path string) ([]DirEntry, error) {
 }
 
 func (s *Service) FileSha256(path string) (string, error) {
-	return s.store.Sha256(path)
+	sum, err := s.store.Sha256(path)
+	if err != nil {
+		return "", wrapReadErr(err)
+	}
+	return sum, nil
 }
 
 func (s *Service) InspectImage(path string) (ImageInfo, error) {
 	data, err := s.store.ReadFile(path)
 	if err != nil {
-		return ImageInfo{}, err
+		return ImageInfo{}, wrapReadErr(err)
 	}
 	rawSum := sha256.Sum256(data)
 	sum := hex.EncodeToString(rawSum[:])

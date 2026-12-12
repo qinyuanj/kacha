@@ -1,8 +1,10 @@
 // 任务目录：数据根/<UTC 日期>/<task_id>/（ADR 0010，任务目录是真源）。
 // 派发时一次写入参考图快照与 task.json，之后不可变；成功后再写结果图，失败 / 取消时写结局记录。文件系统由调用方注入。
-import type { CapabilityTable } from "./capabilities";
+import type { CapabilityTable, VideoWorkflow } from "./capabilities";
 import type { FittedRecord } from "./fitImage";
-import type { Board, LayerRecord, RegionRender } from "./board";
+import type { Board, LayerRecord, RegionRender, VideoParams } from "./board";
+import type { KeyframePort } from "./graph";
+import { isMissingFileError } from "./remoteTask";
 
 export type { LayerRecord };
 import type { OptimizePromptMode, ReferenceImage, OutputOptions } from "./gateway";
@@ -129,10 +131,12 @@ export interface SubmissionPlan {
   outputOptions?: OutputOptions;
   promptOptions?: PromptOptions;
   optimizePromptMode?: OptimizePromptMode;
+  /** 视频任务专属参数（仅视频任务写入）。 */
+  video?: VideoParams;
   capabilityFormatVersion: number;
   capabilityTableSha256: string;
   /** 按参考图序号排列；叠加图紧随其原图。bytes 是发给模型的快照；fitted = 按模型规则处理过。 */
-  references: { bytes: Uint8Array; source: ReferenceSource; region?: ReferenceRegion; fitted?: FittedRecord }[];
+  references: { bytes: Uint8Array; source: ReferenceSource; port?: KeyframePort; region?: ReferenceRegion; fitted?: FittedRecord }[];
 }
 
 function taskPath(userRoot: string, relDir: string, file: string): string {
@@ -146,6 +150,8 @@ export interface TaskRecordReference {
   media_type: string;
   sha256: string;
   source: ReferenceSource;
+  /** 视频关键帧角色（仅关键帧模式写入）。 */
+  port?: KeyframePort;
   region?: ReferenceRegion;
   /** 发送前按模型规则处理过（#116）；#116 之前的任务目录没有，缺省即未处理。 */
   fitted?: FittedRecord;
@@ -155,7 +161,7 @@ export interface TaskRecordReference {
 export interface TaskRecord {
   task_id: string;
   submitted_at: string;
-  workflow: "image_edit" | "text_to_image";
+  workflow: "image_edit" | "text_to_image" | VideoWorkflow;
   model: string;
   capability_format_version: number;
   capability_table_sha256: string;
@@ -168,12 +174,14 @@ export interface TaskRecord {
   layer_decomposition: boolean;
   layer_size?: import("./gateway").LayerSize;
   layer_max_images?: number;
-  /** 这次提交要了富文本 OCR；旧任务没有这个字段，缺省即没要（#178）。 */
+  /** 这次提交要了富文本 OCR（#178）；旧任务没有这个字段，缺省即没要。 */
   layer_text_recognition?: boolean;
   transparent_background: boolean;
   output_options?: OutputOptions;
   prompt_options?: PromptOptions;
   optimize_prompt_mode?: OptimizePromptMode;
+  /** 视频生成任务的专属参数（仅视频任务写入）。 */
+  video?: VideoParams;
   /** 按发送序号排列。 */
   references: TaskRecordReference[];
 }
@@ -186,11 +194,12 @@ function optionalRecordFields(plan: SubmissionPlan): Partial<TaskRecord> {
     ...(plan.outputOptions ? { output_options: plan.outputOptions } : {}),
     ...(plan.promptOptions ? { prompt_options: plan.promptOptions } : {}),
     ...(plan.optimizePromptMode ? { optimize_prompt_mode: plan.optimizePromptMode } : {}),
+    ...(plan.video ? { video: plan.video } : {}),
   };
 }
 
 /** 写参考图快照 reference-N.ext 与 task.json；返回任务目录（相对数据根，正斜杠）与发给网关的参考图。 */
-export async function writeSubmission(fs: Pick<TaskFs, "writeNewFile">, userRoot: string, plan: SubmissionPlan): Promise<{ relDir: string; references: ReferenceImage[] }> {
+export async function writeSubmission(fs: Pick<TaskFs, "writeNewFile">, userRoot: string, plan: SubmissionPlan): Promise<{ relDir: string; references: (ReferenceImage & { port?: KeyframePort })[] }> {
   const kinds = plan.references.map((ref, i) => {
     const kind = sniffImage(ref.bytes);
     if (!kind) throw new Error(`图${i + 1} 不是可识别的图片格式`);
@@ -201,12 +210,20 @@ export async function writeSubmission(fs: Pick<TaskFs, "writeNewFile">, userRoot
   for (const [i, ref] of plan.references.entries()) {
     const file = `reference-${i + 1}.${kinds[i].ext}`;
     await fs.writeNewFile(taskPath(userRoot, dir, file), ref.bytes);
-    references.push({ file, media_type: kinds[i].mediaType, sha256: await sha256Hex(ref.bytes), source: ref.source, ...(ref.region ? { region: ref.region } : {}), ...(ref.fitted ? { fitted: ref.fitted } : {}) });
+    references.push({
+      file,
+      media_type: kinds[i].mediaType,
+      sha256: await sha256Hex(ref.bytes),
+      source: ref.source,
+      ...(ref.port ? { port: ref.port } : {}),
+      ...(ref.region ? { region: ref.region } : {}),
+      ...(ref.fitted ? { fitted: ref.fitted } : {}),
+    });
   }
   const record: TaskRecord = {
     task_id: plan.taskId,
     submitted_at: plan.submittedAt.toISOString(),
-    workflow: plan.send.workflow,
+    workflow: plan.send.videoWorkflow ?? plan.send.workflow,
     model: plan.model,
     capability_format_version: plan.capabilityFormatVersion,
     capability_table_sha256: plan.capabilityTableSha256,
@@ -221,7 +238,7 @@ export async function writeSubmission(fs: Pick<TaskFs, "writeNewFile">, userRoot
     references,
   };
   await fs.writeNewFile(taskPath(userRoot, dir, TASK_RECORD_FILE), new TextEncoder().encode(`${JSON.stringify(record, null, 2)}\n`));
-  return { relDir: dir, references: plan.references.map((ref, i) => ({ mediaType: kinds[i].mediaType, bytes: ref.bytes })) };
+  return { relDir: dir, references: plan.references.map((ref, i) => ({ mediaType: kinds[i].mediaType, bytes: ref.bytes, ...(ref.port ? { port: ref.port } : {}) })) };
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -236,6 +253,21 @@ function validTaskReference(ref: unknown): boolean {
   return isObject(ref) && isPlainFileName(ref.file) && isObject(ref.source) && typeof ref.source.kind === "string" && validReferenceRegion(ref.region);
 }
 
+function isValidTaskSize(size: unknown): boolean {
+  return isObject(size) && typeof size.width === "number" && typeof size.height === "number";
+}
+
+function isValidTaskRecord(raw: unknown): boolean {
+  return (
+    isObject(raw) &&
+    typeof raw.model === "string" &&
+    typeof raw.prompt === "string" &&
+    isValidTaskSize(raw.size) &&
+    Array.isArray(raw.references) &&
+    raw.references.every(validTaskReference)
+  );
+}
+
 /** 解析 task.json；只校验重新生成必需的字段（model、prompt、size、references[].file / source），不合格即损坏。 */
 function parseTaskRecord(bytes: Uint8Array): TaskRecord {
   const corrupt = () => new LocalError("上次任务的任务记录已损坏");
@@ -245,25 +277,13 @@ function parseTaskRecord(bytes: Uint8Array): TaskRecord {
   } catch {
     throw corrupt();
   }
-  const valid =
-    isObject(raw) &&
-    typeof raw.model === "string" &&
-    typeof raw.prompt === "string" &&
-    isObject(raw.size) &&
-    typeof raw.size.width === "number" &&
-    typeof raw.size.height === "number" &&
-    Array.isArray(raw.references) &&
-    raw.references.every(validTaskReference);
-  if (!valid) throw corrupt();
+  if (!isValidTaskRecord(raw)) throw corrupt();
   // 只校验重新生成读到的字段（model / prompt / size / references 的 file、source、region）；其余字段按写入口径信任，仅供追溯。
   return raw as unknown as TaskRecord;
 }
 
-/**
- * 读回一次提交：任务记录与全部参考图快照（references 与 record.references 同序），与 writeSubmission 对称。
- * 只校验重新生成必需的字段；未知字段忽略，fitted / region 缺省即旧口径。
- */
-export async function readSubmission(fs: Pick<TaskFs, "readFile">, userRoot: string, taskId: string): Promise<{ record: TaskRecord; references: Uint8Array[] }> {
+/** 只读任务目录的 task.json（不读参考图快照）；供跨会话续查等仅需任务元数据的场景复用。 */
+export async function readTaskRecord(fs: Pick<TaskFs, "readFile">, userRoot: string, taskId: string): Promise<TaskRecord> {
   const dir = taskDirOfTaskId(taskId);
   if (!dir) throw new LocalError(`上次任务的任务编号无效：${taskId}`);
   let bytes: Uint8Array;
@@ -272,7 +292,16 @@ export async function readSubmission(fs: Pick<TaskFs, "readFile">, userRoot: str
   } catch (e) {
     throw readError("上次任务的任务记录", e);
   }
-  const record = parseTaskRecord(bytes);
+  return parseTaskRecord(bytes);
+}
+
+/**
+ * 读回一次提交：任务记录与全部参考图快照（references 与 record.references 同序），与 writeSubmission 对称。
+ * 只校验重新生成必需的字段；未知字段忽略，fitted / region 缺省即旧口径。
+ */
+export async function readSubmission(fs: Pick<TaskFs, "readFile">, userRoot: string, taskId: string): Promise<{ record: TaskRecord; references: Uint8Array[] }> {
+  const record = await readTaskRecord(fs, userRoot, taskId);
+  const dir = taskDirOfTaskId(taskId)!;
   const references: Uint8Array[] = [];
   for (const [i, ref] of record.references.entries()) {
     try {
@@ -434,13 +463,13 @@ export async function writeOutcome(fs: Pick<TaskFs, "writeNewFile">, userRoot: s
   await fs.writeNewFile(taskPath(userRoot, relDir, OUTCOME_FILE), new TextEncoder().encode(`${JSON.stringify(record, null, 2)}\n`));
 }
 
-/** 按任务编号读结局记录；没有记录（HTTP 404）或读不懂为 null。
+/** 按任务编号读结局记录；没有记录（HTTP 404 或桌面 PortError missing）或读不懂为 null。
  *  其他读失败（401、5xx、断网）必须抛出：它们不是「没有结局记录」，否则会把故障显示成已中断。 */
 export async function readOutcome(fs: Pick<TaskFs, "readFile">, userRoot: string, taskId: string): Promise<TaskOutcome | null> {
   const path = taskFilePath(userRoot, taskId, OUTCOME_FILE);
   if (!path) return null;
   return fs.readFile(path).then(parseOutcome, (e) => {
-    if ((e as { status?: unknown } | null)?.status === 404) return null;
+    if (isMissingFileError(e)) return null;
     throw e;
   });
 }

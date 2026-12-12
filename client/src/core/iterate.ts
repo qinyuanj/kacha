@@ -1,8 +1,8 @@
 // 迭代动作：以此继续编辑、加为参考图；以及谱系高亮与通用复制粘贴。
 // 全部是 Board → Board 的纯函数；「生成变体」只是父任务按该结果的任务目录重跑，见 run.ts。
-import type { Board, BoardEdge, BoardNode, PromptNode, ResultNode, TaskNode } from "./board";
-import { findModel, isRetiredModel, isSupported, type CapabilityTable, type ModelCapability } from "./capabilities";
-import { canConnect, connect, IMAGE_PORT_PREFIX, imageEdges, sourceLayerRecord, syncImagePorts, type Verdict } from "./graph";
+import { isVideoResult, type Board, type BoardEdge, type BoardNode, type PromptNode, type ResultNode, type TaskNode } from "./board";
+import { findModel, isRetiredModel, isSupported, isVideoModel, type CapabilityTable, type ModelCapability } from "./capabilities";
+import { canConnect, connect, IMAGE_PORT_PREFIX, imageEdges, nextImageTargetHandle, sourceLayerRecord, syncImagePorts, type Verdict } from "./graph";
 import { COLUMN_GAP, placeNear, PROMPT_NODE_SIZE, ROW_GAP, TASK_NODE_SIZE } from "./layout";
 import { defaultEditModel, type Discovery } from "./settings";
 import { defaultSizeSpec, type SizeSpec } from "./size";
@@ -26,7 +26,70 @@ export function producerOf(board: Board, resultId: string): TaskNode | undefined
   return node?.type === "task" ? node : undefined;
 }
 
-const isImageNode = (n: BoardNode | undefined): n is Extract<BoardNode, { type: "reference" | "result" }> => n?.type === "reference" || n?.type === "result";
+const isImageNode = (n: BoardNode | undefined): n is Extract<BoardNode, { type: "reference" | "result" }> =>
+  n?.type === "reference" || (n?.type === "result" && !isVideoResult(n));
+
+type ImageSourceNode = Extract<BoardNode, { type: "reference" | "result" }>;
+
+function validateSourceLayers(sources: ImageSourceNode[], sourceLayers: ReadonlyMap<string, number> | null): string | null {
+  if (!sourceLayers) return null;
+  for (const s of sources) {
+    const layer = sourceLayers.get(s.id);
+    if (layer === undefined || layer === null) continue;
+    if (s.type !== "result") return `「${s.display_name}」是参考图，没有图层可接`;
+    if (!sourceLayerRecord(s.record, layer)) return `图层${layer} 不在该结果的图层记录中`;
+  }
+  return null;
+}
+
+function inheritedEditSpec(trigger: ImageSourceNode, producer: TaskNode | undefined): { model: string; size_spec: SizeSpec } | null {
+  if (trigger.type === "reference") return null;
+  return producer ? { model: producer.model, size_spec: producer.size_spec } : { model: trigger.record.model, size_spec: trigger.record.size_spec };
+}
+
+function canInheritEditModel(model: ModelCapability | undefined): model is ModelCapability {
+  return model !== undefined && !isVideoModel(model) && model.workflows.image_edit.max_references > 0;
+}
+
+function editSizeSpec(
+  inherited: { model: string; size_spec: SizeSpec } | null,
+  model: ModelCapability | null,
+  retired: boolean,
+): SizeSpec {
+  if (retired) {
+    return { ...inherited!.size_spec, auto_ratio: { ratio: inherited!.size_spec.ratio ?? "1:1", image: null, source: null } };
+  }
+  return defaultSizeSpec(model!.workflows.image_edit.size_rule, inherited?.size_spec.tier ?? null);
+}
+
+function resolveEditConfig(
+  board: Board,
+  table: CapabilityTable,
+  discovery: Discovery,
+  trigger: ImageSourceNode,
+  producer: TaskNode | undefined,
+  sourceCount: number,
+): { ok: true; modelId: string; model: ModelCapability | null; retired: boolean; size_spec: SizeSpec } | Extract<Verdict, { ok: false }> {
+  const inherited = inheritedEditSpec(trigger, producer);
+  const retired = inherited !== null && isRetiredModel(inherited.model);
+  const inheritedModel = inherited ? findModel(table, inherited.model) : undefined;
+  const model = retired ? null : canInheritEditModel(inheritedModel) ? inheritedModel : defaultEditModel(table, discovery, board.last_model);
+  if (!model && !retired) return { ok: false, reason: "上架清单中没有支持图片编辑的模型" };
+  const limit = model?.workflows.image_edit.max_references;
+  if (limit !== undefined && sourceCount > limit) return { ok: false, reason: `${model!.display_name} 最多接 ${limit} 张参考图，选中了 ${sourceCount} 张` };
+  return { ok: true, modelId: retired ? inherited!.model : model!.model_id, model, retired, size_spec: editSizeSpec(inherited, model, retired) };
+}
+
+function appendInheritedNegative(
+  edges: BoardEdge[],
+  board: Board,
+  producer: TaskNode | undefined,
+  taskId: string,
+  allowNegative: boolean,
+): void {
+  const negative = producer && board.edges.find((e) => e.to[0] === producer.id && e.to[1] === "negative");
+  if (negative && allowNegative) edges.push(userEdge(negative.from[0], negative.from[1], taskId, "negative"));
+}
 
 /**
  * 以此继续编辑：新任务节点按选中顺序接入触发节点的图片，新空提示词节点接正向，负向扇出复用源任务的。
@@ -46,25 +109,13 @@ export function continueEditing(
 ): Outcome {
   const sources = sourceIds.map((id) => board.nodes.find((n) => n.id === id)).filter(isImageNode);
   if (!sources.length) return { ok: false, reason: "先选中结果或参考图节点" };
-  // 来源图层身份在接线前校验：无效身份明确失败，不默默接底图或猜图层。
-  for (const s of sources) {
-    const layer = sourceLayers?.get(s.id);
-    if (layer === undefined || layer === null) continue;
-    if (s.type !== "result") return { ok: false, reason: `「${s.display_name}」是参考图，没有图层可接` };
-    if (!sourceLayerRecord(s.record, layer)) return { ok: false, reason: `图层${layer} 不在该结果的图层记录中` };
-  }
+  const layerError = validateSourceLayers(sources, sourceLayers);
+  if (layerError) return { ok: false, reason: layerError };
 
   const trigger = sources.find((n) => n.id === triggerId) ?? sources[0];
   const producer = trigger.type === "result" ? producerOf(board, trigger.id) : undefined;
-  const inherited: { model: string; size_spec: SizeSpec } | null =
-    trigger.type === "reference" ? null : producer ? { model: producer.model, size_spec: producer.size_spec } : { model: trigger.record.model, size_spec: trigger.record.size_spec };
-  const retired = inherited !== null && isRetiredModel(inherited.model);
-  const inheritedModel = inherited && findModel(table, inherited.model);
-  const model: ModelCapability | null = retired ? null : inheritedModel && inheritedModel.workflows.image_edit.max_references > 0 ? inheritedModel : defaultEditModel(table, discovery, board.last_model);
-  if (!model && !retired) return { ok: false, reason: "上架清单中没有支持图片编辑的模型" };
-  const size_spec = retired ? { ...inherited!.size_spec, auto_ratio: { ratio: inherited!.size_spec.ratio ?? "1:1", image: null, source: null } } : defaultSizeSpec(model!.workflows.image_edit.size_rule, inherited?.size_spec.tier ?? null);
-  const limit = model?.workflows.image_edit.max_references;
-  if (limit !== undefined && sources.length > limit) return { ok: false, reason: `${model!.display_name} 最多接 ${limit} 张参考图，选中了 ${sources.length} 张` };
+  const resolved = resolveEditConfig(board, table, discovery, trigger, producer, sources.length);
+  if (!resolved.ok) return resolved;
 
   const right = Math.max(...sources.map((n) => n.pos[0] + n.size[0]));
   const taskPos = taskAt ?? placeNear(board, [right + COLUMN_GAP, trigger.pos[1]], TASK_NODE_SIZE);
@@ -74,8 +125,8 @@ export function continueEditing(
     pos: taskPos,
     size: TASK_NODE_SIZE,
     extra: {},
-    model: retired ? inherited!.model : model!.model_id,
-    size_spec,
+    model: resolved.modelId,
+    size_spec: resolved.size_spec,
     image_ports: 0,
     layer_decomposition: false,
     transparent_background: false,
@@ -94,8 +145,8 @@ export function continueEditing(
     userEdge(prompt.id, "out", task.id, "positive"),
     ...sources.map((s, i) => ({ ...userEdge(s.id, "out", task.id, `${IMAGE_PORT_PREFIX}${i}`), source_layer: sourceLayers?.get(s.id) ?? null })),
   ];
-  const negative = producer && board.edges.find((e) => e.to[0] === producer.id && e.to[1] === "negative");
-  if (negative && (retired || model && isSupported(model.workflows.image_edit.supports_negative_prompt))) edges.push(userEdge(negative.from[0], negative.from[1], task.id, "negative"));
+  const allowNegative = resolved.retired || (resolved.model !== null && isSupported(resolved.model.workflows.image_edit.supports_negative_prompt));
+  appendInheritedNegative(edges, board, producer, task.id, allowNegative);
 
   return { ok: true, board: syncImagePorts({ ...board, nodes: [...board.nodes, prompt, task], edges }) };
 }
@@ -110,8 +161,9 @@ export function addAsReferenceTarget(board: Board, selectedIds: string[]): { ok:
 export function addAsReference(board: Board, table: CapabilityTable, resultId: string, taskId: string, sourceLayer: number | null = null): Outcome {
   const node = board.nodes.find((n) => n.id === resultId);
   if (node?.type !== "result") return { ok: false, reason: "只能把结果节点加为参考图" };
+  if (isVideoResult(node)) return { ok: false, reason: "视频结果不能作为图片参考图" };
   if (sourceLayer !== null && !sourceLayerRecord(node.record, sourceLayer)) return { ok: false, reason: `图层${sourceLayer} 不在该结果的图层记录中` };
-  const c = { source: resultId, sourceHandle: "out", target: taskId, targetHandle: `${IMAGE_PORT_PREFIX}${imageEdges(board, taskId).length}` };
+  const c = { source: resultId, sourceHandle: "out", target: taskId, targetHandle: nextImageTargetHandle(board, table, taskId) };
   const verdict = canConnect(board, table, c);
   if (!verdict.ok) return verdict;
   let edges = connect(board, c);

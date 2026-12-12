@@ -55,3 +55,4 @@ export const PlusIcon = makeIcon({ defaultSize: 14, paths: ["M8 3.5v9M3.5 8h9"] 
 export const InfoIcon = makeIcon({ defaultSize: 14, circles: [[8, 8, 6]], paths: ["M8 7.5v3.5", "M8 5.2h.01"] });
 export const RegionIcon = makeIcon({ defaultSize: 14, rect: [2.5, 3.5, 11, 9, 1.5] });
 export const GripIcon = makeIcon({ defaultSize: 14, strokeWidth: 2.2, paths: ["M6 4h.01M10 4h.01M6 8h.01M10 8h.01M6 12h.01M10 12h.01"] });
+export const VideoIcon = makeIcon({ defaultSize: 20, rect: [1.8, 3.5, 9, 9, 1.6], paths: ["M10.8 6.5l3.4-2v7l-3.4-2"] });

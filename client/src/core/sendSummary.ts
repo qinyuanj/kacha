@@ -1,6 +1,7 @@
 // 发送参数与提示词补充的白话表述：画布任务卡片、折叠摘要、悬浮信息与发送确认共用同一份文案与判定。
 import type { ResultRecord, TaskNode } from "./board";
-import type { ModelCapability } from "./capabilities";
+import { isVideoModel, type ModelCapability } from "./capabilities";
+import { defaultVideoParams, videoParamsSummary } from "./video";
 import {
   defaultOutputOptions,
   effectiveOptimizePromptMode,
@@ -76,15 +77,18 @@ export function areActivePromptTogglesOff(opts: PromptOptions, ctx: PromptAssemb
   return active.length > 0 && active.every((item) => !opts[item.key]);
 }
 
+function isChainedOpaqueActive(node: TaskNode, model: ModelCapability, chained: boolean): boolean {
+  return isSeedreamShape(model) && chained && !node.transparent_background && !node.layer_decomposition;
+}
+
 /** 调试详情中是否有任一协议 / 工程开关偏离模型默认值（用于在折叠行上给轻提示）。 */
 export function hasCustomDebugOptions(node: TaskNode, model: ModelCapability | undefined, chained = false): boolean {
-  if (!model) return false;
+  if (!model || isVideoModel(model)) return false;
   const output = effectiveOutputOptions(model, node.output_options);
   const baseOutput = defaultOutputOptions(model);
   const promptOpts = resolvePromptOptions(node.prompt_options);
   const responseChanged = isFlashShape(model) && output.response_format !== baseOutput.response_format;
-  const opaqueActive = isSeedreamShape(model) && chained && !node.transparent_background && !node.layer_decomposition;
-  const opaqueChanged = opaqueActive && !promptOpts.chained_opaque_background;
+  const opaqueChanged = isChainedOpaqueActive(node, model, chained) && !promptOpts.chained_opaque_background;
   const normalizeChanged = isFlashShape(model) && !promptOpts.normalize_image_ref;
   return responseChanged || opaqueChanged || normalizeChanged;
 }
@@ -114,6 +118,7 @@ export function taskParamsSummary(
   ctx?: PromptAssemblyContext,
 ): string | null {
   if (!model) return null;
+  if (isVideoModel(model)) return videoParamsSummary(model.video, node.video ?? defaultVideoParams(model.video), ctx?.hasImages ?? false);
   const output = effectiveOutputOptions(model, node.output_options);
   const baseOutput = defaultOutputOptions(model);
   const parts: string[] = [];

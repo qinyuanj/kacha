@@ -34,8 +34,17 @@ export function restorePlan(ui: UiState, opened: readonly string[], failed: read
 export const shouldRecordVersion = (version: string | undefined, lastSeenVersion: string | undefined, uiReadFailed: boolean): boolean =>
   !!version && lastSeenVersion === undefined && !uiReadFailed;
 
-export const stopTasksText = (count: number) =>
-  `还有 ${count} 个任务在排队或执行。关闭后不会在后台继续；已在执行的只停止本地等待，网关侧计算可能仍在继续。`;
+export function stopTasksText(count: number, resumable = 0): string {
+  const videoCount = Math.min(count, Math.max(0, resumable));
+  if (videoCount === 0) {
+    return `还有 ${count} 个任务在排队或执行。关闭后不会在后台继续；已在执行的只停止本地等待，网关侧计算可能仍在继续。`;
+  }
+  const other = count - videoCount;
+  if (other === 0) {
+    return `还有 ${videoCount} 个视频任务正在运行。关闭画板不会取消这些任务，重开画板时会自动续查。`;
+  }
+  return `还有 ${other} 个任务在排队或执行（关闭后不会继续），以及 ${videoCount} 个正在运行的视频任务（重开画板时会自动续查）。`;
+}
 export const discardMissingText = `画板文件已不存在，关闭后本页内容将丢失。${MISSING_BOARD_RECOVERY_TEXT}。`;
 export const boardMissingText = "画板不存在，可能已在别处改名或删除；请刷新列表";
 export const boardRenamedText = "画板不存在，可能已在别处改名；请刷新列表";

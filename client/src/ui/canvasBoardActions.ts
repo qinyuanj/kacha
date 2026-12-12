@@ -2,20 +2,21 @@
 // 预览、区域编辑、变体与重新定位。每个动作一个模块顶层工厂函数，画布组件只把 ref、本地状态 setter
 // 与写入入口接进来；行为、文案与日志字段与拆分前逐字一致。
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
-import type { Board } from "../core/board";
+import { isVideoResult, type Board } from "../core/board";
 import type { CapabilityTable } from "../core/capabilities";
 import { continueEditingChange, type BoardChange, type EditResult } from "../core/edit";
+import { modelSwitchConflict, videoModeSwitchConflict, type EdgeSwitchConflict } from "../core/videoSwitch";
 import { errorText } from "../core/errors";
 import type { ExpandOverrides } from "../core/expand";
 import { LOCKED_HINT, producerOf } from "../core/iterate";
-import { basename, resolveFromRoot, toRootRelative } from "../core/paths";
+import { basename, dirname, joinPath, resolveFromRoot, toRootRelative } from "../core/paths";
 import { findReferenceFile, findResultFile } from "../core/relocate";
 import { availableModels, type Discovery } from "../core/settings";
 import type { ImageInfo, ShellPort } from "../shell/port";
 import { RELOCATE_TEXT, REGION_TEXT, VARIANT_TEXT } from "./boardText";
 import { imageNodeOf, nodePreviewRequest, regionEditRequest, type ImageNode } from "./canvasPreview";
 import { posOf } from "./canvasPoint";
-import type { BoardActions } from "./context";
+import { notifyFileRelocated, type BoardActions } from "./context";
 import type { PreviewRequest } from "./PreviewDialog";
 
 /** 缺图节点重新定位的两条路：pick = 选本机文件，search = 在数据根内按身份找。 */
@@ -131,10 +132,50 @@ function relocateLog(deps: CanvasBoardActionsDeps, node: ImageNode, mode: Reloca
   return (outcome: RelocateOutcome): void => deps.port.ui.log("relocate", { board_file: deps.boardFile, node_id: node.id, node_type: node.type, mode, ...outcome });
 }
 
-/** 重新定位没找到时的提示：结果是文件名，参考图是显示名。 */
+/** 重新定位没找到时的提示：结果是文件名，参考图是显示名；视频结果不提示手选图片文件。 */
 function relocateMissingText(node: ImageNode): string {
-  const name = node.type === "result" ? node.file : node.display_name;
-  return RELOCATE_TEXT.missing(name);
+  if (node.type === "result") {
+    return isVideoResult(node) ? RELOCATE_TEXT.videoMissing(node.file) : RELOCATE_TEXT.missing(node.file);
+  }
+  return RELOCATE_TEXT.missing(node.display_name);
+}
+
+/** 若定位到的视频在任务目录内且同目录存在 poster.jpg，则顺带返回相对路径以恢复封面显示。 */
+async function findSiblingPoster(deps: CanvasBoardActionsDeps, videoAbsPath: string): Promise<string | undefined> {
+  const posterAbs = joinPath(dirname(videoAbsPath), "poster.jpg");
+  const exists = await deps.port.files.isFile(posterAbs).catch(() => false);
+  return exists ? toRootRelative(deps.userRoot, posterAbs) : undefined;
+}
+
+/** 选视频文件重定位：通过桌面端流式导入（或复用数据根内视频），不走图片上传与 inspectImage。 */
+async function relocateVideoByPick(deps: CanvasBoardActionsDeps, node: ImageNode): Promise<void> {
+  const logRelocate = relocateLog(deps, node, "pick");
+  const fallbackName = node.type === "result" ? node.file : node.display_name;
+  try {
+    const picked = await deps.port.media.pickVideo();
+    if (!picked) return;
+    const abs = resolveFromRoot(deps.userRoot, picked.path);
+    const ok = await deps.port.files.isFile(abs).catch(() => false);
+    if (!ok) {
+      logRelocate({ ok: false, reason: "unreadable" });
+      return deps.toast(RELOCATE_TEXT.unreadable(picked.name, "视频文件不可读"));
+    }
+    const poster = await findSiblingPoster(deps, abs);
+    deps.apply({
+      kind: "relocate",
+      nodeId: node.id,
+      path: picked.path,
+      sha256: picked.sha256,
+      fileName: picked.name,
+      picked: true,
+      ...(poster ? { poster } : {}),
+    });
+    notifyFileRelocated();
+    logRelocate({ ok: true });
+  } catch (e) {
+    logRelocate({ ok: false, reason: "unreadable" });
+    deps.toast(RELOCATE_TEXT.unreadable(fallbackName, errorText(e)));
+  }
 }
 
 /** 选文件重定位：本机文件先上传到当前数据根，再更新节点引用。 */
@@ -167,6 +208,26 @@ async function relocateBySearch(deps: CanvasBoardActionsDeps, node: ImageNode): 
     logRelocate({ ok: false, reason: "not_found" });
     return deps.toast(relocateMissingText(node));
   }
+  if (node.type === "result" && isVideoResult(node)) {
+    const ok = await deps.port.files.isFile(abs).catch(() => false);
+    if (!ok) {
+      logRelocate({ ok: false, reason: "unreadable" });
+      return deps.toast(RELOCATE_TEXT.unreadable(basename(abs), "视频文件不可读"));
+    }
+    const poster = await findSiblingPoster(deps, abs);
+    deps.apply({
+      kind: "relocate",
+      nodeId: node.id,
+      path: toRootRelative(deps.userRoot, abs),
+      sha256: "",
+      fileName: basename(abs),
+      picked: false,
+      ...(poster ? { poster } : {}),
+    });
+    notifyFileRelocated();
+    logRelocate({ ok: true });
+    return;
+  }
   try {
     const info = await deps.port.files.inspectImage(abs);
     deps.primeImageInfo(abs, info);
@@ -178,15 +239,64 @@ async function relocateBySearch(deps: CanvasBoardActionsDeps, node: ImageNode): 
   }
 }
 
-/** 缺图节点重新定位：pick = 选文件，search = 在数据根内按身份找。 */
+/** 缺图 / 缺失视频节点重新定位：pick = 选文件，search = 在数据根内按身份找。 */
 function relocateAction(deps: CanvasBoardActionsDeps): BoardActions["relocate"] {
   return (nodeId, mode) =>
     void (async () => {
       const node = imageNodeOf(deps.boardRef.current, nodeId);
       if (!node) return;
-      if (mode === "pick") return relocateByPick(deps, node);
+      if (mode === "pick") {
+        return node.type === "result" && isVideoResult(node) ? relocateVideoByPick(deps, node) : relocateByPick(deps, node);
+      }
       return relocateBySearch(deps, node);
     })();
+}
+
+/** 带冲突确认的切换：无冲突直接应用；有不兼容图片连线时弹窗确认，确认后原子断开并切换，取消不动。 */
+function confirmSwitch(
+  deps: CanvasBoardActionsDeps,
+  conflict: EdgeSwitchConflict | null,
+  direct: BoardChange,
+  withDisconnect: BoardChange,
+): void {
+  if (!conflict) {
+    deps.apply(direct);
+    return;
+  }
+  void deps.port.ui
+    .ask(conflict.message, {
+      title: conflict.title,
+      kind: "warning",
+      okLabel: conflict.okLabel,
+      cancelLabel: "取消",
+    })
+    .then((confirmed) => {
+      if (confirmed) deps.apply(withDisconnect);
+    });
+}
+
+function switchModelAction(deps: CanvasBoardActionsDeps): BoardActions["switchModel"] {
+  return (taskId, model) => {
+    const conflict = modelSwitchConflict(deps.boardRef.current, deps.table, taskId, model);
+    confirmSwitch(
+      deps,
+      conflict,
+      { kind: "setModel", taskId, model },
+      { kind: "setModel", taskId, model, disconnectConflicts: true },
+    );
+  };
+}
+
+function switchVideoModeAction(deps: CanvasBoardActionsDeps): BoardActions["switchVideoMode"] {
+  return (taskId, mode) => {
+    const conflict = videoModeSwitchConflict(deps.boardRef.current, deps.table, taskId, mode);
+    confirmSwitch(
+      deps,
+      conflict,
+      { kind: "setVideoParams", taskId, patch: { mode } },
+      { kind: "setVideoParams", taskId, patch: { mode }, disconnectConflicts: true },
+    );
+  };
 }
 
 /** 画布动作：右键菜单、节点按钮与放大预览共用的一套写入口。 */
@@ -198,6 +308,8 @@ export function canvasBoardActions(deps: CanvasBoardActionsDeps): BoardActions {
     availableModels: availableModels(deps.table, deps.discovery),
     concurrency: deps.concurrency,
     apply: (change) => void deps.apply(change),
+    switchModel: switchModelAction(deps),
+    switchVideoMode: switchVideoModeAction(deps),
     continueEditing: continueEditingAction(deps),
     setPromptDraft: setPromptDraftAction(deps),
     takePromptFocus: takePromptFocusAction(deps),

@@ -1,5 +1,5 @@
 // 高级设置与模型发现。settings.json 在 app-data 目录，只前向迁移；API 密钥不在这里（系统凭据库）。
-import { type CapabilityTable, type ModelCapability, modelsByTier } from "./capabilities";
+import { isVideoModel, modelsByTier, type CapabilityTable, type ModelCapability } from "./capabilities";
 import { ERROR_CATEGORY_LABELS, GatewayError, listModels, type FetchLike } from "./gateway";
 import { errorText } from "./errors";
 import { DEFAULT_THEME_CHOICE, parseThemeChoice, type ThemeChoice } from "./theme";
@@ -210,18 +210,18 @@ export function modelAvailabilityIssue(table: CapabilityTable, discovery: Discov
 /** 画板没有最近选择时的首选模型。 */
 export const PREFERRED_TASK_MODEL = "doubao-seedream-5-0-flash-260915";
 
-/** 新建任务节点沿用有效最近选择，否则保留 Flash 身份；不可用由任务视图明确阻止，不自动替代。 */
+/** 新建任务节点沿用有效最近图片模型选择，否则保留 Flash 身份；不继承或误切到视频模型，不可用由任务视图明确阻止。 */
 export function defaultTaskModel(table: CapabilityTable, discovery: Discovery, lastModel: string | null | undefined): string | null {
   const available = availableModels(table, discovery);
   // 没有发现结果时不自动换掉画板已有的选择：那属于用户身份，不是「清单里有这个模型」的声明。
   const known = available.length === 0 && discovery.source === "none" ? table.models : available;
-  if (lastModel && known.some((m) => m.model_id === lastModel)) return lastModel;
+  if (lastModel && known.some((m) => m.model_id === lastModel && !isVideoModel(m))) return lastModel;
   return PREFERRED_TASK_MODEL;
 }
 
-/** 迭代动作用的默认编辑模型：工具栏模型 → 已发现可用列表 → 上架清单；编辑动作不依赖网关在线。 */
+/** 迭代动作用的默认编辑模型：工具栏图片模型 → 已发现可用图片列表 → 上架图片清单；编辑动作不依赖网关在线，不误切视频模型。 */
 export function defaultEditModel(table: CapabilityTable, discovery: Discovery, lastModel: string | null | undefined): ModelCapability | null {
-  const canEdit = (m: ModelCapability) => m.workflows.image_edit.max_references > 0;
+  const canEdit = (m: ModelCapability) => !isVideoModel(m) && m.workflows.image_edit.max_references > 0;
   const toolbar = table.models.find((m) => m.model_id === defaultTaskModel(table, discovery, lastModel));
   if (toolbar && canEdit(toolbar)) return toolbar;
   return availableModels(table, discovery).find(canEdit) ?? shelved(table).find(canEdit) ?? null;

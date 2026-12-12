@@ -1,7 +1,7 @@
 import { createDesktopPort, type DesktopLocalBridge } from "../desktop";
 import { sha256Hex } from "../../core/sha256";
 import { createFakePort } from "./fakePort";
-import { boardStoreContract, fileStoreContract, makeBridge } from "./portContracts";
+import { boardStoreContract, downloadToFileContract, fileStoreContract, makeBridge } from "./portContracts";
 import { feedbackPortContract } from "./feedbackContract";
 import type { FeedbackOutcome, FeedbackSpec } from "../port";
 
@@ -44,13 +44,36 @@ function desktopHarness() {
       return Promise.reject(new Error("未实现：" + prop));
     },
   });
-  return createDesktopPort(makeBridge({ local })).then(({ port }) => ({ port, boardPath: BOARD_PATH, filePath: FILE_PATH, fileDir: FILE_DIR, bytes: BYTES }));
+  return createDesktopPort(makeBridge({
+    local,
+    gateway: {
+      request: async () => ({ status: 200, headers: {}, body: "{}" }),
+      downloadToFile: async (req) => {
+        if (files.has(req.target_path)) return { ok: false, kind: "alreadyExists", message: "目标已存在" };
+        files.set(req.target_path, "AAAAIGZ0eXBpc29t");
+        return { ok: true, kind: "", message: "", status: 200, bytes: 12, format: "mp4" };
+      },
+      cancelDownload: async () => true,
+      readApiKey: async () => null,
+      writeApiKey: async () => undefined,
+      deleteApiKey: async () => undefined,
+    },
+  })).then(({ port }) => ({
+    port,
+    boardPath: BOARD_PATH,
+    filePath: FILE_PATH,
+    fileDir: FILE_DIR,
+    bytes: BYTES,
+    targetPath: "C:/data/2026-12-11/20261211T120000Z-abcdef01/result.mp4",
+  }));
 }
 
 boardStoreContract("桌面壳", desktopHarness);
 boardStoreContract("内存替身", () => ({ port: createFakePort({ boards: [{ path: BOARD_PATH, main: "原内容", version: "v1" }] }), boardPath: BOARD_PATH }));
 fileStoreContract("桌面壳", desktopHarness);
 fileStoreContract("内存替身", () => ({ port: createFakePort(), filePath: FILE_PATH, fileDir: FILE_DIR, bytes: BYTES }));
+downloadToFileContract("桌面壳", desktopHarness);
+downloadToFileContract("内存替身", () => ({ port: createFakePort(), targetPath: "C:/data/2026-12-11/20261211T120000Z-abcdef01/result.mp4" }));
 feedbackPortContract("桌面壳", async (outcome: FeedbackOutcome) => {
   let sent: FeedbackSpec | undefined;
   const { port } = await createDesktopPort(makeBridge({

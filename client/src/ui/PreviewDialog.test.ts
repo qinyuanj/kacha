@@ -90,4 +90,70 @@ describe("PreviewDialog 图层、区域编辑与导出", () => {
     if (editBtn) await act(async () => editBtn.click());
     expect(container.textContent).toContain("图1");
   });
+
+  it("视频审片预览弹层：原生 controls 播放、展示成片元信息、旁路 inspectImage、屏蔽图片编辑控件", async () => {
+    const port = createFakePort({
+      files: {
+        "/root/2026-12-11/t1/result.mp4": new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]),
+        "/root/2026-12-11/t1/poster.jpg": new Uint8Array([0xff, 0xd8, 0xff]),
+      },
+    });
+    const toast = vi.fn();
+    const onClose = vi.fn();
+    const req: PreviewRequest = {
+      title: "result.mp4",
+      absPath: "/root/2026-12-11/t1/result.mp4",
+      mediaType: "video",
+      posterPath: "/root/2026-12-11/t1/poster.jpg",
+      videoMeta: {
+        model: "HappyWan",
+        prompt: "夕阳下海浪拍打礁石，镜头缓推",
+        durationSec: 5,
+        resolution: "720P",
+        submittedAt: "2026-12-11T12:00:00Z",
+        taskId: "20261211T120000Z-vid00001",
+      },
+    };
+
+    await act(async () =>
+      root.render(
+        createElement(ShellProvider, {
+          port,
+          children: createElement(BoardContext.Provider, {
+            value: { apply: vi.fn(), addAsReference: vi.fn(), continueEditing: vi.fn() } as never,
+            children: createElement(PreviewDialog, { req, onClose, toast }),
+          }),
+        }),
+      ),
+    );
+
+    const video = container.querySelector("video.preview-video") as HTMLVideoElement | null;
+    expect(video).not.toBeNull();
+    expect(video!.controls).toBe(true);
+    expect(video!.muted).toBe(false);
+    expect(video!.getAttribute("src")).toContain("result.mp4");
+    expect(video!.getAttribute("poster")).toContain("poster.jpg");
+
+    // 旁路 inspectImage，不把 .mp4 送给图片探测
+    expect(port.calls.inspectImage).toEqual([]);
+
+    // 展示成片元信息，屏蔽图片专用控件
+    expect(container.textContent).toContain("HappyWan");
+    expect(container.textContent).toContain("5s");
+    expect(container.textContent).toContain("720P");
+    expect(container.textContent).toContain("夕阳下海浪拍打礁石");
+    expect(container.textContent).not.toContain("以此继续编辑");
+    expect(container.textContent).not.toContain("加为参考图");
+    expect(container.textContent).not.toContain("框选修改区域");
+
+    // 另存为与打开所在任务目录
+    const saveBtn = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("另存为")) as HTMLButtonElement;
+    const openDirBtn = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("打开所在任务目录")) as HTMLButtonElement;
+    await act(async () => saveBtn.click());
+    expect(port.calls.saveCopyAs).toEqual(["/root/2026-12-11/t1/result.mp4"]);
+    expect(toast).toHaveBeenCalledWith("已保存视频副本");
+
+    await act(async () => openDirBtn.click());
+    expect(port.calls.openTaskDir).toEqual(["/root/2026-12-11/t1/result.mp4"]);
+  });
 });

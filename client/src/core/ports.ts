@@ -1,6 +1,6 @@
 // 端口与连线的视觉推导：拖线态合法端口集合、端口 / 连线的类型与类名。
-import type { Board, BoardEdge } from "./board";
-import { imageEdges, imagePortIndex, IMAGE_PORT_PREFIX, type Connection } from "./graph";
+import { isVideoResult, type Board, type BoardEdge } from "./board";
+import { imageEdges, imagePortIndex, IMAGE_PORT_PREFIX, isKeyframePort, KEYFRAME_PORTS, type Connection } from "./graph";
 
 /** 端口 / 连线的类型色；系统连线另有灰虚线。 */
 export type PortKind = "image" | "positive" | "negative";
@@ -19,23 +19,28 @@ export interface DragFrom {
  * 拖线时所有合法的落点端口。isValid 必须与画布的 isValidConnection 同一判定（含锁定），
  * 这样发光的端口与松手能连上的端口一致。
  */
-export function connectablePorts(board: Board, from: DragFrom, isValid: (c: Connection) => boolean): ReadonlySet<string> {
-  const keys = new Set<string>();
-  if (from.type === "source") {
-    for (const n of board.nodes) {
-      if (n.type !== "task") continue;
-      const images = imageEdges(board, n.id).length;
-      const handles = ["positive", "negative", ...Array.from({ length: images + 1 }, (_, i) => `${IMAGE_PORT_PREFIX}${i}`)];
-      for (const h of handles) {
-        if (isValid({ source: from.nodeId, sourceHandle: from.handleId, target: n.id, targetHandle: h })) keys.add(portKey(n.id, h));
-      }
-    }
-  } else {
-    for (const n of board.nodes) {
-      if (n.type === "task" || n.type === "unknown") continue;
-      if (isValid({ source: n.id, sourceHandle: "out", target: from.nodeId, targetHandle: from.handleId })) keys.add(portKey(n.id, "out"));
+function connectableFromSource(board: Board, from: DragFrom, isValid: (c: Connection) => boolean, keys: Set<string>): void {
+  for (const n of board.nodes) {
+    if (n.type !== "task") continue;
+    const images = imageEdges(board, n.id).length;
+    const handles = ["positive", "negative", ...KEYFRAME_PORTS, ...Array.from({ length: images + 1 }, (_, i) => `${IMAGE_PORT_PREFIX}${i}`)];
+    for (const h of handles) {
+      if (isValid({ source: from.nodeId, sourceHandle: from.handleId, target: n.id, targetHandle: h })) keys.add(portKey(n.id, h));
     }
   }
+}
+
+function connectableFromTarget(board: Board, from: DragFrom, isValid: (c: Connection) => boolean, keys: Set<string>): void {
+  for (const n of board.nodes) {
+    if (n.type === "task" || n.type === "unknown" || (n.type === "result" && isVideoResult(n))) continue;
+    if (isValid({ source: n.id, sourceHandle: "out", target: from.nodeId, targetHandle: from.handleId })) keys.add(portKey(n.id, "out"));
+  }
+}
+
+export function connectablePorts(board: Board, from: DragFrom, isValid: (c: Connection) => boolean): ReadonlySet<string> {
+  const keys = new Set<string>();
+  if (from.type === "source") connectableFromSource(board, from, isValid, keys);
+  else connectableFromTarget(board, from, isValid, keys);
   return keys;
 }
 
@@ -73,7 +78,7 @@ export function nodeClassName(nodeId: string, state: { lineage: boolean; selecti
 export function edgeKind(edge: BoardEdge): PortKind | "system" {
   if (edge.system) return "system";
   if (edge.to[1] === "positive" || edge.to[1] === "negative") return edge.to[1];
-  return imagePortIndex(edge.to[1]) !== null ? "image" : "system";
+  return imagePortIndex(edge.to[1]) !== null || isKeyframePort(edge.to[1]) ? "image" : "system";
 }
 
 /**

@@ -2,9 +2,11 @@
 // 生成任务节点与二次确认（buildConfirmItems）消费同一份，「节点标红 ≡ 运行被拦」由构造保证。
 // 换模型绝不自动删线或改设置，只报告原因。
 import { findTask, runCopies, type Board, type BoardEdge, type TaskNode } from "./board";
-import { findModel, isRetiredModel, isSupported, layerMaxImagesRuleOf, LITE_RETIRED_HINT, textRecognitionSupported, transparentRuleOf, workflowFor, type CapabilityTable, type LayerMaxImagesRule, type ModelCapability, type SizeRule, type WorkflowName } from "./capabilities";
+import { findModel, isRetiredModel, isSupported, isVideoModel, layerMaxImagesRuleOf, LITE_RETIRED_HINT, textRecognitionSupported, transparentRuleOf, workflowFor, type CapabilityTable, type LayerMaxImagesRule, type ModelCapability, type SizeRule, type VideoCapability, type WorkflowName } from "./capabilities";
+import { videoModeLabel, videoModeOf, videoParamIssues } from "./video";
 import { buildGenerationRequest, isFlashShape, isLayerSize, isRequestShapeImplemented, isSeedreamShape, LAYER_SIZES_TEXT, TEXT_TO_IMAGE_PATH } from "./gateway";
-import { chainedEdit, imageEdges, imageKey, imagePortSlots, imageSources, promptText, referencePolicy, workflowOf } from "./graph";
+import { videoProtocols } from "./videoGateway";
+import { chainedEdit, imageEdges, imageKey, imagePortSlots, imageSources, keyframeEdges, promptText, referencePolicy, workflowOf } from "./graph";
 import { MAX_REGIONS } from "./overlay";
 import { effectiveRegionRender, expandImageEdges, type PortSlot } from "./region";
 import { planSend, promptLanguage, referenceProblemsOf, resolvePromptOptions, type ReferenceProblems, type SendPlan } from "./sendPlan";
@@ -38,7 +40,9 @@ export type ReasonKind =
   | "transparentNeedsPng"
   | "referenceOutOfRange"
   | "sourceLayerInvalid"
-  | "imageMissing";
+  | "imageMissing"
+  | "videoModeUnsupported"
+  | "videoPortsConflict";
 
 /** 未就绪 = 还没填完（节点不标红）；错误 = 其余（节点标红）。两类都阻止提交。 */
 export type ReasonCategory = "notReady" | "error";
@@ -190,14 +194,15 @@ function enabledToggleReasons(task: TaskNode, layer: string | null, transparent:
 }
 
 /** 缺图文案：任务视图标红与提交前读取共用一份。 */
-export const missingImageText = (index: number, label: string): string => `图${index + 1} 图片缺失：${label}`;
+export const missingImageText = (index: number, label: string, portLabel?: string): string =>
+  `${portLabel ?? `图${index + 1}`} 图片缺失：${label}`;
 
 function imageSourceReasons(board: Board, taskId: string, facts: TaskFacts): UnrunnableReason[] {
   return imageSources(board, taskId, "").flatMap((src, i) => {
-    if (src.absPath === null) return [reason("sourceLayerInvalid", `图${i + 1} 来源图层无效：${src.label}`)];
+    if (src.absPath === null) return [reason("sourceLayerInvalid", `${src.portLabel} 来源图层无效：${src.label}`)];
     // 缺图按来源分键：图层线只看自己那层，底图线只看底图，互不株连。
     const key = imageKey(src.nodeId, src.sourceLayer);
-    return facts.missingNodes.has(key) ? [reason("imageMissing", missingImageText(i, src.label))] : [];
+    return facts.missingNodes.has(key) ? [reason("imageMissing", missingImageText(i, src.label, src.portLabel))] : [];
   });
 }
 
@@ -210,7 +215,8 @@ export const CHAIN_TRANSPARENT_WARNING = "本轮改用透明背景，已打断�
 function taskWarnings(board: Board, task: TaskNode, model: ModelCapability | undefined, concurrency: number): string[] {
   const taskId = task.id;
   const edgeCount = imageEdges(board, taskId).length;
-  const englishUnverified = !!model && edgeCount > 0 && promptLanguage(promptText(board, taskId, "positive")) === "en" && model.reference_phrasing.en_verified === "untested";
+  const englishUnverified =
+    !!model && !isVideoModel(model) && edgeCount > 0 && promptLanguage(promptText(board, taskId, "positive")) === "en" && model.reference_phrasing.en_verified === "untested";
   const copies = runCopies(task, concurrency);
   const chainedOpaque = resolvePromptOptions(task.prompt_options).chained_opaque_background;
   return [
@@ -221,6 +227,7 @@ function taskWarnings(board: Board, task: TaskNode, model: ModelCapability | und
 }
 
 function taskSizeView(board: Board, task: TaskNode, model: ModelCapability | undefined): Pick<TaskView, "size" | "ratioUnsupported"> {
+  if (isVideoModel(model)) return { size: null, ratioUnsupported: false };
   const taskId = task.id;
   const flashLayers = isFlashShape(model) && task.layer_decomposition;
   const rule = model?.workflows[workflowOf(board, taskId)].size_rule;
@@ -279,11 +286,18 @@ export function sendPlanOf(board: Board, table: CapabilityTable, taskId: string)
   const task = findTask(board, taskId);
   const model = task && findModel(table, task.model);
   if (!model) return null;
-  const plan = planSend(model, imagePortSlots(board, table, taskId), promptText(board, taskId, "positive"), promptText(board, taskId, "negative"), {
+  const positive = promptText(board, taskId, "positive");
+  const negative = promptText(board, taskId, "negative");
+  if (isVideoModel(model)) {
+    const videoMode = videoModeOf(task, model)!;
+    const slots = videoMode === "multi_reference" ? imagePortSlots(board, table, taskId) : [];
+    return planSend(model, slots, positive, negative, { videoMode, keyframeCount: keyframeEdges(board, taskId).length });
+  }
+  const plan = planSend(model, imagePortSlots(board, table, taskId), positive, negative, {
     chained: chainedEdit(board, taskId),
     promptOptions: task.prompt_options,
   });
-  return isFlashShape(model) && task.layer_decomposition && !promptText(board, taskId, "positive").trim() && !promptText(board, taskId, "negative").trim() ? { ...plan, text: "" } : plan;
+  return isFlashShape(model) && task.layer_decomposition && !positive.trim() && !negative.trim() ? { ...plan, text: "" } : plan;
 }
 
 /** 实际请求体预览（除 image base64 外与 buildGenerationRequest 完全同源）。 */
@@ -346,8 +360,9 @@ function buildPreviewBody(
 export function requestPreviewOf(board: Board, table: CapabilityTable, taskId: string): RequestPreview | null {
   const task = findTask(board, taskId);
   const model = task && findModel(table, task.model);
-  const send = task ? sendPlanOf(board, table, taskId) : null;
-  if (!task || !model || !send) return null;
+  if (!task || !model || isVideoModel(model)) return null;
+  const send = sendPlanOf(board, table, taskId);
+  if (!send) return null;
   const size = previewSize(board, model, task);
   if (!size) return { path: TEXT_TO_IMAGE_PATH, body: null, error: "当前尺寸不在模型范围内，无法构造请求体" };
   return buildPreviewBody(board, model, task, send, size, imagePortSlots(board, table, taskId));
@@ -385,15 +400,44 @@ function availabilityReasons(table: CapabilityTable, discovery: Discovery, model
   if (model.tier === null) out.push(reason("modelUnshelved", `模型 ${model.display_name} 未上架`));
   const unavailable = modelAvailabilityIssue(table, discovery, model.model_id);
   if (unavailable) out.push(reason("modelNotFromGateway", unavailable));
-  if (!isRequestShapeImplemented(model)) out.push(reason("requestShapeMissing", `模型 ${model.display_name} 的请求形态尚未接入`));
+  if (!isRequestShapeImplemented(model) && !videoProtocols.has(model.request_shape)) {
+    out.push(reason("requestShapeMissing", `模型 ${model.display_name} 的请求形态尚未接入`));
+  }
   return out;
 }
 
-/** 按能力表判断的原因：参考图名额、区域、负向、尺寸。 */
+function videoPortConflictReasons(mode: "keyframe" | "multi_reference", kfCount: number, refCount: number): UnrunnableReason[] {
+  if (kfCount > 0 && refCount > 0) return [reason("videoPortsConflict", "首尾帧与多参考端口互斥，不能同时连接")];
+  if (mode === "keyframe" && refCount > 0) return [reason("videoPortsConflict", "当前为首尾帧模式，请先断开不兼容的多参考图连线")];
+  if (mode === "multi_reference" && kfCount > 0) return [reason("videoPortsConflict", "当前为多参考模式，请先断开不兼容的首尾帧连线")];
+  return [];
+}
+
+function videoModelReasons(board: Board, model: ModelCapability & { video: VideoCapability }, task: TaskNode): UnrunnableReason[] {
+  const mode = videoModeOf(task, model)!;
+  const kfEdges = keyframeEdges(board, task.id);
+  const refEdges = imageEdges(board, task.id);
+  const max = model.video.max_references;
+  const out: UnrunnableReason[] = [];
+  if (!model.video.workflows.includes(mode)) {
+    out.push(reason("videoModeUnsupported", `模型不支持${videoModeLabel(mode)}模式`));
+  }
+  out.push(...videoPortConflictReasons(mode, kfEdges.length, refEdges.length));
+  if (mode === "multi_reference" && refEdges.length > max) {
+    out.push(reason("tooManyReferences", `参考图 ${refEdges.length} 张超出模型上限 ${max} 张`));
+  }
+  out.push(...regionReasons([...kfEdges, ...refEdges], model));
+  for (const text of videoParamIssues(model.video, task.video)) out.push(reason("sizeUnsupported", text));
+  return out;
+}
+
+/** 按能力表判断的原因：参考图名额、区域、负向、尺寸（视频模型改按视频能力表校验）。 */
 function modelReasons(board: Board, model: ModelCapability, task: TaskNode): UnrunnableReason[] {
+  if (isVideoModel(model)) return videoModelReasons(board, model, task);
   const edges = imageEdges(board, task.id);
   const wf = model.workflows[workflowOf(board, task.id)];
   return [
+    ...(keyframeEdges(board, task.id).length > 0 ? [reason("videoPortsConflict", "当前模型不支持首尾帧端口，请先断开首尾帧连线")] : []),
     ...referenceCountReasons(edges, model),
     ...regionReasons(edges, model),
     ...(hasEdge(board, task.id, "negative") && !isSupported(wf.supports_negative_prompt) ? [reason("negativeUnsupported", "模型不支持负向提示词")] : []),

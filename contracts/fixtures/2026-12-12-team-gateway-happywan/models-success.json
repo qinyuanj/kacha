@@ -1,0 +1,144 @@
+{
+  "interface": "models",
+  "recorded_at": "2026-12-12T05:50:01.258708+00:00",
+  "note": "happywan-models-discovery",
+  "request": {
+    "method": "GET",
+    "path": "/v1/models",
+    "headers": {
+      "Accept": "application/json",
+      "Connection": "close",
+      "Authorization": "[REDACTED]"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-New-Api-Version": "v1.0.0-rc.52",
+      "X-Oneapi-Request-Id": "202612120550007466206008268d9d6lvSNyUgO",
+      "Date": "Sat, 12 Dec 2026 05:50:00 GMT",
+      "Content-Length": "1595",
+      "Connection": "close"
+    },
+    "body": {
+      "data": [
+        {
+          "id": "deepseek-flash",
+          "object": "model",
+          "created": 1626777600,
+          "owned_by": "deepseek",
+          "supported_endpoint_types": [
+            "openai",
+            "openai-response",
+            "anthropic"
+          ]
+        },
+        {
+          "id": "doubao-seedream-5-0-flash-260915",
+          "object": "model",
+          "created": 1626777600,
+          "owned_by": "volcengine",
+          "supported_endpoint_types": [
+            "openai"
+          ]
+        },
+        {
+          "id": "doubao-seedream-5-0-pro-260628",
+          "object": "model",
+          "created": 1626777600,
+          "owned_by": "volcengine",
+          "supported_endpoint_types": [
+            "openai"
+          ]
+        },
+        {
+          "id": "doubao-seedream-5-5-261028",
+          "object": "model",
+          "created": 1626777600,
+          "owned_by": "volcengine",
+          "supported_endpoint_types": [
+            "openai"
+          ]
+        },
+        {
+          "id": "happywan",
+          "object": "model",
+          "created": 1626777600,
+          "owned_by": "ali",
+          "supported_endpoint_types": [
+            "openai"
+          ]
+        },
+        {
+          "id": "kimi/kimi-k3.1-pro",
+          "object": "model",
+          "created": 1626777600,
+          "owned_by": "ali",
+          "supported_endpoint_types": [
+            "openai"
+          ]
+        },
+        {
+          "id": "MiniMax/MiniMax-M4",
+          "object": "model",
+          "created": 1626777600,
+          "owned_by": "ali",
+          "supported_endpoint_types": [
+            "openai"
+          ]
+        },
+        {
+          "id": "qwen-image-3.0",
+          "object": "model",
+          "created": 1626777600,
+          "owned_by": "ali",
+          "supported_endpoint_types": [
+            "image-generation",
+            "openai"
+          ]
+        },
+        {
+          "id": "qwen-image-3.0-pro",
+          "object": "model",
+          "created": 1626777600,
+          "owned_by": "ali",
+          "supported_endpoint_types": [
+            "image-generation",
+            "openai"
+          ]
+        },
+        {
+          "id": "qwen-mt-flash",
+          "object": "model",
+          "created": 1626777600,
+          "owned_by": "openai",
+          "supported_endpoint_types": [
+            "openai"
+          ]
+        },
+        {
+          "id": "qwen-mt-lite",
+          "object": "model",
+          "created": 1626777600,
+          "owned_by": "openai",
+          "supported_endpoint_types": [
+            "openai"
+          ]
+        },
+        {
+          "id": "qwen-mt-plus",
+          "object": "model",
+          "created": 1626777600,
+          "owned_by": "openai",
+          "supported_endpoint_types": [
+            "openai"
+          ]
+        }
+      ],
+      "object": "list",
+      "success": true
+    }
+  }
+}

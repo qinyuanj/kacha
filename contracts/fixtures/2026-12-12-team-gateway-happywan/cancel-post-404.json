@@ -1,0 +1,39 @@
+{
+  "interface": "video_cancel",
+  "recorded_at": "2026-12-12T05:50:02.561408+00:00",
+  "note": "cancel-post-unsupported-404",
+  "request": {
+    "method": "POST",
+    "path": "/v1/videos/video_nonexistent_probe_id/cancel",
+    "headers": {
+      "Accept": "application/json",
+      "Connection": "close",
+      "Authorization": "[REDACTED]",
+      "Content-Type": "application/json"
+    },
+    "body": {}
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "Cache-Control": "no-store, no-cache, must-revalidate, private, max-age=0",
+      "Cache-Version": "b688f2fb5be447c25e5aa3bd063087a83db32a288bf6a4f35f2d8db310e40b14",
+      "Content-Type": "application/json; charset=utf-8",
+      "Expires": "0",
+      "Pragma": "no-cache",
+      "X-New-Api-Version": "v1.0.0-rc.52",
+      "X-Oneapi-Request-Id": "202612120550020552382008268d9d64P13fU1T",
+      "Date": "Sat, 12 Dec 2026 05:50:02 GMT",
+      "Content-Length": "139",
+      "Connection": "close"
+    },
+    "body": {
+      "error": {
+        "message": "Invalid URL (POST /v1/videos/video_nonexistent_probe_id/cancel)",
+        "type": "invalid_request_error",
+        "param": "",
+        "code": ""
+      }
+    }
+  }
+}

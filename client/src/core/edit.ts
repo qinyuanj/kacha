@@ -5,8 +5,10 @@ import type { OptimizePromptMode, OutputOptions } from "./gateway";
 import { DEFAULT_OUTPUT_OPTIONS, defaultOptimizePromptMode, isLayerSize, isOptimizePromptMode, outputOptions, sameOutputOptionsValue, supportedOptimizePromptModes } from "./gateway";
 import { isDefaultPromptOptions, resolvePromptOptions, type PromptOptions } from "./sendPlan";
 import { syncAutoRatios } from "./autoRatio";
-import { taskCount, type Board, type BoardEdge, type PortRef, type PromptNode, type Region, type TaskNode } from "./board";
-import { findModel, type CapabilityTable } from "./capabilities";
+import { isVideoResult, taskCount, type Board, type BoardEdge, type PortRef, type PromptNode, type Region, type TaskNode, type VideoParams } from "./board";
+import { findModel, isVideoModel, type CapabilityTable, type ModelCapability } from "./capabilities";
+import { defaultVideoParams, normalizeVideoParams } from "./video";
+import { modelSwitchConflict, videoModeSwitchConflict } from "./videoSwitch";
 import { attachReferences, newTask } from "./dragCreate";
 import { canConnect, connect, disconnect, forkPrompt, moveImagePort, removeNodes, splitReferenceRefusal, syncImagePorts, workflowOf, type Connection } from "./graph";
 import { countLabel, MERGE_PAUSE_MS, type UserChange } from "./history";
@@ -92,8 +94,10 @@ export type BoardChange =
   /** 份数：正整数；可选范围（不超过并发上限）由控件约束，核心不按页面设置改写。 */
   | { kind: "setCount"; taskId: string; count: number }
   | { kind: "setTaskFlag"; taskId: string; flag: "layer_decomposition" | "transparent_background" | "layer_text_recognition"; value: boolean }
-  /** 切换任务节点的模型，并记为画板最近选择。 */
-  | { kind: "setModel"; taskId: string; model: string }
+  /** 切换任务节点的模型，并记为画板最近选择（视频模型不写入画板最近选择）；disconnectConflicts 为 true 时原子断开不兼容图片连线。 */
+  | { kind: "setModel"; taskId: string; model: string; disconnectConflicts?: boolean }
+  /** 更新视频生成任务的参数（分辨率档、宽高比、时长、原生音频、输入模式）；切模式时 disconnectConflicts 为 true 才原子断开互斥连线。 */
+  | { kind: "setVideoParams"; taskId: string; patch: Partial<VideoParams>; disconnectConflicts?: boolean }
   | { kind: "moveImagePort"; taskId: string; from: number; to: number }
   | { kind: "setRegion"; edge: EdgeRef; region: Region | null }
   /** 编辑已提交过的提示词节点，选「断开并分叉」。 */
@@ -102,8 +106,8 @@ export type BoardChange =
   | { kind: "continueEditing"; sources: string[]; trigger: string; sourceLayer: number | null; at: Pos | null }
   /** 目标任务 = 选区里恰好一个生成任务。 */
   | { kind: "addAsReference"; resultId: string; selected: string[]; sourceLayer: number | null }
-  /** 缺图节点重新定位：picked = 用户手选的文件（参考图随之改显示名）；fileName 为新文件名。 */
-  | { kind: "relocate"; nodeId: string; path: string; sha256: string; fileName: string; picked: boolean }
+  /** 缺图 / 缺失视频节点重新定位：picked = 用户手选的文件（参考图随之改显示名）；fileName 为新文件名；poster 可选同步恢复视频封面路径。 */
+  | { kind: "relocate"; nodeId: string; path: string; sha256: string; fileName: string; picked: boolean; poster?: string }
   // ---- 视图变更 ----
   | { kind: "viewport"; viewport: Board["viewport"] }
   /** 工具栏的新建任务模型：偏好不是编辑。 */
@@ -303,15 +307,18 @@ function deleteDraft(board: Board, change: ChangeOf<"delete">): Draft {
   };
 }
 
-/** 换文件：参考图换了文件即换了身份（哈希变了，下游任务随之变脏）；结果的身份是 task_id + 文件名，只改路径。 */
+/** 换文件：参考图换了文件即换了身份（哈希变了，下游任务随之变脏）；结果的身份是 task_id + 文件名，只改路径（视频结果可选同步封面路径）。 */
 const relocated = (n: Board["nodes"][number], change: ChangeOf<"relocate">): Board["nodes"][number] => {
   if (n.id !== change.nodeId) return n;
   if (n.type === "reference") return { ...n, path: change.path, sha256: change.sha256, display_name: change.picked ? change.fileName : n.display_name };
-  return n.type === "result" ? { ...n, path: change.path } : n;
+  if (n.type !== "result") return n;
+  return change.poster !== undefined ? { ...n, path: change.path, poster: change.poster } : { ...n, path: change.path };
 };
 
 function relocateDraft(board: Board, change: ChangeOf<"relocate">): Draft {
-  return { board: mapNodes(board, (n) => relocated(n, change)), step: { label: "重新定位图片" } };
+  const target = board.nodes.find((n) => n.id === change.nodeId);
+  const label = target?.type === "result" && isVideoResult(target) ? "重新定位视频" : "重新定位图片";
+  return { board: mapNodes(board, (n) => relocated(n, change)), step: { label } };
 }
 
 // ---- 提示词与派生 ----
@@ -447,9 +454,87 @@ function countDraft(board: Board, change: ChangeOf<"setCount" | "setTaskFlag">):
   }
 }
 
-function modelDraft(board: Board, change: ChangeOf<"setModel">): Draft {
-  const next = mapTask(board, change.taskId, (t) => (t.model === change.model ? t : { ...t, model: change.model }));
-  return { board: next === board ? board : { ...next, last_model: change.model }, step: { label: "切换模型" } };
+function stripImageOnlyFields(task: TaskNode): TaskNode {
+  const {
+    layer_size: _ls,
+    layer_max_images: _lm,
+    layer_text_recognition: _lr,
+    output_options: _oo,
+    prompt_options: _po,
+    optimize_prompt_mode: _opm,
+    ...rest
+  } = task;
+  return { ...rest, layer_decomposition: false, transparent_background: false };
+}
+
+function switchTaskModel(task: TaskNode, nextModelId: string, nextModel: ModelCapability | undefined): TaskNode {
+  if (task.model === nextModelId) return task;
+  if (isVideoModel(nextModel)) {
+    const cleaned = stripImageOnlyFields(task);
+    const wasVideo = task.video !== undefined;
+    const { count: _droppedCount, ...withoutCount } = cleaned;
+    const base = wasVideo ? cleaned : withoutCount;
+    const video = wasVideo ? normalizeVideoParams(nextModel.video, task.video) : defaultVideoParams(nextModel.video);
+    return { ...base, model: nextModelId, video };
+  }
+  const { video: _droppedVideo, ...rest } = task;
+  return { ...rest, model: nextModelId };
+}
+
+function modelDraft(board: Board, change: ChangeOf<"setModel">, env: EditEnv): Draft {
+  const conflict = modelSwitchConflict(board, env.table, change.taskId, change.model);
+  if (conflict && !change.disconnectConflicts) return { board, hint: conflict.message };
+  const target = findModel(env.table, change.model);
+  const baseBoard = conflict ? { ...board, edges: disconnect(board, conflict.edges) } : board;
+  const next = mapTask(baseBoard, change.taskId, (t) => switchTaskModel(t, change.model, target));
+  if (next === board) return { board, step: { label: "切换模型" } };
+  // 视频模型不写入画板级 last_model，确保新建任务默认与回落始终保持图片模型。
+  const nextBoard = isVideoModel(target) ? next : { ...next, last_model: change.model };
+  return { board: nextBoard, step: { label: "切换模型" } };
+}
+
+function sameVideoParams(a: VideoParams | undefined, b: VideoParams): boolean {
+  return (
+    a !== undefined &&
+    a.mode === b.mode &&
+    a.resolution === b.resolution &&
+    a.aspect_ratio === b.aspect_ratio &&
+    a.duration === b.duration &&
+    a.audio === b.audio
+  );
+}
+
+function validDurationPatch(duration: VideoParams["duration"] | undefined): boolean {
+  if (duration === undefined || duration === "auto") return true;
+  return Number.isInteger(duration) && duration >= 1;
+}
+
+function resolveVideoModeBoard(
+  board: Board,
+  change: ChangeOf<"setVideoParams">,
+  table: EditEnv["table"],
+  workflows: readonly string[],
+): { board: Board } | { hint: string } {
+  const nextMode = change.patch.mode;
+  if (nextMode === undefined) return { board };
+  if (!workflows.includes(nextMode)) return { hint: "当前模型不支持该视频输入模式" };
+  const conflict = videoModeSwitchConflict(board, table, change.taskId, nextMode);
+  if (conflict && !change.disconnectConflicts) return { hint: conflict.message };
+  return { board: conflict ? { ...board, edges: disconnect(board, conflict.edges) } : board };
+}
+
+function videoParamsDraft(board: Board, change: ChangeOf<"setVideoParams">, env: EditEnv): Draft {
+  if (!validDurationPatch(change.patch.duration)) return { board };
+  const task = board.nodes.find((n): n is TaskNode => n.id === change.taskId && n.type === "task");
+  const model = task && findModel(env.table, task.model);
+  if (!task || !isVideoModel(model)) return { board };
+  const resolved = resolveVideoModeBoard(board, change, env.table, model.video.workflows);
+  if ("hint" in resolved) return { board, hint: resolved.hint };
+  const next = mapTask(resolved.board, change.taskId, (t) => {
+    const merged: VideoParams = { ...(t.video ?? defaultVideoParams(model.video)), ...change.patch };
+    return sameVideoParams(t.video, merged) ? t : { ...t, video: merged };
+  });
+  return { board: next, step: { label: change.patch.mode !== undefined ? "切换视频输入模式" : "修改视频参数" } };
 }
 
 function edgeDraft(board: Board, change: ChangeOf<"moveImagePort" | "setRegion">): Draft {
@@ -468,14 +553,16 @@ function edgeDraft(board: Board, change: ChangeOf<"moveImagePort" | "setRegion">
 
 const sameViewport = (a: Board["viewport"], b: Board["viewport"]) => a.x === b.x && a.y === b.y && a.zoom === b.zoom;
 
-function viewDraft(board: Board, change: ChangeOf<"viewport" | "lastModel" | "title">): Draft {
+function viewDraft(board: Board, change: ChangeOf<"viewport" | "lastModel" | "title">, env: EditEnv): Draft {
   switch (change.kind) {
     case "viewport": {
       const { x, y, zoom } = change.viewport;
       return { board: sameViewport(board.viewport, change.viewport) ? board : { ...board, viewport: { x, y, zoom } } };
     }
-    case "lastModel":
+    case "lastModel": {
+      if (isVideoModel(findModel(env.table, change.model))) return { board };
       return { board: board.last_model === change.model ? board : { ...board, last_model: change.model } };
+    }
     case "title":
       return { board: board.title === change.title ? board : { ...board, title: change.title } };
   }
@@ -520,6 +607,7 @@ const HANDLERS: DraftHandlers = {
   setCount: countDraft,
   setTaskFlag: countDraft,
   setModel: modelDraft,
+  setVideoParams: videoParamsDraft,
   moveImagePort: edgeDraft,
   setRegion: edgeDraft,
   viewport: viewDraft,

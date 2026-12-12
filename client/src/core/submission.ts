@@ -1,20 +1,23 @@
 // 提交前的纯函数：脏判据快照、运行范围、二次确认清单。
 import type { OptimizePromptMode, OutputOptions } from "./gateway";
 import { defaultOptimizePromptMode, defaultOutputOptions, effectiveOutputOptions, isFlashShape, outputOptions, sameOutputOptionsValue, supportedOptimizePromptModes, supportsWatermarkParam } from "./gateway";
-import { findTask, copyTaskIds, runCopies, type Board, type Region, type TaskNode } from "./board";
-import { findModel, type CapabilityTable } from "./capabilities";
-import { chainedEdit, imageEdges, imageKey, imageSources, promptText } from "./graph";
+import { findTask, copyTaskIds, runCopies, type Board, type Region, type TaskNode, type VideoInputMode, type VideoParams } from "./board";
+import { findModel, isVideoModel, type CapabilityTable, type VideoCapability } from "./capabilities";
+import { defaultVideoParams, videoDurationLabel, videoModeLabel } from "./video";
+import { chainedEdit, imageEdges, imageKey, imageSources, isKeyframePort, keyframeEdges, keyframePortLabel, promptText, taskImageEdges, type KeyframePort } from "./graph";
 import { isDefaultPromptOptions, resolvePromptOptions, type PromptOptions, type SendPlan } from "./sendPlan";
 import { taskParamsSummary } from "./sendSummary";
 import type { SizeSpec } from "./size";
-import { readOutcome, type TaskFs, type TaskOutcome } from "./taskDir";
+import { readRemoteTask } from "./remoteTask";
+import { readOutcome, taskFilePath, type TaskFs, type TaskOutcome } from "./taskDir";
 import { requestPreviewOf, sendPlanOf, taskView, type RequestPreview, type TaskFacts, type UnrunnableReason } from "./taskView";
 import { groupCopies } from "./nodeCopies";
-import type { CopiesByNode, NodeRunState } from "./runner";
+import type { CopiesByNode, NodeRunState, ResumeRequest } from "./runner";
+import { VIDEO_RESULT_FILE } from "./videoRun";
 
 export type SnapshotImage =
-  | { kind: "reference"; path: string; sha256: string; region: Region | null }
-  | { kind: "result"; task_id: string; file: string; source_layer: number | null; region: Region | null };
+  | { kind: "reference"; path: string; sha256: string; region: Region | null; port?: KeyframePort }
+  | { kind: "result"; task_id: string; file: string; source_layer: number | null; region: Region | null; port?: KeyframePort };
 
 /** 与 last_submitted 比较的字段（画板文件格式第 9.3 节，去掉 task_id）。 */
 export interface Snapshot {
@@ -28,6 +31,7 @@ export interface Snapshot {
   prompt_options?: PromptOptions;
   optimize_prompt_mode?: OptimizePromptMode;
   layer_size?: import("./gateway").LayerSize;
+  video?: VideoParams;
   images: SnapshotImage[];
 }
 
@@ -56,10 +60,11 @@ export function snapshotOf(board: Board, table: CapabilityTable, taskId: string)
   if (!task) return null;
   const model = findModel(table, task.model);
   const flash = isFlashShape(model);
-  const images = imageEdges(board, taskId).flatMap((e): SnapshotImage[] => {
+  const images = taskImageEdges(board, taskId).flatMap((e): SnapshotImage[] => {
     const src = board.nodes.find((n) => n.id === e.from[0]);
-    if (src?.type === "reference") return [{ kind: "reference", path: src.path, sha256: src.sha256, region: e.region }];
-    if (src?.type === "result") return [{ kind: "result", task_id: src.task_id, file: src.file, source_layer: e.source_layer, region: e.region }];
+    const port = isKeyframePort(e.to[1]) ? { port: e.to[1] } : {};
+    if (src?.type === "reference") return [{ kind: "reference", path: src.path, sha256: src.sha256, region: e.region, ...port }];
+    if (src?.type === "result") return [{ kind: "result", task_id: src.task_id, file: src.file, source_layer: e.source_layer, region: e.region, ...port }];
     return [];
   });
   return {
@@ -71,6 +76,7 @@ export function snapshotOf(board: Board, table: CapabilityTable, taskId: string)
     ...(task.layer_decomposition && flash ? { layer_size: task.layer_size ?? "auto" } : {}),
     ...snapshotOutputOptions(task, model),
     ...snapshotExperimentOptions(task, model),
+    ...(isVideoModel(model) ? { video: task.video ?? defaultVideoParams(model.video) } : {}),
     transparent_background: task.transparent_background,
     images,
   };
@@ -86,7 +92,7 @@ function canonical(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
-const SNAPSHOT_KEYS: (keyof Snapshot)[] = ["prompt", "negative_prompt", "model", "size_spec", "layer_decomposition", "layer_size", "transparent_background", "output_options", "prompt_options", "optimize_prompt_mode", "images"];
+const SNAPSHOT_KEYS: (keyof Snapshot)[] = ["prompt", "negative_prompt", "model", "size_spec", "layer_decomposition", "layer_size", "transparent_background", "output_options", "prompt_options", "optimize_prompt_mode", "video", "images"];
 
 export function isDirty(board: Board, table: CapabilityTable, taskId: string): boolean {
   const task = findTask(board, taskId);
@@ -134,8 +140,8 @@ export function interruptedCandidates(board: Board, handled: ReadonlySet<string>
   return board.nodes.flatMap((n) => (n.type === "task" ? candidateCopies(board, n, handled).map((id) => [n.id, id] as [string, string]) : []));
 }
 
-/** 重开后推导出的一份的状态：有结局记录按记录，没有 = 已中断。 */
-export type StoredStatus = TaskOutcome | { kind: "interrupted" };
+/** 重开后推导出的一份的状态：有结局记录按记录，未配置 API 密钥的续查任务为待续查，没有 = 已中断。 */
+export type StoredStatus = TaskOutcome | { kind: "interrupted" } | { kind: "awaiting_resume"; detail: string };
 
 /** 推导出已中断时要记的日志事件（task 类别）；「每个 task_id 只记一次」的去重见 createInterruptedLog。 */
 export interface InterruptedEvent {
@@ -146,31 +152,76 @@ export interface InterruptedEvent {
   to_status: "interrupted";
 }
 
+type StoredStatusFs = Pick<TaskFs, "readFile"> & {
+  /** 检查成片文件是否存在（避免已落盘 result.mp4 的任务被重复续查）。 */
+  isFile?(absPath: string): Promise<boolean>;
+};
+
+type CandidateResult =
+  | { kind: "status"; nodeId: string; taskId: string; status: StoredStatus }
+  | { kind: "resumable"; task: ResumeRequest };
+
+async function hasVideoResultFile(fs: StoredStatusFs, userRoot: string, taskId: string): Promise<boolean> {
+  if (!fs.isFile) return false;
+  const path = taskFilePath(userRoot, taskId, VIDEO_RESULT_FILE);
+  return path ? fs.isFile(path).catch(() => false) : false;
+}
+
+async function inspectCandidate(
+  fs: StoredStatusFs,
+  userRoot: string,
+  nodeId: string,
+  taskId: string,
+  total: number,
+): Promise<CandidateResult> {
+  const outcome = await readOutcome(fs, userRoot, taskId);
+  if (outcome) return { kind: "status", nodeId, taskId, status: outcome };
+  const remote = await readRemoteTask(fs, userRoot, taskId);
+  if (!remote) return { kind: "status", nodeId, taskId, status: { kind: "interrupted" } };
+  const hasLocalVideo = await hasVideoResultFile(fs, userRoot, taskId);
+  return { kind: "resumable", task: { taskNodeId: nodeId, taskId, remote, total, ...(hasLocalVideo ? { hasLocalVideo: true } : {}) } };
+}
+
 /**
- * 已存状态（#128）：对已中断的候选份逐份读任务目录的结局记录——失败 / 已取消按记录，没有记录 = 已中断，
- * 按任务节点聚合为各份明细与计数摘要（与运行器快照同形），并为每份已中断产出一条 running → interrupted 的日志事件。
- * 读结局的缓存归调用方（经 fs 注入）。
+ * 已存状态（#128 / #285）：对无结果且本次运行未经手的候选份逐份检查任务目录：
+ * - 有结局记录（outcome.json）→ 按失败 / 已取消展示；
+ * - 无结局但有 remote.json → 归入 resumable 交运行器自动续查或补全已落盘成片的结果节点（绝不误判已中断）；
+ *   若未配置 API 密钥且尚无本地成片，额外给出 awaiting_resume 提示；
+ * - 无结局也无 remote.json → 推导为已中断，并产出 running → interrupted 日志事件。
  */
 export async function storedStatuses(
-  fs: Pick<TaskFs, "readFile">,
+  fs: StoredStatusFs,
   board: Board,
   handled: ReadonlySet<string>,
   userRoot: string,
   boardFile: string,
-): Promise<{ statuses: Map<string, NodeRunState>; interruptedEvents: InterruptedEvent[] }> {
+  options?: { apiKeyConfigured?: boolean },
+): Promise<{ statuses: Map<string, NodeRunState>; interruptedEvents: InterruptedEvent[]; resumable: ResumeRequest[] }> {
   const interruptedEvents: InterruptedEvent[] = [];
-  const copies = await Promise.all(
-    interruptedCandidates(board, handled).map(async ([nodeId, taskId]) => {
-      const outcome = await readOutcome(fs, userRoot, taskId);
-      return { nodeId, taskId, status: (outcome ?? { kind: "interrupted" }) as StoredStatus };
-    }),
-  );
-  for (const { nodeId, taskId, status } of copies)
-    if (status.kind === "interrupted") interruptedEvents.push({ task_id: taskId, board_file: boardFile, task_node_id: nodeId, from_status: "running", to_status: "interrupted" });
-  // 份数按最近一次提交的各份总数（含已有结果的份）。
+  const resumable: ResumeRequest[] = [];
   const total = (nodeId: string) => submittedTaskIds(findTask(board, nodeId)?.last_submitted ?? null).length;
-  const statuses = groupCopies(copies.map(({ nodeId, taskId, status }) => ({ taskNodeId: nodeId, total: total(nodeId), copy: { taskId, status } })));
-  return { statuses, interruptedEvents };
+  const inspected = await Promise.all(
+    interruptedCandidates(board, handled).map(([nodeId, taskId]) => inspectCandidate(fs, userRoot, nodeId, taskId, total(nodeId))),
+  );
+  const statusEntries: { taskNodeId: string; total: number; copy: { taskId: string; status: StoredStatus } }[] = [];
+  for (const item of inspected) {
+    if (item.kind === "resumable") {
+      resumable.push(item.task);
+      if (!item.task.hasLocalVideo && options?.apiKeyConfigured === false) {
+        statusEntries.push({
+          taskNodeId: item.task.taskNodeId,
+          total: item.task.total ?? total(item.task.taskNodeId),
+          copy: { taskId: item.task.taskId, status: { kind: "awaiting_resume", detail: "请配置 API 密钥，配置后将自动续查" } },
+        });
+      }
+      continue;
+    }
+    statusEntries.push({ taskNodeId: item.nodeId, total: total(item.nodeId), copy: { taskId: item.taskId, status: item.status } });
+    if (item.status.kind === "interrupted") {
+      interruptedEvents.push({ task_id: item.taskId, board_file: boardFile, task_node_id: item.nodeId, from_status: "running", to_status: "interrupted" });
+    }
+  }
+  return { statuses: groupCopies(statusEntries), interruptedEvents, resumable };
 }
 
 /** 已中断日志的去重：本次运行里每个 task_id 只记一次（跨画板共用，一个应用实例一份）。 */
@@ -202,6 +253,16 @@ export function runScope(board: Board, table: CapabilityTable, selectedIds: stri
     .map((n) => n.id);
 }
 
+/** 视频任务二次确认高亮所需的结构化信息：模式、份数（含截断）、单条时长与输入图摘要。 */
+export interface VideoConfirmInfo {
+  mode: VideoInputMode;
+  modeLabel: string;
+  durationLabel: string;
+  copiesSet: number;
+  copiesActual: number;
+  inputSummary: string;
+}
+
 export interface ConfirmItem {
   taskId: string;
   modelName: string;
@@ -210,6 +271,8 @@ export interface ConfirmItem {
   send: SendPlan | null;
   /** 白话参数摘要（保存格式、AI 水印、提示词润色、只发原词等）；无摘要时为 null。 */
   paramsSummary?: string | null;
+  /** 视频任务高亮展示信息（份数、截断与单条时长）；图片任务为 undefined。 */
+  video?: VideoConfirmInfo;
   /** 与实际发送同源的请求体 JSON 预览（image 为占位说明）。 */
   requestPreview?: RequestPreview | null;
   /** 生成任务视图的不可运行原因（两类都拦）；非空 = 不可勾选。 */
@@ -251,6 +314,29 @@ export async function collectRunFacts(
   return { missingNodes, alphaByNode };
 }
 
+function videoInputSummary(board: Board, taskId: string, mode: VideoInputMode): string {
+  if (mode === "keyframe") {
+    const labels = keyframeEdges(board, taskId).map((e) => keyframePortLabel(e.to[1] as KeyframePort));
+    if (labels.length === 0) return "文生视频";
+    return labels.length === 1 ? `仅${labels[0]}` : labels.join(" + ");
+  }
+  const refs = imageEdges(board, taskId).length;
+  return refs === 0 ? "文生视频" : `${refs} 张参考图`;
+}
+
+function buildVideoConfirmInfo(board: Board, task: TaskNode, video: VideoCapability, concurrency: number): VideoConfirmInfo {
+  const params = task.video ?? defaultVideoParams(video);
+  const copies = runCopies(task, concurrency);
+  return {
+    mode: params.mode,
+    modeLabel: videoModeLabel(params.mode),
+    durationLabel: videoDurationLabel(params.duration),
+    copiesSet: copies.set,
+    copiesActual: copies.actual,
+    inputSummary: videoInputSummary(board, task.id, params.mode),
+  };
+}
+
 /** 任务视图 + 发送计划 → 二次确认项；原因与警告原样取自任务视图，节点上显示的与这里拦下的是同一份。 */
 export function buildConfirmItems(board: Board, table: CapabilityTable, taskIds: string[], facts: TaskFacts): ConfirmItem[] {
   return taskIds.flatMap((taskId) => {
@@ -259,11 +345,11 @@ export function buildConfirmItems(board: Board, table: CapabilityTable, taskIds:
     if (!task || !view) return [];
     const prompt = promptText(board, taskId, "positive");
     const model = findModel(table, task.model);
-    const edges = imageEdges(board, taskId);
+    const allImages = taskImageEdges(board, taskId);
     const paramsSummary = taskParamsSummary(task, model, {
-      hasImages: edges.length > 0,
+      hasImages: allImages.length > 0,
       chained: chainedEdit(board, taskId),
-      hasRegions: edges.some((e) => (e.region?.rects.length ?? 0) > 0),
+      hasRegions: allImages.some((e) => (e.region?.rects.length ?? 0) > 0),
     });
     return [
       {
@@ -272,6 +358,7 @@ export function buildConfirmItems(board: Board, table: CapabilityTable, taskIds:
         firstLine: prompt.split("\n").find((line) => line.trim())?.trim() ?? "",
         send: sendPlanOf(board, table, taskId),
         paramsSummary,
+        ...(isVideoModel(model) ? { video: buildVideoConfirmInfo(board, task, model.video, facts.concurrency) } : {}),
         requestPreview: requestPreviewOf(board, table, taskId),
         reasons: view.reasons,
         warnings: view.warnings,
@@ -280,7 +367,7 @@ export function buildConfirmItems(board: Board, table: CapabilityTable, taskIds:
   });
 }
 
-/** 点「运行」后的分派：空 / 单项干净 / 单项标红不弹窗；单项仅有警告或两项及以上才弹二次确认。 */
+/** 点「运行」后的分派：空 / 单项标红不弹窗；单项视频任务、单项带警告或两项及以上均弹二次确认；单项干净图片任务直接提交。 */
 export type RunDispatch = { kind: "toast"; message: string } | { kind: "submit"; taskId: string } | { kind: "confirm" };
 
 export function runDispatch(items: ConfirmItem[]): RunDispatch {
@@ -291,7 +378,7 @@ export function runDispatch(items: ConfirmItem[]): RunDispatch {
     const more = item.reasons.length > 1 ? ` 等另外 ${item.reasons.length - 1} 项` : "";
     return { kind: "toast", message: `无法运行：${item.reasons[0].text}${more}` };
   }
-  return item.warnings.length > 0 ? { kind: "confirm" } : { kind: "submit", taskId: item.taskId };
+  return item.warnings.length > 0 || item.video ? { kind: "confirm" } : { kind: "submit", taskId: item.taskId };
 }
 
 /**
