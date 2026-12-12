@@ -2,6 +2,7 @@
 // 行与勾选集合的更新各自收成小单元：父组件只管「谁勾着、谁展开着」，判断留在纯函数里。
 import { useState } from "react";
 import { toggled } from "../core/collections";
+import { summarizeCheckedCosts, type TaskCostEstimate } from "../core/cost";
 import type { ConfirmItem, VideoConfirmInfo } from "../core/submission";
 import { ItemProblems, SendTextBody } from "./SendTextDialog";
 import { closeOnBackdrop, useModalFocus } from "./useModalFocus";
@@ -24,7 +25,7 @@ function selectedTaskIds(items: ConfirmItem[], checked: ReadonlySet<string>): st
   return items.filter((item) => item.reasons.length === 0 && checked.has(item.taskId)).map((item) => item.taskId);
 }
 
-function VideoConfirmHighlight({ video }: { video: VideoConfirmInfo }) {
+function VideoConfirmHighlight({ video, cost }: { video: VideoConfirmInfo; cost?: TaskCostEstimate | null }) {
   const truncated = video.copiesActual < video.copiesSet;
   return (
     <div className="confirm-video-highlight" data-testid="video-confirm-highlight">
@@ -37,9 +38,35 @@ function VideoConfirmHighlight({ video }: { video: VideoConfirmInfo }) {
       <span className="confirm-video-pill confirm-video-duration">
         单条时长 <strong>{video.durationLabel}</strong>
       </span>
+      {cost && (
+        <span className="confirm-video-pill confirm-video-cost">
+          计费 <strong>{cost.formula}</strong>
+        </span>
+      )}
       <span className="confirm-video-meta muted small">
         {video.modeLabel} · {video.inputSummary}
       </span>
+    </div>
+  );
+}
+
+function ConfirmRowCostPill({ bad, checked, cost }: { bad: boolean; checked: boolean; cost?: TaskCostEstimate | null }) {
+  if (bad) return <span className="confirm-cost-pill confirm-cost-muted">不计费</span>;
+  if (!cost) return null;
+  const stateClass = !checked ? "confirm-cost-unchecked" : cost.isHighCost ? "confirm-cost-high" : "";
+  return <span className={`confirm-cost-pill ${stateClass}`.trim()}>{cost.buttonText}</span>;
+}
+
+function ConfirmImageCostFormula({ bad, isVideo, cost }: { bad: boolean; isVideo: boolean; cost?: TaskCostEstimate | null }) {
+  if (bad || isVideo || !cost) return null;
+  return <div className="confirm-cost-formula muted small">计费：{cost.formula}</div>;
+}
+
+function HighCostVideoBanner({ show }: { show: boolean }) {
+  if (!show) return null;
+  return (
+    <div className="notice notice-warn confirm-high-cost-banner" role="status">
+      高消耗提示：已勾选大额视频任务（单任务 ≥ ¥10.00）。视频提交后远端网关不支持中途取消扣费，请确认时长与份数。
     </div>
   );
 }
@@ -68,8 +95,10 @@ function RunConfirmRow(input: {
         ) : (
           references > 0 && <span className="badge">{references} 张参考图</span>
         )}
+        <ConfirmRowCostPill bad={bad} checked={checked} cost={item.cost} />
       </label>
-      {item.video && <VideoConfirmHighlight video={item.video} />}
+      {item.video && <VideoConfirmHighlight video={item.video} cost={bad ? null : item.cost} />}
+      <ConfirmImageCostFormula bad={bad} isVideo={Boolean(item.video)} cost={item.cost} />
       <ItemProblems item={item} />
       <button className="link small" onClick={onExpand}>
         {open ? "收起发送文本" : "展开完整发送文本"}
@@ -84,6 +113,7 @@ export function RunConfirmDialog({ items, scope, onConfirm, onCancel }: Props) {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(items.filter((item) => item.video).map((item) => item.taskId)));
   const modalProps = useModalFocus({ onClose: onCancel });
   const blocked = items.filter((item) => item.reasons.length > 0).length;
+  const batchCost = summarizeCheckedCosts(items, checked);
   const toggleCheck = (taskId: string) => setChecked((current) => toggled(current, taskId));
   const toggleExpand = (taskId: string) => setExpanded((current) => toggled(current, taskId));
 
@@ -93,6 +123,7 @@ export function RunConfirmDialog({ items, scope, onConfirm, onCancel }: Props) {
         <div className="modal-head">
           <h2>确认运行（{scope === "selection" ? "选中子图" : "整个画板"}）</h2>
         </div>
+        <HighCostVideoBanner show={Boolean(batchCost?.hasHighCostNonCancellableVideo)} />
         <ul className="confirm-list">
           {items.map((item, index) => (
             <RunConfirmRow
@@ -110,10 +141,11 @@ export function RunConfirmDialog({ items, scope, onConfirm, onCancel }: Props) {
           <span className="muted modal-foot-note">
             共 {items.length} 个任务，已勾选 {checked.size}
             {blocked > 0 && `，${blocked} 个不可运行`}
+            {batchCost && ` · 预计总计 ${batchCost.formatted}`}
           </span>
           <button onClick={onCancel}>取消</button>
           <button className="primary" disabled={checked.size === 0} onClick={() => onConfirm(selectedTaskIds(items, checked))}>
-            运行 {checked.size} 个任务
+            运行 {checked.size} 个任务{batchCost ? `（${batchCost.formatted}）` : ""}
           </button>
         </div>
       </div>

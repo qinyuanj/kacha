@@ -3,6 +3,14 @@
 import type { RegionRender } from "./board";
 import builtinJson from "./capabilities.builtin.json";
 import {
+  checkModelPricing,
+  mergeModelPricing,
+  type ImageModelPricing,
+  type ImagePricingTier,
+  type ModelPricing,
+  type VideoModelPricing,
+} from "./pricingSchema";
+import {
   checkVideoCapability,
   MEDIA_TYPE_LABELS,
   normalizeVideoModel,
@@ -14,7 +22,16 @@ import {
 } from "./videoCapability";
 
 export { MEDIA_TYPE_LABELS };
-export type { MediaType, VideoCapability, VideoResolution, VideoWorkflow };
+export type {
+  ImageModelPricing,
+  ImagePricingTier,
+  MediaType,
+  ModelPricing,
+  VideoCapability,
+  VideoModelPricing,
+  VideoResolution,
+  VideoWorkflow,
+};
 
 export const CAPABILITY_FORMAT_VERSION = 1;
 
@@ -128,6 +145,8 @@ export interface ModelCapability {
   workflows: Record<WorkflowName, WorkflowCapability>;
   /** 视频模型专属能力声明（media_type === "video" 时必填）。 */
   video?: VideoCapability;
+  /** 结构化参考计费规则（人民币元）；省略或 null 表示不显示预估成本。 */
+  pricing?: ModelPricing | null;
 }
 
 export interface CapabilityTable {
@@ -265,10 +284,10 @@ export function untestedCapabilities(model: ModelCapability): string[] {
   return out;
 }
 
-/** 覆盖文件按模型合并：同 model_id 整条替换内置，新模型追加。 */
+/** 覆盖文件按模型合并：同 model_id 整条替换内置（未声明 pricing 时继承同类型内置计费），新模型追加。 */
 export function mergeOverride(builtin: CapabilityTable, override: CapabilityTable): CapabilityTable {
   const byId = new Map(override.models.map((m) => [m.model_id, m]));
-  const models = builtin.models.map((m) => byId.get(m.model_id) ?? m);
+  const models = builtin.models.map((m) => mergeModelPricing(m, byId.get(m.model_id)));
   const known = new Set(builtin.models.map((m) => m.model_id));
   models.push(...override.models.filter((m) => !known.has(m.model_id)));
   return { format_version: builtin.format_version, models: models.filter((m) => !isRetiredModel(m.model_id)) };
@@ -438,12 +457,14 @@ function checkImageModelFields(value: Record<string, unknown>, path: string, err
   checkInputImageRule(value.input_image_rule, `${path}.input_image_rule`, errors);
   checkModelHints(value, path, errors);
   checkModelWorkflows(value.workflows, path, errors);
+  checkModelPricing(value.pricing, "image", undefined, `${path}.pricing`, errors);
 }
 
 function checkVideoModelFields(value: Record<string, unknown>, path: string, errors: string[]): void {
   checkVideoCapability(value.video, `${path}.video`, errors, { checkTri, checkInputImageRule });
   if (value.input_image_rule !== undefined) checkInputImageRule(value.input_image_rule, `${path}.input_image_rule`, errors);
   if (value.workflows !== undefined) checkModelWorkflows(value.workflows, path, errors);
+  checkModelPricing(value.pricing, "video", value.video, `${path}.pricing`, errors);
 }
 
 function checkModel(value: unknown, path: string, errors: string[]): void {

@@ -581,5 +581,137 @@ describe("视频输入模式端口、切换冲突确认与二次确认弹窗（#
     const [, disabledFast] = [...container.querySelectorAll('[role="group"][aria-label="生成速度"] button')] as HTMLButtonElement[];
     expect(disabledFast.disabled).toBe(true);
     expect(disabledFast.title).toContain("未提供");
+    expect(disabledFast.querySelector(".video-speed-mult")?.textContent).toBe("1.5×");
+    expect(container.querySelector(".task-run-cost")?.textContent).toBe("≈ ¥3.00");
+  });
+
+  it("节点操作行与 RunConfirmDialog 实时联动预估成本、锁定态隐藏价格及大额不可取消视频警示", async () => {
+    const discovery = {
+      source: "live" as const,
+      ids: ["doubao-seedream-5-0-flash-260915", "happywan", "happywan-prime"],
+      fetchedAt: "2026-12-12T00:00:00Z",
+    };
+    let seq = 0;
+    const env = { table: BUILTIN_TABLE, discovery, locked: new Set<string>(), imageSize: () => undefined, newId: () => `cost_${++seq}` };
+    let board = newBoard("批量成本确认");
+    board = editBoard(board, { kind: "newPrompt", at: [0, 0] }, env).board;
+    const pId = board.nodes[0].id;
+    board = editBoard(board, { kind: "editPrompt", promptId: pId, text: "霓虹海港" }, env).board;
+
+    // 任务 1：单图 Flash（¥0.12）
+    board = editBoard(board, { kind: "newTask", at: [240, 0], promptId: pId }, env).board;
+    const imgTaskId = board.nodes[1].id;
+    board = editBoard(board, { kind: "setModel", taskId: imgTaskId, model: "doubao-seedream-5-0-flash-260915" }, env).board;
+
+    // 任务 2：大额 HappyWan Prime 视频（1080P × 45s × 3份 = ¥243.00）
+    board = editBoard(board, { kind: "newTask", at: [240, 260], promptId: pId }, env).board;
+    const vidTaskId = board.nodes[2].id;
+    board = editBoard(board, { kind: "setModel", taskId: vidTaskId, model: "happywan-prime" }, env).board;
+    board = editBoard(board, { kind: "setVideoParams", taskId: vidTaskId, patch: { resolution: "1080P", duration: 45 } }, env).board;
+    board = editBoard(board, { kind: "setCount", taskId: vidTaskId, count: 3 }, env).board;
+
+    // 任务 3：无提示词的阻断任务（不计入总额）
+    board = editBoard(board, { kind: "newTask", at: [240, 520], promptId: null }, env).board;
+    const blockedTaskId = board.nodes[3].id;
+
+    // 1. 节点操作行：可运行态显示高消耗标签与总价，锁定执行态隐藏价格避免抖动
+    const buildFlowNode = (lockedSet: Set<string>) =>
+      canvasNodes({
+        board,
+        table: BUILTIN_TABLE,
+        userRoot: "/root",
+        selected: new Set([vidTaskId]),
+        measured: {},
+        lineageNodes: new Set(),
+        drag: null,
+        focusPrompt: null,
+        promptDrafts: new Map(),
+        missing: new Set(),
+        imageInfos: new Map(),
+        alphaByNode: new Map(),
+        discovery,
+        concurrency: 3,
+        expanded: new Set([vidTaskId]),
+        locked: lockedSet,
+        runStateOf: () => undefined,
+        statusOf: () => null,
+        menuFacts: () => ({}) as never,
+      }).find((n) => n.id === vidTaskId) as TaskFlowNode;
+
+    const actions = {
+      table: BUILTIN_TABLE,
+      discovery,
+      availableModels: availableModels(BUILTIN_TABLE, discovery),
+      concurrency: 3,
+      userRoot: "/root",
+      apply: vi.fn(),
+      switchModel: vi.fn(),
+      editRegion: vi.fn(),
+      previewNode: vi.fn(),
+      perform: vi.fn(),
+      setPromptDraft: vi.fn(),
+      takePromptFocus: vi.fn(),
+      relocate: vi.fn(),
+    } as never;
+
+    await show(
+      createElement(
+        BoardContext.Provider,
+        { value: actions },
+        createElement(TaskNodeView, { id: vidTaskId, data: buildFlowNode(new Set()).data, selected: true } as never),
+      ),
+    );
+    expect(container.querySelector(".task-cost-high")?.textContent).toBe("高消耗 · 3份");
+    expect(container.querySelector(".task-run-cost")?.textContent).toBe("≈ ¥243.00");
+
+    await show(
+      createElement(
+        BoardContext.Provider,
+        { value: actions },
+        createElement(TaskNodeView, { id: vidTaskId, data: buildFlowNode(new Set([vidTaskId])).data, selected: true } as never),
+      ),
+    );
+    expect(container.querySelector(".task-run-cost")).toBeNull();
+    expect(container.querySelector(".task-cost-meta")).toBeNull();
+
+    // 2. RunConfirmDialog：汇总勾选金额、阻断任务标「不计费」、取消勾选大额视频后警示条与总计同步刷新
+    const items = buildConfirmItems(board, BUILTIN_TABLE, [imgTaskId, vidTaskId, blockedTaskId], {
+      missingNodes: new Set(),
+      alphaByNode: new Map(),
+      discovery,
+      concurrency: 3,
+    });
+    const onConfirm = vi.fn();
+    await show(
+      createElement(RunConfirmDialog, {
+        items,
+        scope: "board",
+        onConfirm,
+        onCancel: vi.fn(),
+      }),
+    );
+
+    expect(container.querySelector(".confirm-high-cost-banner")?.textContent).toContain("不支持中途取消扣费");
+    expect(container.querySelector(".confirm-video-cost")?.textContent).toContain("1080P ¥1.80/秒 × 45秒 × 3份 = ¥243.00");
+    expect(container.querySelector(".confirm-cost-formula")?.textContent).toContain("¥0.12/张 = ¥0.12");
+    expect(container.querySelector(".confirm-cost-muted")?.textContent).toBe("不计费");
+    expect(container.querySelector(".modal-foot-note")?.textContent).toContain("预计总计 ≈ ¥243.12");
+    expect(container.querySelector(".modal-foot button.primary")?.textContent).toContain("运行 2 个任务（≈ ¥243.12）");
+
+    // 取消勾选大额视频任务（第 2 行）：警示横幅消失，预计总计实时降为 ≈ ¥0.12
+    const checkboxes = [...container.querySelectorAll('.confirm-list input[type="checkbox"]')] as HTMLInputElement[];
+    expect(checkboxes[2].disabled).toBe(true);
+    await act(async () => {
+      checkboxes[1].click();
+    });
+    expect(container.querySelector(".confirm-high-cost-banner")).toBeNull();
+    expect(container.querySelector(".confirm-cost-unchecked")?.textContent).toBe("≈ ¥243.00");
+    expect(container.querySelector(".modal-foot-note")?.textContent).toContain("预计总计 ≈ ¥0.12");
+    const primaryBtn = container.querySelector(".modal-foot button.primary") as HTMLButtonElement;
+    expect(primaryBtn.textContent).toContain("运行 1 个任务（≈ ¥0.12）");
+    await act(async () => {
+      primaryBtn.click();
+    });
+    expect(onConfirm).toHaveBeenCalledWith([imgTaskId]);
   });
 });

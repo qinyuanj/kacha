@@ -47,6 +47,9 @@ describe("nodes 节点组件契约", () => {
   });
 
   it("ModelInfo / ImageNode / ResultNodeView / PromptNodeView", async () => {
+    const fakePort = createFakePort();
+    const openExternalSpy = vi.spyOn(fakePort.ui, "openExternal");
+    const showWithPort = (el: ReactElement) => act(async () => root.render(createElement(ShellProvider, { port: fakePort, children: el })));
     const actions = {
       table: BUILTIN_TABLE, discovery: { source: "live" as const, ids: [] as string[], fetchedAt: "0" },
       userRoot: "/root", apply: vi.fn(), preview: vi.fn(), relocate: vi.fn(), pickReference: vi.fn(),
@@ -57,11 +60,16 @@ describe("nodes 节点组件契约", () => {
     const inBoard = (el: ReactElement) => createElement(BoardContext.Provider, { value: actions as never, children: el });
 
     const onClose = vi.fn();
-    await show(inBoard(createElement(ModelInfo, { modelId: "qwen-image-3.0-pro", onClose })));
+    await showWithPort(inBoard(createElement(ModelInfo, { modelId: "qwen-image-3.0-pro", onClose })));
     expect(container.textContent).toContain("旗舰");
+    expect(container.textContent).toContain("计费规则（参考）");
+    expect(container.textContent).toContain("1K ¥0.25/张 · 2K ¥0.50/张");
+    const docBtn = [...container.querySelectorAll("button")].find((b) => b.textContent === "查看官方文档")!;
+    await act(async () => { docBtn.click(); });
+    expect(openExternalSpy).toHaveBeenCalledWith("https://help.aliyun.com/zh/model-studio/qwen-image-3-0-pro");
     await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
     expect(onClose).toHaveBeenCalled();
-    await show(inBoard(createElement(ModelInfo, { modelId: "missing", onClose })));
+    await showWithPort(inBoard(createElement(ModelInfo, { modelId: "missing", onClose })));
     expect(container.innerHTML).toBe("");
 
     await show(inBoard(createElement(ImageNode, { id: "r1", absPath: "/root/a.png", name: "a.png", missing: true, selected: true, width: 200, height: 150, badges: ["角标"], hover: {} as never, children: null })));
