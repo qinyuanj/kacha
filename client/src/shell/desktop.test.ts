@@ -90,6 +90,8 @@ describe("desktopStores / desktopClipboard / createDesktopPort", () => {
     expect(await port.board.listNames("d")).toEqual(["a.ugcboard.json"]);
     expect((await port.board.list()).boards[0].path.replace(/\\/g, "/")).toBe("C:/data/画板/a.ugcboard.json");
     expect(await port.files.readFile("a")).toEqual(PNG_1X1);
+    vi.mocked(bridge.local.readFile).mockRejectedValueOnce(new Error("missing: open remote.json: file not found"));
+    await expect(port.files.readFile("remote.json")).rejects.toMatchObject({ kind: "missing", code: "missing" });
     await port.files.writeNewFile("a", PNG_1X1);
     expect(await port.files.isFile("a")).toBe(true);
     expect(await port.files.listDir("d")).toEqual([{ name: "x.png", is_dir: false }]);

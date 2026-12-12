@@ -62,6 +62,9 @@ func TestLocalServiceBoardsFilesMediaAndDialogs(t *testing.T) {
 	if _, err := svc.ReadFile(filepath.Join(filepath.Dir(root), "escape.png")); err == nil {
 		t.Fatal("expected outside root error")
 	}
+	if _, err := svc.ReadFile(filepath.Join(root, "2026-12-12", "nope", "remote.json")); err == nil || !strings.HasPrefix(err.Error(), localstore.KindMissing+":") {
+		t.Fatalf("ReadFile(missing) err = %v, want %s: prefix", err, localstore.KindMissing)
+	}
 	info, err := svc.InspectImage(imgPath)
 	if err != nil || info.Width != 2 || info.Height != 2 || !info.HasAlpha {
 		t.Fatalf("InspectImage = %+v, %v", info, err)

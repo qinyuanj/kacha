@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -152,10 +153,17 @@ func (s *Service) UnarchiveBoard(from, to string) Outcome {
 	return Outcome{OK: result.OK, Kind: result.Kind, Message: result.Message, Version: result.Version}
 }
 
+func wrapReadErr(err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%s: %w", localstore.KindMissing, err)
+	}
+	return err
+}
+
 func (s *Service) ReadFile(path string) (string, error) {
 	data, err := s.store.ReadFile(path)
 	if err != nil {
-		return "", err
+		return "", wrapReadErr(err)
 	}
 	return base64.StdEncoding.EncodeToString(data), nil
 }
@@ -293,7 +301,7 @@ func (s *Service) IsFile(path string) bool {
 func (s *Service) ListDir(path string) ([]DirEntry, error) {
 	entries, err := s.store.ListDir(path)
 	if err != nil {
-		return nil, err
+		return nil, wrapReadErr(err)
 	}
 	out := make([]DirEntry, 0, len(entries))
 	for _, e := range entries {
@@ -303,13 +311,17 @@ func (s *Service) ListDir(path string) ([]DirEntry, error) {
 }
 
 func (s *Service) FileSha256(path string) (string, error) {
-	return s.store.Sha256(path)
+	sum, err := s.store.Sha256(path)
+	if err != nil {
+		return "", wrapReadErr(err)
+	}
+	return sum, nil
 }
 
 func (s *Service) InspectImage(path string) (ImageInfo, error) {
 	data, err := s.store.ReadFile(path)
 	if err != nil {
-		return ImageInfo{}, err
+		return ImageInfo{}, wrapReadErr(err)
 	}
 	rawSum := sha256.Sum256(data)
 	sum := hex.EncodeToString(rawSum[:])

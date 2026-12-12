@@ -99,6 +99,16 @@ func init() {
 
 func assetProtocolHandler(roots *dataroot.Roots) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// WebView2 前端与 kacha://（http://kacha.localhost）跨源，离屏 <video crossOrigin="anonymous">
+		// 截取首帧封面并导出 <canvas> 需要明确的 CORS 响应头。
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Expose-Headers", "Accept-Ranges, Content-Length, Content-Range, Content-Type")
+		if r.Method == http.MethodOptions {
+			w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Range")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		mygo.FileServer(os.DirFS(roots.Current())).ServeHTTP(w, r)
 	})
 }

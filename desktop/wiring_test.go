@@ -121,6 +121,14 @@ func TestAssetProtocolVideoRange(t *testing.T) {
 	if ar := rec.Header().Get("Accept-Ranges"); ar != "bytes" {
 		t.Fatalf("Accept-Ranges = %q, want bytes", ar)
 	}
+	if acao := rec.Header().Get("Access-Control-Allow-Origin"); acao != "*" {
+		t.Fatalf("Access-Control-Allow-Origin = %q, want *", acao)
+	}
+	optRec := httptest.NewRecorder()
+	handler.ServeHTTP(optRec, httptest.NewRequest(http.MethodOptions, urlPath, nil))
+	if optRec.Code != http.StatusNoContent || optRec.Header().Get("Access-Control-Allow-Origin") != "*" {
+		t.Fatalf("OPTIONS status=%d acao=%q", optRec.Code, optRec.Header().Get("Access-Control-Allow-Origin"))
+	}
 	if !bytes.Equal(rec.Body.Bytes(), payload) {
 		t.Fatalf("full body len = %d, want %d", rec.Body.Len(), len(payload))
 	}

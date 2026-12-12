@@ -14,12 +14,27 @@ const KIND_BY_GO: Record<string, "conflict" | "missing" | "alreadyExists" | "slo
   slotsFull: "slotsFull", archived: "archived", invalid: "invalid", moving: "conflict",
 };
 
+const MISSING_PREFIX = "missing:";
+
+function toLocalPortError(e: unknown): PortError {
+  if (e instanceof PortError) return e;
+  const raw = e instanceof Error ? e.message : String(e);
+  if (raw.startsWith(MISSING_PREFIX)) {
+    return new PortError({
+      kind: "missing",
+      code: "missing",
+      message: raw.slice(MISSING_PREFIX.length).trim() || "文件不存在",
+      status: 0,
+    });
+  }
+  return new PortError({ kind: "failed", code: "local", message: raw, status: 0 });
+}
+
 export async function localRun<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (e) {
-    if (e instanceof PortError) throw e;
-    throw new PortError({ kind: "failed", code: "local", message: e instanceof Error ? e.message : String(e), status: 0 });
+    throw toLocalPortError(e);
   }
 }
 
