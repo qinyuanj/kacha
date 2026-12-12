@@ -237,6 +237,33 @@ function resumableSessions(sessions: readonly Session[], userRoot: string | null
   return sessions.filter((s): s is OkSession => s.status === "ok" && !isArchivedPath(userRoot, s.path));
 }
 
+function scanSessionForResume(input: {
+  session: OkSession;
+  fs: ReturnType<typeof storedStatusFs>;
+  userRoot: string;
+  hasApiKey: boolean;
+  runner: Runner;
+  isAlive(): boolean;
+  targetOf(boardKey: string): RunTarget;
+  notifiedBoards: Set<string>;
+  onNeedsApiKey?: (count: number) => void;
+}): void {
+  const { session, fs, userRoot, hasApiKey, runner, isAlive, targetOf, notifiedBoards, onNeedsApiKey } = input;
+  const handled = runner.getSnapshot().board(session.key).handled;
+  if (interruptedCandidates(session.board, handled).length === 0) return;
+  const boardFile = session.path.slice(session.path.lastIndexOf("/") + 1);
+  void storedStatuses(fs, session.board, handled, userRoot, boardFile, { apiKeyConfigured: hasApiKey }).then(({ resumable }) => {
+    if (!isAlive() || resumable.length === 0) return;
+    const toResume = hasApiKey ? resumable : resumable.filter((r) => r.hasLocalVideo);
+    if (toResume.length > 0) void runner.resume(targetOf(session.key), session.board, toResume);
+    const remotePending = hasApiKey ? 0 : resumable.length - toResume.length;
+    if (remotePending > 0 && !notifiedBoards.has(session.key)) {
+      notifiedBoards.add(session.key);
+      onNeedsApiKey?.(remotePending);
+    }
+  }, () => undefined);
+}
+
 /** 扫描已打开的非归档画板：发现可续查的视频任务时自动纳入运行器，缺 API 密钥则提示配置后自动续查（#285）。 */
 export function useResumeVideoTasks(options: {
   sessions: readonly Session[];
@@ -265,21 +292,18 @@ export function useResumeVideoTasks(options: {
     if (!enabled || !userRoot || !signature) return;
     let alive = true;
     const fs = storedStatusFs(port);
-    for (const s of openRef.current) {
-      const handled = runner.getSnapshot().board(s.key).handled;
-      if (interruptedCandidates(s.board, handled).length === 0) continue;
-      const boardFile = s.path.slice(s.path.lastIndexOf("/") + 1);
-      void storedStatuses(fs, s.board, handled, userRoot, boardFile, { apiKeyConfigured: hasApiKey }).then(({ resumable }) => {
-        if (!alive || resumable.length === 0) return;
-        const localReady = resumable.filter((r) => r.hasLocalVideo);
-        const remotePending = resumable.filter((r) => !r.hasLocalVideo);
-        const toResume = hasApiKey ? resumable : localReady;
-        if (toResume.length > 0) void runner.resume(targetRef.current(s.key), s.board, toResume);
-        if (!hasApiKey && remotePending.length > 0 && !notifiedBoardsRef.current.has(s.key)) {
-          notifiedBoardsRef.current.add(s.key);
-          notifyRef.current?.(remotePending.length);
-        }
-      }, () => undefined);
+    for (const session of openRef.current) {
+      scanSessionForResume({
+        session,
+        fs,
+        userRoot,
+        hasApiKey,
+        runner,
+        isAlive: () => alive,
+        targetOf: (k) => targetRef.current(k),
+        notifiedBoards: notifiedBoardsRef.current,
+        onNeedsApiKey: (n) => notifyRef.current?.(n),
+      });
     }
     return () => {
       alive = false;
