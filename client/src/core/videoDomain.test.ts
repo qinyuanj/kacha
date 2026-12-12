@@ -7,6 +7,7 @@ import {
   mediaTypeOf,
   modelsByMediaAndTier,
   parseCapabilityTable,
+  speedVariantPair,
   untestedCapabilities,
 } from "./capabilities";
 import {
@@ -58,11 +59,23 @@ import {
 import { registerTestVideoProtocol } from "./testing/videoProtocol";
 
 describe("视频能力表 schema、校验与覆盖合并（#281 AC1 / AC5）", () => {
-  it("内置上架清单仅上架实测准入的 happywan-prime 与 happywan，且图片条目兼容默认 image", () => {
+  it("内置上架清单仅上架实测准入的 happywan-prime 与 happywan，且 happywan-prime 声明为 happywan 的极速变体", () => {
     const videos = BUILTIN_TABLE.models.filter((m) => mediaTypeOf(m) === "video");
     expect(videos.map((m) => m.model_id)).toEqual(["happywan-prime", "happywan"]);
     const videoIds = new Set(videos.map((m) => m.model_id));
     expect(BUILTIN_TABLE.models.filter((m) => !videoIds.has(m.model_id)).every((m) => mediaTypeOf(m) === "image")).toBe(true);
+
+    const fromBase = speedVariantPair(BUILTIN_TABLE, "happywan");
+    expect(fromBase?.base.model_id).toBe("happywan");
+    expect(fromBase?.fast.model_id).toBe("happywan-prime");
+    expect(fromBase?.isFast).toBe(false);
+
+    const fromFast = speedVariantPair(BUILTIN_TABLE, "happywan-prime");
+    expect(fromFast?.base.model_id).toBe("happywan");
+    expect(fromFast?.fast.model_id).toBe("happywan-prime");
+    expect(fromFast?.isFast).toBe(true);
+
+    expect(speedVariantPair(BUILTIN_TABLE, PREFERRED_TASK_MODEL)).toBeNull();
   });
 
   it("支持解析显式 video 能力条目，并保持覆盖合并与图片缺省兼容", () => {
@@ -122,6 +135,8 @@ describe("视频能力表 schema、校验与覆盖合并（#281 AC1 / AC5）", (
       ["多参考工作流但 max_references 为 0", makeTestVideoModelRaw({ video: { workflows: ["multi_reference"], max_references: 0 } })],
       ["watermark_fixed 非布尔", makeTestVideoModelRaw({ video: { watermark_fixed: "false" } })],
       ["supports_remote_cancel 非三态", makeTestVideoModelRaw({ video: { supports_remote_cancel: "yes" } })],
+      ["speed_variant_of 空字符串", makeTestVideoModelRaw({ speed_variant_of: "" })],
+      ["speed_variant_of 指向自身", makeTestVideoModelRaw({ speed_variant_of: TEST_VIDEO_MODEL_ID })],
       ["图片模型不得带 video 字段", { ...BUILTIN_TABLE.models[0], video: makeTestVideoModelRaw().video }],
     ];
     for (const [label, model] of cases) {

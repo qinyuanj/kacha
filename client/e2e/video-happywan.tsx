@@ -54,6 +54,7 @@ const e2eState: E2eState = { submits: [], downloadRequests: [], asks: [], askAns
 (window as unknown as { __happywanE2e?: E2eState }).__happywanE2e = e2eState;
 
 const pollCounts = new Map<string, number>();
+const taskModels = new Map<string, string>();
 let taskSeq = 0;
 
 const jsonResp = (status: number, body: unknown) => {
@@ -79,22 +80,26 @@ const controlledFetch: FetchLike = async (url, init) => {
     });
   }
   if (init.method === "POST" && url.endsWith("/v1/videos")) {
-    e2eState.submits.push(JSON.parse(String(init.body)));
+    const body = JSON.parse(String(init.body)) as { model?: string };
+    const model = body.model ?? "happywan";
+    e2eState.submits.push(body);
     const id = `task_e2e_${++taskSeq}`;
     pollCounts.set(id, 0);
-    return jsonResp(200, { id, object: "video", model: "happywan", status: "queued", progress: 0, created_at: 1797054623 });
+    taskModels.set(id, model);
+    return jsonResp(200, { id, object: "video", model, status: "queued", progress: 0, created_at: 1797054623 });
   }
   const match = /\/v1\/videos\/([^/?]+)$/.exec(url);
   if (init.method === "GET" && match) {
     const id = decodeURIComponent(match[1]);
+    const model = taskModels.get(id) ?? "happywan";
     const step = (pollCounts.get(id) ?? 0) + 1;
     pollCounts.set(id, step);
-    if (step === 1) return jsonResp(200, { id, object: "video", model: "happywan", status: "queued", task_status: "PENDING", progress: 0 });
-    if (step === 2) return jsonResp(200, { id, object: "video", model: "happywan", status: "in_progress", task_status: "RUNNING", progress: 30 });
+    if (step === 1) return jsonResp(200, { id, object: "video", model, status: "queued", task_status: "PENDING", progress: 0 });
+    if (step === 2) return jsonResp(200, { id, object: "video", model, status: "in_progress", task_status: "RUNNING", progress: 30 });
     return jsonResp(200, {
       id,
       object: "video",
-      model: "happywan",
+      model,
       status: "completed",
       task_status: "SUCCEEDED",
       progress: 100,

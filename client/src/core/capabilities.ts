@@ -110,6 +110,8 @@ export interface ModelCapability {
   model_id: string;
   display_name: string;
   tier: Tier | null;
+  /** 作为某主模型的极速变体（如 happywan-prime 归属 happywan）：不与主模型在下拉并列，由节点内「标准 / 极速」切换。 */
+  speed_variant_of?: string;
   /** 产出媒体类型；缺省兼容 "image"。 */
   media_type?: MediaType;
   help_url: string | null;
@@ -193,6 +195,25 @@ export function transparentRuleOf(model: ModelCapability, workflow: WorkflowName
 
 export function findModel(table: CapabilityTable, modelId: string): ModelCapability | undefined {
   return table.models.find((m) => m.model_id === modelId);
+}
+
+/** 模型的「标准 / 极速」配对：主模型与声明 speed_variant_of 指向它的极速变体成对返回。 */
+export interface SpeedVariantPair {
+  base: ModelCapability;
+  fast: ModelCapability;
+  isFast: boolean;
+}
+
+/** 查询当前模型所属的「标准 / 极速」配对；无对应极速变体时返回 null。 */
+export function speedVariantPair(table: CapabilityTable, modelId: string): SpeedVariantPair | null {
+  const current = findModel(table, modelId);
+  if (!current) return null;
+  if (current.speed_variant_of) {
+    const base = findModel(table, current.speed_variant_of);
+    return base ? { base, fast: current, isFast: true } : null;
+  }
+  const fast = table.models.find((m) => m.speed_variant_of === current.model_id && m.tier !== null);
+  return fast ? { base: current, fast, isFast: false } : null;
 }
 
 /** 模型选择器：只按模型档位分组展示上架模型（有模型档位 = 上架，ADR 0005）。 */
@@ -357,6 +378,13 @@ function checkModelIdentity(value: Record<string, unknown>, path: string, errors
   if (typeof value.display_name !== "string") errors.push(`${path}.display_name 必须是字符串`);
   if (value.tier !== null && value.tier !== "flagship" && value.tier !== "economy") errors.push(`${path}.tier 必须是 flagship / economy / null`);
   if (value.help_url !== null && typeof value.help_url !== "string") errors.push(`${path}.help_url 必须是字符串或 null`);
+  if (value.speed_variant_of !== undefined) {
+    if (typeof value.speed_variant_of !== "string" || !value.speed_variant_of) {
+      errors.push(`${path}.speed_variant_of 必须是非空字符串`);
+    } else if (value.speed_variant_of === value.model_id) {
+      errors.push(`${path}.speed_variant_of 不能指向自身`);
+    }
+  }
 }
 
 /** 请求形态与固定参数。 */

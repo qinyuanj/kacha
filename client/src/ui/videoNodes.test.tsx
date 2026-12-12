@@ -3,7 +3,7 @@ import { act, createElement, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { newBoard, type Board, type TaskNode } from "../core/board";
-import { findModel } from "../core/capabilities";
+import { BUILTIN_TABLE, findModel } from "../core/capabilities";
 import { editBoard, type BoardChange } from "../core/edit";
 import { FIRST_FRAME_PORT, IMAGE_PORT_PREFIX, LAST_FRAME_PORT } from "../core/graph";
 import { availableModels, PREFERRED_TASK_MODEL } from "../core/settings";
@@ -455,5 +455,131 @@ describe("视频输入模式端口、切换冲突确认与二次确认弹窗（#
     // 最终发送文本默认展开且与发送计划完全一致
     const sendText = container.querySelector("pre.send-text");
     expect(sendText?.textContent).toBe("夕阳海浪");
+  });
+
+  it("HappyWan 极速变体不与标准版在下拉并列，改为节点内「标准 / 极速」分段切换，未发现 Prime 时置灰提示", async () => {
+    const bothDiscovery = {
+      source: "live" as const,
+      ids: [PREFERRED_TASK_MODEL, "happywan", "happywan-prime"],
+      fetchedAt: "2026-12-12T00:00:00Z",
+    };
+    const stdOnlyDiscovery = {
+      source: "live" as const,
+      ids: [PREFERRED_TASK_MODEL, "happywan"],
+      fetchedAt: "2026-12-12T00:00:00Z",
+    };
+    const primeOnlyDiscovery = {
+      source: "live" as const,
+      ids: [PREFERRED_TASK_MODEL, "happywan-prime"],
+      fetchedAt: "2026-12-12T00:00:00Z",
+    };
+
+    // 1. 网关同时提供标准与 Prime：下拉只列一个 HappyWan，不出现并列 Prime
+    await show(
+      createElement(
+        "select",
+        { "aria-label": "模型" },
+        createElement(ModelOptions, { table: BUILTIN_TABLE, available: availableModels(BUILTIN_TABLE, bothDiscovery) }),
+      ),
+    );
+    expect(container.querySelector('option[value="happywan"]')).not.toBeNull();
+    expect(container.querySelector('option[value="happywan-prime"]')).toBeNull();
+
+    // 2. 网关仅提供 Prime 时兜底露出，避免不可选
+    await show(
+      createElement(
+        "select",
+        { "aria-label": "模型" },
+        createElement(ModelOptions, { table: BUILTIN_TABLE, available: availableModels(BUILTIN_TABLE, primeOnlyDiscovery) }),
+      ),
+    );
+    expect(container.querySelector('option[value="happywan-prime"]')).not.toBeNull();
+
+    // 3. 节点内「标准 / 极速」切换与未开放 Prime 时置灰
+    const renderHappywanTask = async (modelId: "happywan" | "happywan-prime", discovery: typeof bothDiscovery) => {
+      let seq = 0;
+      const env = { table: BUILTIN_TABLE, discovery, locked: new Set<string>(), imageSize: () => undefined, newId: () => `hw${++seq}` };
+      let board = newBoard("HappyWan 速度切换");
+      board = editBoard(board, { kind: "newPrompt", at: [0, 0] }, env).board;
+      const pId = board.nodes[0].id;
+      board = editBoard(board, { kind: "editPrompt", promptId: pId, text: "海浪" }, env).board;
+      board = editBoard(board, { kind: "newTask", at: [240, 0], promptId: pId }, env).board;
+      const tId = board.nodes[1].id;
+      board = editBoard(board, { kind: "setModel", taskId: tId, model: modelId }, env).board;
+      const switchModel = vi.fn();
+      const rfNodes = canvasNodes({
+        board,
+        table: BUILTIN_TABLE,
+        userRoot: "/root",
+        selected: new Set([tId]),
+        measured: {},
+        lineageNodes: new Set(),
+        drag: null,
+        focusPrompt: null,
+        promptDrafts: new Map(),
+        missing: new Set(),
+        imageInfos: new Map(),
+        alphaByNode: new Map(),
+        discovery,
+        concurrency: 4,
+        expanded: new Set([tId]),
+        locked: new Set(),
+        runStateOf: () => undefined,
+        statusOf: () => null,
+        menuFacts: () => ({}) as never,
+      });
+      const taskFlow = rfNodes.find((n) => n.id === tId) as TaskFlowNode;
+      const actions = {
+        table: BUILTIN_TABLE,
+        discovery,
+        availableModels: availableModels(BUILTIN_TABLE, discovery),
+        concurrency: 4,
+        userRoot: "/root",
+        apply: vi.fn(),
+        switchModel,
+        editRegion: vi.fn(),
+        previewNode: vi.fn(),
+        perform: vi.fn(),
+        setPromptDraft: vi.fn(),
+        takePromptFocus: vi.fn(),
+        relocate: vi.fn(),
+      } as never;
+      await show(
+        createElement(
+          BoardContext.Provider,
+          { value: actions },
+          createElement(TaskNodeView, { id: tId, data: taskFlow.data, selected: true } as never),
+        ),
+      );
+      return { tId, switchModel };
+    };
+
+    const std = await renderHappywanTask("happywan", bothDiscovery);
+    const group = container.querySelector('[role="group"][aria-label="生成速度"]')!;
+    const [stdBtn, fastBtn] = [...group.querySelectorAll("button")];
+    expect(stdBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(fastBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(fastBtn.disabled).toBe(false);
+    await act(async () => {
+      fastBtn.click();
+    });
+    expect(std.switchModel).toHaveBeenCalledWith(std.tId, "happywan-prime");
+
+    // 切到 Prime 后，下拉仍展示 HappyWan，极速高亮，点击标准切回 happywan
+    const fast = await renderHappywanTask("happywan-prime", bothDiscovery);
+    const select = container.querySelector('select[aria-label="模型"]') as HTMLSelectElement;
+    expect(select.value).toBe("happywan");
+    const [stdBtn2, fastBtn2] = [...container.querySelectorAll('[role="group"][aria-label="生成速度"] button')] as HTMLButtonElement[];
+    expect(fastBtn2.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => {
+      stdBtn2.click();
+    });
+    expect(fast.switchModel).toHaveBeenCalledWith(fast.tId, "happywan");
+
+    // 网关未提供 Prime 时，极速置灰并带提示文案
+    await renderHappywanTask("happywan", stdOnlyDiscovery);
+    const [, disabledFast] = [...container.querySelectorAll('[role="group"][aria-label="生成速度"] button')] as HTMLButtonElement[];
+    expect(disabledFast.disabled).toBe(true);
+    expect(disabledFast.title).toContain("未提供");
   });
 });

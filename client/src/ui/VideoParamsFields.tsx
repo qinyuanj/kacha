@@ -66,6 +66,60 @@ function VideoDurationInput({
   );
 }
 
+export interface VideoSpeedControl {
+  baseId: string;
+  baseName: string;
+  baseAvailable: boolean;
+  fastId: string;
+  fastName: string;
+  fastAvailable: boolean;
+  isFast: boolean;
+  onSelectModel: (modelId: string) => void;
+}
+
+function VideoSpeedField({ speed, locked }: { speed: VideoSpeedControl; locked: boolean }) {
+  const options = [
+    {
+      key: "standard",
+      label: "标准",
+      active: !speed.isFast,
+      available: speed.baseAvailable,
+      modelId: speed.baseId,
+      title: speed.baseAvailable ? `${speed.baseName}（标准速度）` : `当前网关未提供 ${speed.baseName}`,
+    },
+    {
+      key: "fast",
+      label: "极速",
+      active: speed.isFast,
+      available: speed.fastAvailable,
+      modelId: speed.fastId,
+      title: speed.fastAvailable ? `${speed.fastName}（更快生成）` : `当前网关未提供 ${speed.fastName}`,
+    },
+  ];
+  return (
+    <div className="field video-mode-field">
+      <span className="field-label">速度</span>
+      <div className="video-mode-tabs" role="group" aria-label="生成速度">
+        {options.map((opt) => (
+          <button
+            key={opt.key}
+            type="button"
+            className={`video-duration-preset ${opt.active ? "active" : ""}`}
+            aria-pressed={opt.active}
+            disabled={locked || !opt.available}
+            title={opt.title}
+            onClick={() => {
+              if (!opt.active) speed.onSelectModel(opt.modelId);
+            }}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function VideoModeField({
   mode: currentMode,
   workflows,
@@ -205,16 +259,18 @@ interface VideoParamsFieldsProps {
   video: VideoCapability;
   hasImages: boolean;
   locked: boolean;
+  speed?: VideoSpeedControl | null;
   apply: (change: BoardChange) => void;
   onSwitchMode: (mode: VideoInputMode) => void;
 }
 
-export function VideoParamsFields({ node, video, hasImages, locked, apply, onSwitchMode }: VideoParamsFieldsProps) {
+export function VideoParamsFields({ node, video, hasImages, locked, speed, apply, onSwitchMode }: VideoParamsFieldsProps) {
   const params: VideoParams = node.video ?? defaultVideoParams(video);
   const patch = (next: Partial<VideoParams>) => apply({ kind: "setVideoParams", taskId: node.id, patch: next });
 
   return (
     <div className="video-params nodrag">
+      {speed && <VideoSpeedField speed={speed} locked={locked} />}
       <VideoModeField mode={params.mode} workflows={video.workflows} locked={locked} onSwitchMode={onSwitchMode} />
       <VideoSizeFields params={params} video={video} hasImages={hasImages} locked={locked} patch={patch} />
       <VideoDurationField duration={params.duration} rule={video.duration} locked={locked} onChange={(duration) => patch({ duration })} />

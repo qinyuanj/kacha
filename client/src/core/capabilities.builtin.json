@@ -328,6 +328,7 @@
       "model_id": "happywan-prime",
       "display_name": "HappyWan Prime",
       "tier": "flagship",
+      "speed_variant_of": "happywan",
       "media_type": "video",
       "help_url": "https://help.aliyun.com/zh/model-studio/video-generation",
       "request_shape": "happywan_openai_video",

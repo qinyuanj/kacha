@@ -16,6 +16,7 @@ import {
   MEDIA_TYPE_LABELS,
   mediaTypeOf,
   modelsByMediaAndTier,
+  speedVariantPair,
   textRecognitionSupported,
   TIER_LABELS,
   untestedCapabilities,
@@ -44,7 +45,7 @@ import { taskParamsSummary } from "../core/sendSummary";
 import type { RequestPreview, TaskView } from "../core/taskView";
 import { videoDurationLabel } from "../core/video";
 import { TaskDebugDetails, TaskPromptAssembly, TaskRequestParams } from "./TaskSendDetails";
-import { VideoParamsFields } from "./VideoParamsFields";
+import { VideoParamsFields, type VideoSpeedControl } from "./VideoParamsFields";
 import { useBoardActions, useImageInfo } from "./context";
 import { useShell } from "./shell";
 import { HoverButton, HoverSpan, useHover } from "./hoverInfo";
@@ -509,7 +510,7 @@ export function ModelOptions({ table, available }: { table: CapabilityTable; ava
   return (
     <>
       {modelsByMediaAndTier(table).map((g) => {
-        const models = g.models.filter((m) => ids.has(m.model_id));
+        const models = g.models.filter((m) => ids.has(m.model_id) && (!m.speed_variant_of || !ids.has(m.speed_variant_of)));
         return (
           models.length > 0 && (
             <optgroup key={`${g.mediaType}:${g.tier}`} label={`${MEDIA_TYPE_LABELS[g.mediaType]} · ${TIER_LABELS[g.tier]}`}>
@@ -524,6 +525,34 @@ export function ModelOptions({ table, available }: { table: CapabilityTable; ava
       })}
     </>
   );
+}
+
+function videoSpeedControlFor(
+  table: CapabilityTable,
+  available: readonly ModelCapability[],
+  modelId: string,
+  listed: boolean,
+  onSelectModel: (nextModelId: string) => void,
+): { control: VideoSpeedControl | null; selectValue: string } {
+  const pair = speedVariantPair(table, modelId);
+  if (!pair) return { control: null, selectValue: modelId };
+  const ids = new Set(available.map((m) => m.model_id));
+  const baseAvailable = ids.has(pair.base.model_id);
+  const fastAvailable = ids.has(pair.fast.model_id);
+  const selectValue = listed && pair.isFast && baseAvailable ? pair.base.model_id : modelId;
+  return {
+    selectValue,
+    control: {
+      baseId: pair.base.model_id,
+      baseName: pair.base.display_name,
+      baseAvailable,
+      fastId: pair.fast.model_id,
+      fastName: pair.fast.display_name,
+      fastAvailable,
+      isFast: pair.isFast,
+      onSelectModel,
+    },
+  };
 }
 
 export function ModelInfo({ modelId, onClose, triggerRef }: { modelId: string; onClose: () => void; triggerRef?: React.RefObject<HTMLElement | null> }) {
@@ -895,6 +924,8 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
   const rule = videoModel ? undefined : model?.workflows[workflow].size_rule;
   const modelLabel = view.model.label;
   const listed = view.model.state === "ok";
+  const onPickModel = (nextModelId: string) => (switchModel ? switchModel(node.id, nextModelId) : apply({ kind: "setModel", taskId: node.id, model: nextModelId }));
+  const { control: videoSpeed, selectValue: selectModelValue } = videoSpeedControlFor(table, availableModels, node.model, listed, onPickModel);
 
   const [dropTo, setDropTo] = useState<number | null>(null);
   useEffect(() => {
@@ -975,8 +1006,8 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
           <div className="field nodrag">
             <span className="field-label">模型</span>
             <select
-              value={node.model}
-              onChange={(e) => (switchModel ? switchModel(node.id, e.target.value) : apply({ kind: "setModel", taskId: node.id, model: e.target.value }))}
+              value={selectModelValue}
+              onChange={(e) => onPickModel(e.target.value)}
               disabled={locked}
               aria-label="模型"
             >
@@ -1054,6 +1085,7 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
           video={model.video}
           hasImages={hasImages}
           locked={locked}
+          speed={videoSpeed}
           apply={apply}
           onSwitchMode={(mode) =>
             switchVideoMode ? switchVideoMode(node.id, mode) : apply({ kind: "setVideoParams", taskId: node.id, patch: { mode } })
