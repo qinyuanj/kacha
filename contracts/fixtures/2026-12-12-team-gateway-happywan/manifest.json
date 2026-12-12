@@ -15,7 +15,7 @@
       "exchanges": [
         {
           "evidence": "models-success.json",
-          "summary": "HTTP 200: 12 models exposed; happywan is present, happywan-prime is absent."
+          "summary": "HTTP 200 (initial probe): 12 models exposed; happywan present, happywan-prime absent. Re-verified later on 2026-12-12 after gateway update: 13 models exposed with both happywan and happywan-prime present."
         },
         {
           "evidence": "models-auth-error.json",
@@ -53,7 +53,11 @@
         },
         {
           "evidence": "video-prime-404.json",
-          "summary": "happywan-prime rejected with HTTP 404 model_not_found."
+          "summary": "Historical (prior to gateway update on 2026-12-12): happywan-prime returned HTTP 404 model_not_found."
+        },
+        {
+          "evidence": "29-prime-t2v-create.json",
+          "summary": "happywan-prime text-to-video after gateway update (480P, ratio=adaptive, duration=2, audio=false): HTTP 200 queued task id."
         },
         {
           "evidence": "video-reference-rejected-400.json",
@@ -102,6 +106,10 @@
           "summary": "HTTP 200 status=completed (task_status=SUCCEEDED, seconds=\"2\", size=\"832x480\", output_format=\"mp4\", video_url)."
         },
         {
+          "evidence": "30-prime-t2v-poll-completed.json",
+          "summary": "happywan-prime T2V completed (HTTP 200, status=completed, task_status=SUCCEEDED, seconds=\"2\", size=\"480x832\", output_format=\"mp4\")."
+        },
+        {
           "evidence": "keyframe-first-poll-completed.json",
           "summary": "First-frame only task completed (HTTP 200, status=completed, output_format=mp4)."
         },
@@ -134,6 +142,10 @@
         {
           "evidence": "t2v-adaptive-content-200.json",
           "summary": "With Bearer auth, /content streams HTTP 200 video/mp4 (no 302 redirect, Content-Length, Accept-Ranges: bytes). MP4 is isom H.264 High@L3.0 (avc1) + AAC (mp4a), 854x480, 2.042s; direct video_url without auth returned identical 760427 bytes. Passing audio=false still produced full ~128kbps AAC track."
+        },
+        {
+          "evidence": "31-prime-t2v-content-summary.json",
+          "summary": "happywan-prime /content with Bearer auth returned HTTP 200 video/mp4 (Accept-Ranges: bytes, 1210358 bytes, isom, avc1 + mp4a); audio=false still produced an AAC track."
         }
       ]
     },
@@ -154,7 +166,7 @@
   },
   "behaviors": {
     "happywan_standard": { "status": "supported", "note": "Exposed in /v1/models and verified across text-to-video, first-frame, last-frame, and first+last-frame." },
-    "happywan_prime": { "status": "unsupported", "note": "Absent from /v1/models; POST /v1/videos returns 404 model_not_found." },
+    "happywan_prime": { "status": "supported", "note": "Added on team gateway on 2026-12-12 (/v1/models lists 13 models including happywan and happywan-prime). Verified 480P/2s T2V create, poll completed, and Bearer /content MP4 stream (1,210,358 B, isom avc1+mp4a); shares exact alibaba_happywan@1.0.0 plugin validation rules (reference_image still 400 rejected, audio=false still emits AAC)." },
     "multi_reference": { "status": "unsupported", "note": "reference_image hard-rejected with HTTP 400 by alibaba_happywan@1.0.0 plugin." },
     "remote_cancel": { "status": "unsupported", "note": "POST /cancel returns 404, DELETE returns 405; local cancel only." },
     "auto_ratio": { "status": "supported", "note": "ratio=adaptive accepted when size is omitted." },

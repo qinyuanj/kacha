@@ -58,11 +58,11 @@ import {
 import { registerTestVideoProtocol } from "./testing/videoProtocol";
 
 describe("视频能力表 schema、校验与覆盖合并（#281 AC1 / AC5）", () => {
-  it("内置上架清单仅上架实测准入的 happywan，不上架未发现的 happywan-prime，且图片条目兼容默认 image", () => {
+  it("内置上架清单仅上架实测准入的 happywan-prime 与 happywan，且图片条目兼容默认 image", () => {
     const videos = BUILTIN_TABLE.models.filter((m) => mediaTypeOf(m) === "video");
-    expect(videos.map((m) => m.model_id)).toEqual(["happywan"]);
-    expect(findModel(BUILTIN_TABLE, "happywan-prime")).toBeUndefined();
-    expect(BUILTIN_TABLE.models.filter((m) => m.model_id !== "happywan").every((m) => mediaTypeOf(m) === "image")).toBe(true);
+    expect(videos.map((m) => m.model_id)).toEqual(["happywan-prime", "happywan"]);
+    const videoIds = new Set(videos.map((m) => m.model_id));
+    expect(BUILTIN_TABLE.models.filter((m) => !videoIds.has(m.model_id)).every((m) => mediaTypeOf(m) === "image")).toBe(true);
   });
 
   it("支持解析显式 video 能力条目，并保持覆盖合并与图片缺省兼容", () => {
@@ -141,7 +141,7 @@ describe("分区模型选择器数据与图片模型默认/回落隔离（#281 A
       "video:flagship",
       "video:economy",
     ]);
-    expect(groups[2].models.map((m) => m.model_id)).toEqual([TEST_VIDEO_MODEL_ID]);
+    expect(groups[2].models.map((m) => m.model_id)).toEqual(["happywan-prime", TEST_VIDEO_MODEL_ID]);
     expect(groups[3].models.map((m) => m.model_id)).toEqual(["happywan", TEST_VIDEO_ECONOMY_ID]);
   });
 

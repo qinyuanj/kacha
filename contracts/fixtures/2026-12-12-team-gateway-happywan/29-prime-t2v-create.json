@@ -1,0 +1,25 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/videos",
+    "body": {
+      "model": "happywan-prime",
+      "prompt": "Minimal calm ocean wave at sunrise",
+      "resolution": "480P",
+      "ratio": "adaptive",
+      "duration": 2,
+      "audio": false
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "id": "video_happywan_prime_redacted_01",
+      "object": "video",
+      "model": "happywan-prime",
+      "status": "queued",
+      "progress": 0,
+      "created_at": 1797070142
+    }
+  }
+}

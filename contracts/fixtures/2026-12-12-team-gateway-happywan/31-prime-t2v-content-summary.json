@@ -1,0 +1,16 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/videos/video_happywan_prime_redacted_01/content",
+    "auth": "Bearer [REDACTED]"
+  },
+  "response": {
+    "status": 200,
+    "content_type": "video/mp4",
+    "accept_ranges": "bytes",
+    "bytes": 1210358,
+    "ftyp": "isom",
+    "has_avc1": true,
+    "has_mp4a": true
+  }
+}

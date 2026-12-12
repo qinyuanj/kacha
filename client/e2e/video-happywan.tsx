@@ -73,6 +73,7 @@ const controlledFetch: FetchLike = async (url, init) => {
       data: [
         { id: "doubao-seedream-5-5-261028", object: "model" },
         { id: "doubao-seedream-5-0-flash-260915", object: "model" },
+        { id: "happywan-prime", object: "model" },
         { id: "happywan", object: "model" },
       ],
     });

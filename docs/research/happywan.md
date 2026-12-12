@@ -1,6 +1,6 @@
 # HappyWan 视频生成调研与团队网关实测结论
 
-> **证据状态**：已于 2026-12-12 在团队 `new-api` 网关（`http://lzxsvn:3001`，`v1.0.0-rc.52` + `alibaba_happywan@1.0.0`）完成授权实测，脱敏夹具归档于 [2026-12-12-team-gateway-happywan](../../contracts/fixtures/2026-12-12-team-gateway-happywan/manifest.json)，协议契约已同步写入 [团队网关契约](../contracts/team-gateway-contract.md)。遵循 [ADR 0001](../adr/0001-integrate-only-through-team-gateway.md)，客户端实现与内置上架清单严格以实测夹具为准，不将未实证的公开文档字段当作已支持能力。
+> **证据状态**：已于 2026-12-12 在团队 `new-api` 网关（`http://lzxsvn:3001`，`v1.0.0-rc.52` + `alibaba_happywan@1.0.0`）完成 `happywan` 与 `happywan-prime` 授权实测，脱敏夹具归档于 [2026-12-12-team-gateway-happywan](../../contracts/fixtures/2026-12-12-team-gateway-happywan/manifest.json)，协议契约已同步写入 [团队网关契约](../contracts/team-gateway-contract.md)。遵循 [ADR 0001](../adr/0001-integrate-only-through-team-gateway.md)，客户端实现与内置上架清单严格以实测夹具为准，不将未实证的公开文档字段当作已支持能力。
 
 ## 架构与产品定稿
 

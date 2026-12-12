@@ -54,9 +54,9 @@ function jsonResponse(status: number, body: unknown, reqId = "req-test"): FetchR
   };
 }
 
-function happywanModel() {
-  const model = findModel(BUILTIN_TABLE, "happywan");
-  if (!isVideoModel(model)) throw new Error("BUILTIN_TABLE 缺少 happywan 视频模型");
+function happywanModel(id: "happywan" | "happywan-prime" = "happywan") {
+  const model = findModel(BUILTIN_TABLE, id);
+  if (!isVideoModel(model)) throw new Error(`BUILTIN_TABLE 缺少 ${id} 视频模型`);
   return model;
 }
 
@@ -79,31 +79,35 @@ function makeInput(overrides: Partial<VideoGenerationInput> = {}): VideoGenerati
 }
 
 describe("HappyWan 内置上架清单准入与输入图适配（#287 AC3）", () => {
-  it("仅上架实测通过的 happywan 经济档，所有图片专属能力明确不支持且参数对齐实测", () => {
-    const model = happywanModel();
+  it("上架实测通过的 happywan（经济档）与 happywan-prime（旗舰档），图片专属能力明确不支持且参数对齐实测", () => {
+    const model = happywanModel("happywan");
+    const prime = happywanModel("happywan-prime");
     expect(model.tier).toBe("economy");
-    expect(model.request_shape).toBe(HAPPYWAN_REQUEST_SHAPE);
-    expect(videoProtocols.has(model.request_shape)).toBe(true);
-    expect(model.native_mask).toBe("unsupported");
-    expect(model.transparent_background).toBe("unsupported");
-    expect(model.region_hint).toEqual({ highlight_overlay: "unsupported", marked_image: "unsupported", bbox_tag: "unsupported" });
+    expect(prime.tier).toBe("flagship");
+    expect(prime.display_name).toBe("HappyWan Prime");
 
-    expect(model.video.workflows).toEqual(["text_to_video", "keyframe"]);
-    expect(model.video.resolutions).toEqual(["480P", "720P", "1080P"]);
-    expect(defaultVideoParams(model.video)).toEqual({ mode: "keyframe", resolution: "720P", aspect_ratio: "auto", duration: 5, audio: false });
-    expect(model.video.fallback_ratio).toBe("16:9");
-    expect(model.video.duration).toEqual({ min: 2, max: 45, supports_auto: false, default: 5, presets: [5, 10, 15] });
-    expect(model.video.audio.supported).toBe("unsupported");
-    expect(model.video.watermark_fixed).toBe(false);
-    expect(model.video.supports_negative_prompt).toBe("unsupported");
-    expect(model.video.supports_remote_cancel).toBe("unsupported");
+    for (const m of [model, prime]) {
+      expect(m.request_shape).toBe(HAPPYWAN_REQUEST_SHAPE);
+      expect(videoProtocols.has(m.request_shape)).toBe(true);
+      expect(m.native_mask).toBe("unsupported");
+      expect(m.transparent_background).toBe("unsupported");
+      expect(m.region_hint).toEqual({ highlight_overlay: "unsupported", marked_image: "unsupported", bbox_tag: "unsupported" });
 
-    // 发现交集：回放真实 /v1/models 夹具，happywan 在列、happywan-prime 不上架
+      expect(m.video.workflows).toEqual(["text_to_video", "keyframe"]);
+      expect(m.video.resolutions).toEqual(["480P", "720P", "1080P"]);
+      expect(defaultVideoParams(m.video)).toEqual({ mode: "keyframe", resolution: "720P", aspect_ratio: "auto", duration: 5, audio: false });
+      expect(m.video.fallback_ratio).toBe("16:9");
+      expect(m.video.duration).toEqual({ min: 2, max: 45, supports_auto: false, default: 5, presets: [5, 10, 15] });
+      expect(m.video.audio.supported).toBe("unsupported");
+      expect(m.video.watermark_fixed).toBe(false);
+      expect(m.video.supports_negative_prompt).toBe("unsupported");
+      expect(m.video.supports_remote_cancel).toBe("unsupported");
+    }
+
+    // 回放初始 /v1/models 夹具确认 happywan 在列（happywan-prime 为 2026-12-12 网关更新后新增，见 29-prime-t2v-create.json）
     const modelsEx = loadFixture("models-success.json");
     const discovered = ((modelsEx.response.body as { data: { id: string }[] }).data).map((m) => m.id);
     expect(discovered).toContain("happywan");
-    expect(discovered).not.toContain("happywan-prime");
-    expect(findModel(BUILTIN_TABLE, "happywan-prime")).toBeUndefined();
   });
 
   it("超大首尾帧原图按实测建议上限（≤2 MiB、≤1638400 像素）生成缩放压缩计划", () => {
@@ -212,6 +216,38 @@ describe("HappyWan 请求构造与真实夹具回放（#287 AC1 / AC2）", () =>
       downloadHeaders: { Authorization: "Bearer sk-live-secret-999" },
       meta: { durationSec: 2, resolution: "832x480" },
       requestId: "202612120552485575205008268d9d6aJAmGRXf",
+    });
+  });
+
+  it("回放 happywan-prime 实测创建与完成夹具（29/30），确认发送 happywan-prime 模型 ID 并取 /content 鉴权下载", async () => {
+    const sentBodies: Record<string, unknown>[] = [];
+    const fetch: FetchLike = async (_url, init) => {
+      if (init.method === "POST") {
+        sentBodies.push(JSON.parse(String(init.body)));
+        return toFetchResponse(loadFixture("29-prime-t2v-create.json"));
+      }
+      return toFetchResponse(loadFixture("30-prime-t2v-poll-completed.json"));
+    };
+    const cfg = makeConfig(fetch);
+
+    const created = await createVideoTask(cfg, makeInput({ model: happywanModel("happywan-prime") }));
+    expect(sentBodies[0].model).toBe("happywan-prime");
+    expect(created.remoteTaskId).toBe("video_happywan_prime_redacted_01");
+    expect(created.pollPath).toBe("/v1/videos/video_happywan_prime_redacted_01");
+
+    const done = await pollVideoTask(cfg, {
+      remote_task_id: created.remoteTaskId,
+      submitted_at: "2026-12-12T10:09:02Z",
+      request_shape: HAPPYWAN_REQUEST_SHAPE,
+      model: "happywan-prime",
+      poll_path: created.pollPath,
+    });
+    expect(done).toEqual({
+      status: "succeeded",
+      videoUrl: "http://lzxsvn:3001/v1/videos/video_happywan_prime_redacted_01/content",
+      downloadHeaders: { Authorization: "Bearer sk-live-secret-999" },
+      meta: { durationSec: 2, resolution: "480x832" },
+      requestId: null,
     });
   });
 
