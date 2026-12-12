@@ -53,6 +53,12 @@
 .confirm-list > li.confirm-bad { padding: 10px 10px 10px 9px; margin: 4px 0; background: var(--danger-soft-weak); border-left: 3px solid var(--danger); border-bottom-color: var(--danger-soft); border-radius: var(--radius-sm); }
 .confirm-head { display: flex; align-items: center; gap: 8px; }
 .confirm-line { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.confirm-cost-pill { flex-shrink: 0; padding: 1px 8px; border-radius: var(--radius-pill); background: var(--surface-sunken); border: 1px solid var(--border-1); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.confirm-cost-high { color: var(--warning-text); background: var(--warning-soft); border-color: var(--warning-strong); }
+.confirm-cost-muted { color: var(--text-3); font-weight: normal; }
+.confirm-cost-unchecked { color: var(--text-3); text-decoration: line-through; opacity: 0.65; }
+.confirm-cost-formula { margin: 4px 0 2px 22px; font-variant-numeric: tabular-nums; }
+.confirm-high-cost-banner { flex-shrink: 0; font-variant-numeric: tabular-nums; }
 .confirm-video-highlight { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0 4px 22px; padding: 6px 10px; background: var(--warning-soft); border: 1px solid var(--warning-strong); border-radius: var(--radius-md); font-size: 12px; }
 .confirm-video-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; background: var(--surface-raised); border: 1px solid var(--border-1); border-radius: var(--radius-pill); color: var(--text-1); font-variant-numeric: tabular-nums; }
 .confirm-video-truncated { color: var(--warning-text); font-weight: 600; }

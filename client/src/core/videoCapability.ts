@@ -38,7 +38,7 @@ export interface VideoCapability {
 }
 
 const VIDEO_WORKFLOW_SET = new Set<string>(["text_to_video", "keyframe", "multi_reference"]);
-const VIDEO_RESOLUTION_SET = new Set<string>(["480P", "720P", "1080P", "2K", "4K"]);
+export const VIDEO_RESOLUTION_SET = new Set<string>(["480P", "720P", "1080P", "2K", "4K"]);
 const RATIO_RE = /^([1-9]\d*):([1-9]\d*)$/;
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

@@ -5,7 +5,13 @@
       "model_id": "doubao-seedream-5-0-flash-260915",
       "display_name": "Seedream 5.0 Flash",
       "tier": "economy",
-      "help_url": "https://docs.volcengine.com/docs/ark/image-generation-api",
+      "help_url": "https://docs.volcengine.com/docs/ark/seedream-5-0-pro",
+      "pricing": {
+        "kind": "image",
+        "input_per_image": 0,
+        "output_tiers": [{ "max_pixels": null, "per_image": 0.12 }],
+        "layer_split_max_images": 17
+      },
       "request_shape": "seedream_flash_images_generations",
       "fixed_params": { "watermark": false, "output_format": "png", "optimize_prompt_options": { "mode": "standard" } },
       "optimize_prompt_modes": ["standard"],
@@ -75,7 +81,15 @@
       "model_id": "qwen-image-3.0-pro",
       "display_name": "qwen-image-3.0-pro",
       "tier": "flagship",
-      "help_url": "https://platform.qianwenai.com/docs/developer-guides/image-generation/image-editing",
+      "help_url": "https://help.aliyun.com/zh/model-studio/qwen-image-3-0-pro",
+      "pricing": {
+        "kind": "image",
+        "input_per_image": 0.02,
+        "output_tiers": [
+          { "max_pixels": 1600000, "per_image": 0.25, "label": "1K" },
+          { "max_pixels": null, "per_image": 0.5, "label": "2K" }
+        ]
+      },
       "request_shape": "qwen_images_edits",
       "fixed_params": { "watermark": false },
       "input_image_rule": {
@@ -134,7 +148,12 @@
       "model_id": "qwen-image-3.0",
       "display_name": "qwen-image-3.0",
       "tier": "economy",
-      "help_url": "https://platform.qianwenai.com/docs/developer-guides/image-generation/image-editing",
+      "help_url": "https://help.aliyun.com/zh/model-studio/qwen-image-3-0",
+      "pricing": {
+        "kind": "image",
+        "input_per_image": 0.02,
+        "output_tiers": [{ "max_pixels": null, "per_image": 0.18 }]
+      },
       "request_shape": "qwen_images_edits",
       "fixed_params": { "watermark": false },
       "input_image_rule": {
@@ -193,7 +212,16 @@
       "model_id": "doubao-seedream-5-0-pro-260628",
       "display_name": "Seedream 5.0 pro",
       "tier": "flagship",
-      "help_url": "https://docs.volcengine.com/docs/82379/1829186?lang=zh",
+      "help_url": "https://docs.volcengine.com/docs/ark/seedream-5-0-pro",
+      "pricing": {
+        "kind": "image",
+        "input_per_image": 0.02,
+        "output_tiers": [
+          { "max_pixels": 2610000, "per_image": 0.3, "label": "1K / 1.5K" },
+          { "max_pixels": null, "per_image": 0.6, "label": "2K" }
+        ],
+        "layer_split_max_images": 17
+      },
       "request_shape": "seedream_images_generations",
       "fixed_params": { "watermark": false, "output_format": "png" },
       "optimize_prompt_modes": ["standard", "fast"],
@@ -255,7 +283,16 @@
       "model_id": "doubao-seedream-5-5-261028",
       "display_name": "Seedream 5.5",
       "tier": "flagship",
-      "help_url": "https://ark.volcengine.com/region:cn-beijing/docs/seedream-5-5",
+      "help_url": "https://docs.volcengine.com/docs/ark/seedream-5-5",
+      "pricing": {
+        "kind": "image",
+        "input_per_image": 0.05,
+        "output_tiers": [
+          { "max_pixels": 2610000, "per_image": 0.13, "label": "1K / 1.5K" },
+          { "max_pixels": null, "per_image": 0.23, "label": "2K" }
+        ],
+        "layer_split_max_images": 17
+      },
       "request_shape": "seedream_flash_images_generations",
       "fixed_params": { "watermark": false, "output_format": "png", "optimize_prompt_options": { "mode": "standard" } },
       "optimize_prompt_modes": ["standard"],
@@ -330,7 +367,11 @@
       "tier": "flagship",
       "speed_variant_of": "happywan",
       "media_type": "video",
-      "help_url": "https://help.aliyun.com/zh/model-studio/video-generation",
+      "help_url": "https://help.aliyun.com/zh/model-studio/happywan-prime",
+      "pricing": {
+        "kind": "video",
+        "per_second": { "480P": 0.45, "720P": 0.9, "1080P": 1.8 }
+      },
       "request_shape": "happywan_openai_video",
       "fixed_params": { "watermark": false },
       "video": {
@@ -372,7 +413,11 @@
       "display_name": "HappyWan",
       "tier": "economy",
       "media_type": "video",
-      "help_url": "https://help.aliyun.com/zh/model-studio/video-generation",
+      "help_url": "https://help.aliyun.com/zh/model-studio/happywan",
+      "pricing": {
+        "kind": "video",
+        "per_second": { "480P": 0.3, "720P": 0.6, "1080P": 1.2 }
+      },
       "request_shape": "happywan_openai_video",
       "fixed_params": { "watermark": false },
       "video": {

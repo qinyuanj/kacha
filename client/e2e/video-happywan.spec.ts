@@ -52,6 +52,7 @@ test("HappyWan 端到端工作台：分区选择、冲突确认、默认安全�
   const speedGroup = task.getByRole("group", { name: "生成速度" });
   await expect(speedGroup.getByRole("button", { name: "标准" })).toHaveAttribute("aria-pressed", "true");
   await expect(speedGroup.getByRole("button", { name: "极速" })).toHaveAttribute("aria-pressed", "false");
+  await expect(speedGroup.getByRole("button", { name: "极速" })).toContainText("1.5×");
   await expect(task.getByLabel("分辨率档")).toHaveValue("720P");
   await expect(task.getByLabel("宽高比")).toHaveValue("auto");
   await expect(task.getByLabel("视频时长")).toHaveValue("5");
@@ -59,17 +60,18 @@ test("HappyWan 端到端工作台：分区选择、冲突确认、默认安全�
   await expect(task.locator('.react-flow__handle[data-handleid="first_frame"]')).toHaveCount(1);
   await expect(task.locator('.react-flow__handle[data-handleid="last_frame"]')).toHaveCount(1);
 
-  // 4. 点击运行：二次确认弹窗醒目高亮展示份数与时长，确认后走异步创建→轮询→/content 下载→截封面
-  await task.getByRole("button", { name: "运行", exact: true }).click();
+  // 4. 点击运行：按钮与二次确认弹窗展示实时预估成本、份数与时长，确认后走异步创建→轮询→/content 下载→截封面
+  await task.getByRole("button", { name: "运行 ≈ ¥3.00", exact: true }).click();
   const runDialog = page.locator('.modal[aria-label="确认运行"]');
   await expect(runDialog).toBeVisible();
   const highlight = runDialog.locator('[data-testid="video-confirm-highlight"]');
   await expect(highlight).toBeVisible();
   await expect(highlight).toContainText("1 份");
   await expect(highlight).toContainText("5s");
+  await expect(highlight).toContainText("720P ¥0.60/秒 × 5秒 = ¥3.00");
   await expect(highlight).toContainText("首尾帧");
   await expect(runDialog).toContainText("720P");
-  await runDialog.getByRole("button", { name: "运行 1 个任务" }).click();
+  await runDialog.getByRole("button", { name: "运行 1 个任务（≈ ¥3.00）", exact: true }).click();
 
   // 5. 等待第一个视频结果节点落地：静态封面图加载完成、显示时长角标、无下游图片端口
   const videoNodes = page.locator(".react-flow__node .node-video");
@@ -106,10 +108,11 @@ test("HappyWan 端到端工作台：分区选择、冲突确认、默认安全�
   await expect(speedGroup.getByRole("button", { name: "极速" })).toHaveAttribute("aria-pressed", "true");
   await expect(modelSelect).toHaveValue("happywan");
   await task.getByRole("button", { name: "10s", exact: true }).click();
-  await task.getByRole("button", { name: "运行", exact: true }).click();
+  await task.getByRole("button", { name: "运行 ≈ ¥9.00", exact: true }).click();
   await expect(runDialog).toContainText("HappyWan Prime");
   await expect(runDialog.locator('[data-testid="video-confirm-highlight"]')).toContainText("10s");
-  await runDialog.getByRole("button", { name: "运行 1 个任务" }).click();
+  await expect(runDialog.locator('[data-testid="video-confirm-highlight"]')).toContainText("720P ¥0.90/秒 × 10秒 = ¥9.00");
+  await runDialog.getByRole("button", { name: "运行 1 个任务（≈ ¥9.00）", exact: true }).click();
 
   await expect(videoNodes).toHaveCount(2, { timeout: 10_000 });
   const state2 = await page.evaluate(() => (window as unknown as { __happywanE2e: { submits: Record<string, unknown>[] } }).__happywanE2e);

@@ -27,6 +27,13 @@ import {
   type WorkflowName,
 } from "../core/capabilities";
 import type { MenuItem } from "../core/contextMenu";
+import {
+  estimateTaskCost,
+  modelPricingLines,
+  videoSpeedCostCompare,
+  type EstimateTaskCostInput,
+  type TaskCostEstimate,
+} from "../core/cost";
 import type { PortKind } from "../core/ports";
 import { actionHoverInfo, CANCELLED_HINT, portThumbHoverInfo, referenceHoverInfo, resultHoverInfo, taskHoverInfo, textHoverInfo } from "../core/hoverInfo";
 import type { TaskStatus } from "../core/run";
@@ -533,6 +540,7 @@ function videoSpeedControlFor(
   modelId: string,
   listed: boolean,
   onSelectModel: (nextModelId: string) => void,
+  resolution?: string,
 ): { control: VideoSpeedControl | null; selectValue: string } {
   const pair = speedVariantPair(table, modelId);
   if (!pair) return { control: null, selectValue: modelId };
@@ -540,6 +548,7 @@ function videoSpeedControlFor(
   const baseAvailable = ids.has(pair.base.model_id);
   const fastAvailable = ids.has(pair.fast.model_id);
   const selectValue = listed && pair.isFast && baseAvailable ? pair.base.model_id : modelId;
+  const costCompare = videoSpeedCostCompare(pair.base, pair.fast, resolution);
   return {
     selectValue,
     control: {
@@ -550,9 +559,27 @@ function videoSpeedControlFor(
       fastName: pair.fast.display_name,
       fastAvailable,
       isFast: pair.isFast,
+      multiplierLabel: costCompare.multiplierLabel,
+      baseRateLabel: costCompare.baseRateLabel,
+      fastRateLabel: costCompare.fastRateLabel,
       onSelectModel,
     },
   };
+}
+
+function ModelPricingBlock({ model }: { model: ModelCapability }) {
+  const lines = modelPricingLines(model);
+  if (lines.length === 0) return null;
+  return (
+    <div className="model-pricing-info">
+      <div>计费规则（参考）：</div>
+      <ul>
+        {lines.map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 export function ModelInfo({ modelId, onClose, triggerRef }: { modelId: string; onClose: () => void; triggerRef?: React.RefObject<HTMLElement | null> }) {
@@ -584,6 +611,7 @@ export function ModelInfo({ modelId, onClose, triggerRef }: { modelId: string; o
           </div>
         </>
       )}
+      <ModelPricingBlock model={model} />
       {untested.length > 0 && (
         <>
           <div>暂不支持：</div>
@@ -906,6 +934,34 @@ function CountField({ count, limit, disabled, onPick }: { count: number; limit: 
   );
 }
 
+function activeTaskCost(locked: boolean, action: string, input: EstimateTaskCostInput): TaskCostEstimate | null {
+  if (locked || action !== "run") return null;
+  return estimateTaskCost(input);
+}
+
+function TaskCostMetaBadge({ cost }: { cost: TaskCostEstimate | null }) {
+  if (!cost?.nodeMeta) return null;
+  return <span className={cost.isHighCost ? "task-cost-meta task-cost-high" : "task-cost-meta"}>{cost.nodeMeta}</span>;
+}
+
+function TaskActionsRow({ run, cost, onRun }: { run: MenuItem; cost: TaskCostEstimate | null; onRun: () => void }) {
+  const cls = cost?.nodeMeta ? "task-actions task-actions-priced nodrag" : "task-actions nodrag";
+  return (
+    <div className={cls}>
+      <TaskCostMetaBadge cost={cost} />
+      <HoverButton className="primary task-run-btn" disabled={run.disabledReason !== null} info={actionHoverInfo(run)} onClick={onRun}>
+        <PlayIcon /> {run.label}
+        {cost && (
+          <>
+            {" "}
+            <span className="task-run-cost">{cost.buttonText}</span>
+          </>
+        )}
+      </HoverButton>
+    </div>
+  );
+}
+
 export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskFlowNode>) {
   const port = useShell();
   const { table, apply, switchModel, switchVideoMode, availableModels, concurrency, editRegion, previewNode, perform } = useBoardActions();
@@ -930,7 +986,14 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
   const modelLabel = view.model.label;
   const listed = view.model.state === "ok";
   const onPickModel = (nextModelId: string) => (switchModel ? switchModel(node.id, nextModelId) : apply({ kind: "setModel", taskId: node.id, model: nextModelId }));
-  const { control: videoSpeed, selectValue: selectModelValue } = videoSpeedControlFor(table, availableModels, node.model, listed, onPickModel);
+  const { control: videoSpeed, selectValue: selectModelValue } = videoSpeedControlFor(
+    table,
+    availableModels,
+    node.model,
+    listed,
+    onPickModel,
+    node.video?.resolution,
+  );
 
   const [dropTo, setDropTo] = useState<number | null>(null);
   useEffect(() => {
@@ -984,6 +1047,14 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
   const sendSummary = expanded ? null : paramsSummary;
   const copyPayload = (json: string) => void port.media.copyText(json).catch(() => {});
   const target = { kind: "node", nodeId: node.id } as const;
+  const cost = activeTaskCost(locked, run.action, {
+    task: node,
+    model,
+    workflow,
+    size: pixels,
+    sentImageCount: slots.length,
+    concurrency,
+  });
 
   return (
     <div className={`node node-task ${hasError ? "node-error" : ""}`} {...hover}>
@@ -1289,11 +1360,7 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
         </ul>
       )}
       {expanded && status?.kind === "cancelled" && status.gatewayMayContinue && <div className="muted small">{CANCELLED_HINT}</div>}
-      <div className="task-actions nodrag">
-        <HoverButton className="primary" disabled={run.disabledReason !== null} info={actionHoverInfo(run)} onClick={() => perform(run.action, target)}>
-          <PlayIcon /> {run.label}
-        </HoverButton>
-      </div>
+      <TaskActionsRow run={run} cost={cost} onRun={() => perform(run.action, target)} />
       <Port kind="image" type="source" position={Position.Right} id="result" isConnectable={false} />
     </div>
   );

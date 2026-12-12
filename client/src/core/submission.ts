@@ -3,6 +3,7 @@ import type { OptimizePromptMode, OutputOptions } from "./gateway";
 import { defaultOptimizePromptMode, defaultOutputOptions, effectiveOutputOptions, isFlashShape, outputOptions, sameOutputOptionsValue, supportedOptimizePromptModes, supportsWatermarkParam } from "./gateway";
 import { findTask, copyTaskIds, runCopies, type Board, type Region, type TaskNode, type VideoInputMode, type VideoParams } from "./board";
 import { findModel, isVideoModel, type CapabilityTable, type VideoCapability } from "./capabilities";
+import { estimateBoardTaskCost, type TaskCostEstimate } from "./cost";
 import { defaultVideoParams, videoDurationLabel, videoModeLabel } from "./video";
 import { chainedEdit, imageEdges, imageKey, imageSources, isKeyframePort, keyframeEdges, keyframePortLabel, promptText, taskImageEdges, type KeyframePort } from "./graph";
 import { isDefaultPromptOptions, resolvePromptOptions, type PromptOptions, type SendPlan } from "./sendPlan";
@@ -273,6 +274,8 @@ export interface ConfirmItem {
   paramsSummary?: string | null;
   /** 视频任务高亮展示信息（份数、截断与单条时长）；图片任务为 undefined。 */
   video?: VideoConfirmInfo;
+  /** 当前参数与实际执行份数下的运行前成本预估；模型无 pricing 或无法估算时为 null。 */
+  cost?: TaskCostEstimate | null;
   /** 与实际发送同源的请求体 JSON 预览（image 为占位说明）。 */
   requestPreview?: RequestPreview | null;
   /** 生成任务视图的不可运行原因（两类都拦）；非空 = 不可勾选。 */
@@ -359,6 +362,7 @@ export function buildConfirmItems(board: Board, table: CapabilityTable, taskIds:
         send: sendPlanOf(board, table, taskId),
         paramsSummary,
         ...(isVideoModel(model) ? { video: buildVideoConfirmInfo(board, task, model.video, facts.concurrency) } : {}),
+        cost: estimateBoardTaskCost(board, table, taskId, facts.concurrency),
         requestPreview: requestPreviewOf(board, table, taskId),
         reasons: view.reasons,
         warnings: view.warnings,

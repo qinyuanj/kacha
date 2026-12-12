@@ -74,26 +74,44 @@ export interface VideoSpeedControl {
   fastName: string;
   fastAvailable: boolean;
   isFast: boolean;
+  multiplierLabel?: string | null;
+  baseRateLabel?: string | null;
+  fastRateLabel?: string | null;
   onSelectModel: (modelId: string) => void;
 }
 
+function speedOptionTitle(
+  name: string,
+  available: boolean,
+  modeHint: string,
+  rateLabel?: string | null,
+  peerHint?: string | null,
+): string {
+  if (!available) return `当前网关未提供 ${name}`;
+  if (!rateLabel) return `${name}（${modeHint}）`;
+  return `${name}（${modeHint} · ${rateLabel}${peerHint ? `，${peerHint}` : ""}）`;
+}
+
 function VideoSpeedField({ speed, locked }: { speed: VideoSpeedControl; locked: boolean }) {
+  const peerBase = speed.baseRateLabel ? `标准 ${speed.baseRateLabel}` : null;
   const options = [
     {
       key: "standard",
       label: "标准",
+      badge: null,
       active: !speed.isFast,
       available: speed.baseAvailable,
       modelId: speed.baseId,
-      title: speed.baseAvailable ? `${speed.baseName}（标准速度）` : `当前网关未提供 ${speed.baseName}`,
+      title: speedOptionTitle(speed.baseName, speed.baseAvailable, "标准速度", speed.baseRateLabel),
     },
     {
       key: "fast",
       label: "极速",
+      badge: speed.multiplierLabel ?? null,
       active: speed.isFast,
       available: speed.fastAvailable,
       modelId: speed.fastId,
-      title: speed.fastAvailable ? `${speed.fastName}（更快生成）` : `当前网关未提供 ${speed.fastName}`,
+      title: speedOptionTitle(speed.fastName, speed.fastAvailable, "更快生成", speed.fastRateLabel, peerBase),
     },
   ];
   return (
@@ -113,6 +131,12 @@ function VideoSpeedField({ speed, locked }: { speed: VideoSpeedControl; locked: 
             }}
           >
             {opt.label}
+            {opt.badge && (
+              <>
+                {" "}
+                <span className="video-speed-mult">{opt.badge}</span>
+              </>
+            )}
           </button>
         ))}
       </div>
