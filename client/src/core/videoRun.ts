@@ -167,12 +167,34 @@ function fireLateRemoteCancel(
   void cancelVideoTask(config, remote, model, deps.videoProtocol).catch(() => undefined);
 }
 
+async function createWithOverloadBackoff(
+  deps: RunDeps,
+  config: GatewayConfig,
+  input: VideoGenerationInput,
+  policy: VideoPollPolicy,
+  signal?: AbortSignal,
+) {
+  let retries = 0;
+  while (true) {
+    if (signal?.aborted) throw new CancelledError();
+    try {
+      return await createVideoTask(config, input, deps.videoProtocol);
+    } catch (e) {
+      // 仅对 HTTP 503（网关 90% CPU/内存保护，请求尚未发往上游）按退避重试，避免 500/502/504 重复建单扣费。
+      if (!(e instanceof GatewayError) || e.status !== 503 || retries >= policy.transientBackoffMs.length) throw e;
+      const waitMs = policy.transientBackoffMs[retries++];
+      await sleepWithSignal(deps.schedule, waitMs, signal);
+    }
+  }
+}
+
 async function ensureRemoteTask(
   deps: RunDeps,
   config: GatewayConfig,
   model: ModelCapability & { video: VideoCapability },
   job: WrittenJob,
   userRoot: string,
+  policy: VideoPollPolicy,
   callbacks: VideoExecutionCallbacks,
   signal?: AbortSignal,
 ): Promise<RemoteTaskRecord> {
@@ -192,7 +214,7 @@ async function ensureRemoteTask(
     watermark: videoWatermarkFixed(model.video),
     references,
   };
-  const created = await createVideoTask(config, input, deps.videoProtocol);
+  const created = await createWithOverloadBackoff(deps, config, input, policy, signal);
   const remote: RemoteTaskRecord = {
     remote_task_id: created.remoteTaskId,
     submitted_at: deps.now().toISOString(),
@@ -344,7 +366,7 @@ export async function executeVideoJob(
 
   let pollMeta: VideoTaskMeta | undefined;
   if (!hasLocalVideo) {
-    const remote = await ensureRemoteTask(deps, config, model, job, userRoot, callbacks, signal);
+    const remote = await ensureRemoteTask(deps, config, model, job, userRoot, policy, callbacks, signal);
     const done = await pollUntilDone(deps, config, remote, policy, callbacks, signal);
     await downloadVideoResult(deps, userRoot, job.relDir, done, signal, callbacks.onDownload);
     pollMeta = done.meta;

@@ -1,8 +1,9 @@
 // 异步视频网关协议抽象、注册与分派层：负责创建任务、轮询状态、尽力取消与敏感信息脱敏。
-// 不在生产代码中硬编码未实测的厂商协议端点；具体协议由已实测接入方注册或通过 RunDeps.videoProtocol 注入。
+// 仅默认注册已通过团队网关实测夹具准入的协议（如 HappyWan）；未实测协议仍须通过注册或 RunDeps.videoProtocol 注入。
 import type { VideoParams } from "./board";
 import { isSupported, isVideoModel, type ModelCapability, type VideoCapability } from "./capabilities";
 import { GatewayError, type FetchResponse, type GatewayConfig, type GatewayErrorCategory } from "./gateway";
+import { HAPPYWAN_REQUEST_SHAPE, happywanProtocol } from "./happywanProtocol";
 import type { RemoteTaskRecord } from "./remoteTask";
 
 export type VideoReferenceRole = "first_frame" | "last_frame" | "reference_image";
@@ -45,6 +46,7 @@ export interface VideoProtocolHelpers {
   encodeDataUrl(mediaType: string, bytes: Uint8Array): string;
   mapStatus(raw: string): VideoPollStatus | null;
   redactSecret(text: string, apiKey: string): string;
+  resolveUrl(path: string): string;
 }
 
 export interface VideoGatewayProtocol {
@@ -55,7 +57,7 @@ export interface VideoGatewayProtocol {
   buildCancelRequest?(remote: RemoteTaskRecord): { method: string; path: string; headers?: Record<string, string> } | null;
 }
 
-const protocols = new Map<string, VideoGatewayProtocol>();
+const protocols = new Map<string, VideoGatewayProtocol>([[HAPPYWAN_REQUEST_SHAPE, happywanProtocol]]);
 
 const STATUS_MAP: Record<string, VideoPollStatus> = {
   PENDING: "pending",
@@ -103,7 +105,16 @@ const protocolHelpers: VideoProtocolHelpers = {
   encodeDataUrl: encodeVideoDataUrl,
   mapStatus: mapRemoteVideoStatus,
   redactSecret,
+  resolveUrl: (path) => path,
 };
+
+function helpersForConfig(config: GatewayConfig): VideoProtocolHelpers {
+  const base = config.baseUrl.trim().replace(/\/+$/, "");
+  return {
+    ...protocolHelpers,
+    resolveUrl: (path) => (/^https?:\/\//i.test(path) ? path : path.startsWith("/") ? `${base}${path}` : `${base}/${path}`),
+  };
+}
 
 /** 异步视频协议注册表：用于已实测协议注册、检查请求形态是否就绪以及共享状态/脱敏辅助。 */
 export const videoProtocols = {
@@ -147,13 +158,24 @@ async function readJsonBody(response: FetchResponse): Promise<unknown> {
   }
 }
 
+function extractErrorFields(parsed: unknown): { code: string; msg: string } {
+  const top = parsed as { code?: unknown; message?: unknown; error?: { code?: unknown; message?: unknown } } | undefined;
+  const err = top?.error;
+  const code = typeof err?.code === "string" && err.code ? err.code : typeof top?.code === "string" ? top.code : "";
+  const rawMsg = typeof err?.message === "string" && err.message ? err.message : typeof top?.message === "string" ? top.message : "";
+  return { code, msg: rawMsg.slice(0, 120) };
+}
+
 function formatHttpError(response: FetchResponse, parsed: unknown, apiKey: string, requestId: string | null): GatewayError {
-  const err = (parsed as { error?: { code?: unknown; message?: unknown } } | undefined)?.error;
-  const code = typeof err?.code === "string" ? err.code : "";
-  const msg = typeof err?.message === "string" ? err.message.slice(0, 120) : "";
-  const reason = code && !msg.includes(code) ? [code, msg].filter(Boolean).join("：") : msg;
+  const { code, msg } = extractErrorFields(parsed);
+  const reason = code && !msg.includes(code) ? [code, msg].filter(Boolean).join("：") : msg || code;
   const detail = reason ? `HTTP ${response.status}：${reason}` : `HTTP ${response.status}`;
   return new GatewayError(categoryForStatus(response.status), redactSecret(detail, apiKey), response.status, requestId);
+}
+
+function isTaskExpiredError(error: GatewayError): boolean {
+  if (error.status === 404 || error.status === 410) return true;
+  return error.status === 400 && /task_not_exist/i.test(error.message);
 }
 
 function buildHeaders(config: GatewayConfig, body: unknown, extra?: Record<string, string>): Record<string, string> {
@@ -197,24 +219,26 @@ export async function createVideoTask(
   protocolOverride?: VideoGatewayProtocol,
 ): Promise<VideoCreateResult> {
   const protocol = resolveProtocol(input.model.request_shape, protocolOverride);
-  const req = protocol.buildCreateRequest(input, protocolHelpers);
+  const helpers = helpersForConfig(config);
+  const req = protocol.buildCreateRequest(input, helpers);
   const res = await sendVideoJson(config, "POST", req.path, req.body, req.headers);
-  return protocol.parseCreateResponse(res.body, res.requestId, config.apiKey, protocolHelpers);
+  return protocol.parseCreateResponse(res.body, res.requestId, config.apiKey, helpers);
 }
 
-/** 轮询异步视频任务当前状态；遇到 404/410 视为远端任务不存在或已过期（expired）。 */
+/** 轮询异步视频任务当前状态；遇到 404/410 或 400 task_not_exist 视为远端任务不存在或已过期（expired）。 */
 export async function pollVideoTask(
   config: GatewayConfig,
   remote: RemoteTaskRecord,
   protocolOverride?: VideoGatewayProtocol,
 ): Promise<VideoPollResult> {
   const protocol = resolveProtocol(remote.request_shape, protocolOverride);
+  const helpers = helpersForConfig(config);
   const req = protocol.buildPollRequest(remote);
   try {
     const res = await sendVideoJson(config, "GET", req.path, undefined, req.headers);
-    return protocol.parsePollResponse(res.body, res.requestId, config.apiKey, protocolHelpers);
+    return protocol.parsePollResponse(res.body, res.requestId, config.apiKey, helpers);
   } catch (e) {
-    if (e instanceof GatewayError && (e.status === 404 || e.status === 410)) {
+    if (e instanceof GatewayError && isTaskExpiredError(e)) {
       return { status: "expired", reason: "远端视频任务已过期或不存在", requestId: e.requestId };
     }
     throw e;

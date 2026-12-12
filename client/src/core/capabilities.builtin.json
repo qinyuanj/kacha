@@ -323,6 +323,48 @@
           "text_recognition": "supported"
         }
       }
+    },
+    {
+      "model_id": "happywan",
+      "display_name": "HappyWan",
+      "tier": "economy",
+      "media_type": "video",
+      "help_url": "https://help.aliyun.com/zh/model-studio/video-generation",
+      "request_shape": "happywan_openai_video",
+      "fixed_params": { "watermark": false },
+      "video": {
+        "workflows": ["text_to_video", "keyframe"],
+        "resolutions": ["480P", "720P", "1080P"],
+        "default_resolution": "720P",
+        "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+        "supports_auto_ratio": true,
+        "default_ratio": "auto",
+        "fallback_ratio": "16:9",
+        "duration": {
+          "min": 2,
+          "max": 45,
+          "supports_auto": false,
+          "default": 5,
+          "presets": [5, 10, 15]
+        },
+        "audio": {
+          "supported": "unsupported",
+          "default": true
+        },
+        "watermark_fixed": false,
+        "max_references": 2,
+        "input_image_rule": {
+          "formats": ["jpeg", "png", "webp", "bmp", "tiff", "gif", "heic", "heif"],
+          "max_bytes": 2097152,
+          "min_total_pixels": 196,
+          "max_total_pixels": 1638400,
+          "min_short_edge": 15,
+          "min_aspect_ratio": 0.0625,
+          "max_aspect_ratio": 16
+        },
+        "supports_negative_prompt": "unsupported",
+        "supports_remote_cancel": "unsupported"
+      }
     }
   ]
 }
