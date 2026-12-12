@@ -1,0 +1,44 @@
+{
+  "interface": "video_create",
+  "recorded_at": "2026-12-12T05:50:01.437714+00:00",
+  "note": "images-more-than-2-rejected-400",
+  "request": {
+    "method": "POST",
+    "path": "/v1/videos",
+    "headers": {
+      "Accept": "application/json",
+      "Connection": "close",
+      "Authorization": "[REDACTED]",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "model": "happywan",
+      "prompt": "[REDACTED_PROMPT]",
+      "resolution": "480P",
+      "duration": 2,
+      "images": [
+        "data:image/png;base64,[REDACTED_IMAGE_BYTES]",
+        "data:image/png;base64,[REDACTED_IMAGE_BYTES]",
+        "data:image/png;base64,[REDACTED_IMAGE_BYTES]"
+      ]
+    }
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-New-Api-Version": "v1.0.0-rc.52",
+      "X-Oneapi-Request-Id": "202612120550009277011008268d9d6hip4jiHM",
+      "Date": "Sat, 12 Dec 2026 05:50:00 GMT",
+      "Content-Length": "161",
+      "Connection": "close"
+    },
+    "body": {
+      "error": {
+        "code": "",
+        "message": "images must contain at most a first and last frame (request id: 202612120550009277011008268d9d6hip4jiHM)",
+        "type": "new_api_error"
+      }
+    }
+  }
+}

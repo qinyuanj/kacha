@@ -1,0 +1,44 @@
+{
+  "interface": "video_poll",
+  "recorded_at": "2026-12-12T06:01:19.589829+00:00",
+  "note": "async-failed-poll-failed",
+  "request": {
+    "method": "GET",
+    "path": "/v1/videos/task_redacted_failed_05",
+    "headers": {
+      "Accept": "application/json",
+      "Connection": "close",
+      "Authorization": "[REDACTED]"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json",
+      "X-New-Api-Version": "v1.0.0-rc.52",
+      "X-Oneapi-Request-Id": "202612120601190666303008268d9d6D7up3PfB",
+      "Date": "Sat, 12 Dec 2026 06:01:19 GMT",
+      "Content-Length": "422",
+      "Connection": "close"
+    },
+    "body": {
+      "code": "InvalidParameter",
+      "created_at": 1797055233,
+      "end_time": "2026-12-12 14:01:01.320",
+      "error": {
+        "code": "InvalidParameter",
+        "message": "Unable to inspect media[0]"
+      },
+      "id": "task_redacted_failed_05",
+      "message": "Unable to inspect media[0]",
+      "model": "happywan",
+      "object": "video",
+      "progress": 100,
+      "scheduled_time": "2026-12-12 14:00:34.380",
+      "status": "failed",
+      "submit_time": "2026-12-12 14:00:34.309",
+      "task_status": "FAILED"
+    }
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "interface": "video_cancel",
+  "recorded_at": "2026-12-12T05:50:02.565030+00:00",
+  "note": "cancel-delete-unsupported-405",
+  "request": {
+    "method": "DELETE",
+    "path": "/v1/videos/video_nonexistent_probe_id",
+    "headers": {
+      "Accept": "application/json",
+      "Connection": "close",
+      "Authorization": "[REDACTED]"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 405,
+    "headers": {
+      "X-New-Api-Version": "v1.0.0-rc.52",
+      "X-Oneapi-Request-Id": "202612120550020563214008268d9d6vJXGcDOM",
+      "Date": "Sat, 12 Dec 2026 05:50:02 GMT",
+      "Content-Length": "0",
+      "Connection": "close"
+    },
+    "body": ""
+  }
+}

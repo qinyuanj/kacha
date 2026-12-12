@@ -1,0 +1,37 @@
+{
+  "interface": "video_poll",
+  "recorded_at": "2026-12-12T05:50:33.646058+00:00",
+  "note": "t2v-poll-in-progress",
+  "request": {
+    "method": "GET",
+    "path": "/v1/videos/task_redacted_t2v_01",
+    "headers": {
+      "Accept": "application/json",
+      "Connection": "close",
+      "Authorization": "[REDACTED]"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json",
+      "X-New-Api-Version": "v1.0.0-rc.52",
+      "X-Oneapi-Request-Id": "202612120550331232254008268d9d6HleA79DG",
+      "Date": "Sat, 12 Dec 2026 05:50:33 GMT",
+      "Content-Length": "250",
+      "Connection": "close"
+    },
+    "body": {
+      "created_at": 1797054623,
+      "id": "task_redacted_t2v_01",
+      "model": "happywan",
+      "object": "video",
+      "progress": 30,
+      "scheduled_time": "2026-12-12 13:50:23.594",
+      "status": "in_progress",
+      "submit_time": "2026-12-12 13:50:23.519",
+      "task_status": "RUNNING"
+    }
+  }
+}

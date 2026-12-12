@@ -1,6 +1,6 @@
-# HappyWan 视频生成调研与团队网关探测清单
+# HappyWan 视频生成调研与团队网关实测结论
 
-> **证据状态**：本文当前仅包含公开官方文档与三方接口资料（2026-12-11 联网检索整理），**尚未经过团队 `new-api` 网关实测，仓库内尚无 HappyWan 脱敏夹具**。遵循 [ADR 0001](../adr/0001-integrate-only-through-team-gateway.md)，本文不可作为已验证网关契约，具体 `request_shape`、端点与字段映射必须以团队网关实测夹具为准，不适用 Flash 例外。当前桌面客户端尚未实现视频生成能力。
+> **证据状态**：已于 2026-12-12 在团队 `new-api` 网关（`http://lzxsvn:3001`，`v1.0.0-rc.52` + `alibaba_happywan@1.0.0`）完成授权实测，脱敏夹具归档于 [2026-12-12-team-gateway-happywan](../../contracts/fixtures/2026-12-12-team-gateway-happywan/manifest.json)，协议契约已同步写入 [团队网关契约](../contracts/team-gateway-contract.md)。遵循 [ADR 0001](../adr/0001-integrate-only-through-team-gateway.md)，客户端实现与内置上架清单严格以实测夹具为准，不将未实证的公开文档字段当作已支持能力。
 
 ## 架构与产品定稿
 

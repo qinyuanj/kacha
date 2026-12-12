@@ -1,0 +1,30 @@
+{
+  "interface": "video_content",
+  "recorded_at": "2026-12-12T05:52:49.071026+00:00",
+  "note": "content-download-without-bearer-401",
+  "request": {
+    "method": "GET",
+    "path": "/v1/videos/task_redacted_t2v_01/content",
+    "headers": {
+      "Connection": "close"
+    }
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-New-Api-Version": "v1.0.0-rc.52",
+      "X-Oneapi-Request-Id": "202612120552485726520008268d9d6dePKKBE2",
+      "Date": "Sat, 12 Dec 2026 05:52:48 GMT",
+      "Content-Length": "124",
+      "Connection": "close"
+    },
+    "body": {
+      "error": {
+        "code": "",
+        "message": "Invalid token (request id: 202612120552485726520008268d9d6dePKKBE2)",
+        "type": "new_api_error"
+      }
+    }
+  }
+}

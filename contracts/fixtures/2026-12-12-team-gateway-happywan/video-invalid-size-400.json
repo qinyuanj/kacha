@@ -1,0 +1,39 @@
+{
+  "interface": "video_create",
+  "recorded_at": "2026-12-12T05:50:01.404449+00:00",
+  "note": "invalid-size-999x999-rejected-400",
+  "request": {
+    "method": "POST",
+    "path": "/v1/videos",
+    "headers": {
+      "Accept": "application/json",
+      "Connection": "close",
+      "Authorization": "[REDACTED]",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "model": "happywan",
+      "prompt": "[REDACTED_PROMPT]",
+      "size": "999x999",
+      "duration": 2
+    }
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-New-Api-Version": "v1.0.0-rc.52",
+      "X-Oneapi-Request-Id": "202612120550008915386008268d9d62EWzMo19",
+      "Date": "Sat, 12 Dec 2026 05:50:00 GMT",
+      "Content-Length": "218",
+      "Connection": "close"
+    },
+    "body": {
+      "error": {
+        "code": "",
+        "message": "happywan size must be a recognized 480P, 720P or 1080P WIDTHxHEIGHT, such as 832x480, 1280x720 or 1920x1080 (request id: 202612120550008915386008268d9d62EWzMo19)",
+        "type": "new_api_error"
+      }
+    }
+  }
+}

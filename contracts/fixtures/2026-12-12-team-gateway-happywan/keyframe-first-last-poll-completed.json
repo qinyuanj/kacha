@@ -1,0 +1,44 @@
+{
+  "interface": "video_poll",
+  "recorded_at": "2026-12-12T06:00:33.915308+00:00",
+  "note": "keyframe-first-last-poll-completed",
+  "request": {
+    "method": "GET",
+    "path": "/v1/videos/task_redacted_first_last_04",
+    "headers": {
+      "Accept": "application/json",
+      "Connection": "close",
+      "Authorization": "[REDACTED]"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json",
+      "X-New-Api-Version": "v1.0.0-rc.52",
+      "X-Oneapi-Request-Id": "202612120600333919458008268d9d6CMJX2CKp",
+      "Date": "Sat, 12 Dec 2026 06:00:33 GMT",
+      "Content-Length": "715",
+      "Connection": "close"
+    },
+    "body": {
+      "completed_at": 1797055231,
+      "created_at": 1797055067,
+      "end_time": "2026-12-12 14:00:04.589",
+      "id": "task_redacted_first_last_04",
+      "model": "happywan",
+      "object": "video",
+      "orig_prompt": "[REDACTED_PROMPT]",
+      "output_format": "mp4",
+      "progress": 100,
+      "scheduled_time": "2026-12-12 13:57:48.409",
+      "seconds": "2",
+      "size": "832x480",
+      "status": "completed",
+      "submit_time": "2026-12-12 13:57:48.339",
+      "task_status": "SUCCEEDED",
+      "video_url": "https://example.invalid/redacted.mp4?Expires=1797141602&OSSAccessKeyId=[REDACTED]&Signature=[REDACTED]"
+    }
+  }
+}

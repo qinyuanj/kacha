@@ -1,0 +1,43 @@
+{
+  "interface": "video_create",
+  "recorded_at": "2026-12-12T06:00:34.396012+00:00",
+  "note": "async-failed-submit",
+  "request": {
+    "method": "POST",
+    "path": "/v1/videos",
+    "headers": {
+      "Accept": "application/json",
+      "Connection": "close",
+      "Authorization": "[REDACTED]",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "model": "happywan",
+      "prompt": "[REDACTED_PROMPT]",
+      "first_frame_url": "http://192.0.2.1/unreachable-probe.png",
+      "resolution": "480P",
+      "ratio": "adaptive",
+      "duration": 2
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-New-Api-Other-Ratios": "{}",
+      "X-New-Api-Version": "v1.0.0-rc.52",
+      "X-Oneapi-Request-Id": "202612120600336169731008268d9d6IqMqGPC0",
+      "Date": "Sat, 12 Dec 2026 06:00:33 GMT",
+      "Content-Length": "137",
+      "Connection": "close"
+    },
+    "body": {
+      "id": "task_redacted_failed_05",
+      "object": "video",
+      "model": "happywan",
+      "status": "queued",
+      "progress": 0,
+      "created_at": 1797055233
+    }
+  }
+}

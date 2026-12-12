@@ -1,0 +1,39 @@
+{
+  "interface": "video_create",
+  "recorded_at": "2026-12-12T05:50:01.372703+00:00",
+  "note": "invalid-duration-1-rejected-400",
+  "request": {
+    "method": "POST",
+    "path": "/v1/videos",
+    "headers": {
+      "Accept": "application/json",
+      "Connection": "close",
+      "Authorization": "[REDACTED]",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "model": "happywan",
+      "prompt": "[REDACTED_PROMPT]",
+      "resolution": "480P",
+      "duration": 1
+    }
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-New-Api-Version": "v1.0.0-rc.52",
+      "X-Oneapi-Request-Id": "202612120550008578999008268d9d6C8mOud9l",
+      "Date": "Sat, 12 Dec 2026 05:50:00 GMT",
+      "Content-Length": "170",
+      "Connection": "close"
+    },
+    "body": {
+      "error": {
+        "code": "",
+        "message": "happywan duration must be -1 or an integer between 2 and 45 (request id: 202612120550008578999008268d9d6C8mOud9l)",
+        "type": "new_api_error"
+      }
+    }
+  }
+}
