@@ -71,7 +71,7 @@ function makeVideoBoardState() {
 }
 
 describe("分区模型选择器与视频任务节点控件（#281 AC2 / AC4 / AC5）", () => {
-  it("ModelOptions 先按图片 / 视频分区、区内按旗舰 / 经济分组渲染 optgroup", async () => {
+  it("ModelOptions 先按图片 / 视频分区：图片按旗舰 / 经济分组，视频直接渲染单一「视频」分组", async () => {
     const table = tableWithTestVideoModels();
     const discovery = {
       source: "live" as const,
@@ -81,17 +81,23 @@ describe("分区模型选择器与视频任务节点控件（#281 AC2 / AC4 / AC
     const available = availableModels(table, discovery);
     await show(createElement("select", { "aria-label": "模型" }, createElement(ModelOptions, { table, available })));
     const groups = [...container.querySelectorAll("optgroup")].map((g) => g.getAttribute("label"));
-    expect(groups).toEqual(["图片 · 旗舰", "图片 · 经济", "视频 · 旗舰", "视频 · 经济"]);
+    expect(groups).toEqual(["图片 · 旗舰", "图片 · 经济", "视频"]);
   });
 
-  it("ModelInfo 正确展示视频模型媒体类型、分辨率档与时长范围", async () => {
+  it("ModelInfo 正确展示视频模型媒体类型、分辨率档与时长范围，且不显示旗舰 / 经济档位标签", async () => {
     const table = tableWithTestVideoModels();
     const actions = { table } as never;
     await show(createElement(BoardContext.Provider, { value: actions, children: createElement(ModelInfo, { modelId: TEST_VIDEO_MODEL_ID, onClose: vi.fn() }) }));
     expect(container.textContent).toContain("媒体类型：视频");
+    expect(container.textContent).not.toContain("模型档位");
     expect(container.textContent).toContain("480P / 720P / 1080P");
     expect(container.textContent).toContain("2–45 秒（支持自动）");
     expect(container.textContent).toContain("参考图上限：4");
+
+    await show(createElement(BoardContext.Provider, { value: actions, children: createElement(ModelInfo, { modelId: "happywan", onClose: vi.fn() }) }));
+    expect(container.textContent).toContain("媒体类型：视频");
+    expect(container.textContent).not.toContain("模型档位");
+    expect(container.textContent).not.toContain("经济");
   });
 
   it("视频任务节点隐藏图片专属控件，露出安全默认参数并支持切换分辨率、宽高比、时长与原生音频", async () => {

@@ -242,15 +242,19 @@ export function modelsByTier(table: CapabilityTable): { tier: Tier; models: Mode
     .filter((group) => group.models.length > 0);
 }
 
-/** 分区模型选择器：先按媒体类型（图片 / 视频）分区，区内按模型档位（旗舰 / 经济）分组。 */
-export function modelsByMediaAndTier(table: CapabilityTable): { mediaType: MediaType; tier: Tier; models: ModelCapability[] }[] {
-  const out: { mediaType: MediaType; tier: Tier; models: ModelCapability[] }[] = [];
-  for (const mediaType of ["image", "video"] as const) {
-    for (const tier of ["flagship", "economy"] as const) {
-      const models = table.models.filter((m) => m.tier === tier && mediaTypeOf(m) === mediaType);
-      if (models.length > 0) out.push({ mediaType, tier, models });
-    }
+/** 分区模型选择器：先按媒体类型（图片 / 视频）分区；图片区内按模型档位（旗舰 / 经济）分组，视频区合并为单一「视频」分组。 */
+export function modelsByMediaAndTier(
+  table: CapabilityTable,
+): { mediaType: MediaType; tier: Tier | null; label: string; models: ModelCapability[] }[] {
+  const out: { mediaType: MediaType; tier: Tier | null; label: string; models: ModelCapability[] }[] = [];
+  for (const tier of ["flagship", "economy"] as const) {
+    const models = table.models.filter((m) => m.tier === tier && mediaTypeOf(m) === "image");
+    if (models.length > 0) out.push({ mediaType: "image", tier, label: `${MEDIA_TYPE_LABELS.image} · ${TIER_LABELS[tier]}`, models });
   }
+  const videos = (["flagship", "economy"] as const).flatMap((tier) =>
+    table.models.filter((m) => m.tier === tier && mediaTypeOf(m) === "video"),
+  );
+  if (videos.length > 0) out.push({ mediaType: "video", tier: null, label: MEDIA_TYPE_LABELS.video, models: videos });
   return out;
 }
 

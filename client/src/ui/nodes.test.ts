@@ -66,9 +66,25 @@ describe("nodes 节点组件契约", () => {
     expect(container.textContent).toContain("1K ¥0.25/张 · 2K ¥0.50/张");
     const docBtn = [...container.querySelectorAll("button")].find((b) => b.textContent === "查看官方文档")!;
     await act(async () => { docBtn.click(); });
-    expect(openExternalSpy).toHaveBeenCalledWith("https://help.aliyun.com/zh/model-studio/qwen-image-3-0-pro");
+    expect(openExternalSpy).toHaveBeenCalledWith("https://docs.bailian.console.aliyun.com/zh/model-studio/qwen-image-3-0-pro");
     await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
     expect(onClose).toHaveBeenCalled();
+
+    const unshelvedActions = {
+      ...actions,
+      table: {
+        ...BUILTIN_TABLE,
+        models: BUILTIN_TABLE.models.map((m) => (m.model_id === "qwen-image-3.0" ? { ...m, tier: null } : m)),
+      },
+    };
+    await showWithPort(
+      createElement(BoardContext.Provider, {
+        value: unshelvedActions as never,
+        children: createElement(ModelInfo, { modelId: "qwen-image-3.0", onClose }),
+      }),
+    );
+    expect(container.textContent).toContain("模型档位：未上架");
+
     await showWithPort(inBoard(createElement(ModelInfo, { modelId: "missing", onClose })));
     expect(container.innerHTML).toBe("");
 

@@ -20,9 +20,10 @@ test("HappyWan 端到端工作台：分区选择、冲突确认、默认安全�
   await expect(modelSelect).toBeVisible();
   const groupLabels = await modelSelect.locator("optgroup").evaluateAll((els) => els.map((e) => e.getAttribute("label")));
   expect(groupLabels.some((l) => l?.startsWith("图片"))).toBe(true);
-  expect(groupLabels).toContain("视频 · 经济");
+  expect(groupLabels).toContain("视频");
+  expect(groupLabels).not.toContain("视频 · 经济");
   expect(groupLabels).not.toContain("视频 · 旗舰");
-  await expect(modelSelect.locator('optgroup[label="视频 · 经济"] option[value="happywan"]')).toHaveCount(1);
+  await expect(modelSelect.locator('optgroup[label="视频"] option[value="happywan"]')).toHaveCount(1);
   await expect(modelSelect.locator('option[value="happywan-prime"]')).toHaveCount(0);
 
   // 2. 已有图片参考连线时切到 HappyWan（关键帧模式）弹出冲突确认弹窗：先取消保持原状，再确认原子断开并切换
