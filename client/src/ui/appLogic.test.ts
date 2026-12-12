@@ -18,6 +18,7 @@ import {
   jumpToTask, openBoardList, openFromList, openManageBoards, packMenuPick, redoOn, togglePackMenu, undoOn,
 } from "./appCallbacks";
 import { AppNotices, ArchivedBar, SaveFailureBar, UsageLimitBar } from "./appNotices";
+import { loadSendTextForNode } from "./appRunHooks";
 import { AppPackMenu, AppWorkspace } from "./appShell";
 import { AppShell } from "./appShell";
 import { appView, archivedAction, canvasBoard, createBoardOrExplain, dismissBoardNotice, focusFor, handledOf, lockedOf, orEmpty, settingsEnabled, updateNoticeOf, usageEnabled, usageNoticeOf, versionOrEmpty, versionOrUndefined } from "./appView";
@@ -117,6 +118,13 @@ describe("工作台动作、回调、视图、外壳与上下文", () => {
     };
     const ctx = { table: BUILTIN_TABLE, discovery: { source: "live" as const, ids: ["qwen-image-3.0-pro"], fetchedAt: "0" }, concurrency: 3, probe: { inspectImage: vi.fn() } };
     expect((await confirmItemsOf(ctx, b, ["t1"], "/root")).length).toBe(1);
+    const setSendText = vi.fn();
+    await loadSendTextForNode({ activeKey: null, userRoot: "/root", boards: { getBoard: () => b }, ctx, setSendText }, "t1");
+    expect(setSendText).not.toHaveBeenCalled();
+    await loadSendTextForNode({ activeKey: "k1", userRoot: "/root", boards: { getBoard: () => null }, ctx, setSendText }, "t1");
+    expect(setSendText).not.toHaveBeenCalled();
+    await loadSendTextForNode({ activeKey: "k1", userRoot: "/root", boards: { getBoard: () => b }, ctx, setSendText }, "t1");
+    expect(setSendText).toHaveBeenCalledWith(expect.objectContaining({ taskId: "t1" }));
     const toast = vi.fn(), openSettings = vi.fn(), start = vi.fn(), confirm = vi.fn();
     const runDeps = { activeKey: "k1", userRoot: "/root", hasApiKey: true, board: b, locked: new Set<string>(), selectedIds: [], ctx, startRun: start, toast, openSettings, confirm };
     await openRunConfirm(runDeps);

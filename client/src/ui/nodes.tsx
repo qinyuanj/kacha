@@ -611,7 +611,7 @@ function statusTimerDeps(status: TaskStatus): [TaskStatus["kind"], number | null
   ];
 }
 
-export function StatusBadge({ status }: { status: TaskStatus }) {
+function useStatusNow(status: TaskStatus): number {
   const [now, setNow] = useState(() => Date.now());
   const [kind, startedAt, retryAt] = statusTimerDeps(status);
   useEffect(() => {
@@ -619,6 +619,11 @@ export function StatusBadge({ status }: { status: TaskStatus }) {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [kind, startedAt, retryAt]);
+  return now;
+}
+
+export function StatusBadge({ status }: { status: TaskStatus }) {
+  const now = useStatusNow(status);
   switch (status.kind) {
     case "queued":
       return <span className="status status-queued">排队中</span>;

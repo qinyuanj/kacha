@@ -6,13 +6,13 @@ import { BOARD_EXTENSION, newBoard, openBoard, parseBoard, runCopies, serializeB
 import { bySizeDescending, sizeTier } from "./boardSize";
 import { BUILTIN_TABLE, effectiveTable, findModel, isRetiredModel, modelsByTier, RETIRED_LITE_MODEL } from "./capabilities";
 import { cardDropConnection, dragCreateItems } from "./dragCreate";
-import { changeClass, editBoard, type BoardChange } from "./edit";
+import { changeClass, continueEditingChange, editBoard, type BoardChange } from "./edit";
 import { errorText } from "./errors";
 import { expandedTasks, forgetOnSelectionChange, toggleExpanded } from "./expand";
-import { canConnect, connect, promptText, workflowOf } from "./graph";
+import { canConnect, connect, forkPrompt, imageSources, moveImagePort, promptText, removeNodes, sourceLayerRecord, splitReferenceRefusal, workflowOf } from "./graph";
 import { emptyHistory, recordChange, redo, redoLabel, undo, undoLabel } from "./history";
 import { newId } from "./ids";
-import { addAsReference, continueEditing, copySelection, lineage, pasteClip } from "./iterate";
+import { addAsReference, addAsReferenceTarget, continueEditing, copySelection, lineage, pasteClip } from "./iterate";
 import { addResultNode, placeNear } from "./layout";
 import { imageMinSize, renderedImageSize, sizeSpecAspect } from "./nodeSize";
 import { basename, dirname, joinPath, resolveFromRoot, toRootRelative } from "./paths";
@@ -145,5 +145,160 @@ describe("画板模型、编辑、连线、历史与基础工具契约", () => {
     expect(newId()).toMatch(/^[0-9a-f-]{36}$/);
     expect(errorText(new Error("x"))).toBe("x");
     expect(errorText(42)).toBe("42");
+  });
+
+  it("editBoard 全量用户/视图变更与 graph 端口重排、级联删除、分叉、拆分拦截与反序列化", () => {
+    const seed5 = "doubao-seedream-5-0-pro-260628";
+    const flash = "doubao-seedream-5-0-flash-260915";
+    const rule = findModel(BUILTIN_TABLE, MODEL)!.workflows.text_to_image.size_rule;
+    let seq = 0;
+    const env = {
+      table: BUILTIN_TABLE,
+      discovery: { source: "live" as const, ids: [MODEL, seed5, flash], fetchedAt: "2026-01-01T00:00:00Z" },
+      locked: new Set<string>(),
+      imageSize: () => [1600, 900] as [number, number],
+      newId: () => `e${++seq}`,
+    };
+    const resNode = {
+      id: "res1",
+      type: "result" as const,
+      pos: [600, 0] as [number, number],
+      size: [200, 200] as [number, number],
+      extra: {},
+      task_id: "t1",
+      file: "result.png",
+      path: "2026-01-01/t1/result.png",
+      layer_count: 1,
+      record: {
+        model: MODEL,
+        prompt: "cat",
+        negative_prompt: "",
+        size_spec: { tier: "1K", ratio: "1:1", width: null, height: null },
+        submitted_at: "2026-01-01T00:00:00Z",
+        layers: [{ index: 1, z_index: 1, label: "前景", file: "layers/01.png", bounding_box: [0, 0, 100, 100] }],
+      },
+    };
+    let b: Board = {
+      ...newBoard("编辑全量"),
+      nodes: [
+        { id: "p1", type: "prompt", pos: [0, 0], size: [200, 100], extra: {}, text: "old" },
+        { id: "r1", type: "reference", pos: [0, 140], size: [200, 100], extra: {}, path: "a.png", sha256: "s1", display_name: "a.png" },
+        { id: "r2", type: "reference", pos: [0, 280], size: [200, 100], extra: {}, path: "b.png", sha256: "s2", display_name: "b.png" },
+        {
+          id: "t1",
+          type: "task",
+          pos: [300, 0],
+          size: [220, 200],
+          extra: {},
+          model: seed5,
+          size_spec: defaultSizeSpec(rule),
+          image_ports: 2,
+          layer_decomposition: false,
+          transparent_background: false,
+          output_options: { output_format: "png", response_format: "url", watermark: false },
+          last_submitted: { task_id: "t1", model: seed5, prompt: "old", negative_prompt: "", size_spec: defaultSizeSpec(rule), layer_decomposition: false, transparent_background: false, images: [] },
+        },
+        resNode,
+      ],
+      edges: [
+        { from: ["p1", "out"], to: ["t1", "positive"], source_layer: null, region: null, system: false, extra: {} },
+        { from: ["r1", "out"], to: ["t1", "image:0"], source_layer: null, region: null, system: false, extra: {} },
+        { from: ["r2", "out"], to: ["t1", "image:1"], source_layer: null, region: null, system: false, extra: {} },
+        { from: ["t1", "out"], to: ["res1", "in"], source_layer: null, region: null, system: true, extra: {} },
+      ],
+    };
+    const parsed = parseBoard(serializeBoard(b));
+    expect(parsed.kind === "ok" && (parsed.board.nodes[3] as { output_options?: { output_format: string } }).output_options?.output_format).toBe("png");
+    expect(parseBoard(JSON.stringify({ ...b, nodes: b.nodes.map((n) => (n.id === "t1" ? { ...n, output_options: { output_format: "bmp" } } : n)) })).kind).toBe("corrupt");
+
+    const runEdit = (c: BoardChange) => {
+      const r = editBoard(b, c, env);
+      b = r.board;
+      return r;
+    };
+    // move / resize / duplicate / view
+    expect(runEdit({ kind: "move", moves: [["p1", [10.4, 20.6]]], drag: { id: 1, copies: 0 } }).step?.label).toContain("移动");
+    expect(runEdit({ kind: "move", moves: [["p1", [10, 21]]], drag: { id: 2, copies: 1 } }).step).toBeNull();
+    expect(runEdit({ kind: "resize", resize: 1, boxes: [{ id: "r1", width: 260, height: 130, pos: [2, 142] }] }).step?.label).toContain("缩放");
+    expect(runEdit({ kind: "resize", resize: 2, boxes: [{ id: "r1", width: 260, height: 130, pos: null }] }).step).toBeNull();
+    expect(runEdit({ kind: "duplicate", ids: ["r1"], drag: null }).selection).toHaveLength(1);
+    expect(runEdit({ kind: "duplicate", ids: ["r1"], drag: { id: 3, copies: 1 } }).selection).toBeUndefined();
+    expect(runEdit({ kind: "duplicate", ids: ["missing"], drag: null }).step).toBeNull();
+    expect(runEdit({ kind: "viewport", viewport: { x: 10, y: 20, zoom: 1.5 } }).step).toBeNull();
+    expect(runEdit({ kind: "viewport", viewport: { x: 10, y: 20, zoom: 1.5 } }).board).toBe(b);
+    expect(runEdit({ kind: "lastModel", model: MODEL }).board.last_model).toBe(MODEL);
+    expect(runEdit({ kind: "lastModel", model: "happywan" }).board.last_model).toBe(MODEL);
+    expect(runEdit({ kind: "title", title: "新标题" }).board.title).toBe("新标题");
+    expect(runEdit({ kind: "title", title: "新标题" }).board).toBe(b);
+
+    // sizeDraft / layerDraft / promptOptions / optimizePromptMode / edgeDraft
+    expect(runEdit({ kind: "setTier", taskId: "t1", tier: "2K" }).step?.label).toBe("修改尺寸");
+    expect(runEdit({ kind: "setRatio", taskId: "t1", ratio: "16:9" }).step?.label).toBe("修改尺寸");
+    expect(runEdit({ kind: "setRatio", taskId: "t1", ratio: null }).step?.label).toBe("修改尺寸");
+    expect(runEdit({ kind: "setLayerSize", taskId: "t1", size: "1K" }).step?.label).toBe("修改图层尺寸");
+    expect(runEdit({ kind: "setLayerSize", taskId: "t1", size: "bad" as "auto" }).step).toBeNull();
+    expect(runEdit({ kind: "setLayerMaxImages", taskId: "t1", count: 8 }).step?.label).toBe("修改图层数量");
+    expect(runEdit({ kind: "setLayerMaxImages", taskId: "t1", count: 0 }).step).toBeNull();
+    expect(runEdit({ kind: "setPromptOptions", taskId: "t1", options: { reference_note: false, chain_phrase: true, region_phrases: true, chained_opaque_background: true, normalize_image_ref: true } }).step?.label).toBe("修改提示词组装");
+    expect(runEdit({ kind: "setPromptOptions", taskId: "t1", options: { reference_note: false, chain_phrase: true, region_phrases: true, chained_opaque_background: true, normalize_image_ref: true } }).step).toBeNull();
+    expect(runEdit({ kind: "setPromptOptions", taskId: "t1", options: { reference_note: true, chain_phrase: true, region_phrases: true, chained_opaque_background: true, normalize_image_ref: true } }).step?.label).toBe("修改提示词组装");
+    expect(runEdit({ kind: "setOptimizePromptMode", taskId: "t1", mode: "fast" }).step?.label).toBe("修改提示词优化");
+    expect(runEdit({ kind: "setOptimizePromptMode", taskId: "t1", mode: "standard" }).step?.label).toBe("修改提示词优化");
+    expect(runEdit({ kind: "setOptimizePromptMode", taskId: "t1", mode: "standard" }).step).toBeNull();
+    expect(runEdit({ kind: "moveImagePort", taskId: "t1", from: 0, to: 1 }).step?.label).toBe("调整图片顺序");
+    expect(moveImagePort(b, "t1", 0, 0)).toBe(b.edges);
+    expect(moveImagePort(b, "t1", -1, 1)).toBe(b.edges);
+    expect(runEdit({ kind: "setRegion", edge: { from: ["r1", "out"], to: ["t1", "image:1"] }, region: { rects: [[0.1, 0.1, 0.2, 0.2]], render: "highlight_overlay" } }).step?.label).toBe("框选修改区域");
+    expect(runEdit({ kind: "setRegion", edge: { from: ["r1", "out"], to: ["t1", "image:1"] }, region: null }).step?.label).toBe("清除修改区域");
+    expect(runEdit({ kind: "setRegion", edge: { from: ["nope", "out"], to: ["t1", "image:9"] }, region: null }).step).toBeNull();
+
+    // continueEditingChange / continueEditingDraft / addAsReferenceTarget
+    expect(continueEditingChange(new Set(["res1", "r1"]), "res1")).toMatchObject({ kind: "continueEditing", sources: ["res1", "r1"], trigger: "res1" });
+    expect(continueEditingChange(new Set(["res1", "r1"]), "res1", 1, [400, 100])).toMatchObject({ sources: ["res1"], sourceLayer: 1 });
+    expect(runEdit(continueEditingChange(new Set(["res1"]), "res1", 1, [800, 0])).step?.label).toBe("以此继续编辑");
+    expect(addAsReferenceTarget(b, ["t1"]).ok).toBe(true);
+    expect(addAsReferenceTarget(b, ["r1"]).ok).toBe(false);
+
+    // sourceLayerRecord / imageSources (含图层与无效图层) / forkPrompt / removeNodes 级联
+    expect(sourceLayerRecord(resNode.record, 1)?.file).toBe("layers/01.png");
+    expect(sourceLayerRecord(resNode.record, 0)).toBeNull();
+    expect(sourceLayerRecord(resNode.record, 99)).toBeNull();
+    const withLayerEdge: Board = {
+      ...b,
+      edges: [
+        ...b.edges,
+        { from: ["res1", "out"], to: ["t1", "image:2"], source_layer: 1, region: null, system: false, extra: {} },
+        { from: ["res1", "out"], to: ["t1", "image:3"], source_layer: 9, region: null, system: false, extra: {} },
+      ],
+    };
+    const srcs = imageSources(withLayerEdge, "t1", "/root");
+    expect(srcs.some((s) => s.sourceLayer === 1 && s.absPath?.includes("01.png"))).toBe(true);
+    expect(srcs.some((s) => s.sourceLayer === 9 && s.absPath === null)).toBe(true);
+    expect(forkPrompt(b, "p1", { newNodeId: "p_old", text: "new" }).nodes.some((n) => n.id === "p_old")).toBe(true);
+    expect(forkPrompt(b, "missing", { newNodeId: "x", text: "y" })).toBe(b);
+    const removed = removeNodes(b, ["t1"]);
+    expect(removed.removedIds).toContain("res1");
+
+    // splitReferenceRefusal & sourceRuleRefusal via canConnect
+    const splitBoard: Board = {
+      ...newBoard("拆分"),
+      nodes: [
+        { id: "r_bad", type: "reference", pos: [0, 0], size: [100, 100], extra: {}, path: "a.gif", sha256: "s", display_name: "a.gif" },
+        { id: "r_ok", type: "reference", pos: [0, 120], size: [100, 100], extra: {}, path: "a.png", sha256: "s2", display_name: "a.png" },
+        { id: "ts", type: "task", pos: [240, 0], size: [200, 200], extra: {}, model: flash, size_spec: defaultSizeSpec(findModel(BUILTIN_TABLE, flash)!.workflows.text_to_image.size_rule), image_ports: 0, layer_decomposition: true, transparent_background: false, last_submitted: null },
+      ],
+      edges: [],
+    };
+    expect(splitReferenceRefusal(splitBoard, BUILTIN_TABLE, "ts", [{ path: "a.gif", width: 100, height: 100 }])).toContain("不合规");
+    expect(splitReferenceRefusal(splitBoard, BUILTIN_TABLE, "ts", [{ path: "a.png", width: 800, height: 800 }, { path: "b.png", width: 800, height: 800 }])).toContain("只接受");
+    expect(splitReferenceRefusal(splitBoard, BUILTIN_TABLE, "ts", [{ path: "a.png", width: 800, height: 800 }])).toBeNull();
+    expect(canConnect(splitBoard, BUILTIN_TABLE, { source: "r_bad", sourceHandle: "out", target: "ts", targetHandle: "image:0" }).ok).toBe(false);
+    expect(canConnect(splitBoard, BUILTIN_TABLE, { source: "r_ok", sourceHandle: "out", target: "ts", targetHandle: "image:0" }).ok).toBe(true);
+
+    // portDragClassName 全分支
+    const drag = { from: { nodeId: "r1", handleId: "out", type: "source" as const }, ports: new Set(["t1|image:0"]) };
+    expect(portDragClassName(drag, "r1", "out")).toBe("port-origin");
+    expect(portDragClassName(drag, "t1", "image:0")).toBe("port-valid");
+    expect(portDragClassName(drag, "t1", "positive")).toBe("port-invalid");
   });
 });

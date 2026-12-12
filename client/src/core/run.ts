@@ -130,14 +130,19 @@ function validImageDimensions(image: { width: number; height: number }): boolean
   return Number.isInteger(image.width) && Number.isInteger(image.height) && image.width > 0 && image.height > 0;
 }
 
-/** 拆分场景的参考图：格式 / 字节 / 像素下限全按能力表的拆分声明验（#176），不在这里写死 262144。 */
-async function validateLayerReference(deps: RunDeps, bytes: Uint8Array, rule: InputImageRule): Promise<void> {
-  if (!deps.imageCodec) throw new LocalError("Flash 图层参考图需要实际图片解码校验");
+function layerSourceFormat(bytes: Uint8Array, rule: InputImageRule): string {
   const kind = sniffImage(bytes);
   const format = kind ? (kind.ext === "jpg" ? "jpeg" : kind.ext) : "";
   if (!kind || !rule.formats.includes(format) || (rule.max_bytes !== null && bytes.length > rule.max_bytes)) {
     throw new LocalError(`图层拆分参考图只接受 ${rule.formats.map((f) => f.toUpperCase()).join(" / ")}`);
   }
+  return format;
+}
+
+/** 拆分场景的参考图：格式 / 字节 / 像素下限全按能力表的拆分声明验（#176），不在这里写死 262144。 */
+async function validateLayerReference(deps: RunDeps, bytes: Uint8Array, rule: InputImageRule): Promise<void> {
+  if (!deps.imageCodec) throw new LocalError("Flash 图层参考图需要实际图片解码校验");
+  const format = layerSourceFormat(bytes, rule);
   const decoded = await deps.imageCodec.decode(bytes);
   try {
     if (!validImageDimensions(decoded)) throw new LocalError("图层参考图尺寸无效");
@@ -554,6 +559,33 @@ export async function prepareResumeJob(
   return { ...jobOf(args.taskNodeId, plan, model, false), relDir };
 }
 
+function regeneratedPlan(
+  previous: TaskRecord,
+  send: ReturnType<typeof planSend>,
+  sized: Pick<SubmissionPlan, "sizeSpec" | "size">,
+  references: SubmissionPlan["references"],
+  meta: { taskId: string; submittedAt: Date; table: CapabilityTable; tableSha256: string },
+): SubmissionPlan {
+  return {
+    taskId: meta.taskId,
+    submittedAt: meta.submittedAt,
+    model: previous.model,
+    prompt: previous.prompt,
+    negativePrompt: previous.negative_prompt,
+    send,
+    ...sized,
+    layerDecomposition: previous.layer_decomposition,
+    ...layerOptions(previous.layer_decomposition, previous.layer_size, previous.layer_max_images, previous.layer_text_recognition),
+    ...(previous.output_options ? { outputOptions: previous.output_options } : {}),
+    ...(previous.prompt_options ? { promptOptions: previous.prompt_options } : {}),
+    ...(previous.optimize_prompt_mode ? { optimizePromptMode: previous.optimize_prompt_mode } : {}),
+    transparentBackground: previous.transparent_background,
+    capabilityFormatVersion: meta.table.format_version,
+    capabilityTableSha256: meta.tableSha256,
+    references,
+  };
+}
+
 /**
  * 重新生成：按任务节点上次提交的任务目录（task.json 与参考图快照）同参数再提交一次，
  * 不看画板当前内容；例外是自动宽高比——任务记录里不存「自动」，节点当前是自动时生成尺寸取节点当前算出的值。
@@ -575,12 +607,8 @@ export async function prepareRegenerate(
   if (isVideoModel(model)) {
     return prepareVideoRegenerate(deps, { table: args.table, tableSha256: args.tableSha256, taskNodeId, last, fromTaskId: args.fromTaskId, model, previous, snapshots, submittedAt: args.submittedAt });
   }
-  // 快照已按规则处理过，原样重发，不再处理；本次没处理，新任务记录不带 fitted。
   const references: SubmissionPlan["references"] = previous.references.map((ref, i) => ({ bytes: snapshots[i], source: ref.source, ...(ref.region ? { region: ref.region } : {}) }));
   await validateRegeneratedReferences(deps, model, references, previous.layer_decomposition);
-  // 按当前规则重算发送计划，不重放 task.json 里的 send_text：旧任务可能按「叠加图占用户序号」的旧口径存（#113），
-  // 固定句也要按当前能力表模板重建。
-  // 链式与否按那次提交的参考图来源判断：重新生成不看画板当前内容。
   const chained = chainedSubmission(previous.references);
   const send = layerSend(
     planSend(model, slotsFromReferences(previous.references), previous.prompt, previous.negative_prompt, { chained, promptOptions: previous.prompt_options }),
@@ -590,29 +618,10 @@ export async function prepareRegenerate(
   );
   if (isFlashShape(model) && send.referenceProblems.issues.length) throw new LocalError(send.referenceProblems.issues.join("；"));
 
-  // 自动宽高比（仅重新生成，生成变体始终按那次提交）：按节点当前的分辨率档与算出的宽高比；换算不出时仍按上次提交。
   const sized = regenerateSize(task, args.fromTaskId, model, send.workflow, previous);
-
   const submittedAt = args.submittedAt ?? deps.now();
   const taskId = newTaskId(submittedAt);
-  const plan: SubmissionPlan = {
-    taskId,
-    submittedAt,
-    model: previous.model,
-    prompt: previous.prompt,
-    negativePrompt: previous.negative_prompt,
-    send,
-    ...sized,
-    layerDecomposition: previous.layer_decomposition,
-    ...layerOptions(previous.layer_decomposition, previous.layer_size, previous.layer_max_images, previous.layer_text_recognition),
-    ...(previous.output_options ? { outputOptions: previous.output_options } : {}),
-    ...(previous.prompt_options ? { promptOptions: previous.prompt_options } : {}),
-    ...(previous.optimize_prompt_mode ? { optimizePromptMode: previous.optimize_prompt_mode } : {}),
-    transparentBackground: previous.transparent_background,
-    capabilityFormatVersion: args.table.format_version,
-    capabilityTableSha256: args.tableSha256,
-    references,
-  };
+  const plan = regeneratedPlan(previous, send, sized, references, { taskId, submittedAt, table: args.table, tableSha256: args.tableSha256 });
   await validateTransparency(deps, plan, model);
   const lastSubmitted = args.fromTaskId !== undefined ? undefined : { ...last!, task_id: taskId, size_spec: sized.sizeSpec };
   return { job: jobOf(taskNodeId, plan, model, chained), lastSubmitted };

@@ -6,10 +6,10 @@ import { BUILTIN_TABLE } from "./capabilities";
 import { dispatchClipboardPaste } from "./clipboardDispatch";
 import { clampMenuPosition, menuItems, selectionForMenu } from "./contextMenu";
 import { moveBlockedReason, moveMessageOf, remapPath, remapUiState } from "./dataRoot";
-import { dragCreateItems } from "./dragCreate";
+import { attachReferences, dragCreateItems } from "./dragCreate";
 import { canConnect, nodeImages } from "./graph";
 import { edgeHoverInfo, referenceHoverInfo, resultHoverInfo, taskHoverInfo, textHoverInfo } from "./hoverInfo";
-import { blocksFileDrag, blocksKey, copyTarget, isNodeMarker, markerPaste, nodeMarker } from "./pageInput";
+import { blocksFileDrag, blocksKey, copyTarget, isNodeMarker, markerPaste, nodeMarker, pasteDisplayNames } from "./pageInput";
 import { connectablePorts } from "./ports";
 import { TEST_VIDEO_MODEL_ID as VIDEO_MODEL_ID, tableWithTestVideoModels } from "./testing/videoCapabilities";
 
@@ -181,5 +181,70 @@ describe("交互、菜单、剪贴板、悬浮提示、主题与自动更新契�
     expect(hoverOk.some((l) => l.label === "尺寸")).toBe(false);
     const hoverMissing = resultHoverInfo({ node: videoResult, modelName: "HappyWan", image: undefined, missing: true });
     expect(hoverMissing[0].text).toContain("视频缺失");
+  });
+
+  it("contextMenu 全目标分支、dragCreate 反向拖线与附加参考图、pasteDisplayNames 冲突编号与 taskHoverInfo 状态行", () => {
+    const model = BUILTIN_TABLE.models[0].model_id;
+    const task: TaskNode = {
+      id: "t1", type: "task", pos: [300, 0], size: [220, 200], extra: {},
+      model, size_spec: { tier: "1K", ratio: "1:1", width: null, height: null },
+      image_ports: 0, layer_decomposition: false, transparent_background: false,
+      last_submitted: { task_id: "t0", model, prompt: "p", negative_prompt: "", size_spec: { tier: "1K", ratio: "1:1", width: null, height: null }, layer_decomposition: false, transparent_background: false, images: [] },
+    };
+    const prompt = { id: "p1", type: "prompt" as const, pos: [0, 0] as [number, number], size: [200, 100] as [number, number], extra: {}, text: "hi" };
+    const ref: ReferenceNode = { id: "r1", type: "reference", pos: [0, 140], size: [200, 100], extra: {}, path: "a.png", sha256: "s1", display_name: "a.png" };
+    const res: ResultNode = {
+      id: "res1", type: "result", pos: [560, 0], size: [200, 200], extra: {},
+      task_id: "t0", file: "result.png", path: "2026-01-01/t0/result.png", layer_count: 0,
+      record: { model, prompt: "p", negative_prompt: "", size_spec: { tier: "1K", ratio: "1:1", width: null, height: null }, submitted_at: "2026-01-01T00:00:00Z" },
+    };
+    const imgEdge = { from: ["r1", "out"] as [string, string], to: ["t1", "image:0"] as [string, string], source_layer: null, region: null, system: false, extra: {} };
+    const sysEdge = { from: ["t1", "out"] as [string, string], to: ["res1", "in"] as [string, string], source_layer: null, region: null, system: true, extra: {} };
+    const board: Board = { ...newBoard("菜单"), nodes: [prompt, ref, task, res], edges: [imgEdge, sysEdge] };
+    const baseFacts = { board, table: BUILTIN_TABLE, selected: new Set<string>(), locked: new Set<string>(), expanded: new Set<string>(), undoLabel: null, redoLabel: null };
+
+    // 节点右键：reference / image result / prompt / task (idle & busy) / unknown / 多选带 addAsReference
+    expect(menuItems({ kind: "node", nodeId: "r1" }, baseFacts).map((i) => i.action)).toContain("preview");
+    expect(menuItems({ kind: "node", nodeId: "res1" }, baseFacts).map((i) => i.action)).toContain("generateVariant");
+    expect(menuItems({ kind: "node", nodeId: "p1" }, baseFacts).map((i) => i.action)).toEqual(["copy", "delete"]);
+    expect(menuItems({ kind: "node", nodeId: "t1" }, baseFacts).map((i) => i.action)).toContain("regenerate");
+    expect(menuItems({ kind: "node", nodeId: "t1" }, { ...baseFacts, locked: new Set(["t1"]) }).map((i) => i.action)).toContain("cancel");
+    expect(menuItems({ kind: "node", nodeId: "missing" }, baseFacts)).toEqual([]);
+    const multiRef = menuItems({ kind: "node", nodeId: "res1" }, { ...baseFacts, selected: new Set(["res1", "t1"]) });
+    expect(multiRef.find((i) => i.action === "addAsReference")?.disabledReason).toBeNull();
+    const multiLocked = menuItems({ kind: "node", nodeId: "res1" }, { ...baseFacts, selected: new Set(["res1", "t1"]), locked: new Set(["t1"]) });
+    expect(multiLocked.find((i) => i.action === "addAsReference")?.disabledReason).toBeTruthy();
+
+    // 连线右键：系统线空、图片线带 editRegion 与 disconnect、锁定态置灰
+    expect(menuItems({ kind: "edge", edge: sysEdge }, baseFacts)).toEqual([]);
+    const edgeMenu = menuItems({ kind: "edge", edge: imgEdge }, baseFacts);
+    expect(edgeMenu.map((i) => i.action)).toContain("disconnect");
+    expect(menuItems({ kind: "edge", edge: imgEdge }, { ...baseFacts, locked: new Set(["t1"]) }).every((i) => i.disabledReason !== null)).toBe(true);
+
+    // dragCreateItems（提示词拖出、空图片端口反向拖出）与 attachReferences（正常与锁定）
+    expect(dragCreateItems(board, { nodeId: "p1", handleId: "out", type: "source" })[0]?.action).toBe("newTask");
+    expect(dragCreateItems(board, { nodeId: "t1", handleId: "image:1", type: "target" })[0]?.action).toBe("addReferences");
+    expect(dragCreateItems(board, { nodeId: "t1", handleId: "image:0", type: "target" })).toEqual([]);
+    const r2: ReferenceNode = { ...ref, id: "r2", path: "b.png", display_name: "b.png" };
+    const attached = attachReferences(board, BUILTIN_TABLE, [r2], "t1", new Set(), "left");
+    expect(attached.reason).toBeNull();
+    expect(attached.board.edges.some((e) => e.from[0] === "r2" && e.to[0] === "t1")).toBe(true);
+    const attachedLocked = attachReferences(board, BUILTIN_TABLE, [r2], "t1", new Set(["t1"]), "asIs");
+    expect(attachedLocked.reason).toBeTruthy();
+
+    // pasteDisplayNames 同分钟重名与无扩展名
+    const now = new Date(2026, 11, 12, 9, 5);
+    const names = pasteDisplayNames(now, ["a.PNG", "dir/b.png", "noext"], new Set(["粘贴-20261212-0905.png"]));
+    expect(names).toEqual(["粘贴-20261212-0905-2.png", "粘贴-20261212-0905-3.png", "粘贴-20261212-0905"]);
+
+    // taskHoverInfo 覆盖全部 statusLines 状态分支
+    const baseHover = { modelName: "m", sizeSpec: { tier: "1K", ratio: "1:1", width: null, height: null }, reasons: [], warnings: [] };
+    expect(taskHoverInfo({ ...baseHover, status: { kind: "queued" } }).some((l) => l.text.includes("排队"))).toBe(true);
+    expect(taskHoverInfo({ ...baseHover, status: { kind: "running", startedAt: 1000 } }).some((l) => l.text.includes("执行中"))).toBe(true);
+    expect(taskHoverInfo({ ...baseHover, status: { kind: "backoff", retryAt: 2000 } }).some((l) => l.text.includes("限流"))).toBe(true);
+    expect(taskHoverInfo({ ...baseHover, status: { kind: "interrupted" } }).some((l) => l.text.includes("中断"))).toBe(true);
+    expect(taskHoverInfo({ ...baseHover, status: { kind: "failed", label: "超时", detail: "gateway timeout" } }).some((l) => l.text.includes("gateway timeout"))).toBe(true);
+    expect(taskHoverInfo({ ...baseHover, status: { kind: "cancelled", gatewayMayContinue: false } }).some((l) => l.text.includes("取消"))).toBe(true);
+    expect(taskHoverInfo({ ...baseHover, status: { kind: "awaiting_resume", detail: "等待网关" } }).some((l) => l.text.includes("等待网关"))).toBe(true);
   });
 });

@@ -10,6 +10,20 @@ import { defaultTaskModel, type Discovery } from "./settings";
 import { defaultSizeSpec } from "./size";
 import type { DragFrom } from "./ports";
 
+function sourceDragItems(node: Board["nodes"][number], handleId: string): MenuItem[] {
+  if (handleId !== "out") return [];
+  if (node.type === "reference" || (node.type === "result" && !isVideoResult(node))) {
+    return [{ action: "continueEditing", label: "以此继续编辑", disabledReason: null }];
+  }
+  if (node.type === "prompt") return [{ action: "newTask", label: "新建生成任务", disabledReason: null }];
+  return [];
+}
+
+function isEmptyTaskPort(board: Board, nodeId: string, handleId: string): boolean {
+  if (imagePortIndex(handleId) === imageEdges(board, nodeId).length) return true;
+  return isKeyframePort(handleId) && !board.edges.some((e) => e.to[0] === nodeId && e.to[1] === handleId);
+}
+
 /**
  * 从起点端口拖到空白处可建的节点（至多一个候选动作），松手即建；空 = 什么也不做。
  * 图片输出 → 以此继续编辑；提示词输出 → 新建生成任务接正向；任务的空图片端口反向 → 添加参考图并接该端口。
@@ -17,18 +31,9 @@ import type { DragFrom } from "./ports";
 export function dragCreateItems(board: Board, from: DragFrom): MenuItem[] {
   const node = board.nodes.find((n) => n.id === from.nodeId);
   if (!node) return [];
-  if (from.type === "source") {
-    if (from.handleId !== "out") return [];
-    if (node.type === "reference" || (node.type === "result" && !isVideoResult(node))) return [{ action: "continueEditing", label: "以此继续编辑", disabledReason: null }];
-    if (node.type === "prompt") return [{ action: "newTask", label: "新建生成任务", disabledReason: null }];
-    return [];
-  }
-  if (node.type === "task") {
-    const emptyImagePort = imagePortIndex(from.handleId) === imageEdges(board, node.id).length;
-    const emptyKeyframePort = isKeyframePort(from.handleId) && !board.edges.some((e) => e.to[0] === node.id && e.to[1] === from.handleId);
-    if (emptyImagePort || emptyKeyframePort) {
-      return [{ action: "addReferences", label: "添加参考图…", disabledReason: null }];
-    }
+  if (from.type === "source") return sourceDragItems(node, from.handleId);
+  if (node.type === "task" && isEmptyTaskPort(board, node.id, from.handleId)) {
+    return [{ action: "addReferences", label: "添加参考图…", disabledReason: null }];
   }
   return [];
 }

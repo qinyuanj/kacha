@@ -77,6 +77,10 @@ export function areActivePromptTogglesOff(opts: PromptOptions, ctx: PromptAssemb
   return active.length > 0 && active.every((item) => !opts[item.key]);
 }
 
+function isChainedOpaqueActive(node: TaskNode, model: ModelCapability, chained: boolean): boolean {
+  return isSeedreamShape(model) && chained && !node.transparent_background && !node.layer_decomposition;
+}
+
 /** 调试详情中是否有任一协议 / 工程开关偏离模型默认值（用于在折叠行上给轻提示）。 */
 export function hasCustomDebugOptions(node: TaskNode, model: ModelCapability | undefined, chained = false): boolean {
   if (!model || isVideoModel(model)) return false;
@@ -84,8 +88,7 @@ export function hasCustomDebugOptions(node: TaskNode, model: ModelCapability | u
   const baseOutput = defaultOutputOptions(model);
   const promptOpts = resolvePromptOptions(node.prompt_options);
   const responseChanged = isFlashShape(model) && output.response_format !== baseOutput.response_format;
-  const opaqueActive = isSeedreamShape(model) && chained && !node.transparent_background && !node.layer_decomposition;
-  const opaqueChanged = opaqueActive && !promptOpts.chained_opaque_background;
+  const opaqueChanged = isChainedOpaqueActive(node, model, chained) && !promptOpts.chained_opaque_background;
   const normalizeChanged = isFlashShape(model) && !promptOpts.normalize_image_ref;
   return responseChanged || opaqueChanged || normalizeChanged;
 }
