@@ -3,11 +3,14 @@ package gateway
 import (
 	"context"
 	"errors"
+	"net"
+	"net/http"
 	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/qinyuanj/kacha/desktop/internal/dataroot"
+	"github.com/qinyuanj/kacha/desktop/internal/httpclient"
 )
 
 var ErrUnsupported = errors.New("当前平台不支持 Windows 系统保护")
@@ -31,6 +34,8 @@ type Service struct {
 	roots            *dataroot.Roots
 	maxDownloadBytes int64
 	downloadTimeout  time.Duration
+	transport        *http.Transport
+	dialContext      func(context.Context, string, string) (net.Conn, error)
 
 	mu       sync.Mutex
 	commitMu sync.Mutex
@@ -48,6 +53,7 @@ func NewWithOptions(roots *dataroot.Roots, opts Options) *Service {
 		maxDownloadBytes: opts.MaxDownloadBytes,
 		downloadTimeout:  opts.DownloadTimeout,
 		active:           map[string]context.CancelFunc{},
+		transport:        httpclient.NewTransport(),
 	}
 }
 
