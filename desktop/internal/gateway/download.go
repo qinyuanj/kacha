@@ -268,23 +268,22 @@ func (s *Service) doDownloadRequest(ctx context.Context, parsedURL *url.URL, hea
 	for name, value := range headers {
 		req.Header.Set(name, value)
 	}
-	client := &http.Client{
-		CheckRedirect: func(next *http.Request, via []*http.Request) error {
-			if len(via) >= maxDownloadRedirects {
-				return errors.New("重定向次数过多")
-			}
-			if next.URL.Scheme != "http" && next.URL.Scheme != "https" {
-				return errors.New("不支持的重定向协议")
-			}
-			origin := via[0].URL
-			prev := via[len(via)-1].URL
-			crossHost := !strings.EqualFold(next.URL.Host, origin.Host) || !strings.EqualFold(next.URL.Host, prev.Host)
-			downgrade := (origin.Scheme == "https" || prev.Scheme == "https") && next.URL.Scheme != "https"
-			if crossHost || downgrade {
-				stripSensitiveHeaders(next.Header)
-			}
-			return nil
-		},
+	client := s.newHTTPClient(0)
+	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if len(via) >= maxDownloadRedirects {
+			return errors.New("重定向次数过多")
+		}
+		if next.URL.Scheme != "http" && next.URL.Scheme != "https" {
+			return errors.New("不支持的重定向协议")
+		}
+		origin := via[0].URL
+		prev := via[len(via)-1].URL
+		crossHost := !strings.EqualFold(next.URL.Host, origin.Host) || !strings.EqualFold(next.URL.Host, prev.Host)
+		downgrade := (origin.Scheme == "https" || prev.Scheme == "https") && next.URL.Scheme != "https"
+		if crossHost || downgrade {
+			stripSensitiveHeaders(next.Header)
+		}
+		return nil
 	}
 	resp, err := client.Do(req)
 	if err != nil {

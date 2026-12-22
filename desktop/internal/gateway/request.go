@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/qinyuanj/kacha/desktop/internal/httpclient"
 )
 
 type Response struct {
@@ -37,6 +39,14 @@ func timeoutFor(method string, url string) time.Duration {
 
 const maxResponseBytes = 31457280
 
+func (s *Service) newHTTPClient(timeout time.Duration) *http.Client {
+	client := httpclient.NewClient(timeout)
+	if s.transport != nil {
+		client.Transport = s.transport
+	}
+	return client
+}
+
 func (s *Service) Request(url string, method string, headers map[string]string, body string) (Response, error) {
 	var reader io.Reader
 	if body != "" {
@@ -49,7 +59,7 @@ func (s *Service) Request(url string, method string, headers map[string]string, 
 	for name, value := range headers {
 		req.Header.Set(name, value)
 	}
-	client := &http.Client{Timeout: timeoutFor(method, url)}
+	client := s.newHTTPClient(timeoutFor(method, url))
 	resp, err := client.Do(req)
 	if err != nil {
 		return Response{}, fmt.Errorf("无法连接网关：%s", redact(err.Error(), headers))

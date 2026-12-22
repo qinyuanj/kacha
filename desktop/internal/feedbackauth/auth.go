@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/qinyuanj/kacha/desktop/internal/httpclient"
 )
 
 const (
@@ -94,7 +96,7 @@ func New(cfg Config) *Service {
 		cfg.OpenBrowser = openBrowser
 	}
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{Timeout: 20 * time.Second}
+		cfg.HTTPClient = httpclient.NewClient(20 * time.Second)
 	}
 	return &Service{cfg: cfg, store: cfg.Store}
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/qinyuanj/kacha/desktop/internal/feedbackauth"
+	"github.com/qinyuanj/kacha/desktop/internal/httpclient"
 	"github.com/qinyuanj/kacha/desktop/internal/redaction"
 )
 
@@ -91,9 +92,10 @@ type FeedbackAuth interface {
 }
 
 type Config struct {
-	GiteaBase string
-	OwnerRepo string
-	Auth      FeedbackAuth
+	GiteaBase  string
+	OwnerRepo  string
+	Auth       FeedbackAuth
+	HTTPClient *http.Client
 }
 
 type dedupEntry struct {
@@ -126,8 +128,12 @@ func New(cfg Config) *Service {
 	if strings.TrimSpace(cfg.OwnerRepo) == "" {
 		cfg.OwnerRepo = DefaultOwnerRepo
 	}
+	client := cfg.HTTPClient
+	if client == nil {
+		client = httpclient.NewClient(30 * time.Second)
+	}
 	return &Service{
-		cfg: cfg, auth: cfg.Auth, client: &http.Client{Timeout: 30 * time.Second},
+		cfg: cfg, auth: cfg.Auth, client: client,
 		now: time.Now, dedup: map[string]dedupEntry{}, inflight: map[string]*inflightCall{},
 	}
 }

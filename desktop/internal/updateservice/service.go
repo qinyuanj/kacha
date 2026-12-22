@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/qinyuanj/kacha/desktop/internal/httpclient"
 )
 
 const (
@@ -91,7 +93,7 @@ func New(opts Options) *Service {
 	}
 	client := opts.Client
 	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Minute}
+		client = httpclient.NewClient(5 * time.Minute)
 	}
 	launch := opts.Launch
 	if launch == nil {

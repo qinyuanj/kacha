@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"net/http"
 	"path/filepath"
 	"sync"
 	"time"
@@ -31,6 +32,7 @@ type Service struct {
 	roots            *dataroot.Roots
 	maxDownloadBytes int64
 	downloadTimeout  time.Duration
+	transport        http.RoundTripper
 
 	mu       sync.Mutex
 	commitMu sync.Mutex
