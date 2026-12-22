@@ -2,7 +2,9 @@
 
 `docs/release/changelog.md` 是当前与历史更新说明的唯一展示源；产品版本仍只由仓库根 `mygo.config.ts` 声明。本文件只记录恢复来源与核对结果，不参与构建取版本，也不另设产品版本线。
 
-历史条目保留发布当时的语境；旧说明中关于网页版、旧桌面壳、归档、整理、自动更新和生成能力的描述，不构成当前 MyGo / Go 桌面已经交付这些能力的证据。当前能力看 `changelog.md` 的 1.8.0–1.9.2 节和桌面端口测试（2026-12-12 更正）。
+历史条目保留发布当时的语境；旧说明中关于网页版、旧桌面壳、归档、整理、自动更新和生成能力的描述，不构成当前 MyGo / Go 桌面已经交付这些能力的证据。当前能力看 `changelog.md` 的 1.8.0–1.9.3 节和桌面端口测试（2026-12-22 更正）。
+
+2026-12-22：升版至 `1.9.3`；修复开启系统代理环境下桌面端访问局域网地址误走代理返回 502 的问题（PR #293，Closes #292）：将更新服务（列表/描述/安装器/签名）、反馈发送、反馈 OAuth 换取 token、模型网关请求与结果下载的默认 HTTP 客户端统一收口到共享直连策略，局域网/本地 IP、无点短主机名与 .local 域名自动直连，公网请求继续遵循系统代理（含 NO_PROXY）语义。
 
 2026-12-12：升版至 `1.9.2`；将千问图片与 HappyWan 视频模型的官方帮助文档统一迁至 `docs.bailian.console.aliyun.com`（HappyWan 指向 `happywan-guide` 视频生成指南），并去掉视频模型分类与说明浮层中的「经济 / 旗舰」档位标签。
 
@@ -26,6 +28,7 @@
 
 | 版本 | 恢复来源 | 核对结果 |
 | --- | --- | --- |
+| 1.9.3 | GitHub qinyuanj/kacha #292 与 PR #293（owner 本人真机复现：系统代理开启且 NO_PROXY 不含 lzxsvn 时检查更新报「列出发行返回 502」，同源问题覆盖反馈与局域网模型网关） | 共享策略与 updateservice / feedbackservice / feedbackauth / gateway 假代理契约测试（NO_PROXY 清空、假代理返回 502 下局域网直连成功、公网仍遵循代理）由 PR #293 验证合入；本次 Release Prep PR 路径门禁与 changelog.test.ts 通过、云端 PR Verify（含 Playwright E2E）通过后合入并签名发布。 |
 | 1.9.2 | owner 2026-12-12 要求：千问与 HappyWan 帮助文档迁至百炼文档站域名，并去掉视频模型分类后的「经济」标签后走 PR 合入发版 | 百炼文档链接均实测 HTTP 200 可访问；模型下拉「视频」分组与说明浮层契约通过 `python packaging\verify.py --quality` 与 Playwright E2E，走 PR CI 验证后合入并签名发布。 |
 | 1.9.1 | owner 2026-12-12 要求：校准全部内置模型页面链接，并落地生成成本运行前预估方案后升版走 PR 合入 | 7 个内置模型免登录官方链接实测 HTTP 200 零跳转；结构化计费契约、节点实时预估与确认弹窗汇总均通过 `python packaging\verify.py --quality` 与 Playwright E2E，走 PR CI 验证后合入。 |
 | 1.9.0 | spec #278 及子票 #279–#287（接入 HappyWan 视频生成模型与 `happywan-prime` 极速档位）；owner 验收调试版后要求升版走 PR 发布 | 已按真实团队网关探针归档 32 份脱敏夹具并完成桌面真机端到端生成、播控与重开续轮验收；`python packaging\verify.py --quality` 与 Playwright E2E 通过，走 PR CI 验证后合入。 |
