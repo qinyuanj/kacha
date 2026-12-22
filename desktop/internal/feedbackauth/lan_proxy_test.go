@@ -1,38 +1,25 @@
 package feedbackauth
 
 import (
-	"context"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
-	"sync/atomic"
 	"testing"
+
+	"github.com/qinyuanj/kacha/desktop/internal/httpclient/httpclienttest"
 )
 
-var authProxyHits atomic.Int32
-
 func TestMain(m *testing.M) {
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		authProxyHits.Add(1)
-		http.Error(w, "proxy blocked", http.StatusBadGateway)
-	}))
-	for _, key := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"} {
-		_ = os.Setenv(key, proxy.URL)
-	}
-	for _, key := range []string{"NO_PROXY", "no_proxy"} {
-		_ = os.Setenv(key, "")
-	}
-	code := m.Run()
-	proxy.Close()
-	os.Exit(code)
+	os.Exit(httpclienttest.RunMain(m))
 }
 
 func TestDefaultTokenExchangeBypassesProxyForDefaultGitea(t *testing.T) {
+	// 独立契约字面量：OAuth token 端点路径来自 Gitea OAuth 接口约定。
+	tokenPath := "/login/oauth/access_token"
 	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/login/oauth/access_token" || r.ParseForm() != nil || r.FormValue("code") != "code-lan" {
+		if r.URL.Path != tokenPath || r.ParseForm() != nil || r.FormValue("code") != "code-lan" {
 			http.Error(w, "bad exchange", http.StatusBadRequest)
 			return
 		}
@@ -47,32 +34,31 @@ func TestDefaultTokenExchangeBypassesProxyForDefaultGitea(t *testing.T) {
 		transport = http.DefaultTransport.(*http.Transport).Clone()
 		svc.cfg.HTTPClient.Transport = transport
 	}
-	baseDial := transport.DialContext
-	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-		host, _, splitErr := net.SplitHostPort(address)
-		if splitErr == nil && strings.EqualFold(host, "lzxsvn") {
-			return baseDial(ctx, network, gitea.Listener.Addr().String())
-		}
-		return baseDial(ctx, network, address)
-	}
+	transport.DialContext = httpclienttest.DialTo(gitea.Listener.Addr().String(), "lzxsvn")
 
-	before := authProxyHits.Load()
+	before := httpclienttest.ProxyHits()
 	token, err := svc.exchange("code-lan", "verifier-lan")
 	if err != nil || token != "tok-lan-direct" {
-		t.Fatalf("exchange token=%q err=%v, proxy hits delta=%d", token, err, authProxyHits.Load()-before)
+		t.Fatalf("exchange token=%q err=%v, proxy hits delta=%d", token, err, httpclienttest.ProxyHits()-before)
 	}
-	if delta := authProxyHits.Load() - before; delta != 0 {
+	if delta := httpclienttest.ProxyHits() - before; delta != 0 {
 		t.Fatalf("fake proxy received %d token requests, want 0", delta)
 	}
 }
 
 func TestDefaultTokenExchangeKeepsProxyForPublicGitea(t *testing.T) {
 	svc := New(Config{GiteaBase: "http://203.0.113.10:3000"})
-	before := authProxyHits.Load()
+	transport, ok := svc.cfg.HTTPClient.Transport.(*http.Transport)
+	if !ok {
+		transport = http.DefaultTransport.(*http.Transport).Clone()
+		svc.cfg.HTTPClient.Transport = transport
+	}
+	transport.DialContext = httpclienttest.DialTo("127.0.0.1:1", "lzxsvn")
+	before := httpclienttest.ProxyHits()
 	if _, err := svc.exchange("code", "verifier"); err == nil {
 		t.Fatal("public token exchange unexpectedly succeeded")
 	}
-	if delta := authProxyHits.Load() - before; delta != 1 {
+	if delta := httpclienttest.ProxyHits() - before; delta != 1 {
 		t.Fatalf("fake proxy hits delta = %d, want 1", delta)
 	}
 }

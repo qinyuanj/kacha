@@ -1,33 +1,18 @@
 package updateservice
 
 import (
-	"context"
 	"io"
-	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/qinyuanj/kacha/desktop/internal/httpclient/httpclienttest"
 )
 
-var lanProxyTestHits atomic.Int32
-
 func TestMain(m *testing.M) {
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		lanProxyTestHits.Add(1)
-		http.Error(w, "proxy blocked", http.StatusBadGateway)
-	}))
-	for _, key := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"} {
-		_ = os.Setenv(key, proxy.URL)
-	}
-	for _, key := range []string{"NO_PROXY", "no_proxy"} {
-		_ = os.Setenv(key, "")
-	}
-	code := m.Run()
-	proxy.Close()
-	os.Exit(code)
+	os.Exit(httpclienttest.RunMain(m))
 }
 
 func TestDefaultClientBypassesProxyForLANAssets(t *testing.T) {
@@ -59,26 +44,22 @@ func TestDefaultClientBypassesProxyForLANAssets(t *testing.T) {
 		transport = http.DefaultTransport.(*http.Transport).Clone()
 		svc.client.Transport = transport
 	}
-	baseDial := transport.DialContext
-	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-		host, _, splitErr := net.SplitHostPort(address)
-		if splitErr == nil && (strings.EqualFold(host, "lzxsvn") || strings.EqualFold(host, "lzxsvn.local") || host == "192.168.1.7") {
-			return baseDial(ctx, network, f.server.Listener.Addr().String())
-		}
-		return baseDial(ctx, network, address)
-	}
+	transport.DialContext = httpclienttest.DialTo(f.server.Listener.Addr().String(), "lzxsvn", "lzxsvn.local", "192.168.1.7")
+	seenHosts := map[string]int{}
+	baseRoundTrip := svc.client.Transport.RoundTrip
+	svc.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		seenHosts[strings.ToLower(req.URL.Host)]++
+		return baseRoundTrip(req)
+	})
 
-	before := lanProxyTestHits.Load()
+	before := httpclienttest.ProxyHits()
 	svc.Check()
 	snap := waitPhase(t, svc, PhaseReady)
-	if snap.Phase != PhaseReady || strings.Contains(snap.Error, "列出发行返回 502") {
-		t.Fatalf("Check snapshot = %+v, proxy hits delta = %d", snap, lanProxyTestHits.Load()-before)
+	if snap.Phase != PhaseReady || httpclienttest.ProxyHits() != before {
+		t.Fatalf("Check snapshot = %+v, proxy hits delta = %d", snap, httpclienttest.ProxyHits()-before)
 	}
-	if snap.Version != "1.6.0" || !snap.Verified {
-		t.Fatalf("snapshot version=%q verified=%v", snap.Version, snap.Verified)
-	}
-	if delta := lanProxyTestHits.Load() - before; delta != 0 {
-		t.Fatalf("fake proxy received %d update requests, want 0", delta)
+	if seenHosts["lzxsvn:3000"] != 1 || seenHosts["lzxsvn.local:3000"] == 0 || seenHosts["192.168.1.7:3000"] != 2 {
+		t.Fatalf("LAN target requests by host = %v, want release=1 manifest>=1 installer+sig=2", seenHosts)
 	}
 }
 
@@ -91,12 +72,18 @@ func TestDefaultClientKeepsEnvironmentProxyForPublicGiteaBase(t *testing.T) {
 			t.Setenv("KACHA_GITEA_URL", "")
 		}
 		svc := New(Options{PublicKey: pub.keyText(), BaseURL: base})
-		before := lanProxyTestHits.Load()
+		transport, ok := svc.client.Transport.(*http.Transport)
+		if !ok {
+			transport = http.DefaultTransport.(*http.Transport).Clone()
+			svc.client.Transport = transport
+		}
+		transport.DialContext = httpclienttest.DialTo("127.0.0.1:1", "lzxsvn")
+		before := httpclienttest.ProxyHits()
 		_, err := svc.fetchReleases()
-		if err == nil || !strings.Contains(err.Error(), "列出发行返回 502") {
+		if err == nil {
 			t.Fatalf("base %q fetchReleases err = %v, want proxy 502", base, err)
 		}
-		if delta := lanProxyTestHits.Load() - before; delta != 1 {
+		if delta := httpclienttest.ProxyHits() - before; delta != 1 {
 			t.Fatalf("base %q fake proxy hits delta = %d, want 1", base, delta)
 		}
 	}

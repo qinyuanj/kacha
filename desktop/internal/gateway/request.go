@@ -40,11 +40,15 @@ func timeoutFor(method string, url string) time.Duration {
 const maxResponseBytes = 31457280
 
 func (s *Service) newHTTPClient(timeout time.Duration) *http.Client {
-	client := httpclient.NewClient(timeout)
-	if s.transport != nil {
-		client.Transport = s.transport
+	transport := s.transport
+	if transport == nil {
+		transport = httpclient.NewTransport()
 	}
-	return client
+	if s.dialContext != nil {
+		transport = transport.Clone()
+		transport.DialContext = s.dialContext
+	}
+	return &http.Client{Transport: transport, Timeout: timeout}
 }
 
 func (s *Service) Request(url string, method string, headers map[string]string, body string) (Response, error) {

@@ -1,40 +1,27 @@
 package feedbackservice
 
 import (
-	"context"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
-	"sync/atomic"
 	"testing"
+
+	"github.com/qinyuanj/kacha/desktop/internal/httpclient/httpclienttest"
 )
 
-var feedbackProxyHits atomic.Int32
-
 func TestMain(m *testing.M) {
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		feedbackProxyHits.Add(1)
-		http.Error(w, "proxy blocked", http.StatusBadGateway)
-	}))
-	for _, key := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"} {
-		_ = os.Setenv(key, proxy.URL)
-	}
-	for _, key := range []string{"NO_PROXY", "no_proxy"} {
-		_ = os.Setenv(key, "")
-	}
-	code := m.Run()
-	proxy.Close()
-	os.Exit(code)
+	os.Exit(httpclienttest.RunMain(m))
 }
 
 func TestDefaultGiteaClientBypassesProxyForIssueAndAttachments(t *testing.T) {
 	var labels, created, uploads, patched int
+	// 独立契约字面量：Gitea API 路径来自服务端接口约定，不从被测代码推导。
+	apiBase := "/api/v1/repos/" + DefaultOwnerRepo
 	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, "/api/v1/repos/qinyuanj/kacha-feedback") {
+		if !strings.HasPrefix(r.URL.Path, apiBase) {
 			http.NotFound(w, r)
 			return
 		}
@@ -66,16 +53,9 @@ func TestDefaultGiteaClientBypassesProxyForIssueAndAttachments(t *testing.T) {
 		transport = http.DefaultTransport.(*http.Transport).Clone()
 		svc.client.Transport = transport
 	}
-	baseDial := transport.DialContext
-	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-		host, _, splitErr := net.SplitHostPort(address)
-		if splitErr == nil && strings.EqualFold(host, "lzxsvn") {
-			return baseDial(ctx, network, gitea.Listener.Addr().String())
-		}
-		return baseDial(ctx, network, address)
-	}
+	transport.DialContext = httpclienttest.DialTo(gitea.Listener.Addr().String(), "lzxsvn")
 
-	before := feedbackProxyHits.Load()
+	before := httpclienttest.ProxyHits()
 	out := svc.Send(Spec{
 		Title:       "局域网直连",
 		Category:    "bug",
@@ -83,22 +63,28 @@ func TestDefaultGiteaClientBypassesProxyForIssueAndAttachments(t *testing.T) {
 		Screenshots: []Attachment{{Name: "shot.png", ContentType: "image/png", Data: []byte("png-bytes")}},
 	})
 	if !out.OK || out.Number != 9 {
-		t.Fatalf("Send = %+v, proxy hits delta = %d", out, feedbackProxyHits.Load()-before)
+		t.Fatalf("Send = %+v, proxy hits delta = %d", out, httpclienttest.ProxyHits()-before)
 	}
 	if labels != 1 || created != 1 || uploads != 1 || patched != 1 {
 		t.Fatalf("calls labels=%d created=%d uploads=%d patched=%d", labels, created, uploads, patched)
 	}
-	if delta := feedbackProxyHits.Load() - before; delta != 0 {
+	if delta := httpclienttest.ProxyHits() - before; delta != 0 {
 		t.Fatalf("fake proxy received %d feedback requests, want 0", delta)
 	}
 }
 
 func TestDefaultGiteaClientKeepsProxyForPublicBase(t *testing.T) {
 	svc := New(Config{GiteaBase: "http://203.0.113.10:3000", Auth: &stubAuth{token: "tok"}})
-	before := feedbackProxyHits.Load()
+	transport, ok := svc.client.Transport.(*http.Transport)
+	if !ok {
+		transport = http.DefaultTransport.(*http.Transport).Clone()
+		svc.client.Transport = transport
+	}
+	transport.DialContext = httpclienttest.DialTo("127.0.0.1:1", "lzxsvn")
+	before := httpclienttest.ProxyHits()
 	out := svc.Send(Spec{Category: "bug", Body: "公网代理"})
-	if out.OK || feedbackProxyHits.Load() == before {
-		t.Fatalf("public Gitea outcome = %+v, proxy hits delta = %d, want failure via proxy", out, feedbackProxyHits.Load()-before)
+	if out.OK || httpclienttest.ProxyHits() == before {
+		t.Fatalf("public Gitea outcome = %+v, proxy hits delta = %d, want failure via proxy", out, httpclienttest.ProxyHits()-before)
 	}
 }
 

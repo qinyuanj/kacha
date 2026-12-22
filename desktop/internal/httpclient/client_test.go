@@ -1,36 +1,21 @@
 package httpclient_test
 
 import (
-	"context"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/qinyuanj/kacha/desktop/internal/httpclient"
+	"github.com/qinyuanj/kacha/desktop/internal/httpclient/httpclienttest"
 )
 
-var proxyHits atomic.Int32
-
 func TestMain(m *testing.M) {
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		proxyHits.Add(1)
-		http.Error(w, "proxy blocked", http.StatusBadGateway)
-	}))
-	for _, key := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"} {
-		_ = os.Setenv(key, proxy.URL)
-	}
-	for _, key := range []string{"NO_PROXY", "no_proxy"} {
-		_ = os.Setenv(key, "")
-	}
-	code := m.Run()
-	proxy.Close()
-	os.Exit(code)
+	os.Exit(httpclienttest.RunMain(m))
 }
 
 func TestProxyRoutesOnlyLANTargetsDirect(t *testing.T) {
@@ -86,26 +71,14 @@ func TestDefaultTransportBypassesFakeProxyForLANAndUsesItForPublic(t *testing.T)
 		_, _ = io.WriteString(w, "lan-ok")
 	}))
 	defer target.Close()
-	_, targetAddr, err := net.SplitHostPort(target.Listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	client := httpclient.NewClient(5 * time.Second)
 	transport, ok := client.Transport.(*http.Transport)
 	if !ok {
 		t.Fatalf("Transport = %T, want *http.Transport", client.Transport)
 	}
-	baseDial := transport.DialContext
-	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-		host, _, splitErr := net.SplitHostPort(address)
-		if splitErr == nil && (strings.EqualFold(host, "lzxsvn") || host == "192.168.1.7") {
-			return baseDial(ctx, network, net.JoinHostPort("127.0.0.1", targetAddr))
-		}
-		return baseDial(ctx, network, address)
-	}
+	transport.DialContext = httpclienttest.DialTo(target.Listener.Addr().String(), "lzxsvn", "192.168.1.7")
 
-	before := proxyHits.Load()
+	before := httpclienttest.ProxyHits()
 	resp, err := client.Get("http://lzxsvn:3000/releases")
 	if err != nil {
 		t.Fatalf("LAN GET failed: %v", err)
@@ -121,8 +94,8 @@ func TestDefaultTransportBypassesFakeProxyForLANAndUsesItForPublic(t *testing.T)
 		t.Fatalf("LAN IP GET failed: %v", err)
 	}
 	lanIPResp.Body.Close()
-	if lanIPResp.StatusCode != http.StatusOK || proxyHits.Load() != before {
-		t.Fatalf("LAN IP status = %d, fake proxy hits delta = %d", lanIPResp.StatusCode, proxyHits.Load()-before)
+	if lanIPResp.StatusCode != http.StatusOK || httpclienttest.ProxyHits() != before {
+		t.Fatalf("LAN IP status = %d, fake proxy hits delta = %d", lanIPResp.StatusCode, httpclienttest.ProxyHits()-before)
 	}
 
 	publicResp, err := client.Get("http://example.com/releases")
@@ -130,7 +103,60 @@ func TestDefaultTransportBypassesFakeProxyForLANAndUsesItForPublic(t *testing.T)
 		t.Fatalf("public GET via proxy returned transport error: %v", err)
 	}
 	publicResp.Body.Close()
-	if publicResp.StatusCode != http.StatusBadGateway || proxyHits.Load() != before+1 {
-		t.Fatalf("public status = %d, fake proxy hits delta = %d, want 502 and 1", publicResp.StatusCode, proxyHits.Load()-before)
+	if publicResp.StatusCode != http.StatusBadGateway || httpclienttest.ProxyHits() != before+1 {
+		t.Fatalf("public status = %d, fake proxy hits delta = %d, want 502 and 1", publicResp.StatusCode, httpclienttest.ProxyHits()-before)
+	}
+}
+
+func TestProxyPreservesNoProxyAndHTTPSProxy(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestProxyEnvironmentHelper$")
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		upper := strings.ToUpper(key)
+		if upper == "HTTP_PROXY" || upper == "HTTPS_PROXY" || upper == "NO_PROXY" || upper == "REQUEST_METHOD" || strings.HasPrefix(upper, "HTTPCLIENT_PROXY_TEST_HELPER") {
+			continue
+		}
+		cmd.Env = append(cmd.Env, entry)
+	}
+	cmd.Env = append(cmd.Env,
+		"HTTPCLIENT_PROXY_TEST_HELPER=1",
+		"HTTP_PROXY=http://127.0.0.1:4101", "http_proxy=http://127.0.0.1:4101",
+		"HTTPS_PROXY=http://127.0.0.1:4102", "https_proxy=http://127.0.0.1:4102",
+		"NO_PROXY=excluded.example", "no_proxy=excluded.example",
+	)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("proxy environment helper failed: %v\n%s", err, output)
+	}
+}
+
+func TestProxyEnvironmentHelper(t *testing.T) {
+	if os.Getenv("HTTPCLIENT_PROXY_TEST_HELPER") != "1" {
+		t.Skip("helper process only")
+	}
+	for _, tc := range []struct {
+		rawURL  string
+		proxyTo string
+	}{
+		{"http://other.example/api", "http://127.0.0.1:4101"},
+		{"https://other.example/api", "http://127.0.0.1:4102"},
+		{"http://excluded.example/api", ""},
+		{"https://excluded.example/api", ""},
+		{"http://lzxsvn:3000/api", ""},
+	} {
+		req, err := http.NewRequest(http.MethodGet, tc.rawURL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proxy, err := httpclient.Proxy(req)
+		if err != nil {
+			t.Fatalf("Proxy(%s): %v", tc.rawURL, err)
+		}
+		got := ""
+		if proxy != nil {
+			got = proxy.String()
+		}
+		if got != tc.proxyTo {
+			t.Errorf("Proxy(%s) = %q, want %q", tc.rawURL, got, tc.proxyTo)
+		}
 	}
 }
