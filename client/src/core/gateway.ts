@@ -462,6 +462,42 @@ const buildFlashImagesGenerations: RequestShape["build"] = (input) => {
   return { path: TEXT_TO_IMAGE_PATH, body: flashRequestBody(input, options, backgroundMode(input), layerMaxImagesOf(input), layerTextRecognitionOn(input)) };
 };
 
+/**
+ * MOSS 文生图（#300，2026-12-23 夹具）：仅发实测字段，固定单张 url 输出与 output_watermark.enabled=false；
+ * 不盲铺 fixed_params，避免覆盖文件注入未证实的 watermark / n / response_format / negative_prompt / image。
+ */
+function assertMossTextOnly(input: GenerationInput): void {
+  if (input.references.length > 0) throw new GatewayError("config", "MOSS 仅支持文生图，不接受参考图");
+  if (input.layerDecomposition || input.transparentBackground) throw new GatewayError("config", "MOSS 不支持图层拆分或透明背景");
+  if (input.nativeNegativePrompt) throw new GatewayError("config", "MOSS 未开放原生负向提示词字段");
+}
+
+function mossSizeText(model: ModelCapability, size: { width: number; height: number }): string | null {
+  for (const ratios of Object.values(model.workflows.text_to_image.size_rule.tiers)) {
+    for (const [w, h] of Object.values(ratios)) {
+      if (w === size.width && h === size.height) return `${w}x${h}`;
+    }
+  }
+  return null;
+}
+
+const buildMossImagesGenerations: RequestShape["build"] = (input) => {
+  assertMossTextOnly(input);
+  const size = mossSizeText(input.model, input.size);
+  if (size === null) throw new GatewayError("config", "MOSS 生成尺寸不在模型尺寸表内");
+  return {
+    path: TEXT_TO_IMAGE_PATH,
+    body: {
+      model: input.model.model_id,
+      prompt: input.text,
+      size,
+      n: 1,
+      response_format: "url",
+      output_watermark: { enabled: false },
+    },
+  };
+};
+
 const FLASH_SHAPE = "seedream_flash_images_generations";
 const SEEDREAM_PRO_SHAPE = "seedream_images_generations";
 
@@ -486,6 +522,7 @@ const REQUEST_SHAPES: Record<string, RequestShape> = {
   [FLASH_SHAPE]: { build: buildFlashImagesGenerations, parse: parseFlashImage },
   qwen_images_edits: { build: buildQwenImagesGenerations, parse: parseGeneratedImages },
   seedream_images_generations: { build: buildSeedreamImagesGenerations, parse: parseImageUrls },
+  moss_images_generations: { build: buildMossImagesGenerations, parse: parseMossImage },
 };
 
 export function isRequestShapeImplemented(model: ModelCapability): boolean {
@@ -645,6 +682,33 @@ function parseFlashImage(body: unknown): GeneratedImage[] {
   const image = flashItemPayload(item);
   if (!image) throw new GatewayError("invalid_response", "Flash 图片响应无效");
   return [image];
+}
+
+/** 合法 http(s) URL（拒绝 data:/ftp:/javascript: 与畸形地址）；临时签名 URL 本体不写入错误文案。 */
+function mossHttpUrl(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  try {
+    const protocol = new URL(value).protocol;
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+/** MOSS 只接受实测确认的纯 url 项：带 error 或 b64_json 的混合项一律拒绝。 */
+function mossItemUrl(item: unknown): string | null {
+  if (!plainObject(item)) return null;
+  if (item.b64_json !== undefined || item.error) return null;
+  return mossHttpUrl(item.url) ? item.url : null;
+}
+
+/** MOSS 单次严格恰好一张合法 http(s) URL（2026-12-23 夹具证实仅返回 url）；空、多、坏项明确失败。 */
+function parseMossImage(body: unknown): GeneratedImage[] {
+  const data = (body as { data?: unknown }).data;
+  if (!Array.isArray(data) || data.length !== 1) throw new GatewayError("invalid_response", "MOSS 文生图必须返回恰好一张图片");
+  const url = mossItemUrl(data[0]);
+  if (url === null) throw new GatewayError("invalid_response", "MOSS 图片响应必须包含单个合法 http(s) URL");
+  return [{ kind: "url", url }];
 }
 
 /** 图层响应最多容纳 base + 16 层；不合法的形状统一抛同一句错误。 */
