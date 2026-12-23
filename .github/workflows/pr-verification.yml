@@ -3,15 +3,18 @@ name: PR Verification
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, edited]
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       base_ref:
-        description: 比较基线（分支名、origin/分支、标签或 commit SHA；第一阶段仅用于计划报告与质量基线）
+        description: 比较基线（分支名、origin/分支、标签或 commit SHA；mode=auto 用于分层判定，同时作为质量门禁基线）
         required: false
         type: string
         default: 'main'
       mode:
-        description: 计划模式：auto 按路径规则给出建议计划；full 强制全量计划（第一阶段两种取值都执行完整验证）
+        description: 执行模式：auto 按路径分层执行任务与工具安装；full 强制全量执行全部任务与 E2E
         required: true
         type: choice
         options:
@@ -23,13 +26,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: pr-verify-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  group: pr-verify-${{ github.event_name == 'pull_request' && github.event.pull_request.number || format('{0}-{1}', github.event_name, github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
     name: PR Verify
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -40,31 +43,18 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up Node 24 LTS
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24'
-          # 缓存 npm 下载目录，省掉每次重下依赖的二十来秒；node_modules 仍由 npm ci 按 lockfile 装。
-          cache: 'npm'
-          cache-dependency-path: client/package-lock.json
-
       - name: Set up Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
           architecture: x64
 
-      - name: Set up Go from the module manifest
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
-
       - name: Resolve and fetch explicit base ref
         shell: pwsh
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
           DISPATCH_BASE_REF: ${{ inputs.base_ref }}
           DISPATCH_MODE: ${{ inputs.mode }}
         run: |
@@ -132,6 +122,25 @@ jobs:
             Invoke-StrictFetch "+refs/heads/${branchRef}:refs/remotes/origin/${branchRef}"
             $fullRef = "refs/remotes/origin/${branchRef}"
             $planMode = 'auto'
+          } elseif ($env:EVENT_NAME -eq 'push') {
+            # main push 全量审计：强制 mode=full，基线取推送前提交 github.event.before（初始推送全零时回退 HEAD~1，无父提交取 HEAD）
+            $planMode = 'full'
+            $before = "$env:PUSH_BEFORE".Trim()
+            if ($before -match '^[0-9a-fA-F]{40}$' -and $before -notmatch '^0{40}$') {
+              $lowerBefore = $before.ToLowerInvariant()
+              $existing = @(git rev-parse "--disambiguate=$lowerBefore" 2>$null)
+              if ($LASTEXITCODE -ne 0 -or $existing.Count -eq 0) {
+                Invoke-StrictFetch $before
+              }
+              $hexInput = $before
+            } else {
+              git rev-parse --verify --quiet "HEAD~1^{commit}" | Out-Null
+              if ($LASTEXITCODE -eq 0) {
+                $fullRef = "HEAD~1"
+              } else {
+                $fullRef = "HEAD"
+              }
+            }
           } else {
             $requested = $env:DISPATCH_BASE_REF
             if ([string]::IsNullOrWhiteSpace($requested)) { $requested = 'main' }
@@ -193,15 +202,85 @@ jobs:
           } else {
             $baseSha = Get-CommitSha $fullRef
           }
-          Write-Host "比较基线：$fullRef（固定提交 SHA $baseSha）；计划请求模式：$planMode（第一阶段仅报告计划，仍执行全量验证）"
+          Write-Host "比较基线：$fullRef（固定提交 SHA $baseSha）；计划请求模式：$planMode（第二阶段：auto 按任务组分层执行，full/push 执行全量审计）"
           "PLAN_BASE=$baseSha" >> $env:GITHUB_ENV
           "PLAN_BASE_REF=$fullRef" >> $env:GITHUB_ENV
           "PLAN_MODE=$planMode" >> $env:GITHUB_ENV
 
+      - name: Compute verification plan
+        id: plan
+        shell: python
+        run: |
+          import json
+          import os
+          import subprocess
+          import sys
+
+          run = subprocess.run(
+              [sys.executable, "packaging/ci_plan.py", "--base", os.environ["PLAN_BASE"],
+               "--mode", os.environ["PLAN_MODE"], "--github-output", "--format", "json"],
+              capture_output=True, text=True, encoding="utf-8",
+          )
+          if run.returncode != 0:
+              sys.stderr.write(run.stderr)
+              raise SystemExit(f"变更判定器失败（退出码 {run.returncode}），拒绝降级或继续")
+
+          plan = json.loads(run.stdout)
+          tasks = plan["tasks"]
+          print(f"计划模式：{plan['mode']}（请求模式：{plan['requested_mode']}）")
+          print(f"选中任务组：{', '.join(tasks)}")
+          print(f"比较基线：{os.environ.get('PLAN_BASE_REF', plan['base'])}（固定提交 {plan['base_sha']}）")
+          print(f"merge-base：{plan['merge_base']}，head：{plan['head_sha']}")
+          # 文件名可能含换行等控制字符：展示与 Markdown 中单行化，避免伪造日志命令或破坏摘要结构。
+          clean_reasons = [r.replace("\r", " ").replace("\n", " ") for r in plan["reasons"]]
+          print("命中原因与路径分类：")
+          for reason in clean_reasons:
+              print(f"  - {reason}")
+
+          lines = [
+              "## 变更验证计划（#291 第二阶段：按任务组分档执行）",
+              "",
+              f"- 计划模式：`{plan['mode']}`（请求模式：`{plan['requested_mode']}`）",
+              f"- 执行的任务组：`{', '.join(tasks)}`",
+              f"- 比较基线：`{os.environ.get('PLAN_BASE_REF', plan['base'])}`（固定提交 `{plan['base_sha']}`）",
+              f"- merge-base：`{plan['merge_base']}`，head：`{plan['head_sha']}`",
+          ]
+          if plan["mode"] == "full":
+              lines.append("- **本次为全量执行：运行全部 `verify.py` 门禁命令与 Playwright Chromium E2E。**")
+          else:
+              lines.append("- **本次按计划分档执行：仅安装所选任务组所需工具并运行对应命令；未选中的验证项在汇总标为 `未运行（计划未选择）`。**")
+          lines += [
+              "",
+              "### 命中原因与路径分类",
+              "",
+              *(f"- {reason}" for reason in clean_reasons),
+              "",
+          ]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8", newline="\n") as summary:
+              summary.write("\n".join(lines))
+
+      - name: Set up Node 24 LTS
+        if: steps.plan.outputs.task_frontend == 'true' || steps.plan.outputs.task_build == 'true' || steps.plan.outputs.task_e2e == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          # 缓存 npm 下载目录，省掉每次重下依赖的二十来秒；node_modules 仍由 npm ci 按 lockfile 装。
+          cache: 'npm'
+          cache-dependency-path: client/package-lock.json
+
+      - name: Set up Go from the module manifest
+        if: steps.plan.outputs.task_backend == 'true' || steps.plan.outputs.task_build == 'true'
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
       - name: Install locked client dependencies
+        if: steps.plan.outputs.task_frontend == 'true' || steps.plan.outputs.task_build == 'true' || steps.plan.outputs.task_e2e == 'true'
         run: npm --prefix client ci
 
       - name: Install the integrity-checked quality tool
+        if: steps.plan.outputs.task_frontend == 'true'
         shell: python
         env:
           EXPECTED_INTEGRITY: sha512-5y3aGhMJOQoB1BJe1g07X6Kh+Q299/sn5cEH+uAbijri0j/q1IuYEohnAJsZWkn/QGrpnC9bWXeAK6hhKwJ/eA==
@@ -263,68 +342,24 @@ jobs:
               environment.write(f"UML_VIEWER_BIN={binary.resolve()}\n")
           print(f"Verified {PACKAGE}@{VERSION}: {integrity}")
 
-      - name: Report advisory verification plan (phase 1)
-        id: plan
-        shell: python
-        run: |
-          import json
-          import os
-          import subprocess
-          import sys
-
-          run = subprocess.run(
-              [sys.executable, "packaging/ci_plan.py", "--base", os.environ["PLAN_BASE"],
-               "--mode", os.environ["PLAN_MODE"], "--github-output", "--format", "json"],
-              capture_output=True, text=True, encoding="utf-8",
-          )
-          if run.returncode != 0:
-              sys.stderr.write(run.stderr)
-              raise SystemExit(f"变更判定器失败（退出码 {run.returncode}），拒绝降级或继续")
-
-          plan = json.loads(run.stdout)
-          tasks = plan["tasks"]
-          print(f"建议计划模式：{plan['mode']}（请求模式：{plan['requested_mode']}）")
-          print(f"建议任务组：{', '.join(tasks)}")
-          print(f"比较基线：{os.environ.get('PLAN_BASE_REF', plan['base'])}（固定提交 {plan['base_sha']}）")
-          print(f"merge-base：{plan['merge_base']}，head：{plan['head_sha']}")
-          # 文件名可能含换行等控制字符：展示与 Markdown 中单行化，避免伪造日志命令或破坏摘要结构。
-          clean_reasons = [r.replace("\r", " ").replace("\n", " ") for r in plan["reasons"]]
-          print("命中原因与路径分类：")
-          for reason in clean_reasons:
-              print(f"  - {reason}")
-          print("第一阶段：以上仅为建议计划，后续仍执行完整 verify.py 与浏览器 E2E。")
-
-          lines = [
-              "## 变更验证计划（#291 第一阶段：仅报告，仍执行完整验证）",
-              "",
-              f"- 计划模式：`{plan['mode']}`（请求模式：`{plan['requested_mode']}`）",
-              f"- 建议任务组：`{', '.join(tasks)}`",
-              f"- 比较基线：`{os.environ.get('PLAN_BASE_REF', plan['base'])}`（固定提交 `{plan['base_sha']}`）",
-              f"- merge-base：`{plan['merge_base']}`，head：`{plan['head_sha']}`",
-              "- **第一阶段实际执行：完整 `verify.py` 全量门禁 + Playwright Chromium E2E，不按建议计划跳过任何步骤。**",
-              "",
-              "### 命中原因与路径分类",
-              "",
-              *(f"- {reason}" for reason in clean_reasons),
-              "",
-          ]
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8", newline="\n") as summary:
-              summary.write("\n".join(lines))
-
-      - name: Run full verification against resolved base (phase 1)
+      - name: Run planned verification against resolved base
         shell: pwsh
+        env:
+          PLAN_TASKS: ${{ steps.plan.outputs.tasks }}
         run: |
-          Write-Host "第一阶段：建议计划任务组见上方报告，本步骤仍运行完整 verify.py（含 typecheck/lint:dead、全量 Vitest LCOV、质量门禁、打包单测、Go 测试与 -race、debug 构建）。"
+          Write-Host "第二阶段：执行计划选中的任务组 [$env:PLAN_TASKS]；未选中项汇总标为 未运行（计划未选择），前置失败跳过标为 未运行（前置失败）。"
           Write-Host "verify.py --base 使用固定 40 位基线提交：$env:PLAN_BASE（来自 $env:PLAN_BASE_REF）"
-          python packaging/verify.py --base $env:PLAN_BASE
+          python packaging/verify.py --base $env:PLAN_BASE --tasks $env:PLAN_TASKS
 
       - name: Configure Playwright browser cache path
+        if: steps.plan.outputs.task_e2e == 'true'
         shell: pwsh
         run: |
           $browsersPath = Join-Path $env:RUNNER_TEMP "ms-playwright"
           Add-Content -Path $env:GITHUB_ENV -Value "PLAYWRIGHT_BROWSERS_PATH=$browsersPath"
 
       - name: Cache Playwright Chromium
+        if: steps.plan.outputs.task_e2e == 'true'
         id: playwright-cache
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
@@ -332,10 +367,11 @@ jobs:
           key: ${{ runner.os }}-playwright-${{ hashFiles('client/package-lock.json') }}
 
       - name: Install Playwright Chromium
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        if: steps.plan.outputs.task_e2e == 'true' && steps.playwright-cache.outputs.cache-hit != 'true'
         working-directory: client
         shell: pwsh
         run: npx playwright install chromium
 
       - name: Run browser end-to-end tests
+        if: steps.plan.outputs.task_e2e == 'true'
         run: npm --prefix client run e2e

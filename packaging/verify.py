@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """桌面验证：预检、打包脚本单测、前端单测/类型/死代码、Go 测试、debug 构建与前端质量门禁。
 
-不运行 e2e。--quality 表示合入集成分支前的发版门禁（CRAP 与重复检查，不含变异测试）；
---base 显式指定质量比较基线。
+默认（未传 --tasks）执行全部本机命令，不运行 e2e。--tasks 按 #291 任务组选择本机子集（e2e 由 workflow 独立步骤执行）。
+--quality 表示合入集成分支前的发版门禁（CRAP 与重复检查，不含变异测试）；--base 显式指定质量比较基线。
 """
 
 import argparse
@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 
+import ci_plan
 import release_gate
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -82,31 +83,75 @@ PHASE2_CHAINS = (
     (CLIENT_TEST, QUALITY),
     (PACKAGING_TESTS, GO_TEST, RACE, DEBUG_BUILD),
 )
-COMMANDS = (
-    *PHASE1_COMMANDS,
-    *(command for chain in PHASE2_CHAINS for command in chain),
+# #291 第二阶段任务组 → verify.py 内命令的唯一映射（ci_plan._task_commands 复用此常量，不复制命令清单）。
+# docs 由进程内 preflight + documentation_preflight 完成；e2e 属于 workflow 独立步骤，不在 verify.py 内运行。
+TASK_COMMANDS: dict[str, tuple[list[str], ...]] = {
+    "docs": (),
+    "frontend": (TYPECHECK, LINT_DEAD, CLIENT_TEST, QUALITY),
+    "backend": (GO_TEST, RACE),
+    "packaging": (PACKAGING_TESTS,),
+    "build": (DEBUG_BUILD,),
+}
+TASKS_HELP = (
+    "逗号分隔的任务组子集（合法值：" + ",".join(ci_plan.TASK_ORDER) + "）。"
+    "不传时保持默认全量；传了则按选择执行并预检，未选择项在汇总标为未运行（计划未选择）。"
 )
 
 
-def execution_plan(argv: list[str]) -> tuple[list[list[str]], list[list[list[str]]]]:
-    """解析验证参数，返回 (Phase 1 顺序命令列表, Phase 2 并发链列表)。"""
+def _parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str] | None]:
+    """解析参数并严格校验 --tasks，返回 (namespace, 规范排序去重后的任务组或 None)。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--preflight", action="store_true")
     parser.add_argument("--quality", action="store_true",
                         help="发版门禁：CRAP 与重复检查（与默认验证同一组步骤，不跑变异测试）")
     parser.add_argument("--base")
+    parser.add_argument("--tasks", help=TASKS_HELP)
     args = parser.parse_args(argv)
+    selected: list[str] | None = None
+    if args.tasks is not None:
+        parts = args.tasks.split(",")
+        # 空串、空段（如 "docs,"）或未知任务名（如 "quality"）一律拒绝
+        if any(part not in ci_plan.TASK_ORDER for part in parts):
+            parser.error(f"--tasks 含空段或未知任务组 {args.tasks!r}（合法值：{','.join(ci_plan.TASK_ORDER)}）")
+        chosen = set(parts)
+        selected = [group for group in ci_plan.TASK_ORDER if group in chosen]
+    return args, selected
+
+
+def _build_plan(base: str | None, selected: list[str] | None) -> tuple[list[list[str]], list[list[list[str]]]]:
     # 2026-11-20 决定不做变异测试，--quality 不再追加 --mutate：本机 commit limit 只有 23,060 MB，
     # 变异工作副本会把整机拖崩（见 docs/adr/0020）。参数保留，旧习惯不会被当成未知参数拒绝。
     quality = list(QUALITY)
-    if args.base:
-        quality += ["--base", args.base]
-    phase1 = [list(command) for command in PHASE1_COMMANDS]
+    if base:
+        quality += ["--base", base]
+
+    def copy_command(command: list[str]) -> list[str]:
+        return list(quality) if command == QUALITY else list(command)
+
+    if selected is None:
+        phase1 = [list(command) for command in PHASE1_COMMANDS]
+        phase2 = [[copy_command(command) for command in chain] for chain in PHASE2_CHAINS]
+        return phase1, phase2
+
+    # 任务组只允许来自 TASK_COMMANDS：e2e 不在其中，故 verify.py 自身永不启动 e2e；
+    # QUALITY 只随 frontend 的 CLIENT_TEST 一起出现在链 A 中，不会脱离覆盖率单测单独运行。
+    chosen_keys: set[tuple[str, ...]] = set()
+    for group in selected:
+        for command in TASK_COMMANDS.get(group, ()):
+            chosen_keys.add(tuple(command))
+    phase1 = [list(command) for command in PHASE1_COMMANDS if tuple(command) in chosen_keys]
     phase2 = [
-        [list(quality) if command is QUALITY else list(command) for command in chain]
+        [copy_command(command) for command in chain if tuple(command) in chosen_keys]
         for chain in PHASE2_CHAINS
     ]
+    phase2 = [chain for chain in phase2 if chain]
     return phase1, phase2
+
+
+def execution_plan(argv: list[str]) -> tuple[list[list[str]], list[list[list[str]]]]:
+    """解析验证参数，返回 (Phase 1 顺序命令列表, Phase 2 并发链列表)。不传 --tasks 时与默认全量完全一致。"""
+    args, selected = _parse_args(argv)
+    return _build_plan(args.base, selected)
 
 
 def commands(argv: list[str]) -> list[list[str]]:
@@ -403,14 +448,31 @@ def _run_chain(chain: list[list[str]], print_lock: threading.Lock) -> list[StepR
 
 
 def main(argv: list[str]) -> int:
-    phase1, phase2 = execution_plan(argv)
-    code = preflight(ROOT) or dependencies_preflight(ROOT) or documentation_preflight(ROOT)
-    if code or "--preflight" in argv:
-        return code
+    args, selected_groups = _parse_args(argv)
+    phase1, phase2 = _build_plan(args.base, selected_groups)
+    # 汇总使用与执行计划相同的 --base 构造全部 8 条命令（如 QUALITY 带 --base），保证 results 键与实际 argv 完全一致。
+    all_phase1, all_phase2 = _build_plan(args.base, None)
+    summary_commands = [*all_phase1, *(command for chain in all_phase2 for command in chain)]
+    if selected_groups is None:
+        # 未传 --tasks：默认全量预检、执行与汇总行为完全不变
+        code = preflight(ROOT) or dependencies_preflight(ROOT) or documentation_preflight(ROOT)
+        if code or args.preflight:
+            return code
+    else:
+        # 传了 --tasks：完整性预检与文档门禁始终执行；前端依赖预检仅在涉及 frontend/build 时执行
+        # （纯 docs/backend/packaging 不要求 client/node_modules，build 内部会执行前端构建故必须检查）。
+        code_integrity = preflight(ROOT)
+        code_docs = documentation_preflight(ROOT)
+        code_deps = dependencies_preflight(ROOT) if set(selected_groups) & {"frontend", "build"} else 0
+        code = code_integrity or code_docs or code_deps
+        if code:
+            return code
+        print("文档与完整性预检：通过", flush=True)
+        if args.preflight:
+            return 0
     started = time.monotonic()
     print_lock = threading.Lock()
     results: dict[tuple[str, ...], StepResult] = {}
-    ordered = [*phase1, *(command for chain in phase2 for command in chain)]
     phase1_failed = False
     for command in phase1:
         if phase1_failed:
@@ -424,19 +486,28 @@ def main(argv: list[str]) -> int:
         for chain in phase2:
             for command in chain:
                 results[tuple(command)] = StepResult(command=command, state="未运行（前置失败）", duration=0.0)
-    else:
+    elif phase2:
         with ThreadPoolExecutor(max_workers=PHASE2_MAX_WORKERS) as executor:
             futures = [executor.submit(_run_chain, chain, print_lock) for chain in phase2]
             for future in futures:
                 for result in future.result():
                     results[tuple(result.command)] = result
     print("\n=== 汇总", flush=True)
-    for command in ordered:
-        result = results[tuple(command)]
-        line = " ".join(command)
-        print(f"{result.state}  {line} ({result.duration:.1f}s)", flush=True)
+    if selected_groups is not None:
+        print("文档与完整性预检：通过", flush=True)
+    for command in summary_commands:
+        result = results.get(tuple(command))
+        if result is None:
+            state, duration = "未运行（计划未选择）", 0.0
+        else:
+            state, duration = result.state, result.duration
+        print(f"{state}  {' '.join(command)} ({duration:.1f}s)", flush=True)
     print(f"总耗时  {time.monotonic() - started:.1f}s", flush=True)
-    return 1 if any(result.state == "失败" for result in results.values()) else 0
+    if selected_groups is not None:
+        failed = any(r.state in ("失败", "未运行（前置失败）") for r in results.values())
+    else:
+        failed = any(r.state == "失败" for r in results.values())
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

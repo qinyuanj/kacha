@@ -14,6 +14,8 @@
 
 4. 判定器内部自行计算 `git merge-base <base_sha> <head_sha>`，再对 `merge_base` 与 `head_sha` 执行 `git diff --raw -z -M`（读取两侧 mode 与 status）。下表 `merge-base` 与全部改动路径均直接取自命令输出；人工核对逐行比对 GitHub PR Files 变更与代码中的跨文件引用（如 `ChangelogDialog.tsx` 的 `?raw` import、`test_feedback_contract_sync.py` 等）。
 
+> 第二阶段规则同步说明：第二阶段将精确路径 `desktop/internal/updateservice/service.go` 纳入 `shared_contract` 全量规则（跨层契约，见 [CI_PLAN.md](CI_PLAN.md) §3、§4）。已对全部 16 组样本重跑公开 CLI 核对：所有样本的整份 `mode` 与 `tasks` 结论均不变（16/16 仍与下表一致），仅涉及该文件的 #293 与 #169 的逐路径 `entries` 分类及命中全量规则条数摘要相应更新，下列明细已按重跑结果同步。
+
 ## 总览表
 
 | 样本组 | PR（状态） | baseRefOid | headRefOid | merge-base | 模式 | 建议任务组 | 核对 |
@@ -147,7 +149,7 @@
 - 实际 `merge-base`：`b5e974c9dcb88c4727705af889b2a56306f3f4e3`
 - 计划模式：`full`（请求模式 `auto`）
 - 建议任务组（排序去重）：`docs, frontend, backend, packaging, build, e2e`（共 6 组）
-- 模式摘要：全量优先：命中 1 条全量/未知回退规则，覆盖其余分档并集，整份计划全量
+- 模式摘要：全量优先：命中 2 条全量/未知回退规则，覆盖其余分档并集，整份计划全量
 
 改动条目与逐路径分类：
 
@@ -163,9 +165,9 @@
 - `A` `desktop/internal/httpclient/client_test.go` → 类别 `backend`，贡献任务 `docs, backend, build`
 - `A` `desktop/internal/httpclient/httpclienttest/proxy.go` → 类别 `backend`，贡献任务 `docs, backend, build`
 - `A` `desktop/internal/updateservice/lan_proxy_test.go` → 类别 `backend`，贡献任务 `docs, backend, build`
-- `M` `desktop/internal/updateservice/service.go` → 类别 `backend`，贡献任务 `docs, backend, build`
+- `M` `desktop/internal/updateservice/service.go` → 类别 `full`（`shared_contract`），贡献任务 `docs, frontend, backend, packaging, build, e2e`
 
-人工核对：表面上是五个 Go 包的 13 个 `.go` 文件，但其中 `desktop/internal/feedbackservice/feedbackservice.go` 被 `packaging/tests/test_feedback_contract_sync.py` 跨语言读取并与前端 `client/src/core/feedback.ts` 做常量同步断言。按已知共享契约规则，该文件命中 `shared_contract` 并把整份计划提升为 `full`，避免反馈常量漂移漏跑跨语言同步护栏。人工核对一致。
+人工核对：表面上是五个 Go 包的 13 个 `.go` 文件，但其中 `desktop/internal/feedbackservice/feedbackservice.go` 被 `packaging/tests/test_feedback_contract_sync.py` 跨语言读取并与前端 `client/src/core/feedback.ts` 做常量同步断言，`desktop/internal/updateservice/service.go` 被 `packaging/tests/test_release_repo.py`（`OwnerRepo`）与 `test_installer_include.py`（`relaunchFlag`）跨层读取。按已知共享契约规则，这两个文件各自命中 `shared_contract` 并把整份计划提升为 `full`（命中 2 条全量规则），避免反馈常量或发布/安装器声明漂移漏跑跨语言同步护栏。人工核对一致。
 
 ### 257. [打包] PR #257：fix(packaging): publish_release 默认发布目录对齐正式构建输出（#246）
 
@@ -266,17 +268,17 @@
 - 实际 `merge-base`：`94b843f90eed93f32b2bf71811a7326005e9a401`
 - 计划模式：`full`（请求模式 `auto`）
 - 建议任务组（排序去重）：`docs, frontend, backend, packaging, build, e2e`（共 6 组）
-- 模式摘要：全量优先：命中 1 条全量/未知回退规则，覆盖其余分档并集，整份计划全量
+- 模式摘要：全量优先：命中 2 条全量/未知回退规则，覆盖其余分档并集，整份计划全量
 
 改动条目与逐路径分类：
 
 - `M` `desktop/internal/updateservice/install_test.go` → 类别 `backend`，贡献任务 `docs, backend, build`
 - `M` `desktop/internal/updateservice/publisher_key.txt` → 类别 `unknown`，贡献任务 `docs, frontend, backend, packaging, build, e2e`
-- `M` `desktop/internal/updateservice/service.go` → 类别 `backend`，贡献任务 `docs, backend, build`
+- `M` `desktop/internal/updateservice/service.go` → 类别 `full`（`shared_contract`），贡献任务 `docs, frontend, backend, packaging, build, e2e`
 - `M` `packaging/RELEASE_164.md` → 类别 `docs`，贡献任务 `docs`
 - `M` `packaging/tests/test_publish_release.py` → 类别 `packaging`，贡献任务 `docs, packaging, build`
 
-人工核对：PR 修改 `desktop/internal/updateservice/publisher_key.txt`（内置发布者公钥，`//go:embed` 嵌入二进制），扩展名为 `.txt` 且不在 `testdata/`。`desktop/` 下只把 `.go` 和 `testdata/` 归为桌面 Go 代码，其他文件类型（如公钥、嵌入资源）一律按未识别文件类型回退全量。同时本 PR 还改了 `packaging/RELEASE_164.md`（文档）与发布测试。计划 `full` 合理，公钥类敏感文件绝不落入窄分档（US 14）。
+人工核对：PR 修改 `desktop/internal/updateservice/publisher_key.txt`（内置发布者公钥，`//go:embed` 嵌入二进制），扩展名为 `.txt` 且不在 `testdata/`，按未识别文件类型命中 `unknown` 回退全量；同 PR 的 `desktop/internal/updateservice/service.go` 因跨层发布/安装器契约命中 `shared_contract` 回退全量（合计命中 2 条全量规则，整份计划仍为 `full`、六个任务组全选）。同时本 PR 还改了 `packaging/RELEASE_164.md`（文档）与发布测试。计划 `full` 合理，公钥类敏感文件绝不落入窄分档（US 14）。
 
 ### 199. [CI 配置] PR #199：ci(pr): 缓存 npm 依赖与 Playwright 浏览器（缩短 PR 校验耗时）
 

@@ -156,6 +156,19 @@ class TieredPlanTest(unittest.TestCase):
             self.assertNotIn("frontend", plan["tasks"])
             self.assertNotIn("e2e", plan["tasks"])
 
+        # 同目录的另一普通 Go 实现文件不受 updateservice/service.go 精确共享契约规则影响
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            base = repo.commit({"desktop/internal/updateservice/release.go": "package updateservice\n"})
+            repo.git("switch", "-c", "other-go-change")
+            repo.commit({
+                "desktop/internal/updateservice/release.go": "package updateservice // changed\n",
+                "desktop/internal/boardmeasure/boardmeasure.go": "package boardmeasure\n",
+            })
+            plan = repo.plan_json("--base", base)
+            self.assertEqual(plan["mode"], "tiered")
+            self.assertEqual(plan["tasks"], ["docs", "backend", "build"])
+
     def test_packaging_scripts_and_tests_select_packaging_and_build(self):
         """打包脚本与其测试修改：docs + packaging + build（完整打包单测含发布/签名/版本/安装器契约）。"""
         with tempfile.TemporaryDirectory() as tmp:
@@ -248,6 +261,8 @@ class FullFallbackTest(unittest.TestCase):
             "desktop/internal/feedbackservice/feedbackservice.go",
             "client/src/ui/redaction.parity.test.ts",
             "desktop/internal/redaction/parity_test.go",
+            # 更新服务同时承载发布仓库与安装器契约的 Go 端声明（被 packaging 测试跨层读取）
+            "desktop/internal/updateservice/service.go",
             # 发布文档
             "docs/release/changelog.md",
             "docs/release/changelog-sources.md",
@@ -1036,6 +1051,98 @@ class WorkflowBaseRefResolutionTest(unittest.TestCase):
                     self.assertEqual(kv.get("PLAN_BASE_REF"), exp_ref, kv)
                     self.assertEqual(kv.get("PLAN_MODE"), "auto")
 
+    @unittest.skipIf(shutil.which("pwsh") is None, "本机没有 pwsh，workflow 脚本由云端 windows-latest 验收")
+    def test_push_event_forces_full_mode_and_resolves_before_or_parent(self):
+        """EVENT_NAME=push 时 PLAN_MODE 恒为 full（强制全量审计），基线取 github.event.before 或全零时的 HEAD~1。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            origin = tmp_path / "origin.git"
+            origin.mkdir()
+            subprocess.run(["git", "init", "--bare", "-b", "main", str(origin)], check=True, capture_output=True, env=clean_env())
+
+            seed = TempGitRepo(tmp_path)
+            c1 = seed.commit({"docs/a.md": "c1\n"})
+            c2 = seed.commit({"docs/a.md": "c2\n"})
+            subprocess.run(["git", "push", str(origin), "main:refs/heads/main"], cwd=seed.root, check=True, capture_output=True, env=clean_env())
+
+            runner = tmp_path / "runner"
+            subprocess.run(
+                ["git", "clone", "--no-local", "--branch", "main", str(origin), str(runner)],
+                check=True, capture_output=True, env=clean_env(),
+            )
+
+            # 远端再前进一个 commit C3（不在 runner 本地历史中），验证缺失 before 会严格 fetch
+            c3 = seed.commit({"docs/a.md": "c3\n"})
+            subprocess.run(["git", "push", str(origin), "main:refs/heads/main"], cwd=seed.root, check=True, capture_output=True, env=clean_env())
+
+            # 另一个只有单个根提交的仓库（无 HEAD~1）
+            single_dir = tmp_path / "single-root"
+            single_dir.mkdir()
+            for args in (
+                ["init", "-b", "main", str(single_dir)],
+                ["-C", str(single_dir), "config", "user.name", "t"],
+                ["-C", str(single_dir), "config", "user.email", "t@e.invalid"],
+            ):
+                subprocess.run(["git", *args], check=True, capture_output=True, env=clean_env())
+            (single_dir / "README.md").write_text("root\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=single_dir, check=True, capture_output=True, env=clean_env())
+            subprocess.run(
+                ["git", "-c", "commit.gpgsign=false", "commit", "--no-gpg-sign", "-m", "root"],
+                cwd=single_dir, check=True, capture_output=True, env=clean_env(),
+            )
+            root_only_sha = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=single_dir, check=True, capture_output=True, text=True, env=clean_env()
+            ).stdout.strip()
+
+            # 抽取 workflow 的 Resolve and fetch explicit base ref 脚本（复用同类的解析逻辑）
+            extractor = WorkflowBaseRefResolutionTest()
+            script_text = WorkflowBaseRefResolutionTest._extract_pwsh(extractor)
+            ps1 = tmp_path / "resolve_push.ps1"
+            ps1.write_text(script_text, encoding="utf-8")
+
+            def run_push(cwd: Path, before: str) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
+                gh_env = tmp_path / f"gh_env_{os.urandom(4).hex()}.txt"
+                gh_env.write_text("", encoding="utf-8")
+                env = clean_env({
+                    "EVENT_NAME": "push",
+                    "PR_BASE_REF": "",
+                    "DISPATCH_BASE_REF": "should-not-be-used-for-push",
+                    "DISPATCH_MODE": "auto",
+                    "PUSH_BEFORE": before,
+                    "GITHUB_ENV": str(gh_env),
+                })
+                proc = subprocess.run(
+                    ["pwsh", "-NoProfile", "-NonInteractive", "-File", str(ps1)],
+                    cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+                )
+                kv = dict(
+                    item.split("=", 1) for item in gh_env.read_text(encoding="utf-8").splitlines() if "=" in item
+                )
+                return proc, kv
+
+            # 1. 正常 before（C1）→ PLAN_MODE=full，PLAN_BASE=before
+            proc, kv = run_push(runner, c1)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(kv.get("PLAN_MODE"), "full")
+            self.assertEqual(kv.get("PLAN_BASE"), c1)
+
+            # 2. 全零 PUSH_BEFORE → 回退 HEAD~1（runner HEAD 为 C2，HEAD~1 为 C1）
+            proc, kv = run_push(runner, "0" * 40)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(kv.get("PLAN_MODE"), "full")
+            self.assertEqual(kv.get("PLAN_BASE"), c1)
+
+            # 3. 本地缺失的 before（C3）→ 严格 fetch 后解析到 C3
+            proc, kv = run_push(runner, c3)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(kv.get("PLAN_MODE"), "full")
+            self.assertEqual(kv.get("PLAN_BASE"), c3)
+
+            # 4. 全零且无父提交的根提交仓库 → 取 HEAD 本身
+            proc, kv = run_push(single_dir, "0" * 40)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(kv.get("PLAN_MODE"), "full")
+            self.assertEqual(kv.get("PLAN_BASE"), root_only_sha)
 
 class SubmoduleIgnoreConfigTest(unittest.TestCase):
     def test_gitlink_change_detected_despite_diff_and_gitmodules_ignore_all(self):

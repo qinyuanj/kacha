@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """变更判定器（#291）：把相对比较基线的改动转换为验证计划（模式、排序任务组和命中原因）。
 
-只依赖 Python 标准库与 Git（任务组对应的命令引用 verify.py 中已声明的常量，不复制路径规则或命令清单）。
-第一阶段仅输出建议计划，workflow 与手工入口仍执行全量验证。
+只依赖 Python 标准库与 Git（任务组命令复用 verify.py 的 TASK_COMMANDS 与命令常量，不重复维护命令清单）。
+第一阶段（#311）仅报告建议计划；第二阶段（#291）由 workflow 按输出 tasks 与 task_* 选择安装和执行范围。
 """
 
 import argparse
@@ -33,17 +33,10 @@ MODE_LABELS = {"docs": "文档", "tiered": "分档", "full": "全量"}
 
 
 def _task_commands() -> dict[str, tuple[list[str], ...]]:
-    # 延迟导入 verify：第二阶段 verify.py 可在顶层 import ci_plan 而不会有循环导入。
+    # 延迟导入 verify：verify.py 在顶层 import ci_plan 而不会有循环导入；命令映射单一来源为 verify.TASK_COMMANDS。
     import verify
 
-    return {
-        "docs": (),  # 由 verify.py 进程内执行完整性 + 文档契约预检，不需要前端依赖
-        "frontend": (verify.TYPECHECK, verify.LINT_DEAD, verify.CLIENT_TEST, verify.QUALITY),
-        "backend": (verify.GO_TEST, verify.RACE),
-        "packaging": (verify.PACKAGING_TESTS,),
-        "build": (verify.DEBUG_BUILD,),
-        "e2e": (E2E_COMMAND,),
-    }
+    return {**verify.TASK_COMMANDS, "e2e": (E2E_COMMAND,)}
 
 
 def commands_for_tasks(tasks: Iterable[str], base: str | None = None) -> list[list[str]]:
@@ -97,6 +90,11 @@ FEEDBACK_SYNC_PATHS = frozenset({
     "desktop/internal/feedbackservice/feedbackservice.go",
     "client/src/ui/redaction.parity.test.ts",
     "desktop/internal/redaction/parity_test.go",
+})
+# packaging/tests/test_release_repo.py 与 test_installer_include.py 读取的 Go 端发布/安装器契约声明
+# （精确到单个文件，不扩大普通 desktop/**/*.go 的 tiered 规则）。
+RELEASE_CONTRACT_PATHS = frozenset({
+    "desktop/internal/updateservice/service.go",
 })
 
 
@@ -193,8 +191,9 @@ def _classify_single_path(path: str) -> tuple[str, str, list[str], str]:
         path.startswith("contracts/")
         or path.startswith("client/fixtures/")
         or path in FEEDBACK_SYNC_PATHS
+        or path in RELEASE_CONTRACT_PATHS
     ):
-        return "full", "shared_contract", list(TASK_ORDER), "共享契约/跨语言测试夹具或反馈跨语言同步文件（前后端与打包测试共同读取）"
+        return "full", "shared_contract", list(TASK_ORDER), "共享契约/跨语言测试夹具或跨语言同步契约文件（前后端与打包测试共同读取）"
     if path.startswith("docs/release/"):
         return "full", "release_docs", list(TASK_ORDER), "发布文档（changelog 被前端 import、单测与构建门禁共同读取）"
     if path in PRODUCT_CONFIGS:
@@ -373,14 +372,14 @@ def write_github_outputs(plan: Mapping, output_path: Path) -> None:
 
 def render_text(plan: dict) -> str:
     lines = [
-        "=== 变更验证计划（第一阶段：仅报告建议计划，CI 仍执行全量验证） ===",
+        "=== 变更验证计划（#291） ===",
         f"模式: {plan['mode']}（{MODE_LABELS[plan['mode']]}）",
         f"请求模式: {plan['requested_mode']}",
         f"比较基线: {plan['base']} ({plan['base_sha']})",
         f"merge-base: {plan['merge_base']}",
         f"比较终点: {plan['head']} ({plan['head_sha']})",
         f"建议任务组: {', '.join(plan['tasks'])}",
-        "任务组矩阵（第一阶段仅报告，不跳过任何验证）:",
+        "任务组矩阵:",
         *(
             f"  {'选中' if group in plan['tasks'] else '未选中'}  {group:<9}  {TASK_DESCRIPTIONS[group]}"
             for group in TASK_ORDER
