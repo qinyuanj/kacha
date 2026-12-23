@@ -111,18 +111,23 @@ func TestFeedbackSendSecondPassKeepsClientRedactedURLs(t *testing.T) {
 	}))
 	defer gitea.Close()
 
-	// 与前端 redactFeedbackText 对同一原文的输出一致（见 contracts/redaction-samples.json repass_samples）。
-	body := "https://<已隐藏>@example.com/a?x=1 与 https://example.com/cb?token=<已隐藏>&next=D:/Users/pub/file"
+	// 前两段是前端 redactFeedbackText 的真实输出形态（含 <已隐藏> 标记），
+	// 第三段是仍需 Go 在 Send 内兜底隐藏的明文 URL 凭据：撤掉 Send 的 redact 调用时 RawSendSecret99 会出现在 postedBody。
+	body := "https://<已隐藏>@example.com/a?x=1 与 https://example.com/cb?token=<已隐藏>&next=D:/Users/pub/file 与 https://example.com/raw?token=RawSendSecret99"
 	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", Auth: &stubAuth{token: "tok-user"}, HTTPClient: gitea.Client()})
 	if out := svc.Send(Spec{Category: "bug", Title: "链接反馈", Body: body}); !out.OK {
 		t.Fatalf("Send = %+v, want ok", out)
 	}
-	for _, kept := range []string{"https://<已隐藏>@example.com/a?x=1", "https://example.com/cb?token=", "&next=D:/Users/pub/file"} {
+	for _, kept := range []string{
+		"https://<已隐藏>@example.com/a?x=1",
+		"https://example.com/cb?token=<已隐藏>&next=D:/Users/pub/file",
+		"https://example.com/raw?token=[REDACTED]",
+	} {
 		if !strings.Contains(postedBody, kept) {
 			t.Fatalf("Send 二次脱敏后丢失 %q：%q", kept, postedBody)
 		}
 	}
-	if strings.Contains(postedBody, "token=abc") || strings.Contains(postedBody, "p%40ss") {
+	if strings.Contains(postedBody, "RawSendSecret99") {
 		t.Fatalf("Send 泄漏凭据：%q", postedBody)
 	}
 }

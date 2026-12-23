@@ -21,11 +21,8 @@ type redactionSample struct {
 }
 
 type redactionRepassSample struct {
-	Name       string   `json:"name"`
-	Text       string   `json:"text"`
-	TSRedacted string   `json:"ts_redacted"`
-	Hidden     []string `json:"hidden"`
-	Kept       []string `json:"kept"`
+	Name       string `json:"name"`
+	TSRedacted string `json:"ts_redacted"`
 }
 
 func loadRedactionRepassSamples(t *testing.T) []redactionRepassSample {
@@ -47,20 +44,16 @@ func loadRedactionRepassSamples(t *testing.T) []redactionRepassSample {
 	return fixture.RepassSamples
 }
 
-// 前端 redactFeedbackText 的真实输出再经过 Go redaction.Redact 兜底，仍须保留非敏感 URL 主体与参数。
+// 前端 redactFeedbackText 的真实输出再经过 Go redaction.Redact 兜底：
+// 已脱敏的 URL 与 <已隐藏> 标记须逐字保留，同时 Go 仍须脱敏串联文本里残余的明文凭据。
+// 末段真实秘密同时保证：把 Redact 换成恒等函数、或不再识别 <已隐藏> URL 边界，本用例都会失败。
 func TestRedactionSecondPassOnClientOutput(t *testing.T) {
 	for _, sample := range loadRedactionRepassSamples(t) {
 		t.Run(sample.Name, func(t *testing.T) {
-			got := redaction.Redact(sample.TSRedacted)
-			for _, secret := range sample.Hidden {
-				if strings.Contains(got, secret) {
-					t.Fatalf("二次脱敏后仍含 %q：%q", secret, got)
-				}
-			}
-			for _, kept := range sample.Kept {
-				if !strings.Contains(got, kept) {
-					t.Fatalf("二次脱敏破坏了前端已脱敏的 URL 片段 %q：%q", kept, got)
-				}
+			input := sample.TSRedacted + " 残余 token=GoSecondPassSecret99"
+			want := sample.TSRedacted + " 残余 token=[REDACTED]"
+			if got := redaction.Redact(input); got != want {
+				t.Fatalf("二次脱敏输出 = %q, want %q", got, want)
 			}
 		})
 	}

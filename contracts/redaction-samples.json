@@ -168,24 +168,62 @@
       "text": "https://example.com/a　https://example.net/b",
       "hidden": [],
       "kept": ["https://example.com/a　https://example.net/b"]
+    },
+    {
+      "name": "URL 敏感参数单引号值完整隐藏",
+      "text": "https://example.com/a?token='SingleQuotedSecret99'&ok=1",
+      "hidden": ["SingleQuotedSecret99", "'SingleQuotedSecret99'"],
+      "kept": ["https://example.com/a?token=", "&ok=1"]
+    },
+    {
+      "name": "URL 敏感参数逗号后半段继续隐藏",
+      "text": "https://example.com/a?token=first,second&ok=1",
+      "hidden": ["first", "second"],
+      "kept": ["https://example.com/a?token=", "&ok=1"]
+    },
+    {
+      "name": "URL 敏感参数分号后半段继续隐藏",
+      "text": "https://example.com/a?token=first;second&ok=1",
+      "hidden": ["first", "second"],
+      "kept": ["https://example.com/a?token=", "&ok=1"]
+    },
+    {
+      "name": "Windows 路径紧邻连字符标点仍脱敏",
+      "text": "路径-C:\\Users\\me\\board.md",
+      "hidden": ["C:\\Users\\me"],
+      "kept": ["路径-"]
+    },
+    {
+      "name": "孤立协议头不被当作盘符路径（对照）",
+      "text": "协议 https:// 与 http:// 说明",
+      "hidden": [],
+      "kept": ["协议 https:// 与 http:// 说明"]
     }
   ],
   "repass_samples": [
     {
       "name": "前端 userinfo 标记经 Go 兜底不破坏 URL",
-      "ts_redacted": "https://<已隐藏>@example.com/a?x=1",
       "text": "https://u:p%40ss@example.com/a?x=1",
       "ts_redacted": "https://<已隐藏>@example.com/a?x=1",
-      "hidden": ["p%40ss", "u:p"],
-      "kept": ["https://<已隐藏>@example.com/a?x=1"]
+      "hidden": ["p%40ss", "u:p"]
     },
     {
       "name": "前端查询脱敏标记后的盘符样式参数不被 Go 当本机路径",
-      "ts_redacted": "https://example.com/cb?token=<已隐藏>&next=D:/Users/pub/file",
       "text": "https://example.com/cb?token=abc&next=D:/Users/pub/file",
       "ts_redacted": "https://example.com/cb?token=<已隐藏>&next=D:/Users/pub/file",
-      "hidden": ["token=abc"],
-      "kept": ["https://example.com/cb?token=", "&next=D:/Users/pub/file"]
+      "hidden": ["token=abc"]
+    },
+    {
+      "name": "前端单引号敏感参数标记经 Go 兜底不破坏 URL",
+      "text": "https://example.com/a?token='QuotedSecret99'&ok=1",
+      "ts_redacted": "https://example.com/a?token=<已隐藏>&ok=1",
+      "hidden": ["QuotedSecret99"]
+    },
+    {
+      "name": "前端右括号与敏感参数标记经 Go 兜底不破坏",
+      "text": "(https://example.com/a?token=ParenSecret77)",
+      "ts_redacted": "(https://example.com/a?token=<已隐藏>)",
+      "hidden": ["ParenSecret77"]
     }
   ]
 }

@@ -15,7 +15,8 @@ const URL_AUTHORITY_END = /[/?#]/;
 const URL_CREDENTIAL_PREFIX = /(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)\s*[:=]\s*["']?$|bearer\s+["']?$/i;
 const SENSITIVE_EMPTY_TAIL = /[?&]([^?&#=]+)=$/;
 const QUOTED_TAIL = /^(?:"[^"]*"|'[^']*')/;
-const VALUE_CUT = /[,;)\]}"']/;
+const URL_VALUE_NEXT_URL = /[,;]https?:\/\//i;
+const TRAILING_CLOSE_PARENS = /\)*$/;
 const URL_PLACEHOLDER = /\{\{SECRET_[A-Za-z0-9_]+\}\}/gi;
 const URL_TOKEN = /(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|[0-9a-f]{40})/gi;
 const SENSITIVE_QUERY_PARAMS = new Set([
@@ -37,9 +38,16 @@ function isSensitiveParamName(rawName: string): boolean {
 }
 
 function redactParamValue(rawName: string, value: string): string {
-  if (value === HIDDEN_MARK || value === CLIENT_MARK) return `${rawName}=${value}`;
-  const cut = value.search(VALUE_CUT);
-  return `${rawName}=${HIDDEN_MARK}${cut < 0 ? '' : value.slice(cut)}`;
+  const nextUrl = URL_VALUE_NEXT_URL.exec(value);
+  if (nextUrl) {
+    return `${rawName}=${HIDDEN_MARK}${redactFeedbackText(value.slice(nextUrl.index))}`;
+  }
+  const closing = TRAILING_CLOSE_PARENS.exec(value)![0];
+  const core = value.slice(0, value.length - closing.length);
+  if (core === HIDDEN_MARK || core === CLIENT_MARK) {
+    return `${rawName}=${core}${closing}`;
+  }
+  return `${rawName}=${HIDDEN_MARK}${closing}`;
 }
 
 function redactUrlParam(param: string): string {

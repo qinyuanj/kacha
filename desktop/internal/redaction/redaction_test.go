@@ -62,6 +62,13 @@ func TestRedactUniformPatterns(t *testing.T) {
 		{"fragment param name with slash kept", "https://example.com/#a/b=1", "https://example.com/#a/b=1"},
 		{"hex token with ascii letters around kept in url", "https://example.com/t/x0123456789abcdef0123456789abcdef01234567y", "https://example.com/t/x0123456789abcdef0123456789abcdef01234567y"},
 		{"placeholder inside url redacted", "https://example.com/{{SECRET_url_key}}", "https://example.com/[REDACTED]"},
+		{"url single quoted token hidden fully", "https://example.com/a?token='QuotedSecret99'&ok=1", "https://example.com/a?token=[REDACTED]&ok=1"},
+		{"url comma inside token value hidden fully", "https://example.com/a?token=first,second&ok=1", "https://example.com/a?token=[REDACTED]&ok=1"},
+		{"url semicolon inside token value hidden fully", "https://example.com/a?token=first;second&ok=1", "https://example.com/a?token=[REDACTED]&ok=1"},
+		{"windows path after hyphen punctuation", "路径-C:\\Users\\me\\board.md", "路径-[REDACTED]"},
+		{"windows path after plus punctuation", "路径+C:\\Users\\me\\board.md", "路径+[REDACTED]"},
+		{"windows path after dot punctuation", "路径.C:\\Users\\me\\board.md", "路径.[REDACTED]"},
+		{"bare url schemes outside url span not drive path", "协议 https:// 与 http:// 说明", "协议 https:// 与 http:// 说明"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

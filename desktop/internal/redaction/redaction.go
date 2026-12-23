@@ -26,10 +26,11 @@ var (
 	urlCredentialPrefix = regexp.MustCompile(`(?i)(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)\s*[:=]\s*["']?$|bearer\s+["']?$`)
 	sensitiveEmptyTail  = regexp.MustCompile(`[?&]([^?&#=]+)=$`)
 	quotedTail          = regexp.MustCompile(`^(?:"[^"]*"|'[^']*')`)
-	valueCut            = regexp.MustCompile(`[,;)\]}"']`)
+	urlValueNextURL     = regexp.MustCompile(`(?i)[,;]https?://`)
+	trailingCloseParens = regexp.MustCompile(`\)*$`)
 	urlPlaceholder      = regexp.MustCompile(`(?i)\{\{SECRET_[A-Za-z0-9_]+\}\}`)
 	urlEmbeddedToken    = regexp.MustCompile(`(?i)(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|[0-9a-f]{40})`)
-	windowsPathInText   = regexp.MustCompile(`(^|[^A-Za-z0-9+.-])([A-Za-z]:[\\/][^\s，。；,;]+)`)
+	windowsPathInText   = regexp.MustCompile(`(^|[^A-Za-z])([A-Za-z]:[\\/][^\s，。；,;]+)`)
 
 	sensitiveQueryParams = map[string]bool{
 		"api_key": true, "apikey": true, "gateway_key": true, "gatewaykey": true,
@@ -49,14 +50,15 @@ func isSensitiveParamName(rawName string) bool {
 }
 
 func redactParamValue(rawName, value string) string {
-	if value == Marker || value == clientHiddenTag {
-		return rawName + "=" + value
+	if loc := urlValueNextURL.FindStringIndex(value); loc != nil {
+		return rawName + "=" + Marker + Redact(value[loc[0]:])
 	}
-	loc := valueCut.FindStringIndex(value)
-	if loc == nil {
-		return rawName + "=" + Marker
+	closing := trailingCloseParens.FindString(value)
+	core := value[:len(value)-len(closing)]
+	if core == Marker || core == clientHiddenTag {
+		return rawName + "=" + core + closing
 	}
-	return rawName + "=" + Marker + value[loc[0]:]
+	return rawName + "=" + Marker + closing
 }
 
 func redactURLParam(param string) string {
