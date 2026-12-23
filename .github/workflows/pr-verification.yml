@@ -3,24 +3,37 @@ name: PR Verification
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, edited]
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: 比较基线（分支名、origin/分支、标签或 commit SHA；第一阶段仅用于计划报告与质量基线）
+        required: false
+        type: string
+        default: 'main'
+      mode:
+        description: 计划模式：auto 按路径规则给出建议计划；full 强制全量计划（第一阶段两种取值都执行完整验证）
+        required: true
+        type: choice
+        options:
+          - auto
+          - full
+        default: auto
 
 permissions:
   contents: read
 
 concurrency:
-  group: pr-verify-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: pr-verify-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
     name: PR Verify
-    if: github.event.pull_request.draft == false
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}
     runs-on: windows-latest
     timeout-minutes: 60
     env:
       PYTHONUTF8: '1'
-      PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
-      PR_BASE: origin/${{ github.event.pull_request.base.ref }}
     steps:
       - name: Check out PR and full history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,9 +60,143 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: go.sum
 
-      - name: Fetch the explicit PR base
+      - name: Resolve and fetch explicit base ref
         shell: pwsh
-        run: git fetch --no-tags origin "+refs/heads/$($env:PR_BASE_REF):refs/remotes/origin/$($env:PR_BASE_REF)"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          DISPATCH_BASE_REF: ${{ inputs.base_ref }}
+          DISPATCH_MODE: ${{ inputs.mode }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+
+          function Invoke-StrictFetch([string]$Spec) {
+            git fetch --no-tags origin $Spec
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "git fetch 失败（spec=$Spec，退出码 $LASTEXITCODE）"
+              exit 1
+            }
+          }
+
+          function Test-RemoteRef([string]$Pattern) {
+            $out = git ls-remote --exit-code origin $Pattern 2>$null
+            if ($LASTEXITCODE -eq 0) { return $true }
+            if ($LASTEXITCODE -eq 2) { return $false }
+            Write-Error "git ls-remote 查询失败（pattern=$Pattern，退出码 $LASTEXITCODE）"
+            exit 1
+          }
+
+          function Get-CommitSha([string]$FullRef) {
+            $sha = git rev-parse --verify --quiet "$FullRef`^{commit}"
+            if ($LASTEXITCODE -ne 0 -or -not $sha) {
+              Write-Error "无法把 $FullRef 解析为提交（基线缺失或目标不是 commit）"
+              exit 1
+            }
+            $resolved = ($sha | Out-String).Trim()
+            if ($resolved -notmatch '^[0-9a-fA-F]{40}$') {
+              Write-Error "解析 $FullRef 得到的 SHA 非法：$resolved"
+              exit 1
+            }
+            return $resolved.ToLowerInvariant()
+          }
+
+          function Resolve-HexPrefixCommitSha([string]$HexInput) {
+            $lowerHex = $HexInput.ToLowerInvariant()
+            $out = git rev-parse "--disambiguate=$lowerHex" 2>$null
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "git rev-parse --disambiguate=$lowerHex 失败（退出码 $LASTEXITCODE）"
+              exit 1
+            }
+            $oids = @($out | ForEach-Object { "$_".Trim() } | Where-Object { $_ -ne '' })
+            if ($oids.Count -ne 1 -or $oids[0] -notmatch '^[0-9a-fA-F]{40}$') {
+              Write-Error "短 SHA/前缀 '$HexInput' 在对象库中匹配到 $($oids.Count) 个 OID（须恰好唯一匹配 1 个对象，拒绝同名 tag 劫持）"
+              exit 1
+            }
+            $oid = $oids[0].ToLowerInvariant()
+            $objType = (git cat-file -t $oid 2>$null | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or $objType -ne 'commit') {
+              Write-Error "对象 '$HexInput'（解析为 $oid）类型为 '$objType'，不是 commit"
+              exit 1
+            }
+            return $oid
+          }
+
+          $hexInput = $null
+          if ($env:EVENT_NAME -eq 'pull_request') {
+            $branchRef = $env:PR_BASE_REF
+            if ([string]::IsNullOrWhiteSpace($branchRef) -or $branchRef.StartsWith('-') -or $branchRef -match '[\s~^:?*\[\\]') {
+              Write-Error "非法 PR 目标分支名：$branchRef"
+              exit 1
+            }
+            Invoke-StrictFetch "+refs/heads/${branchRef}:refs/remotes/origin/${branchRef}"
+            $fullRef = "refs/remotes/origin/${branchRef}"
+            $planMode = 'auto'
+          } else {
+            $requested = $env:DISPATCH_BASE_REF
+            if ([string]::IsNullOrWhiteSpace($requested)) { $requested = 'main' }
+            $requested = $requested.Trim()
+            if ($requested.StartsWith('-') -or $requested -match '[\s~^:?*\[\\]') {
+              Write-Error "非法比较基线 base_ref：$requested"
+              exit 1
+            }
+            $planMode = $env:DISPATCH_MODE
+            if ([string]::IsNullOrWhiteSpace($planMode)) { $planMode = 'auto' }
+
+            # 与 ci_plan.py _resolve_commit 完全一致的优先级：裸 7–40 位 hex 一律先按对象库 OID 解析，不查远端/本地分支与 tag；
+            # 只有完整 refs/heads/...、refs/tags/...、origin/<branch> 或非纯 hex 裸名才按引用解析。
+            if ($requested -match '^[0-9a-fA-F]{7,40}$') {
+              if ($requested.Length -eq 40) {
+                $existing = @(git rev-parse "--disambiguate=$($requested.ToLowerInvariant())" 2>$null)
+                if ($LASTEXITCODE -ne 0 -or $existing.Count -eq 0) {
+                  Invoke-StrictFetch $requested
+                }
+              }
+              $hexInput = $requested
+            } elseif ($requested.StartsWith('origin/')) {
+              $branchName = $requested.Substring(7)
+              if ([string]::IsNullOrWhiteSpace($branchName)) {
+                Write-Error "非法 origin/ 分支基线：$requested"
+                exit 1
+              }
+              Invoke-StrictFetch "+refs/heads/${branchName}:refs/remotes/origin/${branchName}"
+              $fullRef = "refs/remotes/origin/${branchName}"
+            } elseif ($requested.StartsWith('refs/heads/')) {
+              $branchName = $requested.Substring(11)
+              Invoke-StrictFetch "+refs/heads/${branchName}:refs/remotes/origin/${branchName}"
+              $fullRef = "refs/remotes/origin/${branchName}"
+            } elseif ($requested.StartsWith('refs/tags/')) {
+              $tagName = $requested.Substring(10)
+              Invoke-StrictFetch "+refs/tags/${tagName}:refs/tags/${tagName}"
+              $fullRef = "refs/tags/${tagName}"
+            } elseif ($requested.StartsWith('refs/')) {
+              Invoke-StrictFetch "+${requested}:refs/remotes/ci-plan-dispatch/base"
+              $fullRef = 'refs/remotes/ci-plan-dispatch/base'
+            } else {
+              if (Test-RemoteRef "refs/heads/${requested}") {
+                Invoke-StrictFetch "+refs/heads/${requested}:refs/remotes/origin/${requested}"
+                $fullRef = "refs/remotes/origin/${requested}"
+              } elseif (Test-RemoteRef "refs/tags/${requested}") {
+                Invoke-StrictFetch "+refs/tags/${requested}:refs/tags/${requested}"
+                $fullRef = "refs/tags/${requested}"
+              } else {
+                Write-Error "无法解析比较基线 base_ref='$requested'（不是可获取的分支、标签或 commit SHA）"
+                exit 1
+              }
+            }
+          }
+
+          # 固定为 40 位 commit SHA 传给 ci_plan.py 与 verify.py --base，彻底杜绝同名 tag 劫持缩写引用。
+          if ($null -ne $hexInput) {
+            $baseSha = Resolve-HexPrefixCommitSha $hexInput
+            $fullRef = $baseSha
+          } else {
+            $baseSha = Get-CommitSha $fullRef
+          }
+          Write-Host "比较基线：$fullRef（固定提交 SHA $baseSha）；计划请求模式：$planMode（第一阶段仅报告计划，仍执行全量验证）"
+          "PLAN_BASE=$baseSha" >> $env:GITHUB_ENV
+          "PLAN_BASE_REF=$fullRef" >> $env:GITHUB_ENV
+          "PLAN_MODE=$planMode" >> $env:GITHUB_ENV
 
       - name: Install locked client dependencies
         run: npm --prefix client ci
@@ -116,10 +263,60 @@ jobs:
               environment.write(f"UML_VIEWER_BIN={binary.resolve()}\n")
           print(f"Verified {PACKAGE}@{VERSION}: {integrity}")
 
-      - name: Run PR verification against its actual base
+      - name: Report advisory verification plan (phase 1)
+        id: plan
+        shell: python
+        run: |
+          import json
+          import os
+          import subprocess
+          import sys
+
+          run = subprocess.run(
+              [sys.executable, "packaging/ci_plan.py", "--base", os.environ["PLAN_BASE"],
+               "--mode", os.environ["PLAN_MODE"], "--github-output", "--format", "json"],
+              capture_output=True, text=True, encoding="utf-8",
+          )
+          if run.returncode != 0:
+              sys.stderr.write(run.stderr)
+              raise SystemExit(f"变更判定器失败（退出码 {run.returncode}），拒绝降级或继续")
+
+          plan = json.loads(run.stdout)
+          tasks = plan["tasks"]
+          print(f"建议计划模式：{plan['mode']}（请求模式：{plan['requested_mode']}）")
+          print(f"建议任务组：{', '.join(tasks)}")
+          print(f"比较基线：{os.environ.get('PLAN_BASE_REF', plan['base'])}（固定提交 {plan['base_sha']}）")
+          print(f"merge-base：{plan['merge_base']}，head：{plan['head_sha']}")
+          # 文件名可能含换行等控制字符：展示与 Markdown 中单行化，避免伪造日志命令或破坏摘要结构。
+          clean_reasons = [r.replace("\r", " ").replace("\n", " ") for r in plan["reasons"]]
+          print("命中原因与路径分类：")
+          for reason in clean_reasons:
+              print(f"  - {reason}")
+          print("第一阶段：以上仅为建议计划，后续仍执行完整 verify.py 与浏览器 E2E。")
+
+          lines = [
+              "## 变更验证计划（#291 第一阶段：仅报告，仍执行完整验证）",
+              "",
+              f"- 计划模式：`{plan['mode']}`（请求模式：`{plan['requested_mode']}`）",
+              f"- 建议任务组：`{', '.join(tasks)}`",
+              f"- 比较基线：`{os.environ.get('PLAN_BASE_REF', plan['base'])}`（固定提交 `{plan['base_sha']}`）",
+              f"- merge-base：`{plan['merge_base']}`，head：`{plan['head_sha']}`",
+              "- **第一阶段实际执行：完整 `verify.py` 全量门禁 + Playwright Chromium E2E，不按建议计划跳过任何步骤。**",
+              "",
+              "### 命中原因与路径分类",
+              "",
+              *(f"- {reason}" for reason in clean_reasons),
+              "",
+          ]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8", newline="\n") as summary:
+              summary.write("\n".join(lines))
+
+      - name: Run full verification against resolved base (phase 1)
         shell: pwsh
         run: |
-          python packaging/verify.py --base $env:PR_BASE
+          Write-Host "第一阶段：建议计划任务组见上方报告，本步骤仍运行完整 verify.py（含 typecheck/lint:dead、全量 Vitest LCOV、质量门禁、打包单测、Go 测试与 -race、debug 构建）。"
+          Write-Host "verify.py --base 使用固定 40 位基线提交：$env:PLAN_BASE（来自 $env:PLAN_BASE_REF）"
+          python packaging/verify.py --base $env:PLAN_BASE
 
       - name: Configure Playwright browser cache path
         shell: pwsh
