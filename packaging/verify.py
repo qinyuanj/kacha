@@ -228,6 +228,8 @@ def documentation_problems(root: Path) -> list[str]:
                 items += 1
         if items == 0:
             problems.append(f"{release_gate.CHANGELOG.as_posix()} 中 {version} 一节没有可显示条目")
+        for problem in release_gate.changelog_review_problems(section):
+            problems.append(f"{release_gate.CHANGELOG.as_posix()} 当前版本审查失败：{problem}")
 
     adr_text = ""
     adr_files = sorted((root / "docs" / "adr").glob("0027-*.md"))

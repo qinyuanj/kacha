@@ -6,6 +6,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from release_gate import (  # noqa: E402
+    MAX_CHANGELOG_ITEM_LENGTH,
     check_release_notes,
     desktop_version,
     parse_config_version,
@@ -61,6 +62,22 @@ class ReleaseNotesGateTest(unittest.TestCase):
 
     def test_items_of_other_versions_do_not_count(self):
         self.assert_rejected("# 1.5.0\n\n# 1.4.0\n\n## 新增\n\n- 旧版本的一条。\n")
+
+    def test_rejects_a_long_item(self):
+        self.assert_rejected(
+            "# 1.5.0\n\n## 改进\n\n- " + "字" * (MAX_CHANGELOG_ITEM_LENGTH + 1) + "\n"
+        )
+
+    def test_rejects_implementation_details(self):
+        message = self.assert_rejected(
+            "# 1.5.0\n\n## 修复\n\n- 修复 token 过期后无法发送反馈的问题。\n"
+        )
+        self.assertIn("技术细节", message)
+
+    def test_rejects_too_many_items(self):
+        notes = "# 1.5.0\n\n## 改进\n\n" + "\n".join(f"- 第 {index} 条。" for index in range(6)) + "\n"
+        message = self.assert_rejected(notes)
+        self.assertIn("不能超过 5 条", message)
 
 
 class ReleaseNotesSourceTest(unittest.TestCase):

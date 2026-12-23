@@ -6,6 +6,20 @@ import re
 
 CHANGELOG = Path("docs") / "release" / "changelog.md"
 CHANGELOG_GROUPS = ("新增", "改进", "修复")
+MAX_CHANGELOG_ITEMS = 5
+MAX_CHANGELOG_ITEM_LENGTH = 72
+TECHNICAL_CHANGELOG_TERMS = (
+    "token",
+    "OAuth",
+    "HTTP",
+    "API",
+    "502",
+    "局域网",
+    "网关",
+    "代理",
+    "凭据",
+    "Gitea",
+)
 DESKTOP_CONFIG = Path("mygo.config.ts")
 def parse_config_version(text: str) -> str | None:
     """从普通对象配置里取唯一的 version 声明。"""
@@ -53,8 +67,31 @@ def release_notes_section(root: Path, version: str) -> str:
     return f"# {version}\n\n{body}\n" if body else f"# {version}\n"
 
 
+def changelog_review_problems(section: list[str]) -> list[str]:
+    """检查当前更新说明是否克制、简练，并面向非技术用户。"""
+    problems: list[str] = []
+    group = None
+    items = 0
+    for line in section:
+        if line.startswith("## "):
+            group = line[3:].strip()
+        elif group in CHANGELOG_GROUPS and line.startswith("- ") and line[2:].strip():
+            items += 1
+            item = line[2:].strip()
+            if len(item) > MAX_CHANGELOG_ITEM_LENGTH:
+                problems.append(
+                    f"第 {items} 条有 {len(item)} 个字符，不能超过 {MAX_CHANGELOG_ITEM_LENGTH} 个字符"
+                )
+            terms = [term for term in TECHNICAL_CHANGELOG_TERMS if term.lower() in item.lower()]
+            if terms:
+                problems.append(f"第 {items} 条含技术细节：{', '.join(terms)}")
+    if items > MAX_CHANGELOG_ITEMS:
+        problems.append(f"共有 {items} 条，不能超过 {MAX_CHANGELOG_ITEMS} 条")
+    return problems
+
+
 def check_release_notes(root: Path, version: str) -> None:
-    """当前版本节的「新增 / 改进 / 修复」下至少有一条，不把 HTML 注释算内容。"""
+    """当前版本节必须通过格式和面向用户的更新说明审查。"""
     text = (root / CHANGELOG).read_text(encoding="utf-8")
     section = changelog_section(text, version)
     where = f"更新说明 {CHANGELOG.as_posix()}"
@@ -69,6 +106,9 @@ def check_release_notes(root: Path, version: str) -> None:
             items += 1
     if items == 0:
         raise SystemExit(f"{where} 中 {version} 一节没有条目：至少在「新增 / 改进 / 修复」之一下写一条")
+    problems = changelog_review_problems(section)
+    if problems:
+        raise SystemExit(f"{where} 中 {version} 一节未通过审查：" + "；".join(problems))
 
 
 def validate_release_assets(manifest: dict[str, object], expected_version: str) -> None:
