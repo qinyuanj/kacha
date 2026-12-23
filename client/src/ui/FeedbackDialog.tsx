@@ -39,7 +39,12 @@ function formatVersionLabel(version: string, build: string): string {
   return build && build !== version ? `${version}（${build}）` : version;
 }
 
-function feedbackClipboardText(spec: FeedbackSpec): string {
+export function feedbackSubmitterLabel(auth: Pick<FeedbackAuthStatus, 'user_id' | 'user_name'>): string {
+  if (auth.user_id && auth.user_name?.trim()) return `${auth.user_name.trim()}（ID: ${auth.user_id}）`;
+  return '当前 Gitea 授权账号';
+}
+
+function feedbackClipboardText(spec: FeedbackSpec, submitter: string): string {
   return [
     `标题：${spec.title || '（无）'}`,
     `分类：${feedbackCategoryLabel(spec.category)}`,
@@ -47,7 +52,7 @@ function feedbackClipboardText(spec: FeedbackSpec): string {
     `版本：${formatVersionLabel(spec.version, spec.build)}`,
     `系统：${formatSystemLabel(spec.os)}`,
     `当前画板：${spec.board_name || '（未打开画板）'}`,
-    `提交者：${spec.contact ?? '匿名'}`,
+    `提交者：${submitter}`,
     `截图：${spec.screenshots?.length ? spec.screenshots.map((a) => a.name).join('、') : '（无）'}`,
     `诊断包：${spec.diagnostics_pack?.name ?? '（未附带）'}`,
   ].join('\n');
@@ -99,13 +104,11 @@ interface FeedbackSpecInput {
   version: string;
   build: string;
   boardName: string;
-  contact: string;
   screenshots: FeedbackAttachment[];
   diagnosticsPack: FeedbackAttachment | null;
 }
 
 function feedbackSpecOf(input: FeedbackSpecInput): FeedbackSpec {
-  const contact = input.contact.trim();
   return {
     title: redactFeedbackText(input.title.trim()),
     category: input.category,
@@ -114,7 +117,6 @@ function feedbackSpecOf(input: FeedbackSpecInput): FeedbackSpec {
     build: input.build,
     os: navigator.userAgent,
     board_name: feedbackBoardName(input.boardName),
-    ...(contact ? { contact } : {}),
     ...(input.screenshots.length ? { screenshots: input.screenshots } : {}),
     ...(input.diagnosticsPack ? { diagnostics_pack: input.diagnosticsPack } : {}),
   };
@@ -191,7 +193,6 @@ interface FeedbackFormProps {
   title: string; setTitle: Setter<string>;
   category: string; setCategory: Setter<string>;
   body: string; setBody: Setter<string>;
-  contact: string; setContact: Setter<string>;
   auth: FeedbackAuthStatus; authBusy: boolean; authUrl: string; authMessage: string; onAuthStart(): void;
   screenshots: FeedbackAttachment[]; setScreenshots: Setter<FeedbackAttachment[]>;
   diagnosticsPack: FeedbackAttachment | null; attachmentError: string;
@@ -207,7 +208,11 @@ function FeedbackAuthRow(props: FeedbackAuthRowProps) {
   return (
     <div className='form-row feedback-auth'>
       {props.auth.authorized ? (
-        <span className='form-row-hint'>已完成授权，可直接提交反馈。</span>
+        <span className='form-row-hint'>
+          {props.auth.user_name && props.auth.user_id
+            ? `将以 ${props.auth.user_name}（ID: ${props.auth.user_id}）的身份提交反馈。`
+            : '已完成授权，将以 Gitea 账号身份提交反馈。'}
+        </span>
       ) : (
         <>
           <button type='button' onClick={props.onStart} disabled={props.busy || props.auth.pending}>{props.auth.pending ? '等待授权…' : '一键授权 Gitea'}</button>
@@ -234,10 +239,6 @@ function FeedbackForm(props: FeedbackFormProps) {
       <label className='form-row'>
         <span className='form-row-label'>正文</span>
         <textarea value={props.body} onChange={(event) => props.setBody(event.target.value)} rows={8} />
-      </label>
-      <label className='form-row'>
-        <span className='form-row-label'>称呼或联系方式（可选，默认匿名）</span>
-        <input value={props.contact} placeholder='匿名' onChange={(event) => props.setContact(event.target.value)} />
       </label>
       <FeedbackAuthRow auth={props.auth} busy={props.authBusy} url={props.authUrl} message={props.authMessage} onStart={props.onAuthStart} />
       <div className='form-row feedback-pick-row'>
@@ -274,7 +275,7 @@ interface FeedbackPreviewProps {
   title: string; setTitle: Setter<string>;
   category: string; setCategory: Setter<string>;
   body: string; setBody: Setter<string>;
-  spec: FeedbackSpec; attachmentSummary: string;
+  spec: FeedbackSpec; submitter: string; attachmentSummary: string;
   sending: boolean; onBack(): void; onClose(): void; onSend(): void;
 }
 
@@ -304,7 +305,7 @@ function FeedbackPreview(props: FeedbackPreviewProps) {
           <p className='feedback-preview-meta'>附带环境信息：版本 {formatVersionLabel(props.spec.version, props.spec.build)}、系统 {formatSystemLabel(props.spec.os)}、当前画板 {props.spec.board_name || '（未打开画板）'}；只含画板名字，不含路径或密钥。</p>
           <p className='feedback-token-notice'>{FEEDBACK_TOKEN_NOTICE}</p>
           <p className='feedback-token-scope'>{FEEDBACK_TOKEN_SCOPE}</p>
-          <p className='feedback-line'>提交者：{props.spec.contact ?? '匿名'}</p>
+          <p className='feedback-line'>提交者：{props.submitter}</p>
           <p className='feedback-line'>附件摘要：{props.attachmentSummary}。</p>
         </div>
       </div>
@@ -372,7 +373,6 @@ export function FeedbackDialog({ version, build, boardName, onClose }: FeedbackD
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<string>(FEEDBACK_CATEGORIES[0].code);
   const [body, setBody] = useState('');
-  const [contact, setContact] = useState('');
   const authView = useFeedbackAuth(port);
   const [screenshots, setScreenshots] = useState<FeedbackAttachment[]>([]);
   const [diagnosticsPack, setDiagnosticsPack] = useState<FeedbackAttachment | null>(null);
@@ -386,7 +386,8 @@ export function FeedbackDialog({ version, build, boardName, onClose }: FeedbackD
   const dismiss = sending ? undefined : onClose;
   const modalProps = useModalFocus({ onClose: dismiss, initialFocusRef: closeRef });
 
-  const spec = feedbackSpecOf({ title, category, body, version, build, boardName, contact, screenshots, diagnosticsPack });
+  const spec = feedbackSpecOf({ title, category, body, version, build, boardName, screenshots, diagnosticsPack });
+  const submitter = feedbackSubmitterLabel(authView.auth);
   const attachmentSummary = [
     screenshots.length ? `截图 ${screenshots.length} 张（${screenshots.map((a) => a.name).join('、')}）` : '截图 0 张（无）',
     `诊断包 ${diagnosticsPack?.name ?? '未附带'}`,
@@ -398,7 +399,7 @@ export function FeedbackDialog({ version, build, boardName, onClose }: FeedbackD
   const send = (request: FeedbackSpec) => sendFeedback(port, request, sending, setSending, setOutcome, setStep, setSubmittedSpec);
   const editAgain = () => { setOutcome(null); setCopied(false); setStep('form'); };
   const reauth = () => { authView.restart(); editAgain(); };
-  const copyContent = async () => { await port.media.copyText(feedbackClipboardText(submittedSpec ?? spec)); setCopied(true); };
+  const copyContent = async () => { await port.media.copyText(feedbackClipboardText(submittedSpec ?? spec, submitter)); setCopied(true); };
 
   return (
     <div className='modal-backdrop' onMouseDown={(event) => closeOnBackdrop(event, dismiss)}>
@@ -407,8 +408,8 @@ export function FeedbackDialog({ version, build, boardName, onClose }: FeedbackD
           <h2 id='feedback-title'>反馈</h2>
           <button ref={closeRef} className='icon-button' aria-label='关闭反馈' disabled={sending} onClick={onClose}><CloseIcon /></button>
         </div>
-        {step === 'form' && <FeedbackForm title={title} setTitle={setTitle} category={category} setCategory={setCategory} body={body} setBody={setBody} contact={contact} setContact={setContact} screenshots={screenshots} setScreenshots={setScreenshots} diagnosticsPack={diagnosticsPack} attachmentError={attachmentError} onPick={() => void pick()} onToggleDiagnostics={(pressed) => void toggle(pressed)} auth={authView.auth} authBusy={authView.busy} authUrl={authView.url} authMessage={authView.message} onAuthStart={authView.start} onClose={onClose} onPreview={() => setStep('preview')} />}
-        {step === 'preview' && <FeedbackPreview title={title} setTitle={setTitle} category={category} setCategory={setCategory} body={body} setBody={setBody} spec={spec} attachmentSummary={attachmentSummary} sending={sending} onBack={() => setStep('form')} onClose={onClose} onSend={() => void send(spec)} />}
+        {step === 'form' && <FeedbackForm title={title} setTitle={setTitle} category={category} setCategory={setCategory} body={body} setBody={setBody} screenshots={screenshots} setScreenshots={setScreenshots} diagnosticsPack={diagnosticsPack} attachmentError={attachmentError} onPick={() => void pick()} onToggleDiagnostics={(pressed) => void toggle(pressed)} auth={authView.auth} authBusy={authView.busy} authUrl={authView.url} authMessage={authView.message} onAuthStart={authView.start} onClose={onClose} onPreview={() => setStep('preview')} />}
+        {step === 'preview' && <FeedbackPreview title={title} setTitle={setTitle} category={category} setCategory={setCategory} body={body} setBody={setBody} spec={spec} submitter={submitter} attachmentSummary={attachmentSummary} sending={sending} onBack={() => setStep('form')} onClose={onClose} onSend={() => void send(spec)} />}
         {step === 'receipt' && outcome && <FeedbackReceipt outcome={outcome} copied={copied} sending={sending} onClose={onClose} onEditAgain={editAgain} onCopy={() => void copyContent()} onRetry={() => void send(submittedSpec ?? spec)} onReauth={reauth} />}
       </div>
     </div>

@@ -26,7 +26,7 @@ const (
 	DefaultGiteaBase    = "http://lzxsvn:3000"
 	DefaultRedirectURL  = "http://127.0.0.1:53682/callback"
 	DefaultClientID     = "adfb6d0e-6651-4b06-af76-987c2eea9e69"
-	DefaultScopes       = "read:repository write:issue"
+	DefaultScopes       = "read:user read:repository write:issue"
 	MessageAuthorized   = "已完成 Gitea 授权"
 	MessagePending      = "正在浏览器里完成 Gitea 授权"
 	MessageUnauthorized = "尚未完成 Gitea 授权"
@@ -111,6 +111,8 @@ type Status struct {
 	Authorized bool   `json:"authorized"`
 	Pending    bool   `json:"pending"`
 	Message    string `json:"message"`
+	UserID     int64  `json:"user_id,omitempty"`
+	UserName   string `json:"user_name,omitempty"`
 }
 
 type Start struct {

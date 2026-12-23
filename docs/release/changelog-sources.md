@@ -2,7 +2,7 @@
 
 `docs/release/changelog.md` 是当前与历史更新说明的唯一展示源；产品版本仍只由仓库根 `mygo.config.ts` 声明。本文件只记录恢复来源与核对结果，不参与构建取版本，也不另设产品版本线。
 
-历史条目保留发布当时的语境；旧说明中关于网页版、旧桌面壳、归档、整理、自动更新和生成能力的描述，不构成当前 MyGo / Go 桌面已经交付这些能力的证据。当前能力看 `changelog.md` 的 1.8.0–1.9.4 节和桌面端口测试（2026-12-23 更正）。
+历史条目保留发布当时的语境；旧说明中关于网页版、旧桌面壳、归档、整理、自动更新和生成能力的描述，不构成当前 MyGo / Go 桌面已经交付这些能力的证据。当前能力看 `changelog.md` 的 1.8.0–1.9.5 节和桌面端口测试（2026-12-23 更正）。
 
 2026-12-23：升版至 `1.9.4`；修复反馈 OAuth access token 一小时过期后未自动续期、仍报「Gitea token 无效或权限不足」的问题，凭据改存 access token / refresh token / expires_at 并由 Go 侧单飞自动续期；旧版过期裸 token 与刷新被拒场景正确回到可重新授权状态，失败回执提供「重新授权 Gitea」入口。
 
@@ -30,6 +30,7 @@
 
 | 版本 | 恢复来源 | 核对结果 |
 | --- | --- | --- |
+| 1.9.5 | owner 要求反馈提交不再匿名，改为读取本机 Gitea token 解析用户 ID 与自定义名称展示到反馈里，计入下一版本并走 PR 合入 | 桌面用 token 调 `/api/v1/user` 取 `id` 与 `full_name`（空则回退 `login`），OAuth scope 补 `read:user`；解析不到身份不建单、旧 token 缺 scope 引导重新授权，预览与 issue 均展示名称与 ID。新增 Go 与前端契约测试，`python packaging\verify.py` 通过，PR CI 通过后合入。 |
 | 1.9.4 | owner 2026-12-23 反馈发送报「Gitea token 无效或权限不足」，诊断后要求走 PR 合入发版 | 本机凭据 JWT `exp - iat = 3600` 且真实 Gitea 返回 401 已核实；过期自动续期、旧裸 token 可重新授权、刷新被拒回未授权与回执重新授权按钮测试先红后绿，`python packaging\verify.py --quality` 通过，PR CI（含 Playwright E2E）通过后合入并签名发布。 |
 | 1.9.3 | GitHub qinyuanj/kacha #292 与 PR #293（owner 本人真机复现：系统代理开启且 NO_PROXY 不含 lzxsvn 时检查更新报「列出发行返回 502」，同源问题覆盖反馈与局域网模型网关） | 共享策略与 updateservice / feedbackservice / feedbackauth / gateway 假代理契约测试（NO_PROXY 清空、假代理返回 502 下局域网直连成功、公网仍遵循代理）由 PR #293 验证合入；本次 Release Prep PR 路径门禁与 changelog.test.ts 通过、云端 PR Verify（含 Playwright E2E）通过后合入并签名发布。 |
 | 1.9.2 | owner 2026-12-12 要求：千问与 HappyWan 帮助文档迁至百炼文档站域名，并去掉视频模型分类后的「经济」标签后走 PR 合入发版 | 百炼文档链接均实测 HTTP 200 可访问；模型下拉「视频」分组与说明浮层契约通过 `python packaging\verify.py --quality` 与 Playwright E2E，走 PR CI 验证后合入并签名发布。 |

@@ -30,6 +30,10 @@ func TestFeedbackSendAuthRedactionAndDedup(t *testing.T) {
 	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		authHeader = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/user" {
+			_, _ = w.Write([]byte(`{"id":7,"login":"artist","full_name":"小画师"}`))
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/issues") {
 			var payload map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&payload)
@@ -74,9 +78,61 @@ func TestFeedbackSendAuthRedactionAndDedup(t *testing.T) {
 	if !o.OK || o.Number != 7 || !strings.Contains(authHeader, "tok-secret") || issueTitle != "崩溃" || strings.Contains(issueBody, "sk-secret") || attachments != 1 {
 		t.Fatalf("Send = %+v, auth=%q title=%q body=%q att=%d", o, authHeader, issueTitle, issueBody, attachments)
 	}
+	if !strings.Contains(issueBody, "- 提交者：小画师（ID: 7）") || strings.Contains(issueBody, "匿名") {
+		t.Fatalf("issue body submitter = %q, want Gitea user id and full name without anonymous", issueBody)
+	}
+	if st := svc.AuthStatus(); st.UserID != 7 || st.UserName != "小画师" {
+		t.Fatalf("AuthStatus = %+v, want Gitea identity", st)
+	}
 	// 2 分钟内重复提交返回 duplicate
 	if dup := svc.Send(spec); dup.Kind != "duplicate" {
 		t.Fatalf("dup = %+v", dup)
+	}
+}
+
+func TestFeedbackSubmitterFallsBackToLoginAndNeverSubmitsWithoutUser(t *testing.T) {
+	userStatus := http.StatusOK
+	fullName := ""
+	issuePosts := 0
+	lastBody := ""
+	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/user":
+			if r.Header.Get("Authorization") != "token tok-user" {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"message":"unauthorized"}`))
+				return
+			}
+			w.WriteHeader(userStatus)
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 11, "login": "artist", "full_name": fullName})
+		case "/api/v1/repos/org/repo/issues":
+			issuePosts++
+			var payload map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			lastBody, _ = payload["body"].(string)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"number":1,"html_url":"http://gitea/issues/1"}`))
+		default:
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	defer gitea.Close()
+
+	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", Auth: &stubAuth{token: "tok-user"}, HTTPClient: gitea.Client()})
+	if out := svc.Send(Spec{Category: "bug", Body: "回退到 login"}); !out.OK {
+		t.Fatalf("Send with empty full_name = %+v", out)
+	}
+	if !strings.Contains(lastBody, "- 提交者：artist（ID: 11）") {
+		t.Fatalf("fallback submitter body = %q, want login fallback", lastBody)
+	}
+
+	issuePosts = 0
+	svc2 := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", Auth: &stubAuth{token: "tok-user"}, HTTPClient: gitea.Client()})
+	userStatus = http.StatusForbidden
+	out := svc2.Send(Spec{Category: "bug", Body: "缺少 read:user 权限"})
+	if out.OK || out.Kind != KindUnauthorized || issuePosts != 0 {
+		t.Fatalf("Send without user scope = %+v, issuePosts=%d, want unauthorized and no anonymous issue", out, issuePosts)
 	}
 }
 
@@ -112,6 +168,10 @@ func TestSendWithExpiredOAuthTokenRefreshesInsteadOfUnauthorized(t *testing.T) {
 	mux.HandleFunc("/api/v1/repos/org/repo/labels", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`[]`))
+	})
+	mux.HandleFunc("/api/v1/user", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":3,"login":"refreshed","full_name":"续期用户"}`))
 	})
 	mux.HandleFunc("/api/v1/repos/org/repo/issues", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "token "+freshToken {

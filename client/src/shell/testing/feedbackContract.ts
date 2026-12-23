@@ -10,7 +10,6 @@ export const FEEDBACK_SPEC: FeedbackSpec = {
   build: "20261121",
   os: "Windows 11",
   board_name: "角色设定",
-  contact: "artist@example.com",
   screenshots: [{ name: "画面.png", content_type: "image/png", data: "iVBORw0KGgo=" }],
   diagnostics_pack: { name: "diagnostics.zip", content_type: "application/zip", data: "UEsDBA==" },
 };
@@ -58,7 +57,7 @@ export function feedbackPortContract(name: string, createHarness: (outcome: Feed
       }
     });
 
-    it("send(spec) 把标题、分类、正文、环境、画板名、联系方式与附件原样交下去", async () => {
+    it("send(spec) 把标题、分类、正文、环境、画板名与附件原样交下去", async () => {
       const harness = await createHarness(FEEDBACK_SUCCESS);
       await harness.port.feedback.send(FEEDBACK_SPEC);
       expect(harness.lastSpec()).toEqual(FEEDBACK_SPEC);

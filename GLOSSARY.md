@@ -229,5 +229,5 @@ _Avoid_：进阶选项、系统设置、设置
 _Avoid_：报错上报、工单、客服留言
 
 **用户自带 token**：
-提交反馈的用户本人的 Gitea 写凭据，由用户通过 Gitea OAuth 一键授权取得；token 只落本机受保护存储，发送时由桌面本机服务直接用于 Gitea API 鉴权，不进入页面、仓库或测试夹具。权限限于对 `kacha-feedback` 仓库建 issue、写评论/标签与上传附件。
+提交反馈的用户本人的 Gitea 写凭据，由用户通过 Gitea OAuth 一键授权取得；token 只落本机受保护存储，发送时由桌面本机服务直接用于 Gitea API 鉴权，不进入页面、仓库或测试夹具。权限限于读取本人账号 ID 与名称（`read:user`），以及对 `kacha-feedback` 仓库建 issue、写评论/标签与上传附件；反馈提交者据此解析为 Gitea 用户自定义名称与 ID，不再匿名。
 _Avoid_：服务端 token、统一写凭据、共享 token

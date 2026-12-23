@@ -70,7 +70,6 @@ type Spec struct {
 	Build     string `json:"build"`
 	OS        string `json:"os"`
 	BoardName string `json:"board_name"`
-	Contact   string `json:"contact,omitempty"`
 
 	Screenshots     []Attachment `json:"screenshots,omitempty"`
 	DiagnosticsPack *Attachment  `json:"diagnostics_pack,omitempty"`
@@ -119,6 +118,11 @@ type Service struct {
 	dedup    map[string]dedupEntry
 	inflight map[string]*inflightCall
 	resetGen uint64
+
+	userMu        sync.Mutex
+	userTokenHash [32]byte
+	cachedUser    giteaUser
+	hasCachedUser bool
 }
 
 func New(cfg Config) *Service {
@@ -166,7 +170,6 @@ func contentFingerprint(token string, spec Spec) string {
 	writeHashString(h, spec.Build)
 	writeHashString(h, spec.OS)
 	writeHashString(h, spec.BoardName)
-	writeHashString(h, spec.Contact)
 
 	var countBuf [8]byte
 	binary.BigEndian.PutUint64(countBuf[:], uint64(len(spec.Screenshots)))
@@ -191,7 +194,21 @@ func (s *Service) AuthStatus() feedbackauth.Status {
 	if s.auth == nil {
 		return feedbackauth.Status{Message: feedbackauth.MessageUnauthorized}
 	}
-	return s.auth.Status()
+	status := s.auth.Status()
+	if !status.Authorized || status.Pending {
+		return status
+	}
+	token, err := s.auth.Token()
+	if err != nil || strings.TrimSpace(token) == "" {
+		return status
+	}
+	user, err := s.resolveUser(strings.TrimSpace(token))
+	if err != nil {
+		return status
+	}
+	status.UserID = user.ID
+	status.UserName = user.displayName()
+	return status
 }
 
 func (s *Service) AuthStart() feedbackauth.Start {
@@ -206,10 +223,31 @@ func (s *Service) AuthReset() error {
 	s.dedup = map[string]dedupEntry{}
 	s.resetGen++
 	s.mu.Unlock()
+	s.userMu.Lock()
+	s.hasCachedUser = false
+	s.cachedUser = giteaUser{}
+	s.userMu.Unlock()
 	if s.auth == nil {
 		return nil
 	}
 	return s.auth.Reset()
+}
+
+func (s *Service) resolveUser(token string) (giteaUser, error) {
+	tokenHash := sha256.Sum256([]byte(token))
+	s.userMu.Lock()
+	defer s.userMu.Unlock()
+	if s.hasCachedUser && s.userTokenHash == tokenHash {
+		return s.cachedUser, nil
+	}
+	user, err := s.fetchUser(token)
+	if err != nil {
+		return giteaUser{}, err
+	}
+	s.userTokenHash = tokenHash
+	s.cachedUser = user
+	s.hasCachedUser = true
+	return user, nil
 }
 
 func (s *Service) Send(spec Spec) Outcome {
@@ -232,12 +270,16 @@ func (s *Service) Send(spec Spec) Outcome {
 	}
 	token = strings.TrimSpace(token)
 
+	user, err := s.resolveUser(token)
+	if err != nil {
+		return outcomeForError(err)
+	}
+
 	safe := spec
 	safe.Category = category
 	safe.Title = redact(spec.Title)
 	safe.Body = redact(spec.Body)
 	safe.BoardName = redact(spec.BoardName)
-	safe.Contact = redact(spec.Contact)
 	fingerprint := contentFingerprint(token, safe)
 	call, startGen, existing, reused := s.beginSend(fingerprint)
 	if reused {
@@ -256,7 +298,7 @@ func (s *Service) Send(spec Spec) Outcome {
 	issueBody := composeBody(safe.Body, metadata{
 		version: strings.TrimSpace(safe.Version), build: strings.TrimSpace(safe.Build),
 		os: strings.TrimSpace(safe.OS), boardName: safe.BoardName,
-		contact: safe.Contact,
+		submitter: user.submitterLabel(),
 	})
 	issue, err := s.createIssue(title, issueBody, category, token)
 	if err != nil {
