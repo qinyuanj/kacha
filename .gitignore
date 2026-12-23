@@ -53,3 +53,7 @@ node_modules/
 # 上面那条 `.worktrees/` 匹配不到它 —— 曾经因此让 `.agents/` 以未跟踪状态躺了很久，
 # 任何一次 `git add -A` 都会把别的工作树整个提交进来。
 /.agents/
+
+# 本地更新签名密钥，禁止提交
+/mygo-update.key
+/mygo-update.pub
