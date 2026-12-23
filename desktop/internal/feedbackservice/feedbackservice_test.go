@@ -90,6 +90,43 @@ func TestFeedbackSendAuthRedactionAndDedup(t *testing.T) {
 	}
 }
 
+func TestFeedbackSendSecondPassKeepsClientRedactedURLs(t *testing.T) {
+	var postedBody string
+	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/user" {
+			_, _ = w.Write([]byte(`{"id":7,"login":"artist"}`))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/issues") {
+			var payload map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			postedBody, _ = payload["body"].(string)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"number":9,"html_url":"http://gitea/issues/9"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer gitea.Close()
+
+	// 与前端 redactFeedbackText 对同一原文的输出一致（见 contracts/redaction-samples.json repass_samples）。
+	body := "https://<已隐藏>@example.com/a?x=1 与 https://example.com/cb?token=<已隐藏>&next=D:/Users/pub/file"
+	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", Auth: &stubAuth{token: "tok-user"}, HTTPClient: gitea.Client()})
+	if out := svc.Send(Spec{Category: "bug", Title: "链接反馈", Body: body}); !out.OK {
+		t.Fatalf("Send = %+v, want ok", out)
+	}
+	for _, kept := range []string{"https://<已隐藏>@example.com/a?x=1", "https://example.com/cb?token=", "&next=D:/Users/pub/file"} {
+		if !strings.Contains(postedBody, kept) {
+			t.Fatalf("Send 二次脱敏后丢失 %q：%q", kept, postedBody)
+		}
+	}
+	if strings.Contains(postedBody, "token=abc") || strings.Contains(postedBody, "p%40ss") {
+		t.Fatalf("Send 泄漏凭据：%q", postedBody)
+	}
+}
+
 func TestFeedbackSubmitterFallsBackToLoginAndNeverSubmitsWithoutUser(t *testing.T) {
 	userStatus := http.StatusOK
 	fullName := ""

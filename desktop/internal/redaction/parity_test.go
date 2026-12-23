@@ -20,6 +20,52 @@ type redactionSample struct {
 	Kept   []string `json:"kept"`
 }
 
+type redactionRepassSample struct {
+	Name       string   `json:"name"`
+	Text       string   `json:"text"`
+	TSRedacted string   `json:"ts_redacted"`
+	Hidden     []string `json:"hidden"`
+	Kept       []string `json:"kept"`
+}
+
+func loadRedactionRepassSamples(t *testing.T) []redactionRepassSample {
+	t.Helper()
+	path := filepath.Join("..", "..", "..", "contracts", "redaction-samples.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("读夹具失败: %v", err)
+	}
+	var fixture struct {
+		RepassSamples []redactionRepassSample `json:"repass_samples"`
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatalf("解析串联夹具失败: %v", err)
+	}
+	if len(fixture.RepassSamples) == 0 {
+		t.Fatal("串联脱敏夹具 repass_samples 为空")
+	}
+	return fixture.RepassSamples
+}
+
+// 前端 redactFeedbackText 的真实输出再经过 Go redaction.Redact 兜底，仍须保留非敏感 URL 主体与参数。
+func TestRedactionSecondPassOnClientOutput(t *testing.T) {
+	for _, sample := range loadRedactionRepassSamples(t) {
+		t.Run(sample.Name, func(t *testing.T) {
+			got := redaction.Redact(sample.TSRedacted)
+			for _, secret := range sample.Hidden {
+				if strings.Contains(got, secret) {
+					t.Fatalf("二次脱敏后仍含 %q：%q", secret, got)
+				}
+			}
+			for _, kept := range sample.Kept {
+				if !strings.Contains(got, kept) {
+					t.Fatalf("二次脱敏破坏了前端已脱敏的 URL 片段 %q：%q", kept, got)
+				}
+			}
+		})
+	}
+}
+
 func loadRedactionSamples(t *testing.T) []redactionSample {
 	t.Helper()
 	path := filepath.Join("..", "..", "..", "contracts", "redaction-samples.json")

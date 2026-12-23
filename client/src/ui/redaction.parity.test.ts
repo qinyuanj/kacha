@@ -26,4 +26,15 @@ describe("反馈脱敏与 Go 侧一致", () => {
       expect(redactFeedbackText(sample.text), sample.name).toBe(sample.text);
     }
   });
+
+  it("前端真实输出与共享 ts_redacted 快照一致（供 Go 二次脱敏兜底验证）", () => {
+    expect(fixture.repass_samples.length).toBeGreaterThan(0);
+    for (const sample of fixture.repass_samples) {
+      const tsRedacted = redactFeedbackText(sample.text);
+      expect(tsRedacted, sample.name).toBe(sample.ts_redacted);
+      for (const secret of sample.hidden) {
+        expect(tsRedacted, `${sample.name}：${secret}`).not.toContain(secret);
+      }
+    }
+  });
 });

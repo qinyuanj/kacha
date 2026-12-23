@@ -1,11 +1,15 @@
 package redaction
 
 import (
+	"net/url"
 	"regexp"
 	"strings"
 )
 
-const Marker = "[REDACTED]"
+const (
+	Marker          = "[REDACTED]"
+	clientHiddenTag = "<已隐藏>"
+)
 
 var (
 	StandaloneKey        = regexp.MustCompile(`\b(sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})\b`)
@@ -17,60 +21,125 @@ var (
 	UncPath              = regexp.MustCompile(`\\\\[^\s，。；,;]+`)
 	UnixPath             = regexp.MustCompile(`(^|[\s(（])(/(?:Users|home|tmp|var|mnt)/[^\s，。；,;]+)`)
 
-	urlSpanPattern = regexp.MustCompile(`(?i)https?://[^\s"'<>，。；！？、（）【】《》]+`)
-	authorityEnd   = regexp.MustCompile(`[/?#]`)
+	urlSpanPattern      = regexp.MustCompile(`(?i)https?://(?:<已隐藏>|[^\t\n\f\r\x0b \x{00a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}"<>，。；！？、（）【】《》])+`)
+	authorityEnd        = regexp.MustCompile(`[/?#]`)
+	urlCredentialPrefix = regexp.MustCompile(`(?i)(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)\s*[:=]\s*["']?$|bearer\s+["']?$`)
+	sensitiveEmptyTail  = regexp.MustCompile(`[?&]([^?&#=]+)=$`)
+	quotedTail          = regexp.MustCompile(`^(?:"[^"]*"|'[^']*')`)
+	valueCut            = regexp.MustCompile(`[,;)\]}"']`)
+	urlPlaceholder      = regexp.MustCompile(`(?i)\{\{SECRET_[A-Za-z0-9_]+\}\}`)
+	urlEmbeddedToken    = regexp.MustCompile(`(?i)(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|[0-9a-f]{40})`)
+	windowsPathInText   = regexp.MustCompile(`(^|[^A-Za-z0-9+.-])([A-Za-z]:[\\/][^\s，。；,;]+)`)
 
 	sensitiveQueryParams = map[string]bool{
-		"api_key": true, "gateway_key": true, "token": true, "access_token": true,
+		"api_key": true, "apikey": true, "gateway_key": true, "gatewaykey": true,
+		"token": true, "access_token": true,
 		"refresh_token": true, "id_token": true, "secret": true, "client_secret": true,
 		"authorization": true, "bearer": true, "key": true, "password": true, "passwd": true,
 	}
 )
 
-func redactQueryParam(param string) string {
-	eq := strings.IndexByte(param, '=')
-	if eq < 0 || !sensitiveQueryParams[strings.ToLower(param[:eq])] {
-		return param
+func isSensitiveParamName(rawName string) bool {
+	decoded, err := url.PathUnescape(rawName)
+	if err != nil {
+		decoded = rawName
 	}
-	return param[:eq] + "=" + Marker
+	normalized := strings.ReplaceAll(strings.ToLower(decoded), "-", "_")
+	return sensitiveQueryParams[normalized]
 }
 
-func redactURLQuery(rest string) string {
-	q := strings.IndexByte(rest, '?')
-	if q < 0 {
-		return rest
+func redactParamValue(rawName, value string) string {
+	if value == Marker || value == clientHiddenTag {
+		return rawName + "=" + value
 	}
-	queryAndFrag := rest[q+1:]
-	query, frag := queryAndFrag, ""
-	if h := strings.IndexByte(queryAndFrag, '#'); h >= 0 {
-		query, frag = queryAndFrag[:h], queryAndFrag[h:]
+	loc := valueCut.FindStringIndex(value)
+	if loc == nil {
+		return rawName + "=" + Marker
 	}
-	params := strings.Split(query, "&")
-	for i, param := range params {
-		params[i] = redactQueryParam(param)
+	return rawName + "=" + Marker + value[loc[0]:]
+}
+
+func redactURLParam(param string) string {
+	eq := strings.IndexByte(param, '=')
+	if eq < 0 {
+		return param
 	}
-	return rest[:q+1] + strings.Join(params, "&") + frag
+	rawName, value := param[:eq], param[eq+1:]
+	if value == "" || strings.ContainsAny(rawName, "?/") || !isSensitiveParamName(rawName) {
+		return param
+	}
+	return redactParamValue(rawName, value)
+}
+
+func redactParamList(list string) string {
+	parts := strings.Split(list, "&")
+	for i, p := range parts {
+		parts[i] = redactURLParam(p)
+	}
+	return strings.Join(parts, "&")
+}
+
+func redactURLQueryAndFragment(rest string) string {
+	head, frag := rest, ""
+	if h := strings.IndexByte(rest, '#'); h >= 0 {
+		head, frag = rest[:h], "#"+redactParamList(rest[h+1:])
+	}
+	headOut := head
+	if q := strings.IndexByte(head, '?'); q >= 0 {
+		headOut = head[:q+1] + redactParamList(head[q+1:])
+	}
+	return headOut + frag
+}
+
+func redactURLAuthority(authority string) string {
+	at := strings.LastIndexByte(authority, '@')
+	if at < 0 {
+		return authority
+	}
+	userInfo := authority[:at]
+	if userInfo == Marker || userInfo == clientHiddenTag {
+		return authority
+	}
+	return Marker + authority[at:]
+}
+
+func isASCIIWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func redactEmbeddedSecrets(text string) string {
+	out := urlPlaceholder.ReplaceAllString(text, Marker)
+	locs := urlEmbeddedToken.FindAllStringIndex(out, -1)
+	var b strings.Builder
+	last := 0
+	for _, loc := range locs {
+		b.WriteString(out[last:loc[0]])
+		beforeWord := loc[0] > 0 && isASCIIWordByte(out[loc[0]-1])
+		afterWord := loc[1] < len(out) && isASCIIWordByte(out[loc[1]])
+		if beforeWord || afterWord {
+			b.WriteString(out[loc[0]:loc[1]])
+		} else {
+			b.WriteString(Marker)
+		}
+		last = loc[1]
+	}
+	b.WriteString(out[last:])
+	return b.String()
 }
 
 func redactURL(rawURL string) string {
 	schemeEnd := strings.Index(rawURL, "://") + 3
-	authorityRest := rawURL[schemeEnd:]
-	authLen := len(authorityRest)
-	if loc := authorityEnd.FindStringIndex(authorityRest); loc != nil {
+	rest := rawURL[schemeEnd:]
+	authLen := len(rest)
+	if loc := authorityEnd.FindStringIndex(rest); loc != nil {
 		authLen = loc[0]
 	}
-	authority := authorityRest[:authLen]
-	if at := strings.LastIndexByte(authority, '@'); at >= 0 {
-		authority = Marker + authority[at:]
-	}
-	out := rawURL[:schemeEnd] + authority + redactURLQuery(authorityRest[authLen:])
-	out = StandaloneKey.ReplaceAllString(out, Marker)
-	out = SecretPlaceholder.ReplaceAllString(out, Marker)
-	return BareHexToken.ReplaceAllString(out, Marker)
+	rebuilt := rawURL[:schemeEnd] + redactURLAuthority(rest[:authLen]) + redactURLQueryAndFragment(rest[authLen:])
+	return redactEmbeddedSecrets(rebuilt)
 }
 
 func redactNonURL(text string) string {
-	out := WindowsPath.ReplaceAllString(text, Marker)
+	out := windowsPathInText.ReplaceAllString(text, "${1}"+Marker)
 	out = UncPath.ReplaceAllString(out, Marker)
 	out = UnixPath.ReplaceAllString(out, "${1}"+Marker)
 	out = BearerToken.ReplaceAllString(out, "${1}"+Marker)
@@ -80,16 +149,37 @@ func redactNonURL(text string) string {
 	return CredentialAssignment.ReplaceAllString(out, "$1="+Marker)
 }
 
+func redactBetweenURLs(prevURL, segment string) string {
+	tail := sensitiveEmptyTail.FindStringSubmatch(prevURL)
+	quoted := quotedTail.FindString(segment)
+	if tail != nil && quoted != "" && isSensitiveParamName(tail[1]) {
+		return Marker + redactNonURL(segment[len(quoted):])
+	}
+	return redactNonURL(segment)
+}
+
 // Redact 只在非 URL 片段应用本地路径与原有凭据规则，避免改写普通 HTTP/HTTPS 链接；
-// URL 片段内部按 URL 结构处理 userinfo 与敏感查询参数，并保留其余片段。
+// URL 片段内部按 URL 结构处理 userinfo、敏感查询/片段参数与裸密钥，跨边界的明确凭据赋值同样隐藏，
+// 且能识别前端 <已隐藏> 标记，支持前端脱敏输出经本函数二次兜底。
 func Redact(text string) string {
 	var b strings.Builder
-	last := 0
-	for _, loc := range urlSpanPattern.FindAllStringIndex(text, -1) {
-		b.WriteString(redactNonURL(text[last:loc[0]]))
-		b.WriteString(redactURL(text[loc[0]:loc[1]]))
-		last = loc[1]
+	locs := urlSpanPattern.FindAllStringIndex(text, -1)
+	cursor := 0
+	prevURL := ""
+	for _, loc := range locs {
+		b.WriteString(redactBetweenURLs(prevURL, text[cursor:loc[0]]))
+		beforeStart := loc[0] - 80
+		if beforeStart < 0 {
+			beforeStart = 0
+		}
+		if urlCredentialPrefix.MatchString(text[beforeStart:loc[0]]) {
+			b.WriteString(Marker)
+		} else {
+			b.WriteString(redactURL(text[loc[0]:loc[1]]))
+		}
+		prevURL = text[loc[0]:loc[1]]
+		cursor = loc[1]
 	}
-	b.WriteString(redactNonURL(text[last:]))
+	b.WriteString(redactBetweenURLs(prevURL, text[cursor:]))
 	return b.String()
 }

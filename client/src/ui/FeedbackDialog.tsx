@@ -9,42 +9,88 @@ import { closeOnBackdrop, useModalFocus } from './useModalFocus';
 const IMAGE_TYPES = ['image/png', 'image/jpeg'];
 
 const HIDDEN_MARK = '<已隐藏>';
-const URL_SPAN = /(https?:\/\/[^\s"'<>，。；！？、（）【】《》]+)/gi;
+const CLIENT_MARK = '[REDACTED]';
+const URL_SPAN = /https?:\/\/(?:<已隐藏>|[^\s"<>，。；！？、（）【】《》])+/gi;
 const URL_AUTHORITY_END = /[/?#]/;
+const URL_CREDENTIAL_PREFIX = /(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)\s*[:=]\s*["']?$|bearer\s+["']?$/i;
+const SENSITIVE_EMPTY_TAIL = /[?&]([^?&#=]+)=$/;
+const QUOTED_TAIL = /^(?:"[^"]*"|'[^']*')/;
+const VALUE_CUT = /[,;)\]}"']/;
+const URL_PLACEHOLDER = /\{\{SECRET_[A-Za-z0-9_]+\}\}/gi;
+const URL_TOKEN = /(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|[0-9a-f]{40})/gi;
 const SENSITIVE_QUERY_PARAMS = new Set([
-  'api_key', 'gateway_key', 'token', 'access_token', 'refresh_token', 'id_token',
+  'api_key', 'apikey', 'gateway_key', 'gatewaykey', 'token', 'access_token', 'refresh_token', 'id_token',
   'secret', 'client_secret', 'authorization', 'bearer', 'key', 'password', 'passwd',
 ]);
 
-function redactUrlQueryParam(param: string): string {
-  const eq = param.indexOf('=');
-  if (eq < 0 || !SENSITIVE_QUERY_PARAMS.has(param.slice(0, eq).toLowerCase())) return param;
-  return `${param.slice(0, eq)}=${HIDDEN_MARK}`;
+function decodeParamName(name: string): string {
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
 }
 
-function redactUrlQuery(rest: string): string {
-  const q = rest.indexOf('?');
-  if (q < 0) return rest;
-  const queryAndFrag = rest.slice(q + 1);
-  const hash = queryAndFrag.indexOf('#');
-  const query = hash < 0 ? queryAndFrag : queryAndFrag.slice(0, hash);
-  const frag = hash < 0 ? '' : queryAndFrag.slice(hash);
-  return `${rest.slice(0, q + 1)}${query.split('&').map(redactUrlQueryParam).join('&')}${frag}`;
+function isSensitiveParamName(rawName: string): boolean {
+  const normalized = decodeParamName(rawName).toLowerCase().replace(/-/g, '_');
+  return SENSITIVE_QUERY_PARAMS.has(normalized);
+}
+
+function redactParamValue(rawName: string, value: string): string {
+  if (value === HIDDEN_MARK || value === CLIENT_MARK) return `${rawName}=${value}`;
+  const cut = value.search(VALUE_CUT);
+  return `${rawName}=${HIDDEN_MARK}${cut < 0 ? '' : value.slice(cut)}`;
+}
+
+function redactUrlParam(param: string): string {
+  const eq = param.indexOf('=');
+  if (eq < 0) return param;
+  const rawName = param.slice(0, eq);
+  const value = param.slice(eq + 1);
+  if (value === '' || /[?/]/.test(rawName) || !isSensitiveParamName(rawName)) return param;
+  return redactParamValue(rawName, value);
+}
+
+function redactParamList(list: string): string {
+  return list.split('&').map(redactUrlParam).join('&');
+}
+
+function redactUrlQueryAndFragment(rest: string): string {
+  const hash = rest.indexOf('#');
+  const head = hash < 0 ? rest : rest.slice(0, hash);
+  const frag = hash < 0 ? '' : `#${redactParamList(rest.slice(hash + 1))}`;
+  const q = head.indexOf('?');
+  const headOut = q < 0 ? head : `${head.slice(0, q + 1)}${redactParamList(head.slice(q + 1))}`;
+  return headOut + frag;
+}
+
+function redactUrlAuthority(authority: string): string {
+  const at = authority.lastIndexOf('@');
+  if (at < 0) return authority;
+  const userInfo = authority.slice(0, at);
+  if (userInfo === HIDDEN_MARK || userInfo === CLIENT_MARK) return authority;
+  return `${HIDDEN_MARK}${authority.slice(at)}`;
+}
+
+function isAsciiWordChar(ch: string): boolean {
+  return /[A-Za-z0-9_]/.test(ch);
+}
+
+function redactEmbeddedSecrets(text: string): string {
+  const withoutPlaceholder = text.replace(URL_PLACEHOLDER, HIDDEN_MARK);
+  return withoutPlaceholder.replace(URL_TOKEN, (match, offset: number, full: string) =>
+    isAsciiWordChar(full.slice(offset - 1, offset)) || isAsciiWordChar(full.slice(offset + match.length, offset + match.length + 1))
+      ? match
+      : HIDDEN_MARK);
 }
 
 function redactUrlSpan(url: string): string {
   const schemeEnd = url.indexOf('://') + 3;
-  const authorityRest = url.slice(schemeEnd);
-  const endMatch = URL_AUTHORITY_END.exec(authorityRest);
-  const authLen = endMatch ? endMatch.index : authorityRest.length;
-  const authority = authorityRest.slice(0, authLen);
-  const at = authority.lastIndexOf('@');
-  const safeAuthority = at < 0 ? authority : `${HIDDEN_MARK}${authority.slice(at)}`;
-  const safeRest = redactUrlQuery(authorityRest.slice(authLen));
-  return `${url.slice(0, schemeEnd)}${safeAuthority}${safeRest}`
-    .replace(/\{\{SECRET_[A-Za-z0-9_]+\}\}/gi, HIDDEN_MARK)
-    .replace(/(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})/g, HIDDEN_MARK)
-    .replace(/\b[0-9a-f]{40}\b/gi, HIDDEN_MARK);
+  const rest = url.slice(schemeEnd);
+  const endMatch = URL_AUTHORITY_END.exec(rest);
+  const authEnd = endMatch ? endMatch.index : rest.length;
+  const rebuilt = `${url.slice(0, schemeEnd)}${redactUrlAuthority(rest.slice(0, authEnd))}${redactUrlQueryAndFragment(rest.slice(authEnd))}`;
+  return redactEmbeddedSecrets(rebuilt);
 }
 
 function redactNonUrlText(segment: string): string {
@@ -57,11 +103,29 @@ function redactNonUrlText(segment: string): string {
     .replace(/(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)\s*[:=]\s*(?:"[^"]+"|'[^']+'|\S+)/gi, HIDDEN_MARK);
 }
 
+function redactBetweenUrls(prevUrl: string, segment: string): string {
+  const tail = SENSITIVE_EMPTY_TAIL.exec(prevUrl);
+  const quoted = QUOTED_TAIL.exec(segment);
+  if (tail && quoted && isSensitiveParamName(tail[1])) {
+    return `${HIDDEN_MARK}${redactNonUrlText(segment.slice(quoted[0].length))}`;
+  }
+  return redactNonUrlText(segment);
+}
+
 export function redactFeedbackText(text: string): string {
-  return text
-    .split(URL_SPAN)
-    .map((part, index) => (index % 2 === 1 ? redactUrlSpan(part) : redactNonUrlText(part)))
-    .join('');
+  const urls = Array.from(text.matchAll(URL_SPAN));
+  let out = '';
+  let cursor = 0;
+  let prevUrl = '';
+  for (const match of urls) {
+    const start = match.index ?? 0;
+    out += redactBetweenUrls(prevUrl, text.slice(cursor, start));
+    const before = text.slice(Math.max(0, start - 80), start);
+    out += URL_CREDENTIAL_PREFIX.test(before) ? HIDDEN_MARK : redactUrlSpan(match[0]);
+    prevUrl = match[0];
+    cursor = start + match[0].length;
+  }
+  return out + redactBetweenUrls(prevUrl, text.slice(cursor));
 }
 
 export function feedbackBoardName(path: string): string {

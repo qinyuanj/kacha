@@ -108,6 +108,84 @@
       "text": "本地 D:\\work\\board.kacha 与 \\\\nas\\share\\draft.png 及 https://example.com/D:/ok 对照",
       "hidden": ["D:\\work", "\\\\nas\\share"],
       "kept": ["https://example.com/D:/ok", "本地", "对照"]
+    },
+    {
+      "name": "URL api-key 与 gatewaykey 变体参数隐藏",
+      "text": "链接 https://example.com/a?api-key=ApiKeySecret123&gatewaykey=GwSecret456&x=1 结束",
+      "hidden": ["ApiKeySecret123", "GwSecret456"],
+      "kept": ["https://example.com/a?api-key=", "gatewaykey=", "&x=1", "结束"]
+    },
+    {
+      "name": "URL 百分号编码敏感参数名",
+      "text": "https://example.com/?%74oken=EncodedSecret789&safe=yes",
+      "hidden": ["EncodedSecret789"],
+      "kept": ["%74oken=", "safe=yes"]
+    },
+    {
+      "name": "URL fragment 内显式敏感参数",
+      "text": "https://example.com/doc#access_token=FragSecret321&view=full",
+      "hidden": ["FragSecret321"],
+      "kept": ["https://example.com/doc#", "access_token=", "view=full"]
+    },
+    {
+      "name": "URL 带引号敏感参数值",
+      "text": "https://example.com/a?token=\"QuotedSecret99\"&ok=1",
+      "hidden": ["QuotedSecret99"],
+      "kept": ["https://example.com/a?token=", "ok=1"]
+    },
+    {
+      "name": "跨 URL 边界的赋值与 Bearer 凭据",
+      "text": "token=https://example.com/opaque 与 Bearer https://example.net/opaque2",
+      "hidden": ["https://example.com/opaque", "https://example.net/opaque2"],
+      "kept": ["token=", "Bearer"]
+    },
+    {
+      "name": "含撇号与盘符样式路径的 URL（对照）",
+      "text": "https://example.com/catalog/it's/C:/Public/guide?capability=image-generation",
+      "hidden": [],
+      "kept": ["https://example.com/catalog/it's/C:/Public/guide?capability=image-generation"]
+    },
+    {
+      "name": "fragment 内含问号的普通锚点（对照）",
+      "text": "https://example.com/doc#details?key=arrow-up",
+      "hidden": [],
+      "kept": ["https://example.com/doc#details?key=arrow-up"]
+    },
+    {
+      "name": "括号包裹的敏感参数 URL 保留右括号",
+      "text": "(https://example.com/a?token=ParenSecret77)",
+      "hidden": ["ParenSecret77"],
+      "kept": ["(https://example.com/a?token=", ")"]
+    },
+    {
+      "name": "逗号分隔链接不吞后一链接",
+      "text": "https://example.com/a?token=demo-value,https://example.net/safe",
+      "hidden": ["demo-value"],
+      "kept": ["https://example.com/a?token=", ",https://example.net/safe"]
+    },
+    {
+      "name": "全角空格分隔两个普通链接（对照）",
+      "text": "https://example.com/a　https://example.net/b",
+      "hidden": [],
+      "kept": ["https://example.com/a　https://example.net/b"]
+    }
+  ],
+  "repass_samples": [
+    {
+      "name": "前端 userinfo 标记经 Go 兜底不破坏 URL",
+      "ts_redacted": "https://<已隐藏>@example.com/a?x=1",
+      "text": "https://u:p%40ss@example.com/a?x=1",
+      "ts_redacted": "https://<已隐藏>@example.com/a?x=1",
+      "hidden": ["p%40ss", "u:p"],
+      "kept": ["https://<已隐藏>@example.com/a?x=1"]
+    },
+    {
+      "name": "前端查询脱敏标记后的盘符样式参数不被 Go 当本机路径",
+      "ts_redacted": "https://example.com/cb?token=<已隐藏>&next=D:/Users/pub/file",
+      "text": "https://example.com/cb?token=abc&next=D:/Users/pub/file",
+      "ts_redacted": "https://example.com/cb?token=<已隐藏>&next=D:/Users/pub/file",
+      "hidden": ["token=abc"],
+      "kept": ["https://example.com/cb?token=", "&next=D:/Users/pub/file"]
     }
   ]
 }
