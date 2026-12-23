@@ -684,22 +684,27 @@ function parseFlashImage(body: unknown): GeneratedImage[] {
   return [image];
 }
 
-/** 合法 http(s) URL（拒绝 data:/ftp:/javascript: 与畸形地址）；临时签名 URL 本体不写入错误文案。 */
-function mossHttpUrl(value: unknown): value is string {
-  if (typeof value !== "string") return false;
+/**
+ * MOSS 严格 http(s) URL：必须显式以 http:// 或 https:// 开头且紧跟非空 authority（非 / ? #），
+ * 所有 % 后必须是两位十六进制转义，且 WHATWG 规范化后与原串完全一致（u.href === value）。
+ * 拒绝会被浏览器自动补齐/改写（如 https:host、https:/host、反斜杠、../、控制字符）的地址，
+ * 确保解析通过的字符串就是交给 Go net/url / http.NewRequest 下载的同一字符串。
+ */
+function mossHttpUrl(value: unknown): string | null {
+  if (typeof value !== "string" || !/^https?:\/\/[^/?#]/i.test(value) || /%(?![0-9A-Fa-f]{2})/.test(value)) return null;
   try {
-    const protocol = new URL(value).protocol;
-    return protocol === "http:" || protocol === "https:";
+    const href = new URL(value).href;
+    return href === value ? href : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
-/** MOSS 只接受实测确认的纯 url 项：带 error 或 b64_json 的混合项一律拒绝。 */
+/** MOSS 只接受实测确认的纯 url 项：自有属性 error 或 b64_json 存在（含 null/false/0/""）即拒绝。 */
 function mossItemUrl(item: unknown): string | null {
   if (!plainObject(item)) return null;
-  if (item.b64_json !== undefined || item.error) return null;
-  return mossHttpUrl(item.url) ? item.url : null;
+  if (Object.prototype.hasOwnProperty.call(item, "error") || Object.prototype.hasOwnProperty.call(item, "b64_json")) return null;
+  return mossHttpUrl(item.url);
 }
 
 /** MOSS 单次严格恰好一张合法 http(s) URL（2026-12-23 夹具证实仅返回 url）；空、多、坏项明确失败。 */

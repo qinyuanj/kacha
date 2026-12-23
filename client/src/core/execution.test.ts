@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { newBoard, type Board, type BoardEdge, type TaskNode } from "./board";
 import { BUILTIN_TABLE, findModel, inputImageRuleOf } from "./capabilities";
 import { inputImageAdvice, planFit } from "./fitImage";
-import { buildGenerationRequest, categoryForStatus, defaultOutputOptions, effectiveOutputOptions, GatewayError, generate, isLayerSize, isRequestShapeImplemented, LAYER_SIZES, outputOptions, validTextRecognition, type GenerationInput } from "./gateway";
+import { buildGenerationRequest, categoryForStatus, defaultOutputOptions, effectiveOutputOptions, GatewayError, generate, isLayerSize, isRequestShapeImplemented, LAYER_SIZES, outputOptions, type GenerationInput } from "./gateway";
 import { applyHighlightOverlay, denormalizeRect, REGION_COLORS } from "./overlay";
 import { effectiveRegionRender, expandImageEdges, setEdgeRegion } from "./region";
 import { executeJob, failureLabel, prepareJob, prepareRegenerate, writeJob } from "./run";
@@ -171,6 +171,19 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     expect(await readLayers(tfs, "/root", "bad-id")).toBeNull();
     expect(await readLayers(tfs, "/root", newTaskId(new Date("2026-01-03T00:00:00Z")))).toBeNull();
     expect(() => parseLayersFile(new TextEncoder().encode('{"layers":[{"z_index":9,"file":"bad"}]}'))).toThrow();
+
+    // OCR 可选，但写了就必须是完整形状（#178）：正负例只差 text_recognition，撤掉 validTextRecognition 守卫即变红
+    const validOcr = { text: "标题", lines: [{ bounding_box: [0, 0, 10, 10], runs: [{ text: "标", style: { bold: true } }] }] };
+    const layerWith = (textRecognition?: unknown, includeKey = true) => ({
+      file: "layers/01.png", z_index: 1, bounding_box: { absolute: [0, 0, 10, 10], normalized: [0, 0, 1, 1] },
+      ...(includeKey ? { text_recognition: textRecognition } : {}),
+    });
+    const layersJson = (layers: unknown[]) => new TextEncoder().encode(JSON.stringify({ layers }));
+    expect(parseLayersFile(layersJson([layerWith(undefined, false)])).layers).toHaveLength(1);
+    expect(parseLayersFile(layersJson([layerWith(validOcr)])).layers[0].text_recognition).toEqual(validOcr);
+    for (const badOcr of [null, "not-an-object", {}, { lines: [] }, { text: 42, lines: [] }, { text: "", lines: [] }, { text: "   ", lines: [] }]) {
+      expect(() => parseLayersFile(layersJson([layerWith(badOcr)]))).toThrow();
+    }
 
     // sendPlan: planNote / referenceNote (zh & en) / regionRectInvalid
     const seed5 = findModel(BUILTIN_TABLE, "doubao-seedream-5-0-pro-260628")!;
@@ -499,7 +512,7 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     for (const i of [2, 5, 6, 7]) {
       expect(res.images[i].layer && "text_recognition" in res.images[i].layer).toBe(false);
     }
-    expect(res.images.every((i) => validTextRecognition(i.layer?.text_recognition))).toBe(true);
+    // OCR 存储层校验负例放在下方 parseLayersFile / validLayerRecord 守卫测试（不做解析器输出自验证）
   });
 
   it("seedream_images_generations 请求构造与 parseImageUrls 解析契约（含 #83 真实夹具回放）", async () => {
@@ -702,7 +715,7 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     }
   });
 
-  it("MOSS 严格单图 URL 守卫：空/多/坏 URL/非 http(s)/b64/畸形响应均 invalid_response，不发下载也不重发", async () => {
+  it("MOSS 严格单图 URL 守卫：空/多/error/b64/非规范 URL 经执行链 invalid_response 且不下载、不落盘、不重发", async () => {
     const good = "https://cdn.example.test/a.png";
     const badBodies: unknown[] = [
       { data: [] },
@@ -714,26 +727,72 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
       { data: [{ url: "https://a b.test/x" }] },
       { data: [{ url: "" }] },
       { data: [{ url: 123 }] },
+      { data: [{}] },
+      // Standards 指定非规范地址：WHATWG 会宽容补齐或放行，但 Go 下载端收到原串会失败或请求不同资源
+      { data: [{ url: "https:example.test/a.png" }] },
+      { data: [{ url: "https:/example.test/a.png" }] },
+      { data: [{ url: "http:example.test/a.png" }] },
+      { data: [{ url: "https:///example.test/a.png" }] },
+      { data: [{ url: "https://example.test/%zz" }] },
+      { data: [{ url: "https://example.test/%2" }] },
+      { data: [{ url: "https://example.test/%" }] },
+      { data: [{ url: "https://example.test/a/../b.png" }] },
+      { data: [{ url: "https://example.test\\a.png" }] },
+      { data: [{ url: "  https://example.test/a.png" }] },
+      { data: [{ url: "https://example.test/a\tb.png" }] },
+      { data: [{ url: "HTTPS://example.test/a.png" }] },
+      // error / b64_json 自有属性存在即拒（含 null/false/0/""）
       { data: [{ b64_json: "iVBORw0KGgo=" }] },
       { data: [{ url: good, b64_json: "iVBORw0KGgo=" }] },
+      { data: [{ url: good, b64_json: null }] },
       { data: [{ url: good, error: { message: "partial failure" } }] },
+      { data: [{ url: good, error: null }] },
+      { data: [{ url: good, error: false }] },
+      { data: [{ url: good, error: 0 }] },
+      { data: [{ url: good, error: "" }] },
       { data: [null] },
       { data: {} },
       {},
       [],
     ];
+    // 经 run.ts 的 executeJob 执行链验证：解析层失败时真实下载回调 onDownload 与 GET 下载均不得发生
+    const runCase = async (body: unknown) => {
+      const files = new Map<string, Uint8Array>();
+      const fetch = vi.fn(async (_url: string, init: { method: string }) => init.method === "POST"
+        ? jsonFetchResponse(200, body)
+        : { status: 200, headers: { get: () => "image/png" }, text: async () => "", arrayBuffer: async () => PNG_1X1.slice().buffer });
+      const deps = {
+        readFile: async (p: string) => files.get(p)!,
+        writeNewFile: async (p: string, data: Uint8Array) => { files.set(p, data); },
+        isFile: async (p: string) => files.has(p),
+        fetch,
+        now: () => new Date("2026-12-23T08:00:00Z"),
+        schedule: (ms: number, fn: () => void) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
+      };
+      const board = mossBoardFor("moss-image-sft-1.0", "1K", "1:1");
+      const prepared = await prepareJob(deps, { board, table: BUILTIN_TABLE, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" });
+      const written = await writeJob(deps, "/root", prepared.job);
+      const onDownload = vi.fn();
+      return { deps, files, fetch, onDownload, args: { job: written, userRoot: "/root", baseUrl: "https://gw.test", apiKey: "sk-moss-test", onDownload } };
+    };
+
     for (const body of badBodies) {
-      const urls: string[] = [];
-      const fetch = async (url: string, _init: { method: string }) => { urls.push(url); return jsonFetchResponse(200, body); };
-      await expect(generate({ baseUrl: "https://gw.test", apiKey: "sk-moss-test", fetch }, mossInput("moss-image-sft-1.0", { width: 1024, height: 1024 })))
-        .rejects.toMatchObject({ name: "GatewayError", category: "invalid_response" });
-      expect(urls).toEqual(["https://gw.test/v1/images/generations"]);
+      const c = await runCase(body);
+      await expect(executeJob(c.deps, c.args)).rejects.toMatchObject({ name: "GatewayError", category: "invalid_response" });
+      expect(c.fetch).toHaveBeenCalledTimes(1);
+      expect(c.fetch.mock.calls[0][1].method).toBe("POST");
+      expect(c.onDownload).not.toHaveBeenCalled();
+      expect([...c.files.keys()].some((p) => p.endsWith("/result.png"))).toBe(false);
     }
 
-    // http:// 合法地址同样接受
-    const httpFetch = async () => jsonFetchResponse(200, { data: [{ url: "http://cdn.example.test/a.png" }] });
-    const ok = await generate({ baseUrl: "https://gw.test", apiKey: "sk-moss-test", fetch: httpFetch }, mossInput("moss-image-sft-1.0", { width: 1024, height: 1024 }));
-    expect(ok.images).toEqual([{ kind: "url", url: "http://cdn.example.test/a.png" }]);
+    // 正向对照（http:// 规范地址）：同一执行链确实触发下载回调并落盘 result.png
+    const okC = await runCase({ data: [{ url: "http://cdn.example.test/a.png" }] });
+    const okRes = await executeJob(okC.deps, okC.args);
+    expect(okRes.file).toBe("result.png");
+    expect(okC.fetch).toHaveBeenCalledTimes(2);
+    expect(okC.fetch.mock.calls[1][0]).toBe("http://cdn.example.test/a.png");
+    expect(okC.onDownload).toHaveBeenCalledTimes(1);
+    expect(okC.files.has([...okC.files.keys()].find((p) => p.endsWith("/result.png"))!)).toBe(true);
   });
 
   it("MOSS 下载 HTTP 错误、空响应与坏图字节明确失败且不写 result.png，POST 只发一次", async () => {
@@ -835,16 +894,39 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     const refView = taskView(refBoard, BUILTIN_TABLE, "t1", facts)!;
     expect(refView.reasons).toContainEqual(expect.objectContaining({ kind: "imageEditUnsupported", category: "error", text: "模型不支持图片编辑" }));
     expect(submissionBlockers(refBoard, BUILTIN_TABLE, "t1").some((r) => r.kind === "imageEditUnsupported")).toBe(true);
-    const fetchSpy = vi.fn(async () => jsonFetchResponse(200, {}));
-    const deps = {
+    const localDeps = {
       readFile: async () => PNG_1X1,
       writeNewFile: async () => undefined,
       isFile: async () => true,
-      fetch: fetchSpy,
+      fetch: async () => jsonFetchResponse(200, {}),
       now: () => new Date("2026-12-23T08:00:00Z"),
       schedule: (ms: number, fn: () => void) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
     };
-    await expect(prepareJob(deps, { board: refBoard, table: BUILTIN_TABLE, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" })).rejects.toThrow("模型不支持图片编辑");
-    expect(fetchSpy).not.toHaveBeenCalled();
+    await expect(prepareJob(localDeps, { board: refBoard, table: BUILTIN_TABLE, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" })).rejects.toThrow("模型不支持图片编辑");
+
+    // 真实提交执行入口 runner.submit：若参考图拦截守卫失效并入队，会进入 writeJob/executeJob 触发写盘与 POST
+    // （参考文件已预置在 files 中，排除本地读图失败掩盖 fetch 的干扰），因此这里的 spy 均为有效守卫
+    const files = new Map<string, Uint8Array>([["/root/ref.png", PNG_1X1]]);
+    const writeNewFile = vi.fn(async (p: string, data: Uint8Array) => { files.set(p, data); });
+    const runnerFetch = vi.fn(async (_url: string, init: { method: string }) => init.method === "POST"
+      ? jsonFetchResponse(200, loadMossFixture("moss-sft-1k.json").response.body)
+      : { status: 200, headers: { get: () => "image/png" }, text: async () => "", arrayBuffer: async () => PNG_1X1.slice().buffer });
+    const runnerDeps = {
+      readFile: async (p: string) => files.get(p)!,
+      writeNewFile,
+      isFile: async (p: string) => files.has(p),
+      fetch: runnerFetch,
+      now: () => new Date("2026-12-23T08:00:00Z"),
+      schedule: (ms: number, fn: () => void) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
+    };
+    const apply = vi.fn();
+    const runner = createRunner({ deps: runnerDeps, apply, log: vi.fn(), concurrency: 1 });
+    const target = { boardKey: "k-moss-ref", boardFile: "moss.ugcboard.json", userRoot: "/root", table: BUILTIN_TABLE, baseUrl: "https://gw.test", apiKey: "sk-moss-test" };
+    const problems = await runner.submit(target, refBoard, ["t1"], { t1: 1 });
+    expect(problems).toEqual(["模型不支持图片编辑"]);
+    expect(runnerFetch).not.toHaveBeenCalled();
+    expect(writeNewFile).not.toHaveBeenCalled();
+    expect(apply).not.toHaveBeenCalledWith(expect.objectContaining({ kind: "runResult" }));
+    expect(runner.getSnapshot().pending("k-moss-ref")).toBe(0);
   });
 });
