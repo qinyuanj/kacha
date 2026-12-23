@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -21,12 +22,9 @@ var (
 	UncPath              = regexp.MustCompile(`\\\\[^\s，。；,;]+`)
 	UnixPath             = regexp.MustCompile(`(^|[\s(（])(/(?:Users|home|tmp|var|mnt)/[^\s，。；,;]+)`)
 
-	urlSpanPattern      = regexp.MustCompile(`(?i)https?://(?:<已隐藏>|[^\t\n\f\r\x0b \x{00a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}"<>，。；！？、（）【】《》])+`)
+	urlSchemePattern    = regexp.MustCompile(`(?i)https?://`)
 	authorityEnd        = regexp.MustCompile(`[/?#]`)
 	urlCredentialPrefix = regexp.MustCompile(`(?i)(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)\s*[:=]\s*["']?$|bearer\s+["']?$`)
-	sensitiveEmptyTail  = regexp.MustCompile(`[?&]([^?&#=]+)=$`)
-	quotedTail          = regexp.MustCompile(`^(?:"[^"]*"|'[^']*')`)
-	urlValueNextURL     = regexp.MustCompile(`(?i)[,;]https?://`)
 	trailingCloseParens = regexp.MustCompile(`\)*$`)
 	urlPlaceholder      = regexp.MustCompile(`(?i)\{\{SECRET_[A-Za-z0-9_]+\}\}`)
 	urlEmbeddedToken    = regexp.MustCompile(`(?i)(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|[0-9a-f]{40})`)
@@ -50,9 +48,6 @@ func isSensitiveParamName(rawName string) bool {
 }
 
 func redactParamValue(rawName, value string) string {
-	if loc := urlValueNextURL.FindStringIndex(value); loc != nil {
-		return rawName + "=" + Marker + Redact(value[loc[0]:])
-	}
 	closing := trailingCloseParens.FindString(value)
 	core := value[:len(value)-len(closing)]
 	if core == Marker || core == clientHiddenTag {
@@ -73,8 +68,28 @@ func redactURLParam(param string) string {
 	return redactParamValue(rawName, value)
 }
 
+func splitParamList(list string) []string {
+	parts := make([]string, 0, 4)
+	var quote byte
+	start := 0
+	for i := 0; i < len(list); i++ {
+		ch := list[i]
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+			}
+		} else if ch == '"' || ch == '\'' {
+			quote = ch
+		} else if ch == '&' {
+			parts = append(parts, list[start:i])
+			start = i + 1
+		}
+	}
+	return append(parts, list[start:])
+}
+
 func redactParamList(list string) string {
-	parts := strings.Split(list, "&")
+	parts := splitParamList(list)
 	for i, p := range parts {
 		parts[i] = redactURLParam(p)
 	}
@@ -151,13 +166,68 @@ func redactNonURL(text string) string {
 	return CredentialAssignment.ReplaceAllString(out, "$1="+Marker)
 }
 
-func redactBetweenURLs(prevURL, segment string) string {
-	tail := sensitiveEmptyTail.FindStringSubmatch(prevURL)
-	quoted := quotedTail.FindString(segment)
-	if tail != nil && quoted != "" && isSensitiveParamName(tail[1]) {
-		return Marker + redactNonURL(segment[len(quoted):])
+func isURLStopRune(r rune) bool {
+	switch r {
+	case '\t', '\n', '\f', '\r', '\v', ' ', '"', '<', '>', '\\',
+		'，', '。', '；', '！', '？', '、', '（', '）', '【', '】', '《', '》':
+		return true
 	}
-	return redactNonURL(segment)
+	return r == 0x00a0 || r == 0x1680 || (r >= 0x2000 && r <= 0x200a) ||
+		r == 0x2028 || r == 0x2029 || r == 0x202f || r == 0x205f || r == 0x3000 || r == 0xfeff
+}
+
+func isURLOpeningQuote(text string, i int) bool {
+	return (text[i] == '"' || text[i] == '\'') && i > 0 && text[i-1] == '='
+}
+
+func isListURLSeparator(text string, i int) bool {
+	if text[i] != ',' && text[i] != ';' {
+		return false
+	}
+	rest := strings.ToLower(text[i+1:])
+	return strings.HasPrefix(rest, "https://") || strings.HasPrefix(rest, "http://")
+}
+
+func scanURLEnd(text string, start int) int {
+	var quote byte
+	for i := start; i < len(text); {
+		if quote != 0 {
+			if text[i] == quote {
+				quote = 0
+			}
+			i++
+			continue
+		}
+		if strings.HasPrefix(text[i:], clientHiddenTag) {
+			i += len(clientHiddenTag)
+			continue
+		}
+		if isURLOpeningQuote(text, i) {
+			quote = text[i]
+			i++
+			continue
+		}
+		r, w := utf8.DecodeRuneInString(text[i:])
+		if isURLStopRune(r) || isListURLSeparator(text, i) {
+			return i
+		}
+		i += w
+	}
+	return len(text)
+}
+
+func findURLSpans(text string) [][2]int {
+	spans := make([][2]int, 0)
+	cursor := 0
+	for _, loc := range urlSchemePattern.FindAllStringIndex(text, -1) {
+		if loc[0] < cursor {
+			continue
+		}
+		end := scanURLEnd(text, loc[0])
+		spans = append(spans, [2]int{loc[0], end})
+		cursor = end
+	}
+	return spans
 }
 
 // Redact 只在非 URL 片段应用本地路径与原有凭据规则，避免改写普通 HTTP/HTTPS 链接；
@@ -165,23 +235,21 @@ func redactBetweenURLs(prevURL, segment string) string {
 // 且能识别前端 <已隐藏> 标记，支持前端脱敏输出经本函数二次兜底。
 func Redact(text string) string {
 	var b strings.Builder
-	locs := urlSpanPattern.FindAllStringIndex(text, -1)
 	cursor := 0
-	prevURL := ""
-	for _, loc := range locs {
-		b.WriteString(redactBetweenURLs(prevURL, text[cursor:loc[0]]))
-		beforeStart := loc[0] - 80
+	for _, span := range findURLSpans(text) {
+		start, end := span[0], span[1]
+		b.WriteString(redactNonURL(text[cursor:start]))
+		beforeStart := start - 80
 		if beforeStart < 0 {
 			beforeStart = 0
 		}
-		if urlCredentialPrefix.MatchString(text[beforeStart:loc[0]]) {
+		if urlCredentialPrefix.MatchString(text[beforeStart:start]) {
 			b.WriteString(Marker)
 		} else {
-			b.WriteString(redactURL(text[loc[0]:loc[1]]))
+			b.WriteString(redactURL(text[start:end]))
 		}
-		prevURL = text[loc[0]:loc[1]]
-		cursor = loc[1]
+		cursor = end
 	}
-	b.WriteString(redactBetweenURLs(prevURL, text[cursor:]))
+	b.WriteString(redactNonURL(text[cursor:]))
 	return b.String()
 }

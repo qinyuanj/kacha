@@ -4,112 +4,78 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/qinyuanj/kacha/desktop/internal/redaction"
 )
 
-// 与前端 client/src/ui/FeedbackDialog.tsx 的 redactFeedbackText 共用同一批样本（#227 复审判断题 6）。
-// 两端各写一套实现（Go 用 [REDACTED]，前端用 <已隐藏>/<本地路径>），替换标记不同，
-// 所以这里比的是「哪些内容必须消失、哪些必须留下」，不是逐字节相等。
+// samples 是 TS（ts 字段）与 Go（go 字段）精确输出映射的唯一 owner；
+// repass_samples 只由 Go 端测二次兜底（go 字段），TS 端测自身幂等不变量。
 type redactionSample struct {
-	Name   string   `json:"name"`
-	Text   string   `json:"text"`
-	Hidden []string `json:"hidden"`
-	Kept   []string `json:"kept"`
+	Name string `json:"name"`
+	Text string `json:"text"`
+	Go   string `json:"go"`
 }
 
 type redactionRepassSample struct {
 	Name       string `json:"name"`
 	TSRedacted string `json:"ts_redacted"`
+	Go         string `json:"go"`
 }
 
-func loadRedactionRepassSamples(t *testing.T) []redactionRepassSample {
+type redactionFixture struct {
+	Samples       []redactionSample       `json:"samples"`
+	RepassSamples []redactionRepassSample `json:"repass_samples"`
+}
+
+func loadRedactionFixture(t *testing.T) redactionFixture {
 	t.Helper()
 	path := filepath.Join("..", "..", "..", "contracts", "redaction-samples.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("读夹具失败: %v", err)
 	}
-	var fixture struct {
-		RepassSamples []redactionRepassSample `json:"repass_samples"`
-	}
+	var fixture redactionFixture
 	if err := json.Unmarshal(data, &fixture); err != nil {
-		t.Fatalf("解析串联夹具失败: %v", err)
+		t.Fatalf("解析脱敏夹具失败: %v", err)
 	}
-	if len(fixture.RepassSamples) == 0 {
-		t.Fatal("串联脱敏夹具 repass_samples 为空")
+	if len(fixture.Samples) == 0 || len(fixture.RepassSamples) == 0 {
+		t.Fatal("脱敏夹具 samples 或 repass_samples 为空")
 	}
-	return fixture.RepassSamples
+	return fixture
 }
 
-// 前端 redactFeedbackText 的真实输出再经过 Go redaction.Redact 兜底：
-// 已脱敏的 URL 与 <已隐藏> 标记须逐字保留，同时 Go 仍须脱敏串联文本里残余的明文凭据。
-// 末段真实秘密同时保证：把 Redact 换成恒等函数、或不再识别 <已隐藏> URL 边界，本用例都会失败。
+// 同一批样本：Go 精确输出等于夹具 go 字段；同时夹具必须含干净对照与改写样本，防恒真。
+func TestRedactionMatchesClientFixture(t *testing.T) {
+	fixture := loadRedactionFixture(t)
+	clean, changed := 0, 0
+	for _, sample := range fixture.Samples {
+		if sample.Go == sample.Text {
+			clean++
+		} else {
+			changed++
+		}
+		t.Run(sample.Name, func(t *testing.T) {
+			if got := redaction.Redact(sample.Text); got != sample.Go {
+				t.Fatalf("Redact(%q) = %q, want %q", sample.Text, got, sample.Go)
+			}
+		})
+	}
+	if clean == 0 || changed == 0 {
+		t.Fatalf("夹具必须同时包含干净对照与脱敏样本：clean=%d changed=%d", clean, changed)
+	}
+}
+
+// 前端已脱敏输出经 Go redaction.Redact 二次兜底：URL 与 <已隐藏> 标记逐字保留，
+// 且串联输入尾部的真实明文秘密仍被 Go 隐藏（撤掉 Redact 或 URL 边界守卫都会失败）。
 func TestRedactionSecondPassOnClientOutput(t *testing.T) {
-	for _, sample := range loadRedactionRepassSamples(t) {
+	for _, sample := range loadRedactionFixture(t).RepassSamples {
 		t.Run(sample.Name, func(t *testing.T) {
 			input := sample.TSRedacted + " 残余 token=GoSecondPassSecret99"
-			want := sample.TSRedacted + " 残余 token=[REDACTED]"
+			want := sample.Go + " 残余 token=[REDACTED]"
 			if got := redaction.Redact(input); got != want {
 				t.Fatalf("二次脱敏输出 = %q, want %q", got, want)
 			}
 		})
-	}
-}
-
-func loadRedactionSamples(t *testing.T) []redactionSample {
-	t.Helper()
-	path := filepath.Join("..", "..", "..", "contracts", "redaction-samples.json")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("读夹具失败: %v", err)
-	}
-	var fixture struct {
-		Samples []redactionSample `json:"samples"`
-	}
-	if err := json.Unmarshal(data, &fixture); err != nil {
-		t.Fatalf("解析夹具失败: %v", err)
-	}
-	if len(fixture.Samples) == 0 {
-		t.Fatalf("夹具是空的：%s", path)
-	}
-	return fixture.Samples
-}
-
-// 同一批样本：该消失的必须消失，该留下的必须留下。
-func TestRedactionMatchesClientFixture(t *testing.T) {
-	for _, sample := range loadRedactionSamples(t) {
-		t.Run(sample.Name, func(t *testing.T) {
-			got := redaction.Redact(sample.Text)
-			for _, secret := range sample.Hidden {
-				if strings.Contains(got, secret) {
-					t.Fatalf("脱敏后仍含 %q：%q", secret, got)
-				}
-			}
-			for _, kept := range sample.Kept {
-				if !strings.Contains(got, kept) {
-					t.Fatalf("脱敏吞掉了非秘密文本 %q：%q", kept, got)
-				}
-			}
-		})
-	}
-}
-
-// 没有秘密的对照样本必须原样返回：这条防的是「为了更安全把普通文本也吞掉」。
-func TestRedactionLeavesCleanSamplesAlone(t *testing.T) {
-	clean := 0
-	for _, sample := range loadRedactionSamples(t) {
-		if len(sample.Hidden) != 0 {
-			continue
-		}
-		clean++
-		if got := redaction.Redact(sample.Text); got != sample.Text {
-			t.Fatalf("%s：干净文本被改写 %q → %q", sample.Name, sample.Text, got)
-		}
-	}
-	if clean == 0 {
-		t.Fatal("夹具里没有「没有秘密」的对照样本，这条用例就恒真了")
 	}
 }

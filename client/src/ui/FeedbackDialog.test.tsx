@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
-import { FeedbackDialog, feedbackBoardName, formatSystemLabel, redactFeedbackText } from "./FeedbackDialog";
+import { FeedbackDialog, feedbackBoardName, formatSystemLabel } from "./FeedbackDialog";
 import { ShellProvider } from "./shell";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -30,50 +30,12 @@ const clickBtn = async (text: string) => {
 };
 
 describe("FeedbackDialog 授权、附件、脱敏、预览、发送与重试", () => {
-  it("辅助函数脱敏与格式化", () => {
+  it("辅助函数格式化", () => {
     expect(feedbackBoardName("C:\\a\\角色.ugcboard.json")).toBe("角色");
     expect(formatSystemLabel("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).toBe("Windows");
     expect(formatSystemLabel("Macintosh; Intel Mac OS X")).toBe("macOS");
     expect(formatSystemLabel("X11; Linux x86_64")).toBe("Linux");
     expect(formatSystemLabel("OtherOS")).toBe("桌面系统");
-    const hex40 = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
-    expect(redactFeedbackText(`Bearer sk-1234567890 ${hex40}`)).not.toContain("sk-1234567890");
-    expect(redactFeedbackText(hex40)).not.toContain(hex40);
-    expect(redactFeedbackText("打开C:\\Users\\me\\画板")).toBe("打开<本地路径>");
-    expect(redactFeedbackText("共享 \\\\server\\share\\draft.png")).toBe("共享 <本地路径>");
-    expect(redactFeedbackText("日志 /home/me/a.log 完")).toBe("日志 <本地路径> 完");
-    expect(redactFeedbackText("http://[::1]/models/foo?capability=image-generation")).toBe("http://[::1]/models/foo?capability=image-generation");
-    expect(redactFeedbackText("https://cdn.example.com/C:/Users/a.zip")).toBe("https://cdn.example.com/C:/Users/a.zip");
-    expect(redactFeedbackText("https://example.com/h?password=pw123&next=/a#top")).toBe("https://example.com/h?password=<已隐藏>&next=/a#top");
-    expect(redactFeedbackText("token=abc&def")).toBe("<已隐藏>");
-  });
-
-  it("URL 凭据边界、fragment、引号、分隔符与跨语言标记回归", () => {
-    expect(redactFeedbackText("https://example.com/a?api-key=demo-value&x=1")).toBe("https://example.com/a?api-key=<已隐藏>&x=1");
-    expect(redactFeedbackText("https://example.com/a?gatewaykey=demo-value")).toBe("https://example.com/a?gatewaykey=<已隐藏>");
-    expect(redactFeedbackText("https://example.com/?%74oken=demo-value")).toBe("https://example.com/?%74oken=<已隐藏>");
-    expect(redactFeedbackText("https://example.com/doc#access_token=demo-value")).toBe("https://example.com/doc#access_token=<已隐藏>");
-    expect(redactFeedbackText('https://example.com/a?token="demo-value"')).toBe("https://example.com/a?token=<已隐藏>");
-    expect(redactFeedbackText("token=https://example.com/opaque")).toBe("token=<已隐藏>");
-    expect(redactFeedbackText("Bearer https://example.com/opaque")).toBe("Bearer <已隐藏>");
-    expect(redactFeedbackText("https://example.com/catalog/it's/C:/Public/guide?capability=image-generation")).toBe("https://example.com/catalog/it's/C:/Public/guide?capability=image-generation");
-    expect(redactFeedbackText("https://example.com/doc#details?key=arrow-up")).toBe("https://example.com/doc#details?key=arrow-up");
-    expect(redactFeedbackText("(https://example.com/a?token=demo-value)")).toBe("(https://example.com/a?token=<已隐藏>)");
-    expect(redactFeedbackText("https://example.com/a?token=demo-value,https://example.net/safe")).toBe("https://example.com/a?token=<已隐藏>,https://example.net/safe");
-    expect(redactFeedbackText("https://example.com/a　https://example.net/b")).toBe("https://example.com/a　https://example.net/b");
-    expect(redactFeedbackText("https://<已隐藏>@example.com/a?x=1")).toBe("https://<已隐藏>@example.com/a?x=1");
-    expect(redactFeedbackText("https://example.com/?%zz=1")).toBe("https://example.com/?%zz=1");
-    expect(redactFeedbackText("https://example.com/?token= 说明")).toBe("https://example.com/?token= 说明");
-    expect(redactFeedbackText("https://example.com/?token")).toBe("https://example.com/?token");
-    expect(redactFeedbackText("https://example.com/#a/b=1")).toBe("https://example.com/#a/b=1");
-    expect(redactFeedbackText("https://example.com/?token=skip1#frag")).toBe("https://example.com/?token=<已隐藏>#frag");
-    expect(redactFeedbackText("https://example.com/t/0123456789abcdef0123456789abcdef01234567")).toBe("https://example.com/t/<已隐藏>");
-    expect(redactFeedbackText("https://example.com/t/x0123456789abcdef0123456789abcdef01234567y")).toBe("https://example.com/t/x0123456789abcdef0123456789abcdef01234567y");
-    expect(redactFeedbackText("https://example.com/{{SECRET_url_key}}")).toBe("https://example.com/<已隐藏>");
-    expect(redactFeedbackText("https://[REDACTED]@example.com/a?token=[REDACTED]")).toBe("https://[REDACTED]@example.com/a?token=[REDACTED]");
-    expect(redactFeedbackText("https://example.com/t/0123456789abcdef0123456789abcdef01234567y")).toBe("https://example.com/t/0123456789abcdef0123456789abcdef01234567y");
-    expect(redactFeedbackText("https://example.com")).toBe("https://example.com");
-    expect(redactFeedbackText('https://example.com/?x="hello"')).toBe('https://example.com/?x="hello"');
   });
 
   it("截图、诊断包、预览、发送成功、失败重试与一键复制", async () => {
