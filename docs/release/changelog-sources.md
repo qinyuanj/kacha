@@ -2,7 +2,9 @@
 
 `docs/release/changelog.md` 是当前与历史更新说明的唯一展示源；产品版本仍只由仓库根 `mygo.config.ts` 声明。本文件只记录恢复来源与核对结果，不参与构建取版本，也不另设产品版本线。
 
-历史条目保留发布当时的语境；旧说明中关于网页版、旧桌面壳、归档、整理、自动更新和生成能力的描述，不构成当前 MyGo / Go 桌面已经交付这些能力的证据。当前能力看 `changelog.md` 的 1.8.0–1.9.6 节和桌面端口测试（2026-12-23 更正）。
+历史条目保留发布当时的语境；旧说明中关于网页版、旧桌面壳、归档、整理、自动更新和生成能力的描述，不构成当前 MyGo / Go 桌面已经交付这些能力的证据。当前能力看 `changelog.md` 的 1.8.0–1.9.7 节和桌面端口测试（2026-12-24 更正）。
+
+2026-12-24：升版至 `1.9.7`；收口 Rust 时代残留误导注释，补齐桌面存储 Go 与前端共享画板策略常量对齐测试及版本库卫生守卫（GitHub #314 / PR #322）；本版为内部工程质量改进，无业务功能变更。
 
 2026-12-23：升版至 `1.9.6`；接入 MOSS 文生图双档模型（经济档 moss-image-base-1.0 与旗舰档 moss-image-sft-1.0，支持 1024×1024 与 2048×1024 两种尺寸，GitHub #300 / PR #310，来源 Gitea kacha-feedback#18），并修复反馈与诊断脱敏把普通网页链接误替换为占位文字的问题（GitHub #296 / PR #299，链接内敏感凭据与本机路径仍继续脱敏）。
 
@@ -34,6 +36,7 @@
 
 | 版本 | 恢复来源 | 核对结果 |
 | --- | --- | --- |
+| 1.9.7 | GitHub qinyuanj/kacha #314（PR #322，共享画板策略契约对齐与跟踪树卫生守卫） | 内部代码清理、契约对齐测试与仓库卫生负向用例经 PR #322 云端 PR Verify 及本地 packaging/verify.py 验证合入；本次 Release Prep PR 路径门禁与 release_gate 审查通过，云端 PR Verify（含 Playwright E2E）通过后合入并签名发布。 |
 | 1.9.6 | GitHub qinyuanj/kacha #300（PR #310，Gitea kacha-feedback#18 添加模型）与 #296（PR #299，链接脱敏误伤修复）；owner 2026-12-23 指令立即批量发版 | MOSS 接入已通过真实网关实测与 PR #310 云端 PR Verify，链接脱敏修复经 TS/Go parity 契约测试与 PR #299 验证合入；本次 Release Prep PR 路径门禁、release_gate 审查与 changelog.test.ts 通过，云端 PR Verify（含 Playwright E2E）通过后合入并签名发布。 |
 | 1.9.5 | owner 要求反馈提交不再匿名，改为读取本机 Gitea token 解析用户 ID 与自定义名称展示到反馈里，计入下一版本并走 PR 合入 | 桌面用 token 调 `/api/v1/user` 取 `id` 与 `full_name`（空则回退 `login`），OAuth scope 补 `read:user`；解析不到身份不建单、旧 token 缺 scope 引导重新授权，预览与 issue 均展示名称与 ID。新增 Go 与前端契约测试，`python packaging\verify.py` 通过，PR CI 通过后合入。 |
 | 1.9.4 | owner 2026-12-23 反馈发送报「Gitea token 无效或权限不足」，诊断后要求走 PR 合入发版 | 本机凭据 JWT `exp - iat = 3600` 且真实 Gitea 返回 401 已核实；过期自动续期、旧裸 token 可重新授权、刷新被拒回未授权与回执重新授权按钮测试先红后绿，`python packaging\verify.py --quality` 通过，PR CI（含 Playwright E2E）通过后合入并签名发布。 |
