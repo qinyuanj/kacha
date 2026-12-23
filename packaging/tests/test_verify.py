@@ -86,6 +86,7 @@ class VerificationCommandsTest(unittest.TestCase):
 
         with (
             mock.patch.object(verify, "preflight", return_value=0),
+            mock.patch.object(verify, "tracked_tree_preflight", return_value=0),
             mock.patch.object(verify, "dependencies_preflight", return_value=0),
             mock.patch.object(verify, "documentation_preflight", return_value=0),
             mock.patch.object(verify, "race_toolchain_available", return_value=True),
@@ -125,6 +126,7 @@ class VerificationCommandsTest(unittest.TestCase):
                 out = io.StringIO()
                 with (
                     mock.patch.object(verify, "preflight", return_value=0),
+                    mock.patch.object(verify, "tracked_tree_preflight", return_value=0),
                     mock.patch.object(verify, "dependencies_preflight", return_value=0),
                     mock.patch.object(verify, "documentation_preflight", return_value=0),
                     mock.patch.object(verify, "race_toolchain_available", return_value=True),
@@ -170,6 +172,7 @@ class VerificationCommandsTest(unittest.TestCase):
         out = io.StringIO()
         with (
             mock.patch.object(verify, "preflight", return_value=0),
+            mock.patch.object(verify, "tracked_tree_preflight", return_value=0),
             mock.patch.object(verify, "dependencies_preflight", return_value=0),
             mock.patch.object(verify, "documentation_preflight", return_value=0),
             mock.patch.object(verify, "race_toolchain_available", return_value=True),
@@ -199,6 +202,7 @@ class VerificationCommandsTest(unittest.TestCase):
         out = io.StringIO()
         with (
             mock.patch.object(verify, "preflight", return_value=0),
+            mock.patch.object(verify, "tracked_tree_preflight", return_value=0),
             mock.patch.object(verify, "dependencies_preflight", return_value=0),
             mock.patch.object(verify, "documentation_preflight", return_value=0),
             mock.patch.object(verify, "race_toolchain_available", return_value=True),
@@ -247,6 +251,7 @@ class VerificationCommandsTest(unittest.TestCase):
         out = io.StringIO()
         with (
             mock.patch.object(verify, "preflight", return_value=0),
+            mock.patch.object(verify, "tracked_tree_preflight", return_value=0),
             mock.patch.object(verify, "dependencies_preflight", return_value=0),
             mock.patch.object(verify, "documentation_preflight", return_value=0),
             mock.patch.object(verify, "race_toolchain_available", return_value=False),
@@ -271,6 +276,7 @@ class VerificationCommandsTest(unittest.TestCase):
         out = io.StringIO()
         with (
             mock.patch.object(verify, "preflight", return_value=0),
+            mock.patch.object(verify, "tracked_tree_preflight", return_value=0),
             mock.patch.object(verify, "dependencies_preflight", return_value=0),
             mock.patch.object(verify, "documentation_preflight", return_value=0),
             mock.patch.object(verify, "race_toolchain_available", return_value=True),
@@ -382,6 +388,7 @@ class MyGoVersionGateTest(unittest.TestCase):
                     with (
                         mock.patch.object(verify, "ROOT", root),
                         mock.patch.object(verify, "integrity_problems", return_value=[]),
+                        mock.patch.object(verify, "tracked_tree_preflight", return_value=0),
                         mock.patch("subprocess.run", side_effect=AssertionError("版本漂移时不应启动构建或测试命令")),
                         mock.patch("sys.stdout", new_callable=io.StringIO),
                         mock.patch("sys.stderr", new_callable=io.StringIO) as stderr,
@@ -518,6 +525,7 @@ class DocumentationGateTest(unittest.TestCase):
                 mock.patch.object(verify, "ROOT", root),
                 mock.patch.object(verify, "integrity_problems", return_value=[]),
                 mock.patch.object(verify, "mygo_version_problems", return_value=[]),
+                mock.patch.object(verify, "tracked_tree_preflight", return_value=0),
                 mock.patch.object(verify, "dependencies_preflight", return_value=0),
                 mock.patch("subprocess.run", side_effect=AssertionError("不应继续跑命令")),
                 mock.patch("sys.stderr", new_callable=mock.MagicMock) as stderr,
@@ -576,6 +584,7 @@ class DependencyPreflightTest(unittest.TestCase):
                 mock.patch.object(verify, "ROOT", root),
                 mock.patch.object(verify, "integrity_problems", return_value=[]),
                 mock.patch.object(verify, "mygo_version_problems", return_value=[]),
+                mock.patch.object(verify, "tracked_tree_preflight", return_value=0),
                 mock.patch("subprocess.run", side_effect=AssertionError("不应继续跑命令")),
                 mock.patch("sys.stderr", new_callable=mock.MagicMock) as stderr,
                 mock.patch("sys.stdout", new_callable=mock.MagicMock) as stdout,
@@ -631,6 +640,7 @@ class TaskSelectionTest(unittest.TestCase):
         deps_mock = mock.MagicMock(return_value=deps_rc)
         with (
             mock.patch.object(verify, "preflight", return_value=preflight_rc) as pre_mock,
+            mock.patch.object(verify, "tracked_tree_preflight", return_value=0),
             mock.patch.object(verify, "dependencies_preflight", deps_mock),
             mock.patch.object(verify, "documentation_preflight", return_value=docs_rc) as doc_mock,
             mock.patch.object(verify, "race_toolchain_available", return_value=race),
@@ -732,6 +742,7 @@ class TaskSelectionTest(unittest.TestCase):
                         mock.patch.object(verify, "ROOT", root),
                         mock.patch.object(verify, "integrity_problems", return_value=[]),
                         mock.patch.object(verify, "mygo_version_problems", return_value=[]),
+                        mock.patch.object(verify, "tracked_tree_preflight", return_value=0),
                         mock.patch.object(
                             verify,
                             "ThreadPoolExecutor",
@@ -762,6 +773,7 @@ class TaskSelectionTest(unittest.TestCase):
                 mock.patch.object(verify, "ROOT", root),
                 mock.patch.object(verify, "integrity_problems", return_value=[]),
                 mock.patch.object(verify, "mygo_version_problems", return_value=[]),
+                mock.patch.object(verify, "tracked_tree_preflight", return_value=0),
                 mock.patch("subprocess.run", side_effect=AssertionError("文档门禁失败不应启动子进程命令")),
                 mock.patch("sys.stderr", io.StringIO()),
                 mock.patch("sys.stdout", io.StringIO()),
@@ -774,6 +786,7 @@ class TaskSelectionTest(unittest.TestCase):
                 with (
                     mock.patch.object(verify, "ROOT", root2),
                     mock.patch.object(verify, "preflight", return_value=2),
+                    mock.patch.object(verify, "tracked_tree_preflight", return_value=0),
                     mock.patch("subprocess.run", side_effect=AssertionError("完整性预检失败不应启动子进程命令")),
                     mock.patch("sys.stdout", io.StringIO()),
                 ):
@@ -791,6 +804,7 @@ class TaskSelectionTest(unittest.TestCase):
                         mock.patch.object(verify, "ROOT", root),
                         mock.patch.object(verify, "integrity_problems", return_value=[]),
                         mock.patch.object(verify, "mygo_version_problems", return_value=[]),
+                        mock.patch.object(verify, "tracked_tree_preflight", return_value=0),
                         mock.patch("subprocess.run", side_effect=AssertionError("依赖预检失败不应启动命令")),
                         mock.patch("sys.stderr", io.StringIO()),
                         mock.patch("sys.stdout", out),
@@ -915,6 +929,85 @@ class TaskSelectionTest(unittest.TestCase):
 
                 if argv[0:1] == ["--tasks"] and argv[1] == "docs,backend":
                     deps_mock.assert_not_called()
+
+
+class TrackedTreePreflightTest(unittest.TestCase):
+    """#314：跟踪树卫生预检在默认模式与所有 --tasks 分档公共预检中执行，并在跑验证命令前拦截退役路径。"""
+
+    def test_main_runs_tracked_tree_preflight_for_default_and_all_task_plans(self):
+        plans = [
+            [],
+            ["--preflight"],
+            ["--tasks", "docs"],
+            ["--tasks", "docs,frontend"],
+            ["--tasks", "docs,backend"],
+            ["--tasks", "docs,packaging"],
+            ["--tasks", "docs,e2e"],
+        ]
+        for extra in plans:
+            with self.subTest(argv=extra):
+                with (
+                    mock.patch.object(verify, "preflight", return_value=0),
+                    mock.patch.object(verify, "tracked_tree_preflight", return_value=2) as tree_mock,
+                    mock.patch.object(verify, "dependencies_preflight", return_value=0),
+                    mock.patch.object(verify, "documentation_preflight", return_value=0),
+                    mock.patch("subprocess.run", side_effect=AssertionError("跟踪树门禁失败不应启动验证子进程")),
+                    mock.patch("sys.stderr", io.StringIO()),
+                    mock.patch("sys.stdout", io.StringIO()),
+                ):
+                    self.assertEqual(main(list(extra)), 2)
+                    tree_mock.assert_called_once_with(verify.ROOT)
+
+    def test_forbidden_paths_miss_packaging_task_but_still_fail_public_preflight(self):
+        """评审回归：ci_plan 不给这些路径分 packaging 任务，verify.py --tasks 公共预检仍必须真实拦截。"""
+        import ci_plan
+
+        offenders = [
+            "client/src/tauri.conf.json",
+            "desktop/internal/localstore/testdata/example.rs",
+            "desktop/internal/localstore/testdata/Cargo.lock",
+        ]
+        for relative in offenders:
+            with self.subTest(relative=relative):
+                plan = ci_plan.classify_paths([("A", "000000", "100644", [relative])])
+                self.assertNotIn("packaging", plan["tasks"], "用例前提：该路径本身不选中 packaging 任务组")
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+                    DocumentationGateTest.make_tree(root)
+                    target = root / relative
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text("forbidden", encoding="utf-8")
+                    subprocess.run(["git", "add", relative], cwd=root, check=True)
+
+                    err = io.StringIO()
+                    with (
+                        mock.patch.object(verify, "ROOT", root),
+                        mock.patch.object(verify, "integrity_problems", return_value=[]),
+                        mock.patch.object(verify, "mygo_version_problems", return_value=[]),
+                        mock.patch("sys.stderr", err),
+                        mock.patch("sys.stdout", io.StringIO()),
+                    ):
+                        self.assertEqual(main(["--tasks", ",".join(plan["tasks"]), "--preflight"]), 2)
+                    self.assertIn(relative, err.getvalue())
+
+                    # 同仓干净跟踪列表时同一入口通过预检
+                    subprocess.run(["git", "reset", "-q", "--", relative], cwd=root, check=True)
+                    target.unlink()
+                    with (
+                        mock.patch.object(verify, "ROOT", root),
+                        mock.patch.object(verify, "integrity_problems", return_value=[]),
+                        mock.patch.object(verify, "mygo_version_problems", return_value=[]),
+                        mock.patch("sys.stderr", io.StringIO()),
+                        mock.patch("sys.stdout", io.StringIO()),
+                    ):
+                        self.assertEqual(main(["--tasks", ",".join(plan["tasks"]), "--preflight"]), 0)
+
+    def test_git_ls_files_failure_is_not_silently_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)  # 非 git 目录
+            with mock.patch("sys.stderr", io.StringIO()):
+                self.assertEqual(verify.tracked_tree_preflight(root), 2)
 
 
 if __name__ == "__main__":

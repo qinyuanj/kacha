@@ -9,6 +9,7 @@ import type { AutoRatio, SizeSpec } from "./size";
 /** 2：旧画板的阶段（顶层 stages）与定稿（结果节点 final）自 1.7.0 移除，读入照常接受、写回一律不再包含。旧版本照常读入，写回一律写本版本。 */
 export const BOARD_FORMAT_VERSION = 2;
 export const BOARD_EXTENSION = ".ugcboard.json";
+/** 默认画板标题：来自 TS 与桌面存储 Go 共用的画板策略契约。 */
 export const DEFAULT_BOARD_TITLE = policy.default_board_title;
 
 type Json = Record<string, unknown>;

@@ -7,11 +7,12 @@
 
 import argparse
 import ast
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
@@ -301,6 +302,59 @@ def mygo_version_problems(root: Path) -> list[str]:
     return problems
 
 
+def tracked_paths(root: Path) -> list[str]:
+    """git 跟踪的全部路径。git 缺失或仓库损坏时直接抛错，不静默跳过。"""
+    done = subprocess.run(
+        ["git", "-c", "core.quotepath=false", "ls-files", "-z"],
+        cwd=root, capture_output=True, text=True, encoding="utf-8",
+        errors="replace", check=True,
+    )
+    return [path for path in done.stdout.split("\0") if path]
+
+
+def legacy_stack_offenders(paths: Iterable[str]) -> list[str]:
+    """已退役的 server/、client/src-tauri/ 与 Cargo / Tauri / Rust 文件路径（唯一规则定义）。"""
+    offenders = []
+    for path in paths:
+        parts = PurePosixPath(path).parts
+        name = parts[-1] if parts else ""
+        if (
+            (parts and parts[0] == "server")
+            or (len(parts) >= 2 and parts[0] == "client" and parts[1] == "src-tauri")
+            or name in ("Cargo.toml", "Cargo.lock", "tauri.conf.json")
+            or name.endswith(".rs")
+        ):
+            offenders.append(path)
+    return offenders
+
+
+def tracked_tree_problems(paths: Iterable[str]) -> list[str]:
+    """#245 / #314：跟踪树卫生问题清单；空列表表示干净。"""
+    paths = list(paths)
+    problems: list[str] = []
+    legacy = legacy_stack_offenders(paths)
+    if legacy:
+        problems.append("跟踪树包含已退役的 Rust/Tauri/旧服务端路径（#314）：" + "、".join(legacy[:10]))
+    modules = [path for path in paths if "node_modules" in PurePosixPath(path).parts]
+    if modules:
+        problems.append("跟踪树包含安装产物 node_modules 路径（#245）：" + "、".join(modules[:10]))
+    return problems
+
+
+def tracked_tree_preflight(root: Path) -> int:
+    """#314：所有 --tasks 计划共用的跟踪树卫生预检；失败返回 2，git 读取失败同样不静默放行。"""
+    try:
+        problems = tracked_tree_problems(tracked_paths(root))
+    except (OSError, subprocess.SubprocessError) as error:
+        problems = [f"读取 git ls-files 失败：{error}"]
+    if not problems:
+        return 0
+    print("跟踪树卫生门禁失败：", file=sys.stderr)
+    for problem in problems:
+        print(f"  {problem}", file=sys.stderr)
+    return 2
+
+
 def documentation_problems(root: Path) -> list[str]:
     """#211：唯一版本、更新说明、ADR、词表与 README 不能互相脱节。"""
     problems: list[str] = []
@@ -521,16 +575,22 @@ def main(argv: list[str]) -> int:
     summary_commands = [*all_phase1, *(command for chain in all_phase2 for command in chain)]
     if selected_groups is None:
         # 未传 --tasks：默认全量预检、执行与汇总行为完全不变
-        code = preflight(ROOT) or dependencies_preflight(ROOT) or documentation_preflight(ROOT)
+        code = (
+            preflight(ROOT)
+            or tracked_tree_preflight(ROOT)
+            or dependencies_preflight(ROOT)
+            or documentation_preflight(ROOT)
+        )
         if code or args.preflight:
             return code
     else:
-        # 传了 --tasks：完整性预检与文档门禁始终执行；前端依赖预检仅在涉及 frontend/build 时执行
+        # 传了 --tasks：完整性、跟踪树卫生与文档门禁始终执行；前端依赖预检仅在涉及 frontend/build 时执行
         # （纯 docs/backend/packaging 不要求 client/node_modules，build 内部会执行前端构建故必须检查）。
         code_integrity = preflight(ROOT)
+        code_tree = tracked_tree_preflight(ROOT)
         code_docs = documentation_preflight(ROOT)
         code_deps = dependencies_preflight(ROOT) if set(selected_groups) & {"frontend", "build"} else 0
-        code = code_integrity or code_docs or code_deps
+        code = code_integrity or code_tree or code_docs or code_deps
         if code:
             return code
         print("文档与完整性预检：通过", flush=True)
