@@ -68,14 +68,14 @@ func TestFeedbackSendAuthRedactionAndDedup(t *testing.T) {
 
 	// 正常发送（含附件与脱敏）
 	spec := Spec{
-		Title:       "崩溃",
+		Title:       "崩溃 token=TitleCred789",
 		Category:    "bug",
 		Body:        "Bearer sk-secret-1234567890",
 		Version:     "1.8.6",
 		Screenshots: []Attachment{{Name: "a.png", ContentType: "image/png", Data: []byte("PNG")}},
 	}
 	o := svc.Send(spec)
-	if !o.OK || o.Number != 7 || !strings.Contains(authHeader, "tok-secret") || issueTitle != "崩溃" || strings.Contains(issueBody, "sk-secret") || attachments != 1 {
+	if !o.OK || o.Number != 7 || !strings.Contains(authHeader, "tok-secret") || strings.Contains(issueTitle, "TitleCred789") || !strings.Contains(issueTitle, "[REDACTED]") || strings.Contains(issueBody, "sk-secret") || attachments != 1 {
 		t.Fatalf("Send = %+v, auth=%q title=%q body=%q att=%d", o, authHeader, issueTitle, issueBody, attachments)
 	}
 	if !strings.Contains(issueBody, "- 提交者：小画师（ID: 7）") || strings.Contains(issueBody, "匿名") {
@@ -87,44 +87,6 @@ func TestFeedbackSendAuthRedactionAndDedup(t *testing.T) {
 	// 2 分钟内重复提交返回 duplicate
 	if dup := svc.Send(spec); dup.Kind != "duplicate" {
 		t.Fatalf("dup = %+v", dup)
-	}
-}
-
-func TestFeedbackSendRedactsOutboundTitleAndBody(t *testing.T) {
-	var postedTitle, postedBody string
-	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/api/v1/user" {
-			_, _ = w.Write([]byte(`{"id":7,"login":"artist"}`))
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/issues") {
-			var payload map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&payload)
-			postedTitle, _ = payload["title"].(string)
-			postedBody, _ = payload["body"].(string)
-			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"number":9,"html_url":"http://gitea/issues/9"}`))
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{}`))
-	}))
-	defer gitea.Close()
-
-	// 只证明 Send 调用链对送出的标题与正文执行脱敏（精确脱敏映射归 redaction 包夹具 owner）；
-	// 撤掉 Send 的 redact 调用时两段合成秘密都会原样出现在 Gitea 收到的字段里。
-	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", Auth: &stubAuth{token: "tok-user"}, HTTPClient: gitea.Client()})
-	title := "崩溃 token=TitleSendSecret77"
-	body := "正文 token=RawSendSecret99 保留说明"
-	if out := svc.Send(Spec{Category: "bug", Title: title, Body: body}); !out.OK {
-		t.Fatalf("Send = %+v, want ok", out)
-	}
-	if strings.Contains(postedTitle, "TitleSendSecret77") || !strings.Contains(postedTitle, "[REDACTED]") {
-		t.Fatalf("Send 标题未脱敏：%q", postedTitle)
-	}
-	if strings.Contains(postedBody, "RawSendSecret99") || !strings.Contains(postedBody, "保留说明") {
-		t.Fatalf("Send 正文脱敏结果异常：%q", postedBody)
 	}
 }
 

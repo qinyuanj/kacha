@@ -593,6 +593,146 @@
       "hidden": [],
       "ts": "见 https://example.com 完",
       "go": "见 https://example.com 完"
+    },
+    {
+      "name": "非 URL api_key 赋值",
+      "text": "api_key=hunter2",
+      "hidden": [
+        "hunter2"
+      ],
+      "ts": "<已隐藏>",
+      "go": "api_key=[REDACTED]"
+    },
+    {
+      "name": "非 URL 带引号冒号凭据",
+      "text": "token: 'fixture-secret'",
+      "hidden": [
+        "fixture-secret"
+      ],
+      "ts": "<已隐藏>",
+      "go": "token=[REDACTED]"
+    },
+    {
+      "name": "非 URL gateway_key 逗号截断",
+      "text": "gateway_key=abc,more",
+      "hidden": [
+        "abc"
+      ],
+      "ts": "<已隐藏>",
+      "go": "gateway_key=[REDACTED],more"
+    },
+    {
+      "name": "非 URL GitHub token",
+      "text": "ghp_0123456789abcdef0123",
+      "hidden": [
+        "ghp_0123456789abcdef0123"
+      ],
+      "ts": "<已隐藏>",
+      "go": "[REDACTED]"
+    },
+    {
+      "name": "非 URL AWS 密钥",
+      "text": "AKIAEXAMPLE123456789",
+      "hidden": [
+        "AKIAEXAMPLE123456789"
+      ],
+      "ts": "<已隐藏>",
+      "go": "[REDACTED]"
+    },
+    {
+      "name": "非 URL Bearer 保留前缀",
+      "text": "Bearer topsecretvalue",
+      "hidden": [
+        "topsecretvalue"
+      ],
+      "ts": "<已隐藏>",
+      "go": "Bearer [REDACTED]"
+    },
+    {
+      "name": "独立 UNC 路径脱敏",
+      "text": "\\\\server\\share\\draft.png",
+      "hidden": [
+        "\\\\server\\share"
+      ],
+      "ts": "<本地路径>",
+      "go": "[REDACTED]"
+    },
+    {
+      "name": "独立 Unix 路径保留前缀空白",
+      "text": "in /home/me/board.kacha ok",
+      "hidden": [
+        "/home/me/board.kacha"
+      ],
+      "ts": "in <本地路径> ok",
+      "go": "in [REDACTED] ok"
+    },
+    {
+      "name": "纯域名后逗号分隔新 URL 独立扫描 userinfo",
+      "text": "https://first.test,https://user:pass@second.test/?ok=1",
+      "hidden": [
+        "user",
+        "pass"
+      ],
+      "ts": "https://first.test,https://<已隐藏>@second.test/?ok=1",
+      "go": "https://first.test,https://[REDACTED]@second.test/?ok=1"
+    },
+    {
+      "name": "纯域名后分号分隔新 URL 独立扫描 userinfo",
+      "text": "https://first.test;https://user:pass@second.test/?ok=1",
+      "hidden": [
+        "user",
+        "pass"
+      ],
+      "ts": "https://first.test;https://<已隐藏>@second.test/?ok=1",
+      "go": "https://first.test;https://[REDACTED]@second.test/?ok=1"
+    },
+    {
+      "name": "非敏感参数未闭合撇号不吞后续敏感参数",
+      "text": "https://outer.test/?note='tis&token=LeakedExample77&tag=don't",
+      "hidden": [
+        "LeakedExample77"
+      ],
+      "ts": "https://outer.test/?note='tis&token=<已隐藏>&tag=don't",
+      "go": "https://outer.test/?note='tis&token=[REDACTED]&tag=don't"
+    },
+    {
+      "name": "非敏感参数双引号内嵌 URL 的 userinfo 继续隐藏",
+      "text": "https://outer.test/?next=\"https://nested-user:NestedPassword77@inner.test/x\"&ok=1",
+      "hidden": [
+        "nested-user",
+        "NestedPassword77"
+      ],
+      "ts": "https://outer.test/?next=\"https://<已隐藏>@inner.test/x\"&ok=1",
+      "go": "https://outer.test/?next=\"https://[REDACTED]@inner.test/x\"&ok=1"
+    },
+    {
+      "name": "非敏感参数内嵌未引号 URL 的敏感参数继续隐藏",
+      "text": "https://outer.test/?next=https://inner.test/hook?token=InnerNestedTok44",
+      "hidden": [
+        "InnerNestedTok44"
+      ],
+      "ts": "https://outer.test/?next=https://inner.test/hook?token=<已隐藏>",
+      "go": "https://outer.test/?next=https://inner.test/hook?token=[REDACTED]"
+    },
+    {
+      "name": "超 80 字符空白分隔的 token 跨 URL 赋值仍隐藏",
+      "text": "token=                                                                                                                        https://e.test/longspace-token",
+      "hidden": [
+        "https://e.test/longspace-token"
+      ],
+      "ts": "token=                                                                                                                        <已隐藏>",
+      "go": "token=                                                                                                                        [REDACTED]"
+    },
+    {
+      "name": "非敏感参数内嵌 URL 后接外层敏感参数继续隐藏",
+      "text": "https://outer.test/?next=https://nested-user:NestedPassword77@inner.test/hook&token=OuterTok55",
+      "hidden": [
+        "nested-user",
+        "NestedPassword77",
+        "OuterTok55"
+      ],
+      "ts": "https://outer.test/?next=https://<已隐藏>@inner.test/hook&token=<已隐藏>",
+      "go": "https://outer.test/?next=https://[REDACTED]@inner.test/hook&token=[REDACTED]"
     }
   ],
   "repass_samples": [
@@ -615,6 +755,16 @@
       "name": "前端右括号与标记组合二次脱敏保持",
       "ts_redacted": "(https://example.com/a?token=<已隐藏>)",
       "go": "(https://example.com/a?token=<已隐藏>)"
+    },
+    {
+      "name": "前端 NBSP 赋值标记二次脱敏保持",
+      "ts_redacted": "token= <已隐藏>",
+      "go": "token= <已隐藏>"
+    },
+    {
+      "name": "前端 NBSP Bearer 标记二次脱敏保持",
+      "ts_redacted": "Bearer <已隐藏>",
+      "go": "Bearer <已隐藏>"
     }
   ]
 }

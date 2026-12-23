@@ -30,8 +30,8 @@ const (
 
 var (
 	StandaloneKey        = regexp.MustCompile(`\b(sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})\b`)
-	CredentialAssignment = regexp.MustCompile(`(?i)\b(api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)` + spaceClass + `*[:=]` + spaceClass + `*(?:"[^"]+"|'[^']+'|` + nonSpaceTokenClass + `+)`)
-	BearerToken          = regexp.MustCompile(`(?i)(bearer` + spaceClass + `+)` + nonSpaceClass + `+`)
+	CredentialAssignment = regexp.MustCompile(`(?i)\b(api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)` + spaceClass + `*[:=]` + spaceClass + `*("[^"]+"|'[^']+'|` + nonSpaceTokenClass + `+)`)
+	BearerToken          = regexp.MustCompile(`(?i)(bearer` + spaceClass + `+)(` + nonSpaceClass + `+)`)
 	BareHexToken         = regexp.MustCompile(`(?i)\b[0-9a-f]{40}\b`)
 	SecretPlaceholder    = regexp.MustCompile(`(?i)\{\{SECRET_[A-Za-z0-9_]+\}\}`)
 	WindowsPath          = regexp.MustCompile(`[A-Za-z]:[\\/][^\s，。；,;]+`)
@@ -102,7 +102,7 @@ func scanAuthorityEnd(text string, schemeEnd int) int {
 			continue
 		}
 		r, w := utf8.DecodeRuneInString(text[i:])
-		if isURLStopRune(r) || strings.ContainsRune("/?#", r) {
+		if isURLStopRune(r) || strings.ContainsRune("/?#", r) || isListURLSeparator(text, i) {
 			break
 		}
 		i += w
@@ -140,11 +140,12 @@ func consumeQuoted(text string, st *urlLexState) {
 	st.i++
 }
 
+func isSensitiveValueStart(text string, st *urlLexState) bool {
+	return st.section != secPath && st.eq >= 0 && st.i == st.eq+1 && isSensitiveParamName(text[st.paramStart:st.eq])
+}
+
 func tryOpenQuote(text string, st *urlLexState) bool {
-	if st.section == secPath {
-		return false
-	}
-	if st.eq < 0 || st.i != st.eq+1 {
+	if !isSensitiveValueStart(text, st) {
 		return false
 	}
 	ch := text[st.i]
@@ -240,16 +241,46 @@ func lexURL(text string, start int) (int, []urlToken) {
 	return st.i, tokens
 }
 
+func isRedactedMarker(value string) bool {
+	return value == Marker || value == clientHiddenTag
+}
+
 func redactURLAuthority(authority string) string {
 	at := strings.LastIndexByte(authority, '@')
 	if at < 0 {
 		return authority
 	}
 	userInfo := authority[:at]
-	if userInfo == Marker || userInfo == clientHiddenTag {
+	if isRedactedMarker(userInfo) {
 		return authority
 	}
 	return Marker + authority[at:]
+}
+
+func redactURLAt(text string, start int) (int, string) {
+	end, tokens := lexURL(text, start)
+	return end, renderURL(text, tokens)
+}
+
+func redactNestedURLs(value string) string {
+	locs := urlSchemePattern.FindAllStringIndex(value, -1)
+	if len(locs) == 0 {
+		return value
+	}
+	var b strings.Builder
+	cursor := 0
+	for _, loc := range locs {
+		start := loc[0]
+		if start < cursor {
+			continue
+		}
+		end, output := redactURLAt(value, start)
+		b.WriteString(value[cursor:start])
+		b.WriteString(output)
+		cursor = end
+	}
+	b.WriteString(value[cursor:])
+	return b.String()
 }
 
 func renderParam(text string, tok urlToken) string {
@@ -258,12 +289,15 @@ func renderParam(text string, tok urlToken) string {
 		return raw
 	}
 	name, value := text[tok.start:tok.eq], text[tok.eq+1:tok.end]
-	if value == "" || strings.ContainsAny(name, "?/") || !isSensitiveParamName(name) {
+	if value == "" {
 		return raw
+	}
+	if strings.ContainsAny(name, "?/") || !isSensitiveParamName(name) {
+		return name + "=" + redactNestedURLs(value)
 	}
 	closing := trailingCloseParens.FindString(value)
 	core := value[:len(value)-len(closing)]
-	if core == Marker || core == clientHiddenTag {
+	if isRedactedMarker(core) {
 		return raw
 	}
 	return name + "=" + Marker + closing
@@ -316,21 +350,23 @@ func redactNonURL(text string) string {
 	out := windowsPathInText.ReplaceAllString(text, "${1}"+Marker)
 	out = UncPath.ReplaceAllString(out, Marker)
 	out = UnixPath.ReplaceAllString(out, "${1}"+Marker)
-	out = BearerToken.ReplaceAllString(out, "${1}"+Marker)
+	out = BearerToken.ReplaceAllStringFunc(out, func(m string) string {
+		sub := BearerToken.FindStringSubmatch(m)
+		if isRedactedMarker(sub[2]) {
+			return m
+		}
+		return sub[1] + Marker
+	})
 	out = StandaloneKey.ReplaceAllString(out, Marker)
 	out = SecretPlaceholder.ReplaceAllString(out, Marker)
 	out = BareHexToken.ReplaceAllString(out, Marker)
-	return CredentialAssignment.ReplaceAllString(out, "$1="+Marker)
-}
-
-// beforeWindow 返回 start 之前最多 maxRunes 个字符的起始字节下标（按 rune 边界切，不会切断多字节 UTF-8）。
-func beforeWindow(text string, start, maxRunes int) int {
-	pos := start
-	for k := 0; k < maxRunes && pos > 0; k++ {
-		_, size := utf8.DecodeLastRuneInString(text[:pos])
-		pos -= size
-	}
-	return pos
+	return CredentialAssignment.ReplaceAllStringFunc(out, func(m string) string {
+		sub := CredentialAssignment.FindStringSubmatch(m)
+		if isRedactedMarker(sub[2]) {
+			return m
+		}
+		return sub[1] + "=" + Marker
+	})
 }
 
 // Redact 只在非 URL 片段应用本地路径与原有凭据规则，避免改写普通 HTTP/HTTPS 链接；
@@ -344,12 +380,13 @@ func Redact(text string) string {
 		if start < cursor {
 			continue
 		}
-		end, tokens := lexURL(text, start)
-		b.WriteString(redactNonURL(text[cursor:start]))
-		if urlCredentialPrefix.MatchString(text[beforeWindow(text, start, 80):start]) {
+		seg := text[cursor:start]
+		end, output := redactURLAt(text, start)
+		b.WriteString(redactNonURL(seg))
+		if urlCredentialPrefix.MatchString(seg) {
 			b.WriteString(Marker)
 		} else {
-			b.WriteString(renderURL(text, tokens))
+			b.WriteString(output)
 		}
 		cursor = end
 	}

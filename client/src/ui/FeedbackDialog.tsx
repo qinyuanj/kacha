@@ -68,7 +68,7 @@ function scanAuthorityEnd(text: string, schemeEnd: number): number {
   while (i < text.length) {
     if (text.startsWith(HIDDEN_MARK, i)) {
       i += HIDDEN_MARK.length;
-    } else if (isUrlStopChar(text[i]) || AUTHORITY_DELIM.test(text[i])) {
+    } else if (isUrlStopChar(text[i]) || AUTHORITY_DELIM.test(text[i]) || isListUrlSeparator(text, i)) {
       break;
     } else {
       i += 1;
@@ -100,9 +100,12 @@ function consumeQuoted(text: string, st: UrlLexState): void {
   st.i += 1;
 }
 
+function isSensitiveValueStart(text: string, st: UrlLexState): boolean {
+  return st.section !== 'path' && st.eq >= 0 && st.i === st.eq + 1 && isSensitiveParamName(text.slice(st.paramStart, st.eq));
+}
+
 function tryOpenQuote(text: string, st: UrlLexState): boolean {
-  if (st.section === 'path') return false;
-  if (st.eq < 0 || st.i !== st.eq + 1) return false;
+  if (!isSensitiveValueStart(text, st)) return false;
   const ch = text[st.i];
   if (ch !== '"' && ch !== "'") return false;
   if (text.indexOf(ch, st.i + 1) > st.i) st.quote = ch;
@@ -166,22 +169,46 @@ function lexUrl(text: string, start: number): { end: number; tokens: UrlToken[] 
   return { end: st.i, tokens };
 }
 
+function isRedactedMarker(value: string): boolean {
+  return value === HIDDEN_MARK || value === CLIENT_MARK;
+}
+
 function redactUrlAuthority(authority: string): string {
   const at = authority.lastIndexOf('@');
   if (at < 0) return authority;
   const userInfo = authority.slice(0, at);
-  if (userInfo === HIDDEN_MARK || userInfo === CLIENT_MARK) return authority;
+  if (isRedactedMarker(userInfo)) return authority;
   return `${HIDDEN_MARK}${authority.slice(at)}`;
+}
+
+function redactUrlAt(text: string, start: number): { end: number; output: string } {
+  const lexed = lexUrl(text, start);
+  const rendered = lexed.tokens.map((t) => renderUrlToken(text, t)).join('');
+  return { end: lexed.end, output: redactEmbeddedSecrets(rendered) };
+}
+
+function redactNestedUrls(value: string): string {
+  let out = '';
+  let cursor = 0;
+  for (const match of value.matchAll(URL_SCHEME)) {
+    const start = match.index!;
+    if (start < cursor) continue;
+    const span = redactUrlAt(value, start);
+    out += value.slice(cursor, start) + span.output;
+    cursor = span.end;
+  }
+  return cursor === 0 ? value : out + value.slice(cursor);
 }
 
 function renderParam(text: string, token: UrlToken): string {
   if (token.eq < 0) return text.slice(token.start, token.end);
   const name = text.slice(token.start, token.eq);
   const value = text.slice(token.eq + 1, token.end);
-  if (value === '' || /[?/]/.test(name) || !isSensitiveParamName(name)) return text.slice(token.start, token.end);
+  if (value === '') return text.slice(token.start, token.end);
+  if (/[?/]/.test(name) || !isSensitiveParamName(name)) return `${name}=${redactNestedUrls(value)}`;
   const closing = TRAILING_CLOSE_PARENS.exec(value)![0];
   const core = value.slice(0, value.length - closing.length);
-  if (core === HIDDEN_MARK || core === CLIENT_MARK) return text.slice(token.start, token.end);
+  if (isRedactedMarker(core)) return text.slice(token.start, token.end);
   return `${name}=${HIDDEN_MARK}${closing}`;
 }
 
@@ -211,8 +238,9 @@ function redactNonUrlText(segment: string): string {
     .replace(/\{\{SECRET_[A-Za-z0-9_]+\}\}/gi, HIDDEN_MARK)
     .replace(/(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})/g, HIDDEN_MARK)
     .replace(/\b[0-9a-f]{40}\b/gi, HIDDEN_MARK)
-    .replace(/\bbearer\s+\S+/gi, HIDDEN_MARK)
-    .replace(/(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)\s*[:=]\s*(?:"[^"]+"|'[^']+'|\S+)/gi, HIDDEN_MARK);
+    .replace(/\b(?:authorization\s*[:=]\s*)?bearer\s+(\S+)/gi, (match, value: string) => (isRedactedMarker(value) ? match : HIDDEN_MARK))
+    .replace(/(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)\s*[:=]\s*("[^"]+"|'[^']+'|\S+)/gi, (match, value: string) =>
+      isRedactedMarker(value) ? match : HIDDEN_MARK);
 }
 
 export function redactFeedbackText(text: string): string {
@@ -221,11 +249,11 @@ export function redactFeedbackText(text: string): string {
   for (const match of text.matchAll(URL_SCHEME)) {
     const start = match.index!;
     if (start < cursor) continue;
-    const lexed = lexUrl(text, start);
-    out += redactNonUrlText(text.slice(cursor, start));
-    const before = text.slice(Math.max(0, start - 80), start);
-    out += URL_CREDENTIAL_PREFIX.test(before) ? HIDDEN_MARK : redactEmbeddedSecrets(lexed.tokens.map((t) => renderUrlToken(text, t)).join(''));
-    cursor = lexed.end;
+    const segment = text.slice(cursor, start);
+    const span = redactUrlAt(text, start);
+    out += redactNonUrlText(segment);
+    out += URL_CREDENTIAL_PREFIX.test(segment) ? HIDDEN_MARK : span.output;
+    cursor = span.end;
   }
   return out + redactNonUrlText(text.slice(cursor));
 }
