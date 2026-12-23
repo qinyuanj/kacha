@@ -13,11 +13,15 @@ import (
 const devVersion = "dev"
 
 func main() {
-	mygo.App.SetName("Kacha")
+	mygo.App.SetName(appName)
 
-	if !mygo.App.RequestSingleInstanceLock() {
+	instanceGuard, acquired := acquireSingleInstanceGuard(appIdentifier, mygo.App.Name())
+	if !acquired {
 		return
 	}
+	defer func() {
+		_ = instanceGuard.Release()
+	}()
 	var win *mygo.Window
 	mygo.App.OnSecondInstance(func([]string, string) {
 		if win == nil {

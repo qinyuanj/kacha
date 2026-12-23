@@ -187,4 +187,32 @@ func TestAssetProtocolVideoRange(t *testing.T) {
 			t.Fatalf("mime.TypeByExtension(%q) = %q, want prefix %q", ext, got, wantPrefix)
 		}
 	}
+
+	// 7. Dynamic data-root switch serves files from the new root without re-registering the handler
+	root2 := t.TempDir()
+	switchedDir := filepath.Join(root2, "目录 空格")
+	if err := os.MkdirAll(switchedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	switchedBody := []byte("switched-root-payload")
+	if err := os.WriteFile(filepath.Join(switchedDir, "图 片.txt"), switchedBody, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	roots.Switch(root2)
+	switchRec := httptest.NewRecorder()
+	handler.ServeHTTP(switchRec, httptest.NewRequest(http.MethodGet, "/%E7%9B%AE%E5%BD%95%20%E7%A9%BA%E6%A0%BC/%E5%9B%BE%20%E7%89%87.txt", nil))
+	if switchRec.Code != http.StatusOK {
+		t.Fatalf("switched root GET status = %d, want 200", switchRec.Code)
+	}
+	if !bytes.Equal(switchRec.Body.Bytes(), switchedBody) {
+		t.Fatalf("switched root body = %q, want %q", switchRec.Body.Bytes(), switchedBody)
+	}
+	if acao := switchRec.Header().Get("Access-Control-Allow-Origin"); acao != "*" {
+		t.Fatalf("switched root ACAO = %q, want *", acao)
+	}
+	oldRec := httptest.NewRecorder()
+	handler.ServeHTTP(oldRec, httptest.NewRequest(http.MethodGet, urlPath, nil))
+	if oldRec.Code != http.StatusNotFound {
+		t.Fatalf("old root path after switch status = %d, want 404", oldRec.Code)
+	}
 }

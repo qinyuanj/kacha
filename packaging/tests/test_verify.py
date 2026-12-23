@@ -36,6 +36,7 @@ from verify import (
     documentation_problems,
     integrity_problems,
     main,
+    mygo_version_problems,
     preflight,
 )
 
@@ -299,6 +300,96 @@ class VerificationCommandsTest(unittest.TestCase):
         self.assertNotIn("===", run.stdout)
 
 
+def write_mygo_version_files(root: Path, version: str = "1.0.0-beta.15") -> None:
+    """写入四处一致的 MyGo 钉版夹具（供预检测试在此基础上制造单点漂移）。"""
+    (root / "packaging").mkdir(parents=True, exist_ok=True)
+    (root / "packaging" / "build_desktop.py").write_text(
+        f'MYGO_VERSION = "{version}"\n', encoding="utf-8"
+    )
+    (root / "go.mod").write_text(
+        f"module example.com/kacha\n\ngo 1.27.3\n\nrequire (\n\tgithub.com/egoist/mygo v{version}\n)\n\n"
+        "tool github.com/egoist/mygo/cmd/mygo\n",
+        encoding="utf-8",
+    )
+    (root / "client").mkdir(parents=True, exist_ok=True)
+    (root / "client" / "package.json").write_text(
+        json.dumps({"dependencies": {"mygo-runtime": version}}), encoding="utf-8"
+    )
+    (root / "client" / "package-lock.json").write_text(
+        json.dumps({
+            "packages": {
+                "": {"dependencies": {"mygo-runtime": version}},
+                "node_modules/mygo-runtime": {"version": version},
+            }
+        }),
+        encoding="utf-8",
+    )
+
+
+class MyGoVersionGateTest(unittest.TestCase):
+    """#315：四处 MyGo 版本必须精确一致；任一处漂移、范围前缀或缺 tool 指令都在构建前拒绝。"""
+
+    def test_consistent_fixture_and_real_repository_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_mygo_version_files(root)
+            self.assertEqual(mygo_version_problems(root), [])
+        self.assertEqual(mygo_version_problems(ROOT), [])
+
+    def test_each_single_point_drift_is_reported(self):
+        mutations = {
+            "build_constant": lambda r: (r / "packaging" / "build_desktop.py").write_text(
+                'MYGO_VERSION = "1.0.0-beta.14"\n', encoding="utf-8"),
+            "build_constant_missing": lambda r: (r / "packaging" / "build_desktop.py").write_text(
+                'OTHER = "1"\n', encoding="utf-8"),
+            "gomod_require": lambda r: (r / "go.mod").write_text(
+                (r / "go.mod").read_text(encoding="utf-8").replace("v1.0.0-beta.15", "v1.0.0-beta.14"),
+                encoding="utf-8"),
+            "gomod_tool_missing": lambda r: (r / "go.mod").write_text(
+                (r / "go.mod").read_text(encoding="utf-8").replace(
+                    "tool github.com/egoist/mygo/cmd/mygo\n", ""),
+                encoding="utf-8"),
+            "package_caret_range": lambda r: (r / "client" / "package.json").write_text(
+                json.dumps({"dependencies": {"mygo-runtime": "^1.0.0-beta.15"}}), encoding="utf-8"),
+            "package_tilde_range": lambda r: (r / "client" / "package.json").write_text(
+                json.dumps({"dependencies": {"mygo-runtime": "~1.0.0-beta.15"}}), encoding="utf-8"),
+            "package_version_drift": lambda r: (r / "client" / "package.json").write_text(
+                json.dumps({"dependencies": {"mygo-runtime": "1.0.0-beta.16"}}), encoding="utf-8"),
+            "lockfile_version_drift": lambda r: (r / "client" / "package-lock.json").write_text(
+                json.dumps({"packages": {"node_modules/mygo-runtime": {"version": "1.0.0-beta.16"}}}),
+                encoding="utf-8"),
+            "lockfile_entry_missing": lambda r: (r / "client" / "package-lock.json").write_text(
+                json.dumps({"packages": {}}), encoding="utf-8"),
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(case=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    write_mygo_version_files(root)
+                    mutate(root)
+                    self.assertNotEqual(mygo_version_problems(root), [], f"{name} 漂移未被检出")
+
+    def test_preflight_stops_build_before_any_command_on_drift(self):
+        for argv in ([], ["--tasks", "packaging"], ["--tasks", "build", "--preflight"]):
+            with self.subTest(argv=argv):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    write_mygo_version_files(root)
+                    (root / "client" / "package.json").write_text(
+                        json.dumps({"dependencies": {"mygo-runtime": "^1.0.0-beta.15"}}),
+                        encoding="utf-8",
+                    )
+                    with (
+                        mock.patch.object(verify, "ROOT", root),
+                        mock.patch.object(verify, "integrity_problems", return_value=[]),
+                        mock.patch("subprocess.run", side_effect=AssertionError("版本漂移时不应启动构建或测试命令")),
+                        mock.patch("sys.stdout", new_callable=io.StringIO),
+                        mock.patch("sys.stderr", new_callable=io.StringIO) as stderr,
+                    ):
+                        self.assertEqual(main(list(argv)), 2)
+                    self.assertIn("mygo-runtime", stderr.getvalue())
+
+
 def client_tree(root: Path, locked: dict, installed: dict | None, on_disk: tuple[str, ...] = ()) -> Path:
     """造一份 lockfile / 安装记录 / node_modules；installed 为 None 表示没装过依赖。"""
     client = root / "client"
@@ -426,6 +517,7 @@ class DocumentationGateTest(unittest.TestCase):
             with (
                 mock.patch.object(verify, "ROOT", root),
                 mock.patch.object(verify, "integrity_problems", return_value=[]),
+                mock.patch.object(verify, "mygo_version_problems", return_value=[]),
                 mock.patch.object(verify, "dependencies_preflight", return_value=0),
                 mock.patch("subprocess.run", side_effect=AssertionError("不应继续跑命令")),
                 mock.patch("sys.stderr", new_callable=mock.MagicMock) as stderr,
@@ -483,6 +575,7 @@ class DependencyPreflightTest(unittest.TestCase):
             with (
                 mock.patch.object(verify, "ROOT", root),
                 mock.patch.object(verify, "integrity_problems", return_value=[]),
+                mock.patch.object(verify, "mygo_version_problems", return_value=[]),
                 mock.patch("subprocess.run", side_effect=AssertionError("不应继续跑命令")),
                 mock.patch("sys.stderr", new_callable=mock.MagicMock) as stderr,
                 mock.patch("sys.stdout", new_callable=mock.MagicMock) as stdout,
@@ -502,8 +595,9 @@ class IntegrityPreflightTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             subprocess.run(["icacls", str(root), "/setintegritylevel", "(OI)(CI)L"], check=True, capture_output=True)
-            self.assertEqual(integrity_problems(root), [root / "build", root / "client" / "target"])
-            self.assertEqual(preflight(root), 2)
+            with mock.patch.object(verify, "mygo_version_problems", return_value=[]):
+                self.assertEqual(integrity_problems(root), [root / "build", root / "client" / "target"])
+                self.assertEqual(preflight(root), 2)
             self.assertFalse((root / "build").exists())
             self.assertFalse((root / "client").exists())
 
@@ -511,8 +605,9 @@ class IntegrityPreflightTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "build").mkdir()
-            self.assertEqual(integrity_problems(root), [])
-            self.assertEqual(preflight(root), 0)
+            with mock.patch.object(verify, "mygo_version_problems", return_value=[]):
+                self.assertEqual(integrity_problems(root), [])
+                self.assertEqual(preflight(root), 0)
 
 
 class TaskSelectionTest(unittest.TestCase):
@@ -636,6 +731,7 @@ class TaskSelectionTest(unittest.TestCase):
                     with (
                         mock.patch.object(verify, "ROOT", root),
                         mock.patch.object(verify, "integrity_problems", return_value=[]),
+                        mock.patch.object(verify, "mygo_version_problems", return_value=[]),
                         mock.patch.object(
                             verify,
                             "ThreadPoolExecutor",
@@ -665,6 +761,7 @@ class TaskSelectionTest(unittest.TestCase):
             with (
                 mock.patch.object(verify, "ROOT", root),
                 mock.patch.object(verify, "integrity_problems", return_value=[]),
+                mock.patch.object(verify, "mygo_version_problems", return_value=[]),
                 mock.patch("subprocess.run", side_effect=AssertionError("文档门禁失败不应启动子进程命令")),
                 mock.patch("sys.stderr", io.StringIO()),
                 mock.patch("sys.stdout", io.StringIO()),
@@ -693,6 +790,7 @@ class TaskSelectionTest(unittest.TestCase):
                     with (
                         mock.patch.object(verify, "ROOT", root),
                         mock.patch.object(verify, "integrity_problems", return_value=[]),
+                        mock.patch.object(verify, "mygo_version_problems", return_value=[]),
                         mock.patch("subprocess.run", side_effect=AssertionError("依赖预检失败不应启动命令")),
                         mock.patch("sys.stderr", io.StringIO()),
                         mock.patch("sys.stdout", out),

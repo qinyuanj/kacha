@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/protocol"
 
 	"github.com/qinyuanj/kacha/desktop/internal/clipboard"
 	"github.com/qinyuanj/kacha/desktop/internal/dataroot"
@@ -107,12 +108,12 @@ func assetProtocolHandler(roots *dataroot.Roots) http.Handler {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		mygo.FileServer(os.DirFS(roots.Current())).ServeHTTP(w, r)
+		protocol.FileServer(os.DirFS(roots.Current())).ServeHTTP(w, r)
 	})
 }
 
 func registerAssetProtocol(roots *dataroot.Roots) error {
-	return mygo.Protocol.Handle(assetScheme, assetProtocolHandler(roots))
+	return protocol.Handle(assetScheme, assetProtocolHandler(roots))
 }
 
 func defaultRoot(userData string) string { return filepath.Join(userData, "data") }

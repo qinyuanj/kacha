@@ -6,7 +6,7 @@
 
 ## 原生安装与更新资产
 
-MyGo 固定在 `go.mod` 的 v0.11.1（ADR 0023）。已用该版本 CLI 核实：`go tool mygo build` 生成 Windows x64 当前用户 NSIS 安装器 `kacha-setup-<版本>-amd64.exe`，无需管理员权限，提供开始菜单入口、可选的桌面快捷方式与设置中的卸载入口；`-skip-installer` 只用于 debug 验证。
+MyGo 固定在 `go.mod` 的 v1.0.0-beta.15（ADR 0023）。已用该版本 CLI 核实：`go tool mygo build` 生成 Windows x64 当前用户 NSIS 安装器 `kacha-setup-<版本>-amd64.exe`，无需管理员权限，提供开始菜单入口、可选的桌面快捷方式与设置中的卸载入口；`-skip-installer` 只用于 debug 验证。
 
 `packaging/build_desktop.py`：
 
@@ -74,4 +74,3 @@ python packaging\publish_release.py --base-url <Gitea 内网或 VPN 地址>
 - 当前环境只有 `GITEA_URL`，没有 `GITEA_TOKEN`；没有 MyGo 更新私钥可用性与公钥匹配的正式证据。本地脚本与构建测试通过**不代表已上传、已发布或已完成双版本升级验收**。
 - 首次安装、非管理员安装、开始菜单/桌面快捷方式、卸载默认保留画板与凭据、自定义数据位置、升级保留数据、SmartScreen 放行，以及下载→验签→用户点击→重启的真实链，必须在已解锁 Windows x64 交互会话中用隔离测试发行留证；本票不伪造这些证据。
 - 旧 0.3.x 不在原地自动升级范围内；旧用户首次手动安装后通过画板包迁入。历史正式发行与本平台已有资产不得覆盖。
-

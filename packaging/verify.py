@@ -6,6 +6,7 @@
 """
 
 import argparse
+import ast
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import json
@@ -224,15 +225,80 @@ def dependencies_preflight(root: Path) -> int:
 
 
 def preflight(root: Path) -> int:
-    """只报告完整性问题与修复命令，不创建或修改目录。"""
+    """只报告完整性、MyGo 钉版漂移问题与修复命令，不创建或修改目录。"""
     problems = integrity_problems(root)
-    if not problems:
+    version_problems = mygo_version_problems(root)
+    if not problems and not version_problems:
         return 0
-    print("以下构建输出目录带 Low 完整性标签，程序可能无法写临时文件或创建符号链接：", file=sys.stderr)
-    for path in problems:
-        print(f"  icacls {path} /setintegritylevel '(OI)(CI)M'", file=sys.stderr)
-    print("执行上面的命令后重跑（见 packaging/README.md「验证」）。", file=sys.stderr)
+    if problems:
+        print("以下构建输出目录带 Low 完整性标签，程序可能无法写临时文件或创建符号链接：", file=sys.stderr)
+        for path in problems:
+            print(f"  icacls {path} /setintegritylevel '(OI)(CI)M'", file=sys.stderr)
+        print("执行上面的命令后重跑（见 packaging/README.md「验证」）。", file=sys.stderr)
+    if version_problems:
+        print("MyGo 跨文件版本一致性预检失败，已拒绝构建与验证：", file=sys.stderr)
+        for problem in version_problems:
+            print(f"  {problem}", file=sys.stderr)
     return 2
+
+
+def _mygo_build_constant(path: Path) -> str | None:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "MYGO_VERSION" for target in node.targets
+        ):
+            if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                return node.value.value
+    return None
+
+
+def mygo_version_problems(root: Path) -> list[str]:
+    """核对打包常量、go.mod require 与 tool 指令、package.json 精确版本、锁文件解析版本四处一致。"""
+    try:
+        expected = _mygo_build_constant(root / "packaging" / "build_desktop.py")
+    except (OSError, SyntaxError) as error:
+        return [f"packaging/build_desktop.py 无法读取 MYGO_VERSION：{error}"]
+    if expected is None:
+        return ["packaging/build_desktop.py 缺少字符串常量 MYGO_VERSION"]
+
+    problems: list[str] = []
+    try:
+        gomod = (root / "go.mod").read_text(encoding="utf-8")
+        req = re.search(r"(?m)^\s*(?:require\s+)?github\.com/egoist/mygo\s+(v\S+)", gomod)
+        if req is None or req.group(1) != f"v{expected}":
+            found = req.group(1) if req else "缺失"
+            problems.append(f"go.mod 中 github.com/egoist/mygo 版本是 {found}，期望 v{expected}")
+        tool_single = re.search(r"(?m)^\s*tool\s+github\.com/egoist/mygo/cmd/mygo\s*$", gomod)
+        tool_block = re.search(
+            r"(?ms)^\s*tool\s*\(\s*(?:\r?\n)?(.*?)^\s*\)", gomod
+        )
+        tool_in_block = bool(tool_block and re.search(
+            r"(?m)^\s*github\.com/egoist/mygo/cmd/mygo\s*$", tool_block.group(1)
+        ))
+        if not (tool_single or tool_in_block):
+            problems.append("go.mod 缺少 tool github.com/egoist/mygo/cmd/mygo 指令")
+    except OSError as error:
+        problems.append(f"go.mod 无法读取：{error}")
+
+    try:
+        manifest = json.loads((root / "client" / "package.json").read_text(encoding="utf-8"))
+        declared = (manifest.get("dependencies") or {}).get("mygo-runtime")
+        if declared != expected:
+            problems.append(
+                f"client/package.json 的 mygo-runtime 是 {declared!r}，必须精确写为无范围前缀的 {expected!r}"
+            )
+    except (OSError, ValueError) as error:
+        problems.append(f"client/package.json 无法解析：{error}")
+
+    try:
+        lock = json.loads((root / "client" / "package-lock.json").read_text(encoding="utf-8"))
+        locked = ((lock.get("packages") or {}).get("node_modules/mygo-runtime") or {}).get("version")
+        if locked != expected:
+            problems.append(f"client/package-lock.json 解析出的 mygo-runtime 版本是 {locked!r}，期望 {expected!r}")
+    except (OSError, ValueError) as error:
+        problems.append(f"client/package-lock.json 无法解析：{error}")
+    return problems
 
 
 def documentation_problems(root: Path) -> list[str]:

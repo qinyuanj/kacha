@@ -64,7 +64,7 @@ def make_repo(root: Path, changelog: str = VALID_CHANGELOG) -> dict[str, str]:
         "if args[:1] == ['version']:\n"
         "    print('go version go1.27.3 windows/amd64')\n"
         "elif args[:3] == ['tool', 'mygo', 'version']:\n"
-        "    print('mygo 0.11.1')\n"
+        "    print('mygo 1.0.0-beta.15')\n"
         "else:\n"
         "    base = args[args.index('-o') + 1] if '-o' in args else 'build'\n"
         "    out = Path(base) / 'windows-amd64'\n"
@@ -114,8 +114,18 @@ def assert_prints_produced_exe(case: unittest.TestCase, root: Path, stdout: str)
 class VersionParsingTest(unittest.TestCase):
     """版本解析：从命令输出里取出要记录的那一段，读不到就是 None。"""
 
+    def test_mygo_version_constant_is_exact_beta15(self):
+        self.assertEqual(build_desktop.MYGO_VERSION, "1.0.0-beta.15")
+
     def test_mygo_version_missing(self):
         self.assertIsNone(build_desktop.parse_mygo_version(""))
+        self.assertIsNone(build_desktop.parse_mygo_version("mygo 1.0"))
+        self.assertIsNone(build_desktop.parse_mygo_version("mygo beta.15"))
+
+    def test_mygo_version_preserves_prerelease_suffix(self):
+        self.assertEqual(build_desktop.parse_mygo_version("mygo 1.0.0-beta.15"), "1.0.0-beta.15")
+        self.assertEqual(build_desktop.parse_mygo_version("mygo 1.2.3-rc.1"), "1.2.3-rc.1")
+        self.assertEqual(build_desktop.parse_mygo_version("mygo 0.11.1"), "0.11.1")
 
     def test_go_version_missing(self):
         self.assertIsNone(build_desktop.parse_go_version("something else"))
@@ -160,7 +170,7 @@ class BuildDesktopTest(unittest.TestCase):
             info = json.loads((root / "build" / "windows-amd64" / "build-info.json").read_text(encoding="utf-8"))
             self.assertEqual(info["app"], "Kacha")
             self.assertEqual(info["version"], "0.1.0")
-            self.assertEqual(info["mygo"], "0.11.1")
+            self.assertEqual(info["mygo"], "1.0.0-beta.15")
             self.assertEqual(info["go"], "go1.27.3")
             self.assertIn("webview2", info)
             self.assertEqual(info["platform"], "windows/amd64")
@@ -244,12 +254,51 @@ class BuildDesktopTest(unittest.TestCase):
                 "if sys.argv[1:2] == ['version']:\n"
                 "    print('go version go1.27.3 windows/amd64')\n"
                 "elif sys.argv[1:4] == ['tool', 'mygo', 'version']:\n"
-                "    print('mygo 0.11.1')\n",
+                "    print('mygo 1.0.0-beta.15')\n",
                 encoding="utf-8",
             )
             result = run_build(root, env)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Kacha.exe", result.stderr)
+
+    def test_rejects_mismatched_mygo_cli_before_running_build(self):
+        for extra_args in ((), ("--debug", "--skip-install")):
+            with self.subTest(extra_args=extra_args):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    env = make_repo(root)
+                    go_py = root / "tools" / "go.py"
+                    go_py.write_text(
+                        go_py.read_text(encoding="utf-8").replace(
+                            "print('mygo 1.0.0-beta.15')",
+                            "print('mygo 0.11.1')",
+                        ),
+                        encoding="utf-8",
+                    )
+                    result = run_build(root, env, *extra_args)
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn("0.11.1", result.stderr)
+                    self.assertIn(build_desktop.MYGO_VERSION, result.stderr)
+                    calls = (root / "calls.log").read_text(encoding="utf-8") if (root / "calls.log").exists() else ""
+                    self.assertNotIn("tool mygo build", calls, "CLI 版本不一致时不得执行 mygo build")
+
+    def test_rejects_unparseable_mygo_cli_before_running_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = make_repo(root)
+            go_py = root / "tools" / "go.py"
+            go_py.write_text(
+                go_py.read_text(encoding="utf-8").replace(
+                    "print('mygo 1.0.0-beta.15')",
+                    "print('mygo unknown')",
+                ),
+                encoding="utf-8",
+            )
+            result = run_build(root, env)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("go tool mygo version", result.stderr)
+            calls = (root / "calls.log").read_text(encoding="utf-8") if (root / "calls.log").exists() else ""
+            self.assertNotIn("tool mygo build", calls, "CLI 版本解析失败时不得执行 mygo build")
 
 
 class PrintedExeAssertionTest(unittest.TestCase):
