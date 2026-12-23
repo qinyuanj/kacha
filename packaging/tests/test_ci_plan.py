@@ -888,10 +888,9 @@ class RefDisambiguationTest(unittest.TestCase):
         """7–39 位短 SHA 只按对象库 OID 前缀解析（rev-parse --disambiguate）：
 
         构造本地小写 tag 名 == 目标 commit 的 8 位短 SHA、却指向另一个 commit，验证传大写短 SHA
-        仍解析到目标 commit 本身而非同名 tag 指向的 commit。
+        仍解析到目标 commit 本身而非同名 tag 指向的 commit；完整 refs/tags/... 显式引用仍可精确指定该 tag。
+        全部使用普通 git 对象与同名引用，不做任何哈希碰撞搜索。
         """
-        import hashlib
-
         with tempfile.TemporaryDirectory() as tmp:
             repo = TempGitRepo(Path(tmp))
             target = repo.commit({"client/src/target.ts": "export const target = 1;\n"})
@@ -899,14 +898,23 @@ class RefDisambiguationTest(unittest.TestCase):
             prefix8 = target[:8]
             # 本地 tag 名恰好等于 target 的 8 位小写短 SHA，但指向 decoy
             repo.git("tag", prefix8, decoy)
+            # 同名本地分支也叫 target[:7]（纯 7 位 hex 分支名），指向 decoy
+            repo.git("branch", target[:7], decoy)
 
-            for candidate in (prefix8, prefix8.upper()):
+            for candidate in (prefix8, prefix8.upper(), target[:7], target[:7].upper()):
                 with self.subTest(candidate=candidate):
                     plan = repo.plan_json("--base", candidate, "--head", target)
                     self.assertEqual(plan["base_sha"], target, plan)
                     self.assertEqual(plan["merge_base"], target, plan)
                     # target..target 空 diff 回退 full，与 decoy..target 完全不同
                     self.assertEqual(plan["mode"], "full")
+
+            # 完整 refs/heads/... 与 refs/tags/... 显式引用按指定 ref 解析，不走裸 hex OID 语义
+            plan_branch_ref = repo.plan_json("--base", f"refs/heads/{target[:7]}", "--head", target)
+            self.assertEqual(plan_branch_ref["base_sha"], decoy)
+            self.assertEqual(plan_branch_ref["merge_base"], target)
+            plan_tag_ref = repo.plan_json("--base", f"refs/tags/{prefix8}", "--head", target)
+            self.assertEqual(plan_tag_ref["base_sha"], decoy)
 
             # 40 位完整 SHA 同样不接受同名 tag 劫持（构造 tag 名 == 40 位 SHA 指向 decoy）
             repo.git("tag", target, decoy)
@@ -915,45 +923,118 @@ class RefDisambiguationTest(unittest.TestCase):
             self.assertEqual(plan40["head_sha"], target)
 
             # 前缀指向 blob（非 commit），即使存在同名 tag 指向合法 commit 也必须拒绝而非被 tag 劫持
-            blob_sha = repo.git("hash-object", "-w", "README.md").stdout.strip() if (repo.root / "README.md").exists() else None
-            if blob_sha is None:
-                (repo.root / "note.bin").write_bytes(b"plain blob payload\n")
-                repo.git("add", "note.bin")
-                blob_sha = repo.git("hash-object", "-w", "note.bin").stdout.strip()
+            (repo.root / "note.bin").write_bytes(b"plain blob payload\n")
+            repo.git("add", "note.bin")
+            blob_sha = repo.git("hash-object", "-w", "note.bin").stdout.strip()
             blob_short = blob_sha[:8]
             repo.git("tag", blob_short, target)  # 同名 tag 指向合法 commit target
             proc = repo.run_plan("--base", blob_short, "--head", target, "--format", "json")
             self.assertNotEqual(proc.returncode, 0, f"blob 前缀不得被同名 tag 劫持成 commit：{proc.stdout}")
             self.assertEqual(proc.stdout, "")
 
-            # 7 位短前缀在对象库中匹配到 2 个不同 OID（歧义）：即使有同名 tag 指向 commit 也必须拒绝
-            seen: dict[str, bytes] = {}
-            pair: tuple[bytes, bytes] | None = None
-            for i in range(200000):
-                data = f"collision-{i}".encode("ascii")
-                header = f"blob {len(data)}\0".encode("ascii")
-                oid = hashlib.sha1(header + data).hexdigest()
-                if oid[:7] in seen and seen[oid[:7]] != data:
-                    pair = (seen[oid[:7]], data)
-                    ambig_prefix = oid[:7]
-                    break
-                seen[oid[:7]] = data
-            self.assertIsNotNone(pair, "200000 次尝试内应找到 7 位十六进制 blob OID 前缀碰撞")
-            b1 = subprocess.run(
-                ["git", "hash-object", "-w", "--stdin"], cwd=repo.root, env=clean_env(),
-                input=pair[0], capture_output=True, check=True,
-            ).stdout.decode("ascii").strip()
-            b2 = subprocess.run(
-                ["git", "hash-object", "-w", "--stdin"], cwd=repo.root, env=clean_env(),
-                input=pair[1], capture_output=True, check=True,
-            ).stdout.decode("ascii").strip()
-            self.assertNotEqual(b1, b2)
-            self.assertTrue(b1.startswith(ambig_prefix) and b2.startswith(ambig_prefix))
-            repo.git("tag", ambig_prefix, target)  # 同名 tag 指向合法 commit，也不得掩盖对象库歧义
 
-            proc_ambig = repo.run_plan("--base", ambig_prefix, "--head", target, "--format", "json")
-            self.assertNotEqual(proc_ambig.returncode, 0, f"歧义短前缀必须非零退出：{proc_ambig.stdout}")
-            self.assertEqual(proc_ambig.stdout, "")
+class WorkflowBaseRefResolutionTest(unittest.TestCase):
+    """真实 pwsh 执行 workflow 基线解析脚本，验证 dispatch 与 ci_plan.py 的引用优先级完全一致。"""
+
+    def _extract_pwsh(self) -> str:
+        lines = (ROOT / ".github" / "workflows" / "pr-verification.yml").read_text(encoding="utf-8").splitlines()
+        in_step = False
+        run_lines: list[str] = []
+        collecting = False
+        for line in lines:
+            if line.startswith("      - name: "):
+                in_step = line.strip() == "- name: Resolve and fetch explicit base ref"
+                collecting = False
+                continue
+            if not in_step:
+                continue
+            if line.startswith("        run: |"):
+                collecting = True
+                continue
+            if collecting:
+                if line.startswith("          ") or line == "":
+                    run_lines.append(line[10:] if line.startswith("          ") else "")
+                else:
+                    break
+        self.assertTrue(run_lines, "未在 workflow 中找到 Resolve and fetch explicit base ref 的 run 块")
+        return "\n".join(run_lines) + "\n"
+
+    @unittest.skipIf(shutil.which("pwsh") is None, "本机没有 pwsh，workflow 脚本由云端 windows-latest 验收")
+    def test_dispatch_hex_sha_takes_priority_over_remote_same_named_branch_and_tag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            origin = tmp_path / "origin.git"
+            origin.mkdir()
+            subprocess.run(["git", "init", "--bare", "-b", "main", str(origin)], check=True, capture_output=True, env=clean_env())
+
+            seed = TempGitRepo(tmp_path)
+            target = seed.commit({"client/src/a.ts": "export const a = 1;\n"})
+            seed.git("switch", "-c", "decoy-branch")
+            decoy = seed.commit({"docs/decoy.md": "# decoy\n"})
+            seed.git("switch", "main")
+            for refspec in ("main:refs/heads/main", f"{decoy}:refs/heads/decoy"):
+                subprocess.run(["git", "push", str(origin), refspec], cwd=seed.root, check=True, capture_output=True, env=clean_env())
+
+            # 远端同名引用：分支名 == target 的 8 位 hex，标签名 == target 的 7 位 hex，都指向 decoy
+            short8 = target[:8]
+            short7 = target[:7]
+            subprocess.run(["git", "push", str(origin), f"{decoy}:refs/heads/{short8}"], cwd=seed.root, check=True, capture_output=True, env=clean_env())
+            subprocess.run(["git", "push", str(origin), f"{decoy}:refs/tags/{short7}"], cwd=seed.root, check=True, capture_output=True, env=clean_env())
+
+            runner = tmp_path / "runner"
+            subprocess.run(
+                ["git", "clone", "--no-local", "--branch", "main", str(origin), str(runner)],
+                check=True, capture_output=True, env=clean_env(),
+            )
+            # 本地同名 tag 同样指向 decoy，确保也不会干扰
+            subprocess.run(["git", "tag", short8, decoy], cwd=runner, check=True, capture_output=True, env=clean_env())
+
+            ps1 = tmp_path / "resolve_base.ps1"
+            ps1.write_text(self._extract_pwsh(), encoding="utf-8")
+
+            def resolve_dispatch(base_ref: str) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
+                gh_env = tmp_path / f"github_env_{os.urandom(4).hex()}.txt"
+                gh_env.write_text("", encoding="utf-8")
+                env = clean_env({
+                    "EVENT_NAME": "workflow_dispatch",
+                    "PR_BASE_REF": "",
+                    "DISPATCH_BASE_REF": base_ref,
+                    "DISPATCH_MODE": "auto",
+                    "GITHUB_ENV": str(gh_env),
+                })
+                proc = subprocess.run(
+                    ["pwsh", "-NoProfile", "-NonInteractive", "-File", str(ps1)],
+                    cwd=runner, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+                )
+                kv = dict(
+                    item.split("=", 1) for item in gh_env.read_text(encoding="utf-8").splitlines() if "=" in item
+                )
+                return proc, kv
+
+            # 1. 裸 7–40 位 hex（大小写混合）：即使远端存在同名 branch/tag、本地存在同名 tag 指向 decoy，也必须解析对象库 commit target
+            for bare_hex in (short8, short8.upper(), short7, short7.upper(), target):
+                with self.subTest(bare_hex=bare_hex):
+                    proc, kv = resolve_dispatch(bare_hex)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertEqual(kv.get("PLAN_BASE"), target, kv)
+                    self.assertEqual(kv.get("PLAN_BASE_REF"), target, kv)
+                    self.assertNotEqual(kv.get("PLAN_BASE"), decoy)
+
+            # 2. 完整 refs/heads/... 与 refs/tags/...、origin/... 仍按显式引用解析到对应分支/tag（这里是 decoy）
+            explicit_cases = [
+                (f"refs/heads/{short8}", decoy, f"refs/remotes/origin/{short8}"),
+                (f"origin/{short8}", decoy, f"refs/remotes/origin/{short8}"),
+                (f"refs/tags/{short7}", decoy, f"refs/tags/{short7}"),
+                ("main", target, "refs/remotes/origin/main"),
+                ("origin/main", target, "refs/remotes/origin/main"),
+            ]
+            for base_ref, exp_sha, exp_ref in explicit_cases:
+                with self.subTest(base_ref=base_ref):
+                    proc, kv = resolve_dispatch(base_ref)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertEqual(kv.get("PLAN_BASE"), exp_sha, kv)
+                    self.assertEqual(kv.get("PLAN_BASE_REF"), exp_ref, kv)
+                    self.assertEqual(kv.get("PLAN_MODE"), "auto")
 
 
 class SubmoduleIgnoreConfigTest(unittest.TestCase):

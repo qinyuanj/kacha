@@ -192,12 +192,11 @@ python packaging/ci_plan.py --base "$PLAN_BASE" --mode "$PLAN_MODE" --github-out
   - 所有 `git fetch` 都显式检查 `$LASTEXITCODE -ne 0` 并立即失败退出；不用 `2>$null` 静默吞掉远端连接/认证错误。
   - PR 事件：严格 fetch `+refs/heads/<base.ref>:refs/remotes/origin/<base.ref>`，得到完整 ref `refs/remotes/origin/<base.ref>`，再 `git rev-parse --verify` 解析为固定 **40 位 commit SHA**。写入 `PLAN_BASE=<40 位 SHA>`、`PLAN_BASE_REF=refs/remotes/origin/<base.ref>`、`PLAN_MODE=auto`。绝不传缩写 `origin/<base>`。
   - `workflow_dispatch`（`PLAN_MODE` 取输入 `mode`）：
-    - `origin/<b>` 或 `refs/heads/<b>`：严格 fetch `+refs/heads/<b>:refs/remotes/origin/<b>` → `refs/remotes/origin/<b>`；
+    - **裸 7–40 位十六进制字符串（优先级最高，与 `ci_plan.py` 完全一致）**：只要输入整体匹配 `^[0-9a-fA-F]{7,40}$`，**一律**经 `Resolve-HexPrefixCommitSha`（`git rev-parse --disambiguate=<lowerHex>` 只匹配本地对象库 OID，不查任何本地/远端分支或 tag）解析为唯一 commit OID（要求恰好 1 个匹配且 `git cat-file -t <oid>` 为 `commit`，否则 `exit 1`）；因此即使远端存在同名分支/tag 或本地存在同名 tag 指向别的 commit，也不会先走 `ls-remote` 或分支解析。仅当输入为 **40 位完整 SHA** 且本地对象库中尚无匹配对象时，才先严格 `git fetch --no-tags origin <sha>`（fetch 失败立即非零退出）再做 OID 消歧。
+    - `origin/<b>` 或 `refs/heads/<b>`（含 `b` 本身为 hex 的显式 `refs/heads/` 写法）：严格 fetch `+refs/heads/<b>:refs/remotes/origin/<b>` → `refs/remotes/origin/<b>`；
     - `refs/tags/<t>`：严格 fetch `+refs/tags/<t>:refs/tags/<t>` → `refs/tags/<t>`（并校验其 peel 到 commit，tag 指向 blob/tree 直接失败）；
     - 其他 `refs/...`：严格 fetch 到独立远端跟踪 ref `refs/remotes/ci-plan-dispatch/base`（避免与当前 checkout 的本地分支同名冲突）；
-    - 40 位十六进制 SHA：本地对象库不存在时严格 `git fetch --no-tags origin <sha>`（fetch 失败立即非零退出），随后按下方十六进制对象前缀规则解析；
-    - 裸名 `<name>`：先用 `git ls-remote --exit-code origin refs/heads/<name>` 精确查询远端分支（退出码 `0` 存在、`2` 不存在、**其他退出码视为网络/远端错误立即失败**），分支存在则严格 fetch 分支；分支不存在再同样查询远端 tag `refs/tags/<name>`；都不是分支/标签时若是 `7..39` 位十六进制则按对象前缀处理；全不匹配立即失败，不回退默认分支。
-    - **所有十六进制输入（7–40 位，含短 SHA）**统一经 `Resolve-HexPrefixCommitSha`：`git rev-parse --disambiguate=<lowerHex>` 只匹配对象库 OID（不查 tag），要求恰好唯一 1 个 40 位 OID 且 `git cat-file -t <oid>` 为 `commit`；0 个、多个（歧义）或非 commit 一律 `exit 1`。
+    - 非纯 hex 裸名 `<name>`：先用 `git ls-remote --exit-code origin refs/heads/<name>` 精确查询远端分支（退出码 `0` 存在、`2` 不存在、**其他退出码视为网络/远端错误立即失败**），分支存在则严格 fetch 分支；分支不存在再同样查询远端 tag `refs/tags/<name>`；全不匹配立即失败，不回退默认分支。
   - 解析出的完整 ref（`PLAN_BASE_REF`）统一经 `git rev-parse --verify` 固化为 40 位 SHA `PLAN_BASE`；后续 `ci_plan.py --base $PLAN_BASE` 与 `python packaging/verify.py --base $PLAN_BASE`（含 `quality.py --base`）**全部接收固定 40 位 SHA**，同名 tag 无法劫持。
 - 计划报告步骤（`id: plan`）运行一次 `ci_plan.py --github-output`，打印模式/任务/命中原因并写 Job Summary；之后 `verify.py --base $env:PLAN_BASE`（质量门禁基线仍是实际目标分支的 merge-base，LCOV 复用不变，US 28、29）与 Playwright Chromium E2E **无条件执行**。
 

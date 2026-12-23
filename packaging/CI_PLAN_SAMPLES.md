@@ -395,4 +395,3 @@
 - `A` `docs/release/ACCEPTANCE-179-RUNBOOK.md` → 类别 `full`，贡献任务 `docs, frontend, backend, packaging, build, e2e`
 
 人工核对：仅新增 `docs/release/ACCEPTANCE-179-RUNBOOK.md`。人工核对发现：该具体 runbook 没有被代码 import；但 `docs/release/` 同目录的 `changelog.md`（前端 `?raw` import + vitest + 构建检查）与 `changelog-sources.md`（vitest 读取）属于跨层发布文档，因此规则按 `docs/release/**` 目录整体回退 `full`，不做逐文件名白名单猜测。第一阶段如实暴露这一保守点：它会让 `docs/release/` 下的纯验收记录也全量运行，属于**有意的安全侧偏差**，可在第二阶段后视真实耗时数据再决定是否细化，第一阶段不改规则。
-

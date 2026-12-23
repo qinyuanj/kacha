@@ -143,7 +143,17 @@ jobs:
             $planMode = $env:DISPATCH_MODE
             if ([string]::IsNullOrWhiteSpace($planMode)) { $planMode = 'auto' }
 
-            if ($requested.StartsWith('origin/')) {
+            # 与 ci_plan.py _resolve_commit 完全一致的优先级：裸 7–40 位 hex 一律先按对象库 OID 解析，不查远端/本地分支与 tag；
+            # 只有完整 refs/heads/...、refs/tags/...、origin/<branch> 或非纯 hex 裸名才按引用解析。
+            if ($requested -match '^[0-9a-fA-F]{7,40}$') {
+              if ($requested.Length -eq 40) {
+                $existing = @(git rev-parse "--disambiguate=$($requested.ToLowerInvariant())" 2>$null)
+                if ($LASTEXITCODE -ne 0 -or $existing.Count -eq 0) {
+                  Invoke-StrictFetch $requested
+                }
+              }
+              $hexInput = $requested
+            } elseif ($requested.StartsWith('origin/')) {
               $branchName = $requested.Substring(7)
               if ([string]::IsNullOrWhiteSpace($branchName)) {
                 Write-Error "非法 origin/ 分支基线：$requested"
@@ -162,12 +172,6 @@ jobs:
             } elseif ($requested.StartsWith('refs/')) {
               Invoke-StrictFetch "+${requested}:refs/remotes/ci-plan-dispatch/base"
               $fullRef = 'refs/remotes/ci-plan-dispatch/base'
-            } elseif ($requested -match '^[0-9a-fA-F]{40}$') {
-              $existing = @(git rev-parse "--disambiguate=$($requested.ToLowerInvariant())" 2>$null)
-              if ($LASTEXITCODE -ne 0 -or $existing.Count -eq 0) {
-                Invoke-StrictFetch $requested
-              }
-              $hexInput = $requested
             } else {
               if (Test-RemoteRef "refs/heads/${requested}") {
                 Invoke-StrictFetch "+refs/heads/${requested}:refs/remotes/origin/${requested}"
@@ -175,8 +179,6 @@ jobs:
               } elseif (Test-RemoteRef "refs/tags/${requested}") {
                 Invoke-StrictFetch "+refs/tags/${requested}:refs/tags/${requested}"
                 $fullRef = "refs/tags/${requested}"
-              } elseif ($requested -match '^[0-9a-fA-F]{7,39}$') {
-                $hexInput = $requested
               } else {
                 Write-Error "无法解析比较基线 base_ref='$requested'（不是可获取的分支、标签或 commit SHA）"
                 exit 1
