@@ -48,6 +48,30 @@
       "text": "生成失败，请重试。",
       "hidden": [],
       "kept": ["生成失败，请重试。"]
+    },
+    {
+      "name": "HTTPS 链接带查询参数（对照）",
+      "text": "参考 https://example.com/models/foo?capability=image-generation 的说明",
+      "hidden": [],
+      "kept": ["https://example.com/models/foo?capability=image-generation"]
+    },
+    {
+      "name": "带端口的局域网 HTTP 链接（对照）",
+      "text": "接口地址 http://lzxsvn:3001/models/foo?capability=image-generation 超时",
+      "hidden": [],
+      "kept": ["http://lzxsvn:3001/models/foo?capability=image-generation"]
+    },
+    {
+      "name": "URL 查询参数携带 api_key",
+      "text": "调用 https://api.example.com/v1/image?api_key=url-secret-abcdef&capability=image-generation 失败",
+      "hidden": ["url-secret-abcdef"],
+      "kept": ["https://api.example.com/v1/image?", "capability=image-generation"]
+    },
+    {
+      "name": "URL 携带 sk- 密钥",
+      "text": "回调 https://example.com/hook?key=sk-abcdef123456 被拒绝",
+      "hidden": ["sk-abcdef123456"],
+      "kept": ["https://example.com/hook?key=", "被拒绝"]
     }
   ]
 }

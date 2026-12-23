@@ -10,12 +10,15 @@ const IMAGE_TYPES = ['image/png', 'image/jpeg'];
 
 export function redactFeedbackText(text: string): string {
   return text
-    .replace(/(?:[A-Za-z]:)?[\\/](?:[^\s:："'<>|*?]+[\\/])+[^\s:："'<>|*?]*/g, '<本地路径>')
+    // 盘符左侧不能紧跟字母/数字（避免把 https:// 的 s:// 当盘符）；Unix/相对斜杠路径左侧不能是 : 或 /（避免吞 URL 路径）
+    .replace(/(?<![A-Za-z0-9])[A-Za-z]:[\\/](?:[^\s:："'<>|*?\\/]+[\\/])*[^\s:："'<>|*?\\/]+/g, '<本地路径>')
+    .replace(/(?<![A-Za-z0-9\\])\\\\[^\s:："'<>|*?\\/]+(?:[\\/][^\s:："'<>|*?\\/]+)+/g, '<本地路径>')
+    .replace(/(?<![A-Za-z0-9:/\\])\/(?:[^\s:："'<>|*?\\/]+[\\/])+[^\s:："'<>|*?\\/]*/g, '<本地路径>')
     .replace(/\{\{SECRET_[A-Za-z0-9_]+\}\}/gi, '<已隐藏>')
     .replace(/(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})/g, '<已隐藏>')
     .replace(/\b[0-9a-f]{40}\b/gi, '<已隐藏>')
     .replace(/\bbearer\s+\S+/gi, '<已隐藏>')
-    .replace(/(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)\s*[:=]\s*(?:"[^"]+"|'[^']+'|\S+)/gi, '<已隐藏>');
+    .replace(/(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)\s*[:=]\s*(?:"[^"]+"|'[^']+'|[^\s,;&]+)/gi, '<已隐藏>');
 }
 
 export function feedbackBoardName(path: string): string {

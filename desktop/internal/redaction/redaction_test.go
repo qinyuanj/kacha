@@ -29,6 +29,13 @@ func TestRedactUniformPatterns(t *testing.T) {
 		{"windows path", "C:\\Users\\me\\board.md", "[REDACTED]"},
 		{"unc path", "\\\\server\\share\\draft.png", "[REDACTED]"},
 		{"unix path keeps prefix whitespace", "in /home/me/board.kacha ok", "in [REDACTED] ok"},
+		{"https url preserved", "https://example.com/models/foo?capability=image-generation", "https://example.com/models/foo?capability=image-generation"},
+		{"http url with port preserved", "见 http://lzxsvn:3001/models/foo?a=1#frag 说明", "见 http://lzxsvn:3001/models/foo?a=1#frag 说明"},
+		{"url query secret redacted only", "https://api.example.com/v1?api_key=supersecret123&capability=image-generation", "https://api.example.com/v1?api_key=[REDACTED]&capability=image-generation"},
+		{"url embedded sk key redacted", "https://example.com/auth?key=sk-abcdef123456", "https://example.com/auth?key=[REDACTED]"},
+		{"windows path adjacent to chinese", "打开C:\\Users\\me\\画板", "打开[REDACTED]"},
+		{"windows forward slash path", "见 D:/work/a.png 结束", "见 [REDACTED] 结束"},
+		{"unix tmp path", "日志 /tmp/kacha/run.log 结束", "日志 [REDACTED] 结束"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -39,6 +39,9 @@ describe("FeedbackDialog 授权、附件、脱敏、预览、发送与重试", (
     const hex40 = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
     expect(redactFeedbackText(`Bearer sk-1234567890 ${hex40}`)).not.toContain("sk-1234567890");
     expect(redactFeedbackText(hex40)).not.toContain(hex40);
+    expect(redactFeedbackText("打开C:\\Users\\me\\画板")).toBe("打开<本地路径>");
+    expect(redactFeedbackText("共享 \\\\server\\share\\draft.png")).toBe("共享 <本地路径>");
+    expect(redactFeedbackText("日志 /home/me/a.log 完")).toBe("日志 <本地路径> 完");
   });
 
   it("截图、诊断包、预览、发送成功、失败重试与一键复制", async () => {
