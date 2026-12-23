@@ -8,17 +8,60 @@ import { closeOnBackdrop, useModalFocus } from './useModalFocus';
 
 const IMAGE_TYPES = ['image/png', 'image/jpeg'];
 
+const HIDDEN_MARK = '<已隐藏>';
+const URL_SPAN = /(https?:\/\/[^\s"'<>，。；！？、（）【】《》]+)/gi;
+const URL_AUTHORITY_END = /[/?#]/;
+const SENSITIVE_QUERY_PARAMS = new Set([
+  'api_key', 'gateway_key', 'token', 'access_token', 'refresh_token', 'id_token',
+  'secret', 'client_secret', 'authorization', 'bearer', 'key', 'password', 'passwd',
+]);
+
+function redactUrlQueryParam(param: string): string {
+  const eq = param.indexOf('=');
+  if (eq < 0 || !SENSITIVE_QUERY_PARAMS.has(param.slice(0, eq).toLowerCase())) return param;
+  return `${param.slice(0, eq)}=${HIDDEN_MARK}`;
+}
+
+function redactUrlQuery(rest: string): string {
+  const q = rest.indexOf('?');
+  if (q < 0) return rest;
+  const queryAndFrag = rest.slice(q + 1);
+  const hash = queryAndFrag.indexOf('#');
+  const query = hash < 0 ? queryAndFrag : queryAndFrag.slice(0, hash);
+  const frag = hash < 0 ? '' : queryAndFrag.slice(hash);
+  return `${rest.slice(0, q + 1)}${query.split('&').map(redactUrlQueryParam).join('&')}${frag}`;
+}
+
+function redactUrlSpan(url: string): string {
+  const schemeEnd = url.indexOf('://') + 3;
+  const authorityRest = url.slice(schemeEnd);
+  const endMatch = URL_AUTHORITY_END.exec(authorityRest);
+  const authLen = endMatch ? endMatch.index : authorityRest.length;
+  const authority = authorityRest.slice(0, authLen);
+  const at = authority.lastIndexOf('@');
+  const safeAuthority = at < 0 ? authority : `${HIDDEN_MARK}${authority.slice(at)}`;
+  const safeRest = redactUrlQuery(authorityRest.slice(authLen));
+  return `${url.slice(0, schemeEnd)}${safeAuthority}${safeRest}`
+    .replace(/\{\{SECRET_[A-Za-z0-9_]+\}\}/gi, HIDDEN_MARK)
+    .replace(/(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})/g, HIDDEN_MARK)
+    .replace(/\b[0-9a-f]{40}\b/gi, HIDDEN_MARK);
+}
+
+function redactNonUrlText(segment: string): string {
+  return segment
+    .replace(/(?:[A-Za-z]:)?[\\/](?:[^\s:："'<>|*?]+[\\/])+[^\s:："'<>|*?]*/g, '<本地路径>')
+    .replace(/\{\{SECRET_[A-Za-z0-9_]+\}\}/gi, HIDDEN_MARK)
+    .replace(/(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})/g, HIDDEN_MARK)
+    .replace(/\b[0-9a-f]{40}\b/gi, HIDDEN_MARK)
+    .replace(/\bbearer\s+\S+/gi, HIDDEN_MARK)
+    .replace(/(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)\s*[:=]\s*(?:"[^"]+"|'[^']+'|\S+)/gi, HIDDEN_MARK);
+}
+
 export function redactFeedbackText(text: string): string {
   return text
-    // 盘符左侧不能紧跟字母/数字（避免把 https:// 的 s:// 当盘符）；Unix/相对斜杠路径左侧不能是 : 或 /（避免吞 URL 路径）
-    .replace(/(?<![A-Za-z0-9])[A-Za-z]:[\\/](?:[^\s:："'<>|*?\\/]+[\\/])*[^\s:："'<>|*?\\/]+/g, '<本地路径>')
-    .replace(/(?<![A-Za-z0-9\\])\\\\[^\s:："'<>|*?\\/]+(?:[\\/][^\s:："'<>|*?\\/]+)+/g, '<本地路径>')
-    .replace(/(?<![A-Za-z0-9:/\\])\/(?:[^\s:："'<>|*?\\/]+[\\/])+[^\s:："'<>|*?\\/]*/g, '<本地路径>')
-    .replace(/\{\{SECRET_[A-Za-z0-9_]+\}\}/gi, '<已隐藏>')
-    .replace(/(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})/g, '<已隐藏>')
-    .replace(/\b[0-9a-f]{40}\b/gi, '<已隐藏>')
-    .replace(/\bbearer\s+\S+/gi, '<已隐藏>')
-    .replace(/(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)\s*[:=]\s*(?:"[^"]+"|'[^']+'|[^\s,;&]+)/gi, '<已隐藏>');
+    .split(URL_SPAN)
+    .map((part, index) => (index % 2 === 1 ? redactUrlSpan(part) : redactNonUrlText(part)))
+    .join('');
 }
 
 export function feedbackBoardName(path: string): string {

@@ -36,6 +36,12 @@ func TestRedactUniformPatterns(t *testing.T) {
 		{"windows path adjacent to chinese", "打开C:\\Users\\me\\画板", "打开[REDACTED]"},
 		{"windows forward slash path", "见 D:/work/a.png 结束", "见 [REDACTED] 结束"},
 		{"unix tmp path", "日志 /tmp/kacha/run.log 结束", "日志 [REDACTED] 结束"},
+		{"ipv6 url without port preserved", "http://[::1]/models/foo?capability=image-generation", "http://[::1]/models/foo?capability=image-generation"},
+		{"drive-like url path preserved", "https://cdn.example.com/C:/Users/a.zip", "https://cdn.example.com/C:/Users/a.zip"},
+		{"url userinfo hidden", "https://u:p%40ss@example.com/a?x=1", "https://[REDACTED]@example.com/a?x=1"},
+		{"url password keeps next and fragment", "https://example.com/h?password=pw123&next=/a#top", "https://example.com/h?password=[REDACTED]&next=/a#top"},
+		{"non-url credential keeps strength on ampersand", "token=abc&def", "token=[REDACTED]"},
+		{"trailing url secret before cjk punctuation", "见 https://example.com/h?token=abc999。下一段", "见 https://example.com/h?token=[REDACTED]。下一段"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

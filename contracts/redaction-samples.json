@@ -72,6 +72,42 @@
       "text": "回调 https://example.com/hook?key=sk-abcdef123456 被拒绝",
       "hidden": ["sk-abcdef123456"],
       "kept": ["https://example.com/hook?key=", "被拒绝"]
+    },
+    {
+      "name": "无端口 IPv6 链接（对照）",
+      "text": "服务 http://[::1]/models/foo?capability=image-generation 在线",
+      "hidden": [],
+      "kept": ["http://[::1]/models/foo?capability=image-generation"]
+    },
+    {
+      "name": "URL 路径含盘符样式片段（对照）",
+      "text": "镜像 https://cdn.example.com/C:/Users/public/pkg.zip?capability=image-generation 可下载",
+      "hidden": [],
+      "kept": ["https://cdn.example.com/C:/Users/public/pkg.zip?capability=image-generation"]
+    },
+    {
+      "name": "URL userinfo 凭据隐藏",
+      "text": "仓库 https://ci-user:PwSecret987654@registry.example.com/team/repo.git 认证失败",
+      "hidden": ["ci-user", "PwSecret987654"],
+      "kept": ["https://", "registry.example.com/team/repo.git", "认证失败"]
+    },
+    {
+      "name": "URL 末尾敏感参数保留 fragment 与中文后缀",
+      "text": "回调 https://example.com/hook?next=%2Fdash&access_token=AtSecret888&password=PwSecret777#done。请查收",
+      "hidden": ["AtSecret888", "PwSecret777"],
+      "kept": ["https://example.com/hook?next=%2Fdash", "access_token=", "password=", "#done", "。请查收"]
+    },
+    {
+      "name": "URL 外凭据值中的 & 后半段继续隐藏",
+      "text": "环境变量 token=firsthalf&secondhalf 泄露",
+      "hidden": ["firsthalf", "secondhalf"],
+      "kept": ["环境变量", "泄露"]
+    },
+    {
+      "name": "URL 旁边的真实本机路径继续隐藏",
+      "text": "本地 D:\\work\\board.kacha 与 \\\\nas\\share\\draft.png 及 https://example.com/D:/ok 对照",
+      "hidden": ["D:\\work", "\\\\nas\\share"],
+      "kept": ["https://example.com/D:/ok", "本地", "对照"]
     }
   ]
 }

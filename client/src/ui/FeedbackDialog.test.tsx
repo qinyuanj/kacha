@@ -42,6 +42,11 @@ describe("FeedbackDialog 授权、附件、脱敏、预览、发送与重试", (
     expect(redactFeedbackText("打开C:\\Users\\me\\画板")).toBe("打开<本地路径>");
     expect(redactFeedbackText("共享 \\\\server\\share\\draft.png")).toBe("共享 <本地路径>");
     expect(redactFeedbackText("日志 /home/me/a.log 完")).toBe("日志 <本地路径> 完");
+    expect(redactFeedbackText("http://[::1]/models/foo?capability=image-generation")).toBe("http://[::1]/models/foo?capability=image-generation");
+    expect(redactFeedbackText("https://cdn.example.com/C:/Users/a.zip")).toBe("https://cdn.example.com/C:/Users/a.zip");
+    expect(redactFeedbackText("https://u:p%40ss@example.com/a?x=1")).toBe("https://<已隐藏>@example.com/a?x=1");
+    expect(redactFeedbackText("https://example.com/h?password=pw123&next=/a#top")).toBe("https://example.com/h?password=<已隐藏>&next=/a#top");
+    expect(redactFeedbackText("token=abc&def")).toBe("<已隐藏>");
   });
 
   it("截图、诊断包、预览、发送成功、失败重试与一键复制", async () => {
