@@ -90,8 +90,8 @@ func TestFeedbackSendAuthRedactionAndDedup(t *testing.T) {
 	}
 }
 
-func TestFeedbackSendSecondPassKeepsClientRedactedURLs(t *testing.T) {
-	var postedBody string
+func TestFeedbackSendRedactsOutboundTitleAndBody(t *testing.T) {
+	var postedTitle, postedBody string
 	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/api/v1/user" {
@@ -101,6 +101,7 @@ func TestFeedbackSendSecondPassKeepsClientRedactedURLs(t *testing.T) {
 		if strings.HasSuffix(r.URL.Path, "/issues") {
 			var payload map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&payload)
+			postedTitle, _ = payload["title"].(string)
 			postedBody, _ = payload["body"].(string)
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"number":9,"html_url":"http://gitea/issues/9"}`))
@@ -111,24 +112,19 @@ func TestFeedbackSendSecondPassKeepsClientRedactedURLs(t *testing.T) {
 	}))
 	defer gitea.Close()
 
-	// 前两段是前端 redactFeedbackText 的真实输出形态（含 <已隐藏> 标记），
-	// 第三段是仍需 Go 在 Send 内兜底隐藏的明文 URL 凭据：撤掉 Send 的 redact 调用时 RawSendSecret99 会出现在 postedBody。
-	body := "https://<已隐藏>@example.com/a?x=1 与 https://example.com/cb?token=<已隐藏>&next=D:/Users/pub/file 与 https://example.com/raw?token=RawSendSecret99"
+	// 只证明 Send 调用链对送出的标题与正文执行脱敏（精确脱敏映射归 redaction 包夹具 owner）；
+	// 撤掉 Send 的 redact 调用时两段合成秘密都会原样出现在 Gitea 收到的字段里。
 	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", Auth: &stubAuth{token: "tok-user"}, HTTPClient: gitea.Client()})
-	if out := svc.Send(Spec{Category: "bug", Title: "链接反馈", Body: body}); !out.OK {
+	title := "崩溃 token=TitleSendSecret77"
+	body := "正文 token=RawSendSecret99 保留说明"
+	if out := svc.Send(Spec{Category: "bug", Title: title, Body: body}); !out.OK {
 		t.Fatalf("Send = %+v, want ok", out)
 	}
-	for _, kept := range []string{
-		"https://<已隐藏>@example.com/a?x=1",
-		"https://example.com/cb?token=<已隐藏>&next=D:/Users/pub/file",
-		"https://example.com/raw?token=[REDACTED]",
-	} {
-		if !strings.Contains(postedBody, kept) {
-			t.Fatalf("Send 二次脱敏后丢失 %q：%q", kept, postedBody)
-		}
+	if strings.Contains(postedTitle, "TitleSendSecret77") || !strings.Contains(postedTitle, "[REDACTED]") {
+		t.Fatalf("Send 标题未脱敏：%q", postedTitle)
 	}
-	if strings.Contains(postedBody, "RawSendSecret99") {
-		t.Fatalf("Send 泄漏凭据：%q", postedBody)
+	if strings.Contains(postedBody, "RawSendSecret99") || !strings.Contains(postedBody, "保留说明") {
+		t.Fatalf("Send 正文脱敏结果异常：%q", postedBody)
 	}
 }
 

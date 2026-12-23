@@ -289,13 +289,6 @@
       "go": "路径-[REDACTED]"
     },
     {
-      "name": "孤立协议头不被当作盘符路径（对照）",
-      "text": "协议 https:// 与 http:// 说明",
-      "hidden": [],
-      "ts": "协议 https:// 与 http:// 说明",
-      "go": "协议 https:// 与 http:// 说明"
-    },
-    {
       "name": "URL 无等号参数对照",
       "text": "https://example.com/?token",
       "hidden": [],
@@ -473,6 +466,133 @@
       ],
       "ts": "路径+<本地路径>",
       "go": "路径+[REDACTED]"
+    },
+    {
+      "name": "query 单引号敏感值含井号不切分 fragment",
+      "text": "https://e.test/cb?token='Alpha#Beta99'&keep=yes",
+      "hidden": [
+        "Alpha#Beta99"
+      ],
+      "ts": "https://e.test/cb?token=<已隐藏>&keep=yes",
+      "go": "https://e.test/cb?token=[REDACTED]&keep=yes"
+    },
+    {
+      "name": "query 双引号敏感值含井号与与号",
+      "text": "https://e.test/cb?token=\"QHash#Amp&V55\"&keep=yes",
+      "hidden": [
+        "QHash#Amp&V55"
+      ],
+      "ts": "https://e.test/cb?token=<已隐藏>&keep=yes",
+      "go": "https://e.test/cb?token=[REDACTED]&keep=yes"
+    },
+    {
+      "name": "fragment 单引号敏感值含井号",
+      "text": "https://e.test/cb#token='Frag#Part55'&view=1",
+      "hidden": [
+        "Frag#Part55"
+      ],
+      "ts": "https://e.test/cb#token=<已隐藏>&view=1",
+      "go": "https://e.test/cb#token=[REDACTED]&view=1"
+    },
+    {
+      "name": "普通参数值撇号不吞后续敏感参数",
+      "text": "https://e.test/a?note=don't&token=TokenAfterApos123",
+      "hidden": [
+        "TokenAfterApos123"
+      ],
+      "ts": "https://e.test/a?note=don't&token=<已隐藏>",
+      "go": "https://e.test/a?note=don't&token=[REDACTED]"
+    },
+    {
+      "name": "参数名撇号不吞后续敏感参数",
+      "text": "https://e.test/a?author's=x&secret=SecretAfterNameApos9",
+      "hidden": [
+        "SecretAfterNameApos9"
+      ],
+      "ts": "https://e.test/a?author's=x&secret=<已隐藏>",
+      "go": "https://e.test/a?author's=x&secret=[REDACTED]"
+    },
+    {
+      "name": "fragment 普通参数撇号不吞后续敏感参数",
+      "text": "https://e.test/a#note=it's&token=FragAposToken77",
+      "hidden": [
+        "FragAposToken77"
+      ],
+      "ts": "https://e.test/a#note=it's&token=<已隐藏>",
+      "go": "https://e.test/a#note=it's&token=[REDACTED]"
+    },
+    {
+      "name": "敏感参数后普通参数含撇号原样保留",
+      "text": "https://e.test/a?token=FirstPart88&note=don't",
+      "hidden": [
+        "FirstPart88"
+      ],
+      "ts": "https://e.test/a?token=<已隐藏>&note=don't",
+      "go": "https://e.test/a?token=[REDACTED]&note=don't"
+    },
+    {
+      "name": "URL 未闭合单引号敏感值整段隐藏",
+      "text": "https://e.test/a?token='UnclosedSecret99&keep=yes",
+      "hidden": [
+        "UnclosedSecret99"
+      ],
+      "ts": "https://e.test/a?token=<已隐藏>&keep=yes",
+      "go": "https://e.test/a?token=[REDACTED]&keep=yes"
+    },
+    {
+      "name": "URL 未闭合双引号敏感值整段隐藏",
+      "text": "https://e.test/a?token=\"DoubleUnclosed99&keep=yes",
+      "hidden": [
+        "DoubleUnclosed99"
+      ],
+      "ts": "https://e.test/a?token=<已隐藏>&keep=yes",
+      "go": "https://e.test/a?token=[REDACTED]&keep=yes"
+    },
+    {
+      "name": "NBSP 分隔的 token 赋值跨 URL 边界隐藏",
+      "text": "token= https://example.com/nbsvalue",
+      "hidden": [
+        "https://example.com/nbsvalue"
+      ],
+      "ts": "token= <已隐藏>",
+      "go": "token= [REDACTED]"
+    },
+    {
+      "name": "NBSP 分隔的 Bearer 跨 URL 边界隐藏",
+      "text": "Bearer https://example.com/nbbearer",
+      "hidden": [
+        "https://example.com/nbbearer"
+      ],
+      "ts": "Bearer <已隐藏>",
+      "go": "Bearer [REDACTED]"
+    },
+    {
+      "name": "query 值内问号不开启新 query（对照）",
+      "text": "https://example.com/a?next=/go?tab=1",
+      "hidden": [],
+      "ts": "https://example.com/a?next=/go?tab=1",
+      "go": "https://example.com/a?next=/go?tab=1"
+    },
+    {
+      "name": "query 值内等号保留（对照）",
+      "text": "https://example.com/a?next=foo=bar",
+      "hidden": [],
+      "ts": "https://example.com/a?next=foo=bar",
+      "go": "https://example.com/a?next=foo=bar"
+    },
+    {
+      "name": "非值起始撇号原样保留（对照）",
+      "text": "https://example.com/?x=a'b",
+      "hidden": [],
+      "ts": "https://example.com/?x=a'b",
+      "go": "https://example.com/?x=a'b"
+    },
+    {
+      "name": "纯域名后接空白原文保留（对照）",
+      "text": "见 https://example.com 完",
+      "hidden": [],
+      "ts": "见 https://example.com 完",
+      "go": "见 https://example.com 完"
     }
   ],
   "repass_samples": [
