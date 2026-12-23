@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { FEEDBACK_AUTH_REQUIRED } from "../core/feedback";
-import type { FeedbackAuthStatus, ShellPort } from "../shell/port";
+import type { FeedbackAuthStart, FeedbackAuthStatus, ShellPort } from "../shell/port";
 
 export interface FeedbackAuthView {
   auth: FeedbackAuthStatus;
@@ -9,6 +9,7 @@ export interface FeedbackAuthView {
   url: string;
   message: string;
   start(): void;
+  restart(): void;
 }
 
 /** 一键授权的页面侧状态：只读 Go 侧授权状态，token 不经过这里。 */
@@ -35,16 +36,20 @@ export function useFeedbackAuth(port: ShellPort): FeedbackAuthView {
     return () => { alive = false; window.clearInterval(timer); };
   }, [auth.pending, port]);
 
+  const applyStart = (result: FeedbackAuthStart) => {
+    setBusy(false);
+    if (!result.ok) { setMessage(result.message || "Gitea 授权失败，请重试"); return; }
+    setUrl(result.url);
+    setAuth({ authorized: false, pending: true, message: result.message });
+  };
   const start = () => {
-    setBusy(true);
-    setMessage("");
-    void port.feedback.authStart().then((result) => {
-      setBusy(false);
-      if (!result.ok) { setMessage(result.message || "Gitea 授权失败，请重试"); return; }
-      setUrl(result.url);
-      setAuth({ authorized: false, pending: true, message: result.message });
-    }).catch(() => { setBusy(false); setMessage("Gitea 授权失败，请重试"); });
+    setBusy(true); setMessage("");
+    void port.feedback.authStart().then(applyStart).catch(() => { setBusy(false); setMessage("Gitea 授权失败，请重试"); });
+  };
+  const restart = () => {
+    setBusy(true); setMessage("");
+    void port.feedback.authReset().then(() => port.feedback.authStart()).then(applyStart).catch(() => { setBusy(false); setMessage("Gitea 授权失败，请重试"); });
   };
 
-  return { auth, busy, url, message, start };
+  return { auth, busy, url, message, start, restart };
 }

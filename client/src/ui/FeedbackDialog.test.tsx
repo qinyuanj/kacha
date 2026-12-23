@@ -101,4 +101,29 @@ describe("FeedbackDialog 授权、附件、脱敏、预览、发送与重试", (
     expect(port.calls.feedbackAuthStart).toBe(1);
     expect(container.querySelector('a[href="http://gitea/oauth"]')).not.toBeNull();
   });
+
+  it("发送报 token 无效或权限不足时提供重新授权并清除旧凭据", async () => {
+    const port = createFakePort({
+      feedbackAuthStatus: { authorized: true, pending: false, message: "已完成 Gitea 授权" },
+      feedbackOutcome: { ok: false, kind: "unauthorized", message: "Gitea token 无效或权限不足" },
+      feedbackAuthStart: { ok: true, url: "http://gitea/oauth-reauth", message: "正在授权" },
+    });
+    let status = { authorized: true, pending: false, message: "已完成 Gitea 授权" };
+    port.feedback.authStatus = async () => status;
+    port.feedback.authReset = async () => {
+      port.calls.feedbackAuthReset = (port.calls.feedbackAuthReset ?? 0) + 1;
+      status = { authorized: false, pending: true, message: "正在授权" };
+    };
+    await show(port);
+    await setField("textarea", "反馈内容");
+    await clickBtn("预览");
+    await clickBtn("确认发送");
+    expect(container.textContent).toContain("Gitea token 无效或权限不足");
+
+    await clickBtn("重新授权 Gitea");
+    expect(port.calls.feedbackAuthReset).toBe(1);
+    expect(port.calls.feedbackAuthStart).toBe(1);
+    expect(container.querySelector("textarea")).not.toBeNull();
+    expect(container.querySelector('a[href="http://gitea/oauth-reauth"]')).not.toBeNull();
+  });
 });

@@ -74,9 +74,7 @@ func collectDiagnosticSecrets(gw *gateway.Service, feedbackAuth *feedbackauth.Se
 		}
 	}
 	if feedbackAuth != nil {
-		if token, err := feedbackAuth.Token(); err == nil && token != "" {
-			secrets = append(secrets, token)
-		}
+		secrets = append(secrets, feedbackAuth.StoredSecrets()...)
 	}
 	return secrets
 }

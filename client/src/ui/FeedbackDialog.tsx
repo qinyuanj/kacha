@@ -335,7 +335,7 @@ function FeedbackSuccess({ outcome, onClose }: FeedbackSuccessProps) {
 
 interface FeedbackFailureProps {
   outcome: FeedbackOutcome; copied: boolean; sending: boolean;
-  onClose(): void; onEditAgain(): void; onCopy(): void; onRetry(): void;
+  onClose(): void; onEditAgain(): void; onCopy(): void; onRetry(): void; onReauth(): void;
 }
 
 function FeedbackFailure(props: FeedbackFailureProps) {
@@ -349,7 +349,9 @@ function FeedbackFailure(props: FeedbackFailureProps) {
         <button onClick={props.onClose}>关闭</button>
         <button onClick={props.onEditAgain}>返回修改</button>
         <button disabled={props.copied} onClick={props.onCopy}>{props.copied ? '已复制内容' : '复制内容'}</button>
-        {props.outcome.kind !== 'duplicate' && <button className='primary' disabled={props.sending} onClick={props.onRetry}>重试</button>}
+        {props.outcome.kind === 'unauthorized'
+          ? <button className='primary' disabled={props.sending} onClick={props.onReauth}>重新授权 Gitea</button>
+          : props.outcome.kind !== 'duplicate' && <button className='primary' disabled={props.sending} onClick={props.onRetry}>重试</button>}
       </div>
     </>
   );
@@ -357,7 +359,7 @@ function FeedbackFailure(props: FeedbackFailureProps) {
 
 interface FeedbackReceiptProps {
   outcome: FeedbackOutcome; copied: boolean; sending: boolean;
-  onClose(): void; onEditAgain(): void; onCopy(): void; onRetry(): void;
+  onClose(): void; onEditAgain(): void; onCopy(): void; onRetry(): void; onReauth(): void;
 }
 
 function FeedbackReceipt(props: FeedbackReceiptProps) {
@@ -395,6 +397,7 @@ export function FeedbackDialog({ version, build, boardName, onClose }: FeedbackD
   const toggle = (pressed: boolean) => toggleDiagnostics(port, pressed, setDiagnosticsPack, setAttachmentError);
   const send = (request: FeedbackSpec) => sendFeedback(port, request, sending, setSending, setOutcome, setStep, setSubmittedSpec);
   const editAgain = () => { setOutcome(null); setCopied(false); setStep('form'); };
+  const reauth = () => { authView.restart(); editAgain(); };
   const copyContent = async () => { await port.media.copyText(feedbackClipboardText(submittedSpec ?? spec)); setCopied(true); };
 
   return (
@@ -406,7 +409,7 @@ export function FeedbackDialog({ version, build, boardName, onClose }: FeedbackD
         </div>
         {step === 'form' && <FeedbackForm title={title} setTitle={setTitle} category={category} setCategory={setCategory} body={body} setBody={setBody} contact={contact} setContact={setContact} screenshots={screenshots} setScreenshots={setScreenshots} diagnosticsPack={diagnosticsPack} attachmentError={attachmentError} onPick={() => void pick()} onToggleDiagnostics={(pressed) => void toggle(pressed)} auth={authView.auth} authBusy={authView.busy} authUrl={authView.url} authMessage={authView.message} onAuthStart={authView.start} onClose={onClose} onPreview={() => setStep('preview')} />}
         {step === 'preview' && <FeedbackPreview title={title} setTitle={setTitle} category={category} setCategory={setCategory} body={body} setBody={setBody} spec={spec} attachmentSummary={attachmentSummary} sending={sending} onBack={() => setStep('form')} onClose={onClose} onSend={() => void send(spec)} />}
-        {step === 'receipt' && outcome && <FeedbackReceipt outcome={outcome} copied={copied} sending={sending} onClose={onClose} onEditAgain={editAgain} onCopy={() => void copyContent()} onRetry={() => void send(submittedSpec ?? spec)} />}
+        {step === 'receipt' && outcome && <FeedbackReceipt outcome={outcome} copied={copied} sending={sending} onClose={onClose} onEditAgain={editAgain} onCopy={() => void copyContent()} onRetry={() => void send(submittedSpec ?? spec)} onReauth={reauth} />}
       </div>
     </div>
   );
