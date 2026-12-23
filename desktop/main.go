@@ -13,9 +13,10 @@ import (
 const devVersion = "dev"
 
 func main() {
+	identifier, instanceName := singleInstanceIdentity(mygo.App.Name())
 	mygo.App.SetName(appName)
 
-	instanceGuard, acquired := acquireSingleInstanceGuard(appIdentifier, mygo.App.Name())
+	instanceGuard, acquired := acquireSingleInstanceGuard(identifier, instanceName)
 	if !acquired {
 		return
 	}

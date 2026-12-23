@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -31,6 +33,59 @@ const (
 	testSingleInstanceExitEnv   = "KACHA_TEST_SI_ALLOW_EXIT"
 	testSingleInstanceDataEnv   = "KACHA_TEST_SI_DATA_OPENED"
 )
+
+const testSubprocessTimeout = 60 * time.Second
+
+// lockedBuffer 保护 os/exec 后台复制协程写入的 stderr，避免父进程在子进程 Wait 前读取产生数据竞态。
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// startHelperProcess 启动带独立 deadline 的子进程并统一注册 kill + Wait 回收，防止回归时挂死测试。
+func startHelperProcess(t *testing.T, exe string, args []string, env []string, stderr *lockedBuffer) <-chan error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), testSubprocessTimeout)
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Env = env
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		cancel()
+		t.Fatalf("start helper failed: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+		}
+	})
+	return done
+}
+
+// runHelperProcess 同步运行带独立 deadline 的子进程直至退出回收。
+func runHelperProcess(exe string, args []string, env []string, stderr *lockedBuffer) error {
+	ctx, cancel := context.WithTimeout(context.Background(), testSubprocessTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Env = env
+	cmd.Stderr = stderr
+	return cmd.Run()
+}
 
 func TestMain(m *testing.M) {
 	if os.Getenv(testSingleInstanceHelperEnv) == "1" {
@@ -95,7 +150,8 @@ func runSingleInstanceSubprocessHelper() int {
 		mygo.App.OnQuit(func() {
 			_ = os.WriteFile(quitFiredFile, []byte("quit-fired"), 0o644)
 			if allowExitFile != "" {
-				deadline := time.Now().Add(15 * time.Second)
+				// 兜底超时仅防测试崩溃后永久悬挂；父进程清理会写 allowExit，且会显式断言首实例在放行前未退出。
+				deadline := time.Now().Add(45 * time.Second)
 				for time.Now().Before(deadline) {
 					if _, err := os.Stat(allowExitFile); err == nil {
 						return
@@ -193,7 +249,7 @@ func buildIsolatedEnv(tempDir, localAppData, appData string, extra map[string]st
 	return env
 }
 
-func waitForFile(t *testing.T, path string, timeout time.Duration, errCh <-chan error, stderr *bytes.Buffer) {
+func waitForFile(t *testing.T, path string, timeout time.Duration, errCh <-chan error, stderr *lockedBuffer) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -208,6 +264,23 @@ func waitForFile(t *testing.T, path string, timeout time.Duration, errCh <-chan 
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatalf("等待文件 %s 超时 (%v)；stderr:\n%s", path, timeout, stderr.String())
+}
+
+func waitForStderr(t *testing.T, stderr *lockedBuffer, substr string, timeout time.Duration, errCh <-chan error) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if strings.Contains(stderr.String(), substr) {
+			return
+		}
+		select {
+		case err := <-errCh:
+			t.Fatalf("子进程在输出预期日志 %q 前退出 (%v)；stderr:\n%s", substr, err, stderr.String())
+		default:
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("等待 stderr 包含 %q 超时 (%v)，实际 stderr:\n%s", substr, timeout, stderr.String())
 }
 
 func TestSingleInstanceMutexNameRule(t *testing.T) {
@@ -228,6 +301,38 @@ func TestSingleInstanceMutexNameRule(t *testing.T) {
 	if other == got {
 		t.Fatalf("different identifier collided: %q", other)
 	}
+}
+
+func TestSingleInstanceDevAndProdMutexCoexist(t *testing.T) {
+	prodID, prodName := singleInstanceIdentity("Kacha")
+	if prodID != appIdentifier || prodName != appName {
+		t.Fatalf("prod identity = (%q, %q), want (%q, %q)", prodID, prodName, appIdentifier, appName)
+	}
+	// mygo build -debug 保留正式打包名 "Kacha"（尽管 mygo.IsDev() 为 true），必须仍归正式互斥量。
+	if debugBuildID, debugBuildName := singleInstanceIdentity("Kacha"); debugBuildID != prodID || debugBuildName != prodName {
+		t.Fatalf("mygo build -debug identity drifted: (%q, %q)", debugBuildID, debugBuildName)
+	}
+	devID, devName := singleInstanceIdentity("Kacha Dev")
+	if devID != appIdentifier+".dev" {
+		t.Fatalf("dev identifier = %q, want %q", devID, appIdentifier+".dev")
+	}
+	prodMutex := singleInstanceMutexName(prodID, prodName)
+	devMutex := singleInstanceMutexName(devID, devName)
+	if prodMutex != singleInstanceMutexName("app.kacha.desktop", "Kacha") || devMutex == prodMutex {
+		t.Fatalf("dev/prod mutex not isolated: prod=%q dev=%q", prodMutex, devMutex)
+	}
+
+	// 实测正式版持有时开发版互斥量仍可取得，反之亦然，证明两者可共存。
+	dropProd, existsProd, err := acquirePlatformSingleInstanceMutex(prodMutex)
+	if err != nil || existsProd || dropProd == nil {
+		t.Fatalf("acquire prod mutex failed: exists=%v err=%v", existsProd, err)
+	}
+	defer func() { _ = dropProd() }()
+	dropDev, existsDev, err := acquirePlatformSingleInstanceMutex(devMutex)
+	if err != nil || existsDev || dropDev == nil {
+		t.Fatalf("dev mutex blocked while prod held: exists=%v err=%v", existsDev, err)
+	}
+	_ = dropDev()
 }
 
 func TestSingleInstanceMutexIdempotentRelease(t *testing.T) {
@@ -287,41 +392,26 @@ func TestSingleInstanceShortPathActivatesExistingWindowCallback(t *testing.T) {
 	data2 := filepath.Join(coordDir, "data2")
 	ready3 := filepath.Join(coordDir, "ready3")
 
-	var stderr1 bytes.Buffer
-	cmd1 := exec.Command(exe)
-	cmd1.Stderr = &stderr1
-	cmd1.Env = buildIsolatedEnv(shortBase, shortBase, coordDir, map[string]string{
+	stderr1 := &lockedBuffer{}
+	done1 := startHelperProcess(t, exe, nil, buildIsolatedEnv(shortBase, shortBase, coordDir, map[string]string{
 		testSingleInstanceModeEnv:  "short-primary",
 		testSingleInstanceAppEnv:   testName,
 		testSingleInstanceIDEnv:    testID,
 		testSingleInstanceReadyEnv: ready1,
 		testSingleInstanceActEnv:   activated,
 		testSingleInstanceDataEnv:  data1,
-	})
-	if err := cmd1.Start(); err != nil {
-		t.Fatalf("start primary failed: %v", err)
-	}
-	done1 := make(chan error, 1)
-	go func() { done1 <- cmd1.Wait() }()
-	t.Cleanup(func() {
-		if cmd1.Process != nil {
-			_ = cmd1.Process.Kill()
-		}
-	})
+	}), stderr1)
 
-	waitForFile(t, ready1, 15*time.Second, done1, &stderr1)
+	waitForFile(t, ready1, 15*time.Second, done1, stderr1)
 
 	// 第二实例在短路径下应经 MyGo 原生单实例转发，触发已有实例激活回调且不打开数据根。
-	var stderr2 bytes.Buffer
-	cmd2 := exec.Command(exe, "--activate-probe")
-	cmd2.Stderr = &stderr2
-	cmd2.Env = buildIsolatedEnv(shortBase, shortBase, coordDir, map[string]string{
+	stderr2 := &lockedBuffer{}
+	if err := runHelperProcess(exe, []string{"--activate-probe"}, buildIsolatedEnv(shortBase, shortBase, coordDir, map[string]string{
 		testSingleInstanceModeEnv: "once",
 		testSingleInstanceAppEnv:  testName,
 		testSingleInstanceIDEnv:   testID,
 		testSingleInstanceDataEnv: data2,
-	})
-	if err := cmd2.Run(); err != nil {
+	}), stderr2); err != nil {
 		t.Fatalf("second instance exited with error: %v\nstderr:\n%s", err, stderr2.String())
 	}
 	if _, err := os.Stat(data2); !os.IsNotExist(err) {
@@ -331,7 +421,7 @@ func TestSingleInstanceShortPathActivatesExistingWindowCallback(t *testing.T) {
 		t.Fatalf("短路径第二实例应由原生单实例转发，不应落入 named mutex 拦截：%s", stderr2.String())
 	}
 
-	waitForFile(t, activated, 15*time.Second, done1, &stderr1)
+	waitForFile(t, activated, 15*time.Second, done1, stderr1)
 	actBytes, err := os.ReadFile(activated)
 	if err != nil {
 		t.Fatal(err)
@@ -350,16 +440,13 @@ func TestSingleInstanceShortPathActivatesExistingWindowCallback(t *testing.T) {
 	}
 
 	// 第一实例退出释放锁后，新实例应可正常启动。
-	var stderr3 bytes.Buffer
-	cmd3 := exec.Command(exe)
-	cmd3.Stderr = &stderr3
-	cmd3.Env = buildIsolatedEnv(shortBase, shortBase, coordDir, map[string]string{
+	stderr3 := &lockedBuffer{}
+	if err := runHelperProcess(exe, nil, buildIsolatedEnv(shortBase, shortBase, coordDir, map[string]string{
 		testSingleInstanceModeEnv:  "once",
 		testSingleInstanceAppEnv:   testName,
 		testSingleInstanceIDEnv:    testID,
 		testSingleInstanceReadyEnv: ready3,
-	})
-	if err := cmd3.Run(); err != nil {
+	}), stderr3); err != nil {
 		t.Fatalf("third instance after quit failed: %v\nstderr:\n%s", err, stderr3.String())
 	}
 	if _, err := os.Stat(ready3); err != nil {
@@ -408,10 +495,8 @@ func TestSingleInstanceLongTempBlockedByNamedMutexAndReleasedOnQuit(t *testing.T
 	ready3 := filepath.Join(coordDir, "ready3")
 	data3 := filepath.Join(coordDir, "data3")
 
-	var stderr1 bytes.Buffer
-	cmd1 := exec.Command(exe)
-	cmd1.Stderr = &stderr1
-	cmd1.Env = buildIsolatedEnv(longTemp, longLocal, coordDir, map[string]string{
+	stderr1 := &lockedBuffer{}
+	done1 := startHelperProcess(t, exe, nil, buildIsolatedEnv(longTemp, longLocal, coordDir, map[string]string{
 		testSingleInstanceModeEnv:  "long-primary",
 		testSingleInstanceAppEnv:   testName,
 		testSingleInstanceIDEnv:    testID,
@@ -420,35 +505,22 @@ func TestSingleInstanceLongTempBlockedByNamedMutexAndReleasedOnQuit(t *testing.T
 		testSingleInstanceQuitEnv:  triggerQuit,
 		testSingleInstanceFiredEnv: quitFired,
 		testSingleInstanceExitEnv:  allowExit,
-	})
-	if err := cmd1.Start(); err != nil {
-		t.Fatalf("start long-temp primary failed: %v", err)
-	}
-	done1 := make(chan error, 1)
-	go func() { done1 <- cmd1.Wait() }()
+	}), stderr1)
 	t.Cleanup(func() {
 		_ = os.WriteFile(allowExit, []byte("cleanup"), 0o644)
-		if cmd1.Process != nil {
-			_ = cmd1.Process.Kill()
-		}
 	})
 
-	waitForFile(t, ready1, 15*time.Second, done1, &stderr1)
-	if !strings.Contains(stderr1.String(), "runs without the single instance lock") {
-		t.Fatalf("长 TEMP 环境下 MyGo 预期应打印 fail-open 日志，实际 stderr:\n%s", stderr1.String())
-	}
+	waitForFile(t, ready1, 15*time.Second, done1, stderr1)
+	waitForStderr(t, stderr1, "runs without the single instance lock", 10*time.Second, done1)
 
 	// 同版第二实例在长 TEMP 下会经历 MyGo fail-open，必须被 Kacha named mutex 拦截并记录诊断日志、且不打开数据根。
-	var stderr2 bytes.Buffer
-	cmd2 := exec.Command(exe)
-	cmd2.Stderr = &stderr2
-	cmd2.Env = buildIsolatedEnv(longTemp, longLocal, coordDir, map[string]string{
+	stderr2 := &lockedBuffer{}
+	if err := runHelperProcess(exe, nil, buildIsolatedEnv(longTemp, longLocal, coordDir, map[string]string{
 		testSingleInstanceModeEnv: "once",
 		testSingleInstanceAppEnv:  testName,
 		testSingleInstanceIDEnv:   testID,
 		testSingleInstanceDataEnv: data2,
-	})
-	if err := cmd2.Run(); err != nil {
+	}), stderr2); err != nil {
 		t.Fatalf("long-temp second instance exited with error: %v\nstderr:\n%s", err, stderr2.String())
 	}
 	if _, err := os.Stat(data2); !os.IsNotExist(err) {
@@ -464,23 +536,24 @@ func TestSingleInstanceLongTempBlockedByNamedMutexAndReleasedOnQuit(t *testing.T
 	if err := os.WriteFile(triggerQuit, []byte("quit"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	waitForFile(t, quitFired, 15*time.Second, done1, &stderr1)
+	waitForFile(t, quitFired, 15*time.Second, done1, stderr1)
 
-	var stderr3 bytes.Buffer
-	cmd3 := exec.Command(exe)
-	cmd3.Stderr = &stderr3
-	cmd3.Env = buildIsolatedEnv(longTemp, longLocal, coordDir, map[string]string{
+	stderr3 := &lockedBuffer{}
+	done3 := startHelperProcess(t, exe, nil, buildIsolatedEnv(longTemp, longLocal, coordDir, map[string]string{
 		testSingleInstanceModeEnv:  "once",
 		testSingleInstanceAppEnv:   testName,
 		testSingleInstanceIDEnv:    testID,
 		testSingleInstanceReadyEnv: ready3,
 		testSingleInstanceDataEnv:  data3,
-	})
-	if err := cmd3.Run(); err != nil {
-		t.Fatalf("relaunch instance after OnQuit release failed: %v\nstderr:\n%s", err, stderr3.String())
-	}
-	if _, err := os.Stat(ready3); err != nil {
-		t.Fatalf("退出回调释放锁后新实例未进入 ready: %v\nstderr:\n%s", err, stderr3.String())
+	}), stderr3)
+	waitForFile(t, ready3, 15*time.Second, done3, stderr3)
+
+	// 严格证明锁是在首实例 OnQuit 回调内提前释放，而非首实例退出后由 OS 回收句柄：
+	// 在写 allowExit 放行首实例退出之前，首实例必须仍未退出，且新实例已拿到互斥量进入 ready。
+	select {
+	case err := <-done1:
+		t.Fatalf("首实例在 OnQuit 屏障放行前已退出 (%v)，互斥量可能由 OS 回收而非 OnQuit 释放；stderr:\n%s", err, stderr1.String())
+	default:
 	}
 	if _, err := os.Stat(data3); err != nil {
 		t.Fatalf("退出回调释放锁后新实例未正常初始化数据根: %v\nstderr:\n%s", err, stderr3.String())
@@ -488,6 +561,14 @@ func TestSingleInstanceLongTempBlockedByNamedMutexAndReleasedOnQuit(t *testing.T
 
 	if err := os.WriteFile(allowExit, []byte("go"), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case err := <-done3:
+		if err != nil {
+			t.Fatalf("relaunch instance exited with error: %v\nstderr:\n%s", err, stderr3.String())
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatalf("relaunch instance did not exit in time; stderr:\n%s", stderr3.String())
 	}
 	select {
 	case err := <-done1:

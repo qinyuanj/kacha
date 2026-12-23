@@ -22,6 +22,16 @@ func singleInstanceMutexName(identifier, name string) string {
 	return "Local\\kacha-single-instance-" + hex.EncodeToString(sum[:8])
 }
 
+// singleInstanceIdentity 在 SetName 覆盖前根据运行时打包名称区分 mygo dev 开发版与正式版：
+// mygo dev 的 devConfig 注入 "<name> Dev"（标识符 <identifier>.dev），而 mygo build（含 -debug）
+// 注入正式名称与正式标识符，必须让开发版与已安装正式版持有不同的 named mutex 以允许共存。
+func singleInstanceIdentity(bundledName string) (identifier, name string) {
+	if bundledName == appName+" Dev" {
+		return appIdentifier + ".dev", appName
+	}
+	return appIdentifier, appName
+}
+
 type singleInstanceGuard struct {
 	name string
 	once sync.Once
