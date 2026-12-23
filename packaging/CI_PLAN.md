@@ -47,18 +47,20 @@
 
 判定算法：**先对每个分类路径应用全量规则；有任一全量/未知命中（或空 diff、`mode=full`）则整份 `full`；否则对其余路径贡献的任务组取并集。**
 
-路径输入来自 `git -c core.quotepath=false diff --name-status -z -M --no-ext-diff --no-textconv <merge_base> <head_sha> --`：
+路径与文件模式输入来自 `git -c core.quotepath=false diff --raw -z -M --no-ext-diff --no-textconv <merge_base> <head_sha> --`（每条记录形如 `:<src_mode> <dst_mode> <src_sha> <dst_sha> <status>\0<path>\0[<new_path>\0]`）：
 
 - 用三点语义（`merge-base(base, head)` 到 `head`），基线分支在分叉后新增的无关提交不会混入 PR 改动。
 - `-z`（NUL 分隔）加 `core.quotepath=false`：含空格、中文等非 ASCII 的路径不会被加引号或八进制转义，也不会在空格处截断。
 - 不按磁盘文件是否存在过滤：已删除（`D`）的文件照常参与分类。
 - 重命名（`R*`，同时兼容 `C*`）：旧路径与新路径**各自独立分类**，JSON `entries` 分别给出 `path_role: "old" | "new"` 与 `other_path`（对端路径）。旧路径未知或新路径未知都会触发全量；跨类重命名把新旧两类任务都并入候选并集。
+- **文件类型与非普通文件（高于路径规则）**：凡状态为 `T`（类型变化，`rule = type_change`），或任一侧 mode 不在普通文件集合 `{'000000', '100644', '100755'}` 内（`120000` 符号链接、`160000` 子模块/gitlink 及其他非普通模式，`rule = non_regular_file`；`000000` 仅允许出现在新增/删除的空侧），无论路径看似 `.md` 文档还是 `client/src` 源码，都**整份计划强制回退 `full`**。普通权限位变化 `100644 ↔ 100755`（状态仍为 `M`）不属于非普通文件，正常走分档。每条 `entries` 都记录 `src_mode` 与 `dst_mode`。
+- **引用解析防同名 tag 劫持**：`ci_plan.py` 不直接用裸引用名做 `git rev-parse`（git 默认 `refs/tags/` 优先于 `refs/heads/`，同名 tag 会劫持裸分支名）。解析顺序：40 位十六进制 SHA 精确解析；`refs/...` 按完整 ref 解析；`origin/<b>` 解析为 `refs/remotes/origin/<b>`；其他裸名 `<b>` 依次尝试 `refs/heads/<b>`、`refs/remotes/<b>`、`refs/tags/<b>`（分支优先于 tag）。
 
 ### 3.1 第一步：全量回退规则（顺序即优先级，命中即返回）
 
 | 规则标识 `rule` | 匹配路径 | 原因说明 |
 |---|---|---|
-| `shared_contract` | `contracts/**`、`client/fixtures/**` | 共享契约与跨语言测试夹具（`board-policy.json`、`redaction-samples.json`、`task-dir-refs.json` 被前端 TS、Go parity 测试和 Python 同步测试共同读取；`client/fixtures/packs/*.ugcpack` 被 Go `packimport` 测试读取） |
+| `shared_contract` | `contracts/**`、`client/fixtures/**`，以及反馈/脱敏跨语言同步文件 `client/src/core/feedback.ts`、`desktop/internal/feedbackservice/feedbackservice.go`、`client/src/ui/redaction.parity.test.ts`、`desktop/internal/redaction/parity_test.go` | 共享契约、跨语言测试夹具与反馈跨语言同步文件（前两类契约 JSON 被 TS/Go/Python 共同读取；`client/fixtures/` 被 Go 测试读取；上述 4 个反馈同步文件被 `packaging/tests/test_feedback_contract_sync.py` 跨语言断言直接读取，纯前端或纯 Go 分档不含 `packaging` 套件，故按已知共享契约回退全量） |
 | `release_docs` | `docs/release/**` | 发布文档目录（`changelog.md` 被 `ChangelogDialog.tsx` `?raw` import、`changelog-sources.md` 被 `changelog.test.ts` 读取，并被构建与文档门禁检查；同目录验收文档按目录保守回退） |
 | `product_config` | `mygo.config.ts`、`installer/**`、`resources/**` | 产品构建/唯一版本配置（MyGo CLI 与版本门禁读取）、NSIS 安装器钩子（`test_installer_include.py` 交叉检查）、打包图标与运行时资源 |
 | `quality_config` | `uml-quality.json`、`examples/kacha.policy.edn`、`client/` 根下名称含 `.knip.` 的 `*.config.*`（如 `client/knip.config.ts`） | 质量门禁范围/阈值配置、死代码检查配置、UML 架构策略配置 |
@@ -72,7 +74,7 @@
 
 | 类别 `category` / `rule` | 匹配路径（需匹配后缀） | 任务组 |
 |---|---|---|
-| `docs` / `docs` | `AGENTS.md`、`CODING_STANDARDS.md`、`GLOSSARY.md`、`README.md`；`docs/**/*.md`（不含 `docs/release/`）；`packaging/*.md`（直接位于 `packaging/` 下的一层 `.md`） | `docs` |
+| `docs` / `docs` | `AGENTS.md`、`CODING_STANDARDS.md`、`GLOSSARY.md`、`README.md`；`docs/**/*.md`（不含 `docs/release/`，**包含 `docs/contracts/*.md`**——经 spec 复审全仓 grep 证实未被任何代码/测试读取，按 US 1 属纯文档）；`packaging/*.md`（直接位于 `packaging/` 下的一层 `.md`） | `docs` |
 | `frontend` / `frontend_source` | `client/src/**`，后缀为 `.ts`、`.tsx`、`.css`、`.json`、`.md` | `docs, frontend, build, e2e` |
 | `frontend` / `frontend_e2e` | `client/e2e/**`，后缀为 `.ts`、`.tsx`、`.html`（`client/tsconfig.json` 的 `include` 含 `e2e`，故 E2E 改动也需 `typecheck`） | `docs, frontend, build, e2e` |
 | `frontend` / `frontend_entry_html` | `client/index.html`、`client/e2e.html` | `docs, frontend, build, e2e` |
@@ -86,6 +88,13 @@
 
 两者都使整份计划进入 `full`（六个任务组全选）。
 
+### 3.4 文件类型与 mode 回退（优先于 3.2/3.3 路径分类）
+
+- `type_change`：`status` 以 `T` 开头（例如 `100644 → 120000` 普通文件改符号链接、`120000 → 100644` 符号链接改回普通文件、`160000 ↔ 100644` 子模块与普通文件互改）。
+- `non_regular_file`：`src_mode` 或 `dst_mode` 不在 `{000000, 100644, 100755}` 中（即使状态是 `A` 或 `M`，例如新增 `docs/a.md` 符号链接或修改子模块 gitlink 指针）。
+
+以上都返回 `category = "full"`，使整份计划进入 `full`。
+
 ## 4. 已识别的跨层耦合与残余风险（第一阶段如实暴露）
 
 路径所有权假设是工单明确指出的最脆弱假设。代码审计确认：把下面路径归为「共享」并全量回退是必要的，而剩余几处跨层读取仍需第二阶段与 owner 知晓：
@@ -95,9 +104,10 @@
    - `docs/release/changelog*.md` ↔ 前端 bundle（`?raw`）+ `changelog.test.ts` + `verify.py` 文档门禁 + `build_desktop.py` 构建门禁。
    - `client/fixtures/packs/*.ugcpack` ↔ Go `packimport/fixtures_test.go`。
    - `tools/signrelease/main.go` ↔ `go test ./...` + `test_release_repo.py`。
-2. **已知但未在第一阶段扩大分档的残余漏口（留给第二阶段矩阵验收与决策）**：
-   - `packaging/tests/test_feedback_contract_sync.py` 同时读取 `client/src/core/feedback.ts` 与 `desktop/internal/feedbackservice/feedbackservice.go` 的常量。纯前端或纯 Go 分档不含 `packaging` 任务组，因此单改一侧常量可能绕过这条 Python 跨语言一致性断言（前端/Go 各自的单测仍会运行）。若第二阶段要求合并前拦截它，有两种清晰做法：把同步断言下沉到 Go 或 Vitest 测试中（彻底消除跨任务读取），或对 `feedback.ts` / `feedbackservice.go` 增加 `packaging` 任务贡献。**第一阶段按工单给定的六类任务定义不擅自加宽分档，先如实暴露。**
-   - `packaging/tests/test_release_repo.py`（读 `desktop/internal/updateservice/service.go` 的 `OwnerRepo`）与 `test_installer_include.py`（读同文件的 `relaunchFlag`）同理：仅在纯 Go 分档中不跑 `packaging` 套件。命中概率极低，记录在案供第二阶段评估。
+   - **反馈/脱敏跨语言同步文件（已按已知契约纳入 `shared_contract` 全量）**：`test_feedback_contract_sync.py` 读取的 `client/src/core/feedback.ts`、`desktop/internal/feedbackservice/feedbackservice.go` 以及其断言检查的两端 parity 测试文件 `client/src/ui/redaction.parity.test.ts`、`desktop/internal/redaction/parity_test.go` 均已回退 `full`，因此反馈常量（截图上限、分类码、失败文案、token scope 权限说明）不会漏跑跨语言同步断言。
+2. **已知残余跨层读取（低概率，如实记录供第二阶段矩阵与评审评估）**：
+   - `packaging/tests/test_release_repo.py` 读取 `desktop/internal/updateservice/service.go` 的 `OwnerRepo`（另两处声明 `publish_release.py` 在 `packaging` 内、`tools/signrelease/main.go` 已全量回退）与 `test_installer_include.py` 读取同文件的 `relaunchFlag`（`installer.nsh` 与 `mygo.config.ts` 已全量回退）。单独修改 `service.go` 这两个字符串属于纯 Go 分档（不含 `packaging`），概率低但理论存在。
+   - 非普通文件（symlink/submodule）与类型变化 `T` 已通过 `--raw -z` 全部强制回退 `full`（例如历史 #259 那种 `client/node_modules` symlink 一旦重新出现也会命中 `non_regular_file` 全量）。
 3. **合并后全量审计是兜底而非合并前拦截**：第二阶段会加入 `main` push 全量审计。若未来要求每个合并提交在合并前必须通过全量，正确机制是 GitHub merge queue，而不是无限扩张路径猜测规则。
 
 ## 5. 变更判定器公开接口
@@ -122,7 +132,7 @@ python packaging/ci_plan.py --base "$PLAN_BASE" --mode "$PLAN_MODE" --github-out
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `--base` | 必填 | 比较基线引用（分支、`origin/<分支>`、标签或 commit SHA），解析为 commit |
+| `--base` | 必填 | 比较基线引用（分支、`origin/<分支>`、`refs/...`、标签或 commit SHA），按防 tag 劫持顺序解析为 40 位 commit SHA |
 | `--head` | `HEAD` | 比较终点引用（分支、标签或 commit SHA） |
 | `--mode` | `auto` | `auto` 按路径规则计算；`full` 强制全量计划 |
 | `--repo` | `.` | Git 仓库目录（通常在仓库根直接运行，测试也直接以 cwd 运行） |
@@ -145,7 +155,7 @@ python packaging/ci_plan.py --base "$PLAN_BASE" --mode "$PLAN_MODE" --github-out
 - `tasks`：按 `docs, frontend, backend, packaging, build, e2e` 顺序排序且无重复的任务组 ID 数组。
 - `summary`：一句话模式判定说明；`reasons`：字符串列表（首条即 `summary`，随后列出所有分类路径或触发回退的具体原因，包含原始路径与状态码）。
 - `base` / `head`：传入引用原样；`base_sha` / `head_sha` / `merge_base`：40 位小写十六进制 SHA。
-- `entries`：每个被分类路径一项；重命名拆成两项。字段：`status`（如 `M`、`D`、`R062`）、`path`、`path_role`（`"old"`、`"new"` 或 `null`）、`other_path`（重命名对端或 `null`）、`category`、`rule`、`tasks`、`reason`。
+- `entries`：每个被分类路径一项；重命名拆成两项。字段：`status`（如 `M`、`D`、`T`、`R062`）、`src_mode`、`dst_mode`（6 位八进制 git 模式，如 `100644`、`120000`、`160000`）、`path`、`path_role`（`"old"`、`"new"` 或 `null`）、`other_path`（重命名对端或 `null`）、`category`、`rule`、`tasks`、`reason`。
 
 ### 5.3 `GITHUB_OUTPUT` 输出键
 
@@ -174,9 +184,16 @@ python packaging/ci_plan.py --base "$PLAN_BASE" --mode "$PLAN_MODE" --github-out
 - `pull_request` 并发组仍是 `pr-verify-<PR 编号>` 且 `cancel-in-progress: true`（同 PR 新提交取消旧运行，US 25）。
 - `workflow_dispatch` 并发组为 `pr-verify-<run_id>` 且 `cancel-in-progress: false`：每次手工运行独立成组、永不互相取消，保证第二阶段五组交替性能对照与矩阵运行不会被自己的前一次运行杀掉。
 - `actions/checkout` 固定原 commit SHA（`fetch-depth: 0`），`setup-node`（npm 缓存）、`setup-go`（Go 缓存）、`setup-python`、质量工具 SHA-512 校验下载、Playwright Chromium 缓存与安装全部保留；不新增任何第三方 Action、外部服务或凭据（US 26、31）。
-- 基线解析步骤 `Resolve and fetch explicit base ref`：
-  - PR 事件：fetch `refs/heads/<base.ref>` 到 `refs/remotes/origin/<base.ref>`，`PLAN_BASE=origin/<base.ref>`，`PLAN_MODE=auto`。
-  - `workflow_dispatch`：按分支（`main` 或 `origin/main`）→ 标签（`v...` 或 `refs/tags/...`）→ commit SHA（本地完整历史查找；40 位完整 SHA 不在本地时执行 `git fetch origin <sha>`）→ 完整 `refs/...` 的顺序解析，解析结果写入 `PLAN_BASE`，`PLAN_MODE` 取输入 `mode`（`auto` 或 `full`）。全部解析失败（含以 `-` 开头或含空白的非法输入）步骤直接退出非零，不回退到默认分支掩盖错误。
+- 基线解析步骤 `Resolve and fetch explicit base ref`（**防同名 tag 劫持 + 严格检查 fetch 失败**）：
+  - 所有 `git fetch` 都显式检查 `$LASTEXITCODE -ne 0` 并立即失败退出；不用 `2>$null` 静默吞掉远端连接/认证错误。
+  - PR 事件：严格 fetch `+refs/heads/<base.ref>:refs/remotes/origin/<base.ref>`，得到完整 ref `refs/remotes/origin/<base.ref>`，再 `git rev-parse --verify` 解析为固定 **40 位 commit SHA**。写入 `PLAN_BASE=<40 位 SHA>`、`PLAN_BASE_REF=refs/remotes/origin/<base.ref>`、`PLAN_MODE=auto`。绝不传缩写 `origin/<base>`。
+  - `workflow_dispatch`（`PLAN_MODE` 取输入 `mode`）：
+    - `origin/<b>` 或 `refs/heads/<b>`：严格 fetch `+refs/heads/<b>:refs/remotes/origin/<b>` → `refs/remotes/origin/<b>`；
+    - `refs/tags/<t>`：严格 fetch `+refs/tags/<t>:refs/tags/<t>` → `refs/tags/<t>`（并校验其 peel 到 commit，tag 指向 blob/tree 直接失败）；
+    - 其他 `refs/...`：严格 fetch 到独立远端跟踪 ref `refs/remotes/ci-plan-dispatch/base`（避免与当前 checkout 的本地分支同名冲突）；
+    - 40 位十六进制 SHA：本地不存在时严格 `git fetch --no-tags origin <sha>`（fetch 失败立即非零退出）；
+    - 裸名 `<name>`：先用 `git ls-remote --exit-code origin refs/heads/<name>` 精确查询远端分支（退出码 `0` 存在、`2` 不存在、**其他退出码视为网络/远端错误立即失败**），分支存在则严格 fetch 分支；分支不存在再同样查询远端 tag `refs/tags/<name>`；都不是分支/标签时若是 `7..40` 位十六进制则按短 SHA 处理（本地完整历史查找，不跨命名空间猜 tag）；全不匹配立即失败，不回退默认分支。
+  - 解析出的完整 ref（`PLAN_BASE_REF`）统一经 `git rev-parse --verify` 固化为 40 位 SHA `PLAN_BASE`；后续 `ci_plan.py --base $PLAN_BASE` 与 `python packaging/verify.py --base $PLAN_BASE`（含 `quality.py --base`）**全部接收固定 40 位 SHA**，同名 tag 无法劫持。
 - 计划报告步骤（`id: plan`）运行一次 `ci_plan.py --github-output`，打印模式/任务/命中原因并写 Job Summary；之后 `verify.py --base $env:PLAN_BASE`（质量门禁基线仍是实际目标分支的 merge-base，LCOV 复用不变，US 28、29）与 Playwright Chromium E2E **无条件执行**。
 
 ### 手工触发与复核方法
@@ -206,7 +223,7 @@ gh workflow run "PR Verification" --repo qinyuanj/kacha --ref <临时分支> -f 
 
 1. **输入映射**：
    - `workflow_dispatch`：`mode=auto` → `ci_plan.py --mode auto`；`mode=full` → `ci_plan.py --mode full`（第一阶段 workflow 已按此映射传给 `ci_plan.py` 并写入 `steps.plan.outputs`）。第二阶段只需让执行步骤消费 `steps.plan.outputs`。
-   - `pull_request`：`PLAN_MODE=auto`（自动分档，覆盖直接合入 `main` 的 PR）；`PLAN_BASE=origin/<base.ref>`。
+   - `pull_request`：`PLAN_MODE=auto`（自动分档，覆盖直接合入 `main` 的 PR）；`PLAN_BASE` 为目标分支 `refs/remotes/origin/<base.ref>` 解析出的 40 位固定 SHA（`PLAN_BASE_REF` 为对应完整 ref）。
    - `push`（第二阶段新增，仅 `branches: [main]`）：强制全量（`ci_plan.py --mode full`，`PLAN_BASE` 取 `github.event.before` 或 `origin/main`；注意 push 事件并发组建议为 `pr-verify-push-main-${{ github.run_id }}` 或固定 `main` 审计组且 `cancel-in-progress: false`，确保每个合并提交都有一次完整审计，不被下一次 push 取消漏审）。
 2. **消费计划输出**：
    - 需要条件执行的步骤使用 `if:` 读取布尔字符串输出，例如：

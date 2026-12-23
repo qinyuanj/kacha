@@ -16,6 +16,7 @@ import sys
 
 TASK_ORDER = ("docs", "frontend", "backend", "packaging", "build", "e2e")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
+HEX_SHA_PREFIX_RE = re.compile(r"[0-9a-fA-F]{7,40}")
 
 E2E_COMMAND = ["npm", "--prefix", "client", "run", "e2e"]
 
@@ -86,6 +87,17 @@ SHARED_CONFIG_EXACT = frozenset({
     ".gitattributes", ".gitignore", "client/.gitignore", "client/tsconfig.json",
 })
 QUALITY_CONFIGS = frozenset({"uml-quality.json", "examples/kacha.policy.edn"})
+# 000000 只出现在新增/删除的空侧，表示「无对象」而非文件类型；100644/100755 是普通文件。
+REGULAR_FILE_MODES = frozenset({"000000", "100644", "100755"})
+MODE_TOKEN_RE = re.compile(r"[0-7]{6}")
+
+# packaging/tests/test_feedback_contract_sync.py 跨语言读取的反馈/脱敏同步契约文件（改动按共享契约全量）。
+FEEDBACK_SYNC_PATHS = frozenset({
+    "client/src/core/feedback.ts",
+    "desktop/internal/feedbackservice/feedbackservice.go",
+    "client/src/ui/redaction.parity.test.ts",
+    "desktop/internal/redaction/parity_test.go",
+})
 
 
 class PlanError(RuntimeError):
@@ -107,16 +119,33 @@ def _git(repo: Path, *args: str) -> bytes:
 
 
 def _resolve_commit(repo: Path, ref: str, label: str) -> str:
-    if not ref or ref.startswith("-") or any(ch.isspace() for ch in ref):
+    """解析引用为 commit SHA，避免裸分支名被同名 tag 劫持（refs/tags 在 git 默认 rev-parse 顺序中优先于 refs/heads）。
+
+    只把构造出的完整 refs/... 或 40 位 SHA 交给 rev-parse，不把用户输入原样作为 revision 表达式求值。
+    """
+    if not ref or ref.startswith("-") or any(ord(ch) < 32 or ch.isspace() for ch in ref):
         raise PlanError(f"{label}引用无效：{ref!r}")
-    try:
-        raw = _git(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
-    except PlanError as error:
-        raise PlanError(f"找不到{label}提交 {ref}：{error}") from error
-    sha = raw.decode("utf-8", errors="replace").strip()
-    if not SHA_RE.fullmatch(sha):
-        raise PlanError(f"找不到{label}提交 {ref}（引用不存在或不是提交）")
-    return sha
+    if ref == "HEAD":
+        candidates = ["HEAD"]
+    elif SHA_RE.fullmatch(ref.lower()):
+        candidates = [ref.lower()]
+    elif ref.startswith("refs/"):
+        candidates = [ref]
+    elif ref.startswith("origin/"):
+        candidates = [f"refs/remotes/{ref}"]
+    else:
+        candidates = [f"refs/heads/{ref}", f"refs/remotes/{ref}", f"refs/tags/{ref}"]
+        if HEX_SHA_PREFIX_RE.fullmatch(ref):
+            candidates.append(ref)
+    for candidate in candidates:
+        try:
+            raw = _git(repo, "rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}")
+        except PlanError:
+            continue
+        sha = raw.decode("utf-8", errors="replace").strip()
+        if SHA_RE.fullmatch(sha):
+            return sha
+    raise PlanError(f"找不到{label}提交 {ref}（引用不存在、不是提交或分支/tag 解析失败）")
 
 
 def _is_docs(path: str) -> bool:
@@ -140,8 +169,12 @@ def _client_root_config(path: str) -> bool:
 def _classify_single_path(path: str) -> tuple[str, str, list[str], str]:
     """返回 (分类标签, 规则标识, 贡献任务组, 规则说明)；分类标签为 full 或 unknown 时整份计划回退全量。"""
     # 第一步：全量规则优先于一切分档（共享契约、发布文档、产品构建配置、质量配置、依赖清单、CI、验证器自身、共享配置）。
-    if path.startswith("contracts/") or path.startswith("client/fixtures/"):
-        return "full", "shared_contract", list(TASK_ORDER), "共享契约/跨语言测试夹具（前后端与打包测试共同读取）"
+    if (
+        path.startswith("contracts/")
+        or path.startswith("client/fixtures/")
+        or path in FEEDBACK_SYNC_PATHS
+    ):
+        return "full", "shared_contract", list(TASK_ORDER), "共享契约/跨语言测试夹具或反馈跨语言同步文件（前后端与打包测试共同读取）"
     if path.startswith("docs/release/"):
         return "full", "release_docs", list(TASK_ORDER), "发布文档（changelog 被前端 import、单测与构建门禁共同读取）"
     if path in PRODUCT_CONFIGS:
@@ -183,23 +216,35 @@ def _classify_single_path(path: str) -> tuple[str, str, list[str], str]:
     return "unknown", "unknown_path", list(TASK_ORDER), "未知路径（回退全量）"
 
 
-def classify_paths(records: list[tuple[str, list[str]]]) -> dict:
+def classify_paths(records: list[tuple[str, str, str, list[str]]]) -> dict:
+    """records 每项为 (status, src_mode, dst_mode, [path, ...])，来自 git diff --raw -z。"""
     entries = []
     tasks: set[str] = {"docs"}
     full_hits = 0
-    for status, paths in records:
+    for status, src_mode, dst_mode, paths in records:
         is_rename = status.startswith(("R", "C")) and len(paths) == 2
         pairs = (
             [(paths[0], "old", paths[1]), (paths[1], "new", paths[0])]
             if is_rename else [(path, None, None) for path in paths]
         )
         for path, role, other in pairs:
-            category, rule, path_tasks, label = _classify_single_path(path)
+            role_label = "重命名旧路径" if role == "old" else ("重命名新路径" if role == "new" else "")
+            mode_note = f"{src_mode}→{dst_mode}"
+            if status.startswith("T"):
+                category, rule, path_tasks = "full", "type_change", list(TASK_ORDER)
+                label = f"文件类型变化（T，mode {mode_note}）强制回退全量"
+            elif src_mode not in REGULAR_FILE_MODES or dst_mode not in REGULAR_FILE_MODES:
+                category, rule, path_tasks = "full", "non_regular_file", list(TASK_ORDER)
+                label = f"非普通文件（符号链接 120000 / 子模块 160000 等，mode {mode_note}）强制回退全量"
+            else:
+                category, rule, path_tasks, label = _classify_single_path(path)
+                label = f"{label}（mode {mode_note}）"
             if category in ("full", "unknown"):
                 full_hits += 1
-            role_label = "重命名旧路径" if role == "old" else ("重命名新路径" if role == "new" else "")
             entries.append({
                 "status": status,
+                "src_mode": src_mode,
+                "dst_mode": dst_mode,
                 "path": path,
                 "path_role": role,
                 "other_path": other,
@@ -245,18 +290,29 @@ def build_plan(repo: Path, base: str, head: str, requested_mode: str = "auto") -
     if not merge_base_raw:
         raise PlanError(f"{base} 与 {head} 没有共同祖先（merge-base 为空）")
     merge_base = merge_base_raw[0]
-    raw = _git(repo, "diff", "--name-status", "-z", "-M", "--no-ext-diff", "--no-textconv",
+    raw = _git(repo, "diff", "--raw", "-z", "-M", "--no-ext-diff", "--no-textconv",
                merge_base, head_sha, "--")
+    # 每条记录格式：":<src_mode> <dst_mode> <src_sha> <dst_sha> <status>\0<path1>\0[<path2>\0]"（-z 下路径间用 NUL 分隔）。
     tokens = raw.decode("utf-8", errors="strict").split("\0")
-    records: list[tuple[str, list[str]]] = []
+    end = len(tokens) - 1 if tokens and tokens[-1] == "" else len(tokens)
+    records: list[tuple[str, str, str, list[str]]] = []
     i = 0
-    while i < len(tokens) and tokens[i]:
-        status = tokens[i]
+    while i < end:
+        header = tokens[i]
         i += 1
+        parts = header.split(" ")
+        if not header.startswith(":") or len(parts) != 5:
+            raise PlanError(f"git diff --raw 头格式异常：{header!r}")
+        src_mode, dst_mode, _src_sha, _dst_sha, status = parts[0][1:], *parts[1:]
+        if not (MODE_TOKEN_RE.fullmatch(src_mode) and MODE_TOKEN_RE.fullmatch(dst_mode)) or not status:
+            raise PlanError(f"git diff --raw mode/status 异常：{header!r}")
         count = 2 if status.startswith(("R", "C")) else 1
-        if i + count > len(tokens):
-            raise PlanError("git diff 输出不完整")
-        records.append((status, tokens[i:i + count]))
+        if i + count > end:
+            raise PlanError("git diff --raw 缺少路径字段")
+        paths = tokens[i:i + count]
+        if any(not path for path in paths):
+            raise PlanError("git diff --raw 出现空路径")
+        records.append((status, src_mode, dst_mode, paths))
         i += count
     result = classify_paths(records)
     if requested_mode == "full":

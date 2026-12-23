@@ -4,7 +4,7 @@
 
 ## 取样与复核方法
 
-1. 从 GitHub `qinyuanj/kacha` 读取全部 73 个历史 PR 元数据，选取 **16 个真实 PR**（覆盖 Testing Decisions 要求的六组「纯文档、前端、Go、打包、共享文件、未知文件」，并补充前端含 E2E、多包 Go、依赖清单、公钥文件类型、CI 自身、验证器自身、重命名、删除、空 diff、发布文档目录）。
+1. 从 GitHub `qinyuanj/kacha` 读取全部 73 个历史 PR 元数据，选取 **16 个真实 PR**（覆盖 Testing Decisions 要求的六组「纯文档、前端、Go、打包、共享文件、未知文件」，并补充前端含 E2E、反馈跨语言同步、依赖清单、公钥文件类型、CI 自身、验证器自身、重命名、删除含符号链接 mode `120000`、空 diff、发布文档目录）。
 2. 每个样本使用 GitHub 记录的 PR 目标分支提交 `baseRefOid` 与 PR 源分支提交 `headRefOid`（不是本机临时构造的文件列表）：部分已清理分支的 `headRefOid` 通过 `git fetch --no-tags origin refs/pull/<N>/head` 取入本地完整 Git 对象库（只写 `FETCH_HEAD`，不改任何本地分支）。
 3. 在非浅克隆仓库中调用公开命令行（不 import 私有函数）：
 
@@ -12,7 +12,7 @@
    python packaging/ci_plan.py --base <baseRefOid> --head <headRefOid> --format json
    ```
 
-4. 判定器内部自行计算 `git merge-base <base_sha> <head_sha>`，再对 `merge_base` 与 `head_sha` 执行 `git diff --name-status -z -M`。下表 `merge-base` 与全部改动路径均直接取自命令输出；人工核对逐行比对 GitHub PR Files 变更与代码中的跨文件引用（如 `ChangelogDialog.tsx` 的 `?raw` import、`test_feedback_contract_sync.py` 等）。
+4. 判定器内部自行计算 `git merge-base <base_sha> <head_sha>`，再对 `merge_base` 与 `head_sha` 执行 `git diff --raw -z -M`（读取两侧 mode 与 status）。下表 `merge-base` 与全部改动路径均直接取自命令输出；人工核对逐行比对 GitHub PR Files 变更与代码中的跨文件引用（如 `ChangelogDialog.tsx` 的 `?raw` import、`test_feedback_contract_sync.py` 等）。
 
 ## 总览表
 
@@ -22,7 +22,7 @@
 | 前端 | [#258](https://github.com/qinyuanj/kacha/pull/258)（MERGED） | `1ee402800950` | `2e3dc7e3de0d` | `1ee402800950` | `tiered` | `docs, frontend, build, e2e` | 一致 |
 | 前端（含 e2e） | [#275](https://github.com/qinyuanj/kacha/pull/275)（MERGED） | `1483b0087da5` | `c1428f99cea6` | `1483b0087da5` | `tiered` | `docs, frontend, build, e2e` | 一致 |
 | Go | [#171](https://github.com/qinyuanj/kacha/pull/171)（MERGED） | `6e95612b151e` | `10a5b56256cd` | `6e95612b151e` | `tiered` | `docs, backend, build` | 一致 |
-| Go 多包 | [#293](https://github.com/qinyuanj/kacha/pull/293)（MERGED） | `b5e974c9dcb8` | `37cc44f08e0c` | `b5e974c9dcb8` | `tiered` | `docs, backend, build` | 一致 |
+| 共享文件（反馈跨语言同步） | [#293](https://github.com/qinyuanj/kacha/pull/293)（MERGED） | `b5e974c9dcb8` | `37cc44f08e0c` | `b5e974c9dcb8` | `full` | `docs, frontend, backend, packaging, build, e2e` | 一致 |
 | 打包 | [#257](https://github.com/qinyuanj/kacha/pull/257)（MERGED） | `1ee402800950` | `301af39230fa` | `1ee402800950` | `tiered` | `docs, packaging, build` | 一致 |
 | 共享文件（产品配置/发布文档） | [#294](https://github.com/qinyuanj/kacha/pull/294)（MERGED） | `ed38afa9eed7` | `3464427f4982` | `ed38afa9eed7` | `full` | `docs, frontend, backend, packaging, build, e2e` | 一致 |
 | 共享文件（依赖清单） | [#274](https://github.com/qinyuanj/kacha/pull/274)（MERGED） | `cdfd92a3a08b` | `f309539f611b` | `cdfd92a3a08b` | `full` | `docs, frontend, backend, packaging, build, e2e` | 一致 |
@@ -31,7 +31,7 @@
 | CI 配置 | [#199](https://github.com/qinyuanj/kacha/pull/199)（MERGED） | `5517a446a0a5` | `c1381146062f` | `5517a446a0a5` | `full` | `docs, frontend, backend, packaging, build, e2e` | 一致 |
 | 验证器自身 | [#196](https://github.com/qinyuanj/kacha/pull/196)（MERGED） | `9343c8dfdea8` | `f2afa3de89d3` | `9343c8dfdea8` | `full` | `docs, frontend, backend, packaging, build, e2e` | 一致 |
 | 重命名（旧路径未知 → 新路径文档） | [#117](https://github.com/qinyuanj/kacha/pull/117)（MERGED） | `e3a19f8cb2ea` | `955da2b80a7b` | `e3a19f8cb2ea` | `full` | `docs, frontend, backend, packaging, build, e2e` | 一致 |
-| 删除（删除未知路径） | [#259](https://github.com/qinyuanj/kacha/pull/259)（MERGED） | `1ee402800950` | `ae0f18664378` | `1ee402800950` | `full` | `docs, frontend, backend, packaging, build, e2e` | 一致 |
+| 删除 + 非普通文件（符号链接 120000） | [#259](https://github.com/qinyuanj/kacha/pull/259)（MERGED） | `1ee402800950` | `ae0f18664378` | `1ee402800950` | `full` | `docs, frontend, backend, packaging, build, e2e` | 一致 |
 | 空 diff | [#118](https://github.com/qinyuanj/kacha/pull/118)（MERGED） | `cfaa7689b9e7` | `872b07bd35fa` | `cfaa7689b9e7` | `full` | `docs, frontend, backend, packaging, build, e2e` | 一致 |
 | 发布文档目录 | [#200](https://github.com/qinyuanj/kacha/pull/200)（MERGED） | `00e05c49418c` | `9335e71249a9` | `00e05c49418c` | `full` | `docs, frontend, backend, packaging, build, e2e` | 一致 |
 
@@ -139,21 +139,21 @@
 
 人工核对：仅 `desktop/internal/updateservice/` 下 2 个 `.go` 文件（M + A）。计划选中 `docs, backend, build`：`go test ./...` 与 diagnostics `-race` 覆盖后端契约，debug 构建覆盖桌面壳链接；明确不选 `frontend` 与 `e2e`（US 5、6、7），也不跑 `packaging` 单测。符合纯 Go 分档目标。
 
-### 293. [Go 多包] PR #293：fix: 修复局域网请求被系统代理拦截返回 502 (#292)
+### 293. [共享文件（反馈跨语言同步）] PR #293：fix: 修复局域网请求被系统代理拦截返回 502 (#292)
 
 - PR 地址：https://github.com/qinyuanj/kacha/pull/293；状态：`MERGED`；目标分支：`main`，源分支：`codex/lan-proxy-direct-292`
 - `baseRefOid`：`b5e974c9dcb88c4727705af889b2a56306f3f4e3`
 - `headRefOid`：`37cc44f08e0c16cf1413d007113468bf9006ecda`
 - 实际 `merge-base`：`b5e974c9dcb88c4727705af889b2a56306f3f4e3`
-- 计划模式：`tiered`（请求模式 `auto`）
-- 建议任务组（排序去重）：`docs, backend, build`（共 3 组）
-- 模式摘要：未命中全量规则，对全部改动路径取任务并集（文档任务始终选中）
+- 计划模式：`full`（请求模式 `auto`）
+- 建议任务组（排序去重）：`docs, frontend, backend, packaging, build, e2e`（共 6 组）
+- 模式摘要：全量优先：命中 1 条全量/未知回退规则，覆盖其余分档并集，整份计划全量
 
 改动条目与逐路径分类：
 
 - `M` `desktop/internal/feedbackauth/auth.go` → 类别 `backend`，贡献任务 `docs, backend, build`
 - `A` `desktop/internal/feedbackauth/lan_proxy_test.go` → 类别 `backend`，贡献任务 `docs, backend, build`
-- `M` `desktop/internal/feedbackservice/feedbackservice.go` → 类别 `backend`，贡献任务 `docs, backend, build`
+- `M` `desktop/internal/feedbackservice/feedbackservice.go` → 类别 `full`（`shared_contract`），贡献任务 `docs, frontend, backend, packaging, build, e2e`
 - `A` `desktop/internal/feedbackservice/lan_proxy_test.go` → 类别 `backend`，贡献任务 `docs, backend, build`
 - `M` `desktop/internal/gateway/download.go` → 类别 `backend`，贡献任务 `docs, backend, build`
 - `M` `desktop/internal/gateway/gateway.go` → 类别 `backend`，贡献任务 `docs, backend, build`
@@ -165,7 +165,7 @@
 - `A` `desktop/internal/updateservice/lan_proxy_test.go` → 类别 `backend`，贡献任务 `docs, backend, build`
 - `M` `desktop/internal/updateservice/service.go` → 类别 `backend`，贡献任务 `docs, backend, build`
 
-人工核对：跨 `feedbackauth`、`feedbackservice`、`gateway`、`httpclient`、`updateservice` 五个 Go 包的 13 个 `.go` 文件，全部命中桌面 Go 规则。并集去重后仍是 `docs, backend, build`，证明多包 Go 改动不会被拆成多次任务或误带前端/E2E。人工核对一致。
+人工核对：表面上是五个 Go 包的 13 个 `.go` 文件，但其中 `desktop/internal/feedbackservice/feedbackservice.go` 被 `packaging/tests/test_feedback_contract_sync.py` 跨语言读取并与前端 `client/src/core/feedback.ts` 做常量同步断言。按已知共享契约规则，该文件命中 `shared_contract` 并把整份计划提升为 `full`，避免反馈常量漂移漏跑跨语言同步护栏。人工核对一致。
 
 ### 257. [打包] PR #257：fix(packaging): publish_release 默认发布目录对齐正式构建输出（#246）
 
@@ -347,7 +347,7 @@
 
 人工核对：真实 Git 重命名 `R062 CONTEXT.md -> GLOSSARY.md`：新路径 `GLOSSARY.md` 是文档，旧路径 `CONTEXT.md` 是未知路径。若只按现存文件/新路径分类会漏掉旧路径；判定器对 `R` 状态输出 `path_role=old` 与 `path_role=new` 两条记录同时分类，旧路径命中未知路径规则（另有本 PR 的 CI/验证器改动也命中全量），计划为 `full`（US 15）。
 
-### 259. [删除（删除未知路径）] PR #259：fix(#245): 取消跟踪误提交的 client/node_modules 符号链接
+### 259. [删除 + 非普通文件（符号链接 120000）] PR #259：fix(#245): 取消跟踪误提交的 client/node_modules 符号链接
 
 - PR 地址：https://github.com/qinyuanj/kacha/pull/259；状态：`MERGED`；目标分支：`main`，源分支：`fix-245-node-modules`
 - `baseRefOid`：`1ee402800950ef5fac8ea3ae98df6ea6913ec4eb`
@@ -359,10 +359,10 @@
 
 改动条目与逐路径分类：
 
-- `D` `client/node_modules` → 类别 `unknown`，贡献任务 `docs, frontend, backend, packaging, build, e2e`
-- `A` `packaging/tests/test_repo_hygiene.py` → 类别 `packaging`，贡献任务 `docs, packaging, build`
+- `D` `client/node_modules`（mode `120000→000000`） → 类别 `full`（`non_regular_file`），贡献任务 `docs, frontend, backend, packaging, build, e2e`
+- `A` `packaging/tests/test_repo_hygiene.py`（mode `000000→100644`） → 类别 `packaging`，贡献任务 `docs, packaging, build`
 
-人工核对：删除已被取消跟踪的符号链接 `client/node_modules`（磁盘与 head 树中均已不存在），并新增 `packaging/tests/test_repo_hygiene.py`。删除项 `D client/node_modules` 参与了分类且命中未知路径规则，`packaging` 分档被提升为 `full`（US 14、15）。证明判定不依赖工作区现存文件过滤。
+人工核对：删除曾被误提交的符号链接 `client/node_modules`（磁盘与 head 树中均已不存在，旧侧 git mode 为 `120000`），并新增 `packaging/tests/test_repo_hygiene.py`。通过 `git diff --raw -z` 读取 mode 后，删除项 `D client/node_modules` 直接在路径规则之前命中 `non_regular_file`（非普通文件）规则，将 `packaging` 分档提升为 `full`（US 14、15）。既证明删除项参与分类，也证明历史真实 PR 中的符号链接会被 mode 规则捕获。
 
 ### 118. [空 diff] PR #118：test(#109): PR verification behavior probe
 

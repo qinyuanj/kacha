@@ -88,8 +88,10 @@ class DocsPlanTest(unittest.TestCase):
             head = repo.commit({
                 "GLOSSARY.md": "# Glossary\n",
                 "docs/research/note.md": "研究笔记\n",
+                "docs/contracts/team-gateway-contract.md": "# 网关契约说明（纯 Markdown 文档）\n",
             })
 
+            # docs/contracts/*.md 未被代码/测试读取，按 US 1 属于纯文档（与顶层 contracts/ 共享契约区分）
             plan = repo.plan_json("--base", base)
             self.assertEqual(plan["mode"], "docs")
             self.assertEqual(plan["tasks"], ["docs"])
@@ -241,6 +243,11 @@ class FullFallbackTest(unittest.TestCase):
             "contracts/fixtures/2026-09-17-team-gateway-seedream/pro-t2i.json",
             "contracts/smoke/board-pack/千问测试.ugcpack",
             "client/fixtures/packs/v0.3.2-flash-layers.ugcpack",
+            # 反馈/脱敏跨语言契约同步文件（packaging/tests/test_feedback_contract_sync.py 跨语言断言读取）
+            "client/src/core/feedback.ts",
+            "desktop/internal/feedbackservice/feedbackservice.go",
+            "client/src/ui/redaction.parity.test.ts",
+            "desktop/internal/redaction/parity_test.go",
             # 发布文档
             "docs/release/changelog.md",
             "docs/release/changelog-sources.md",
@@ -722,6 +729,160 @@ class ModeAndOutputsTest(unittest.TestCase):
             capture_output=True, text=True, encoding="utf-8", timeout=30,
         )
         self.assertEqual(run.returncode, 0, run.stderr)
+
+
+class RawModeAndTypeChangeTest(unittest.TestCase):
+    """用真实 git index/tree 对象（mode 100644/100755/120000/160000）验证 T 状态与非普通文件回退全量。
+
+    Windows 无开发者模式时普通用户无法创建 symlink，这里用 `git update-index --cacheinfo` 写入真实 git 对象模式，
+    提交真实 commit 后通过公开 CLI 在 merge_base..head 上触发真实的 T / A / M（160000）diff。
+    """
+
+    def _commit_with_index_entries(
+        self, repo: TempGitRepo, files: dict[str, str], entries: dict[str, tuple[str, str]], message: str
+    ) -> str:
+        repo.write(files)
+        if files:
+            repo.git("add", "--", *files.keys())
+        for path, (mode, obj_sha) in entries.items():
+            repo.git("update-index", "--add", "--cacheinfo", f"{mode},{obj_sha},{path}")
+        repo.git("commit", "--no-gpg-sign", "-m", message)
+        return repo.git("rev-parse", "HEAD").stdout.strip()
+
+    def _assert_raw_full(self, plan: dict, path: str, status_prefix: str) -> None:
+        self.assertEqual(plan["mode"], "full", f"{path} ({status_prefix}) 应回退全量：{plan}")
+        self.assertEqual(plan["tasks"], ALL_TASKS)
+        matched = [e for e in plan["entries"] if e["path"] == path and e["status"].startswith(status_prefix)]
+        self.assertTrue(matched, f"期望 {path} 的 {status_prefix} 条目，实际：{plan['entries']}")
+        entry = matched[0]
+        self.assertTrue(
+            any(word in entry["reason"] for word in ("类型变化", "非普通文件", "符号链接", "子模块")),
+            entry["reason"],
+        )
+
+    def test_new_symlink_120000_in_docs_or_src_forces_full(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            base = repo.commit({"README.md": "# base\n"})
+            target_blob = subprocess.run(
+                ["git", "hash-object", "-w", "--stdin"], cwd=repo.root, env=clean_env(),
+                input=b"../../outside-target", capture_output=True, check=True,
+            ).stdout.decode("ascii").strip()
+
+            head = self._commit_with_index_entries(
+                repo, {}, {"docs/guide-link.md": ("120000", target_blob)}, "add symlink in docs"
+            )
+            self._assert_raw_full(repo.plan_json("--base", base, "--head", head), "docs/guide-link.md", "A")
+
+            head2 = self._commit_with_index_entries(
+                repo, {}, {"client/src/link.ts": ("120000", target_blob)}, "add symlink in client/src"
+            )
+            self._assert_raw_full(repo.plan_json("--base", base, "--head", head2), "client/src/link.ts", "A")
+
+    def test_regular_to_symlink_and_symlink_to_regular_T_force_full(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            target_blob = subprocess.run(
+                ["git", "hash-object", "-w", "--stdin"], cwd=repo.root, env=clean_env(),
+                input=b"target.ts", capture_output=True, check=True,
+            ).stdout.decode("ascii").strip()
+            base = self._commit_with_index_entries(
+                repo, {"client/src/a.ts": "export const a = 1;\n"},
+                {"client/src/from_link.ts": ("120000", target_blob)}, "base with regular and symlink",
+            )
+            # regular 100644 -> symlink 120000：真实 T 状态
+            head_a = self._commit_with_index_entries(
+                repo, {}, {"client/src/a.ts": ("120000", target_blob)}, "regular to symlink"
+            )
+            self._assert_raw_full(repo.plan_json("--base", base, "--head", head_a), "client/src/a.ts", "T")
+
+            # symlink 120000 -> regular 100644：也是 T，旧侧 mode 非普通文件同样回退全量
+            # （Windows core.symlinks=false 下 git add 保留 120000，故用 update-index 显式写入 100644 blob）
+            reg_blob = subprocess.run(
+                ["git", "hash-object", "-w", "--stdin"], cwd=repo.root, env=clean_env(),
+                input=b"export const ok = 1;\n", capture_output=True, check=True,
+            ).stdout.decode("ascii").strip()
+            repo.git("switch", "-f", "-c", "symlink-to-regular", base)
+            head_b = self._commit_with_index_entries(
+                repo, {}, {"client/src/from_link.ts": ("100644", reg_blob)}, "symlink to regular"
+            )
+            self._assert_raw_full(repo.plan_json("--base", base, "--head", head_b), "client/src/from_link.ts", "T")
+
+    def test_gitlink_160000_add_modify_and_T_force_full(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            base = repo.commit({"README.md": "# base\n"})
+            other_commit = repo.commit({"README.md": "# other\n"})
+            repo.git("switch", "main")
+            # 在 README 之上新建提交分支（不影响 base）
+            repo.git("switch", "-c", "gitlink-probe", base)
+            head_a = self._commit_with_index_entries(
+                repo, {}, {"vendor/dep": ("160000", base)}, "add submodule gitlink"
+            )
+            self._assert_raw_full(repo.plan_json("--base", base, "--head", head_a), "vendor/dep", "A")
+
+            # gitlink 160000 -> gitlink 160000 指针移动：status 是 M（不是 T），同样非普通文件 -> full
+            head_m = self._commit_with_index_entries(
+                repo, {}, {"vendor/dep": ("160000", other_commit)}, "bump submodule gitlink"
+            )
+            self._assert_raw_full(repo.plan_json("--base", head_a, "--head", head_m), "vendor/dep", "M")
+
+            # gitlink 160000 -> regular 100644：T 状态（在 head_a 之上显式写入 100644 条目）
+            repo.git("switch", "-C", "gitlink-to-reg", head_a)
+            reg_blob = subprocess.run(
+                ["git", "hash-object", "-w", "--stdin"], cwd=repo.root, env=clean_env(),
+                input=b"package dep\n", capture_output=True, check=True,
+            ).stdout.decode("ascii").strip()
+            repo.git("update-index", "--cacheinfo", f"100644,{reg_blob},vendor/dep")
+            repo.git("commit", "--no-gpg-sign", "-m", "gitlink to regular")
+            head_t = repo.git("rev-parse", "HEAD").stdout.strip()
+            self._assert_raw_full(repo.plan_json("--base", head_a, "--head", head_t), "vendor/dep", "T")
+
+    def test_regular_chmod_100644_to_100755_is_not_treated_as_non_regular(self):
+        """普通可执行位变化（100644 ↔ 100755）仍是普通 blob（M 而非 T），不误伤为全量。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            base = repo.commit({"client/src/run.ts": "export const x = 1;\n"})
+            repo.git("switch", "-c", "chmod")
+            repo.git("update-index", "--chmod=+x", "client/src/run.ts")
+            repo.git("commit", "--no-gpg-sign", "-m", "chmod +x")
+            plan = repo.plan_json("--base", base)
+            self.assertEqual(plan["mode"], "tiered", plan)
+            self.assertEqual(plan["tasks"], ["docs", "frontend", "build", "e2e"])
+            self.assertEqual(plan["entries"][0]["src_mode"], "100644")
+            self.assertEqual(plan["entries"][0]["dst_mode"], "100755")
+
+
+class RefDisambiguationTest(unittest.TestCase):
+    def test_short_branch_name_resolves_to_branch_not_same_named_tag(self):
+        """本地 CLI 传裸名 main 且仓库同时存在 tag main 时，分支优先于同名 tag（防 tag 劫持）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            base = repo.commit({"client/src/a.ts": "1\n"})
+            # 构造一个树不同、commit 不同的分支，给 tag main 指向它，而 branch main 仍在 base
+            repo.git("switch", "-c", "tag-point")
+            tag_commit = repo.commit({"docs/hijack.md": "# hijack\n"})
+            repo.git("tag", "main", tag_commit)
+            repo.git("switch", "main")
+            repo.git("switch", "-c", "feature")
+            repo.commit({"client/src/b.ts": "2\n"})
+
+            plan = repo.plan_json("--base", "main")
+            self.assertEqual(plan["base_sha"], base)
+            self.assertEqual(plan["merge_base"], base)
+            self.assertEqual(plan["mode"], "tiered")
+            self.assertEqual(plan["tasks"], ["docs", "frontend", "build", "e2e"])
+
+            # 同理：origin/main 只解析 refs/remotes/origin/main，不被同名 tag origin/main 劫持；短 SHA 也可解析
+            repo.git("update-ref", "refs/remotes/origin/main", base)
+            repo.git("tag", "origin/main", tag_commit)
+            plan_remote = repo.plan_json("--base", "origin/main")
+            self.assertEqual(plan_remote["base_sha"], base)
+            self.assertEqual(plan_remote["merge_base"], base)
+
+            plan_short = repo.plan_json("--base", base[:8].upper())
+            self.assertEqual(plan_short["base_sha"], base)
+            self.assertEqual(plan_short["merge_base"], base)
 
 
 if __name__ == "__main__":
