@@ -68,14 +68,14 @@ func TestFeedbackSendAuthRedactionAndDedup(t *testing.T) {
 
 	// 正常发送（含附件与脱敏）
 	spec := Spec{
-		Title:       "崩溃",
+		Title:       "崩溃 token=TitleCred789",
 		Category:    "bug",
 		Body:        "Bearer sk-secret-1234567890",
 		Version:     "1.8.6",
 		Screenshots: []Attachment{{Name: "a.png", ContentType: "image/png", Data: []byte("PNG")}},
 	}
 	o := svc.Send(spec)
-	if !o.OK || o.Number != 7 || !strings.Contains(authHeader, "tok-secret") || issueTitle != "崩溃" || strings.Contains(issueBody, "sk-secret") || attachments != 1 {
+	if !o.OK || o.Number != 7 || !strings.Contains(authHeader, "tok-secret") || strings.Contains(issueTitle, "TitleCred789") || !strings.Contains(issueTitle, "[REDACTED]") || strings.Contains(issueBody, "sk-secret") || attachments != 1 {
 		t.Fatalf("Send = %+v, auth=%q title=%q body=%q att=%d", o, authHeader, issueTitle, issueBody, attachments)
 	}
 	if !strings.Contains(issueBody, "- 提交者：小画师（ID: 7）") || strings.Contains(issueBody, "匿名") {

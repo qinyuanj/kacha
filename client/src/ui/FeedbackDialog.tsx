@@ -8,14 +8,254 @@ import { closeOnBackdrop, useModalFocus } from './useModalFocus';
 
 const IMAGE_TYPES = ['image/png', 'image/jpeg'];
 
-export function redactFeedbackText(text: string): string {
-  return text
+const HIDDEN_MARK = '<已隐藏>';
+const CLIENT_MARK = '[REDACTED]';
+const URL_SCHEME = /https?:\/\//gi;
+const URL_SCHEME_AT = /^https?:\/\//i;
+const URL_STOP_CHAR = /[\s"<>\\，。；！？、（）【】《》]/;
+const AUTHORITY_DELIM = /[/?#]/;
+const URL_CREDENTIAL_PREFIX = /\b(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)\s*[:=]\s*["']?$|\bbearer\s+["']?$/i;
+const TRAILING_CLOSE_PARENS = /\)*$/;
+const URL_PLACEHOLDER = /\{\{SECRET_[A-Za-z0-9_]+\}\}/gi;
+const URL_TOKEN = /(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|[0-9a-f]{40})/gi;
+const SENSITIVE_QUERY_PARAMS = new Set([
+  'api_key', 'apikey', 'gateway_key', 'gatewaykey', 'token', 'access_token', 'refresh_token', 'id_token',
+  'secret', 'client_secret', 'authorization', 'bearer', 'key', 'password', 'passwd',
+]);
+
+type UrlSection = 'path' | 'query' | 'fragment';
+type UrlTokenKind = 'raw' | 'authority' | 'param';
+
+interface UrlToken {
+  kind: UrlTokenKind;
+  start: number;
+  end: number;
+  eq: number;
+}
+
+interface UrlLexState {
+  i: number;
+  section: UrlSection;
+  quote: string;
+  paramStart: number;
+  rawStart: number;
+  eq: number;
+}
+
+function decodeParamName(name: string): string {
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
+}
+
+function isSensitiveParamName(rawName: string): boolean {
+  const normalized = decodeParamName(rawName).toLowerCase().replace(/-/g, '_');
+  return SENSITIVE_QUERY_PARAMS.has(normalized);
+}
+
+function isUrlStopChar(ch: string): boolean {
+  return URL_STOP_CHAR.test(ch);
+}
+
+function isListUrlSeparator(text: string, index: number): boolean {
+  return (text[index] === ',' || text[index] === ';') && URL_SCHEME_AT.test(text.slice(index + 1));
+}
+
+function scanAuthorityEnd(text: string, schemeEnd: number): number {
+  let i = schemeEnd;
+  while (i < text.length) {
+    if (text.startsWith(HIDDEN_MARK, i)) {
+      i += HIDDEN_MARK.length;
+    } else if (isUrlStopChar(text[i]) || AUTHORITY_DELIM.test(text[i]) || isListUrlSeparator(text, i)) {
+      break;
+    } else {
+      i += 1;
+    }
+  }
+  return i;
+}
+
+// 唯一的 URL 词法扫描器：authority、path、query、fragment、参数边界与引号状态都在这里一次决定，
+// 下游只消费词法 token 做替换，不再二次按 # 或 & 用另一套引号规则切字符串。
+function pushSpan(st: UrlLexState, tokens: UrlToken[], kind: UrlTokenKind, start: number, end: number, eq: number): void {
+  tokens.push({ kind: 'raw', start: st.rawStart, end: start, eq: -1 });
+  tokens.push({ kind, start, end, eq });
+  st.rawStart = end;
+}
+
+function pushParamToken(st: UrlLexState, tokens: UrlToken[], end: number): void {
+  pushSpan(st, tokens, 'param', st.paramStart, end, st.eq);
+}
+
+function nextUrlSection(section: UrlSection, ch: string): UrlSection {
+  if (ch === '#') return 'fragment';
+  if (section === 'path' && ch === '?') return 'query';
+  return section;
+}
+
+function consumeQuoted(text: string, st: UrlLexState): void {
+  if (text[st.i] === st.quote) st.quote = '';
+  st.i += 1;
+}
+
+function isSensitiveValueStart(text: string, st: UrlLexState): boolean {
+  return st.section !== 'path' && st.eq >= 0 && st.i === st.eq + 1 && isSensitiveParamName(text.slice(st.paramStart, st.eq));
+}
+
+function tryOpenQuote(text: string, st: UrlLexState): boolean {
+  if (!isSensitiveValueStart(text, st)) return false;
+  const ch = text[st.i];
+  if (ch !== '"' && ch !== "'") return false;
+  if (text.indexOf(ch, st.i + 1) > st.i) st.quote = ch;
+  st.i += 1;
+  return true;
+}
+
+function consumeUrlChar(text: string, st: UrlLexState): void {
+  if (st.section !== 'path' && text[st.i] === '=' && st.eq < 0) st.eq = st.i;
+  st.i += 1;
+}
+
+function changeSection(text: string, st: UrlLexState, tokens: UrlToken[]): boolean {
+  const next = nextUrlSection(st.section, text[st.i]);
+  if (next === st.section) return false;
+  if (st.section === 'query') pushParamToken(st, tokens, st.i);
+  st.section = next;
+  st.paramStart = st.i + 1;
+  st.eq = -1;
+  st.i += 1;
+  return true;
+}
+
+function breakOnAmp(ch: string, st: UrlLexState, tokens: UrlToken[]): boolean {
+  if (st.section === 'path') return false;
+  if (ch !== '&') return false;
+  pushParamToken(st, tokens, st.i);
+  st.paramStart = st.i + 1;
+  st.eq = -1;
+  st.i += 1;
+  return true;
+}
+
+function stepStructural(text: string, st: UrlLexState, tokens: UrlToken[]): 'stop' | 'done' | 'more' {
+  if (tryOpenQuote(text, st)) return 'done';
+  if (isUrlStopChar(text[st.i]) || isListUrlSeparator(text, st.i)) return 'stop';
+  if (changeSection(text, st, tokens)) return 'done';
+  if (breakOnAmp(text[st.i], st, tokens)) return 'done';
+  return 'more';
+}
+
+function lexUrl(text: string, start: number): { end: number; tokens: UrlToken[] } {
+  const schemeEnd = text.indexOf('://', start) + 3;
+  const authEnd = scanAuthorityEnd(text, schemeEnd);
+  const tokens: UrlToken[] = [{ kind: 'raw', start, end: schemeEnd, eq: -1 }];
+  const st: UrlLexState = { i: authEnd, section: 'path', quote: '', paramStart: authEnd, rawStart: schemeEnd, eq: -1 };
+  pushSpan(st, tokens, 'authority', schemeEnd, authEnd, -1);
+  while (st.i < text.length) {
+    if (st.quote !== '') {
+      consumeQuoted(text, st);
+    } else if (text.startsWith(HIDDEN_MARK, st.i)) {
+      st.i += HIDDEN_MARK.length;
+    } else {
+      const action = stepStructural(text, st, tokens);
+      if (action === 'stop') break;
+      if (action === 'more') consumeUrlChar(text, st);
+    }
+  }
+  if (st.section !== 'path') pushParamToken(st, tokens, st.i);
+  tokens.push({ kind: 'raw', start: st.rawStart, end: st.i, eq: -1 });
+  return { end: st.i, tokens };
+}
+
+function isRedactedMarker(value: string): boolean {
+  return value === HIDDEN_MARK || value === CLIENT_MARK;
+}
+
+function redactUrlAuthority(authority: string): string {
+  const at = authority.lastIndexOf('@');
+  if (at < 0) return authority;
+  const userInfo = authority.slice(0, at);
+  if (isRedactedMarker(userInfo)) return authority;
+  return `${HIDDEN_MARK}${authority.slice(at)}`;
+}
+
+function redactUrlAt(text: string, start: number): { end: number; output: string } {
+  const lexed = lexUrl(text, start);
+  const rendered = lexed.tokens.map((t) => renderUrlToken(text, t)).join('');
+  return { end: lexed.end, output: redactEmbeddedSecrets(rendered) };
+}
+
+function redactNestedUrls(value: string): string {
+  let out = '';
+  let cursor = 0;
+  for (const match of value.matchAll(URL_SCHEME)) {
+    const start = match.index!;
+    if (start < cursor) continue;
+    const span = redactUrlAt(value, start);
+    out += value.slice(cursor, start) + span.output;
+    cursor = span.end;
+  }
+  return cursor === 0 ? value : out + value.slice(cursor);
+}
+
+function renderParam(text: string, token: UrlToken): string {
+  if (token.eq < 0) return text.slice(token.start, token.end);
+  const name = text.slice(token.start, token.eq);
+  const value = text.slice(token.eq + 1, token.end);
+  if (value === '') return text.slice(token.start, token.end);
+  if (/[?/]/.test(name) || !isSensitiveParamName(name)) return `${name}=${redactNestedUrls(value)}`;
+  const closing = TRAILING_CLOSE_PARENS.exec(value)![0];
+  const core = value.slice(0, value.length - closing.length);
+  if (isRedactedMarker(core)) return text.slice(token.start, token.end);
+  return `${name}=${HIDDEN_MARK}${closing}`;
+}
+
+function renderUrlToken(text: string, token: UrlToken): string {
+  if (token.kind === 'authority') return redactUrlAuthority(text.slice(token.start, token.end));
+  if (token.kind === 'param') return renderParam(text, token);
+  return text.slice(token.start, token.end);
+}
+
+function isAsciiWordChar(ch: string): boolean {
+  return /[A-Za-z0-9_]/.test(ch);
+}
+
+function redactEmbeddedSecrets(text: string): string {
+  const withoutPlaceholder = text.replace(URL_PLACEHOLDER, HIDDEN_MARK);
+  return withoutPlaceholder.replace(URL_TOKEN, (match, offset: number, full: string) =>
+    isAsciiWordChar(full.slice(offset - 1, offset)) || isAsciiWordChar(full.slice(offset + match.length, offset + match.length + 1))
+      ? match
+      : HIDDEN_MARK);
+}
+
+function redactNonUrlText(segment: string): string {
+  return segment
+    .replace(/(^|[^A-Za-z])([A-Za-z]:[\\/][^\s，。；,;]+)/g, '$1<本地路径>')
+    .replace(/\\\\[^\s，。；,;]+/g, '<本地路径>')
     .replace(/(?:[A-Za-z]:)?[\\/](?:[^\s:："'<>|*?]+[\\/])+[^\s:："'<>|*?]*/g, '<本地路径>')
-    .replace(/\{\{SECRET_[A-Za-z0-9_]+\}\}/gi, '<已隐藏>')
-    .replace(/(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})/g, '<已隐藏>')
-    .replace(/\b[0-9a-f]{40}\b/gi, '<已隐藏>')
-    .replace(/\bbearer\s+\S+/gi, '<已隐藏>')
-    .replace(/(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)\s*[:=]\s*(?:"[^"]+"|'[^']+'|\S+)/gi, '<已隐藏>');
+    .replace(/\{\{SECRET_[A-Za-z0-9_]+\}\}/gi, HIDDEN_MARK)
+    .replace(/(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})/g, HIDDEN_MARK)
+    .replace(/\b[0-9a-f]{40}\b/gi, HIDDEN_MARK)
+    .replace(/\b(?:authorization\s*[:=]\s*)?bearer\s+(\S+)/gi, (match, value: string) => (isRedactedMarker(value) ? match : HIDDEN_MARK))
+    .replace(/(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)\s*[:=]\s*("[^"]+"|'[^']+'|\S+)/gi, (match, value: string) =>
+      isRedactedMarker(value) ? match : HIDDEN_MARK);
+}
+
+export function redactFeedbackText(text: string): string {
+  let out = '';
+  let cursor = 0;
+  for (const match of text.matchAll(URL_SCHEME)) {
+    const start = match.index!;
+    if (start < cursor) continue;
+    const segment = text.slice(cursor, start);
+    const span = redactUrlAt(text, start);
+    out += redactNonUrlText(segment);
+    out += URL_CREDENTIAL_PREFIX.test(segment) ? HIDDEN_MARK : span.output;
+    cursor = span.end;
+  }
+  return out + redactNonUrlText(text.slice(cursor));
 }
 
 export function feedbackBoardName(path: string): string {

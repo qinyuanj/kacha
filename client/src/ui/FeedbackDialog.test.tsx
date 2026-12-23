@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
-import { FeedbackDialog, feedbackBoardName, formatSystemLabel, redactFeedbackText } from "./FeedbackDialog";
+import { FeedbackDialog, feedbackBoardName, formatSystemLabel } from "./FeedbackDialog";
 import { ShellProvider } from "./shell";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -30,15 +30,12 @@ const clickBtn = async (text: string) => {
 };
 
 describe("FeedbackDialog 授权、附件、脱敏、预览、发送与重试", () => {
-  it("辅助函数脱敏与格式化", () => {
+  it("辅助函数格式化", () => {
     expect(feedbackBoardName("C:\\a\\角色.ugcboard.json")).toBe("角色");
     expect(formatSystemLabel("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).toBe("Windows");
     expect(formatSystemLabel("Macintosh; Intel Mac OS X")).toBe("macOS");
     expect(formatSystemLabel("X11; Linux x86_64")).toBe("Linux");
     expect(formatSystemLabel("OtherOS")).toBe("桌面系统");
-    const hex40 = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
-    expect(redactFeedbackText(`Bearer sk-1234567890 ${hex40}`)).not.toContain("sk-1234567890");
-    expect(redactFeedbackText(hex40)).not.toContain(hex40);
   });
 
   it("截图、诊断包、预览、发送成功、失败重试与一键复制", async () => {

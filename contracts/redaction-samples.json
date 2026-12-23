@@ -1,53 +1,793 @@
 {
-  "note": "反馈脱敏的跨语言夹具（#227 复审判断题 6）：Go 的 desktop/internal/redaction 与前端 client/src/ui/FeedbackDialog.tsx 的 redactFeedbackText 各写一套实现，只能靠人工对齐。这份夹具是唯一的一份样本：同一段文字里哪些内容必须消失（hidden）、哪些必须留下（kept），两端都要给出同一个答案。改任一侧的规则或改样本时，两边的用例会一起红。",
+  "note": "脱敏精确映射的唯一契约夹具：samples 存输入 text 与两端精确期望输出（ts=redactFeedbackText，go=redaction.Redact），两端 parity 测试各做精确比对（不再重复跑 hidden 列表）；hidden 字段标记该样本的秘密子串（空列表表示干净对照），供 packaging/tests/test_feedback_contract_sync.py 的夹具完整性护栏读取。repass_samples 存前端已脱敏输出 ts_redacted 与 Go 二次兜底期望 go：Go parity 测二次兜底并附带残余秘密负控，TS parity 只测 TS 对自身输出的幂等不变量。组件测试与单语言单测不重复这些精确映射。",
   "samples": [
     {
       "name": "裸 40 位十六进制 token",
       "text": "同步失败 0123456789abcdef0123456789abcdef01234567 请重试",
-      "hidden": ["0123456789abcdef0123456789abcdef01234567"],
-      "kept": ["同步失败", "请重试"]
+      "hidden": [
+        "0123456789abcdef0123456789abcdef01234567"
+      ],
+      "ts": "同步失败 <已隐藏> 请重试",
+      "go": "同步失败 [REDACTED] 请重试"
     },
     {
       "name": "大小写混合的 40 位十六进制 token",
       "text": "凭证 0123456789ABCDEF0123456789abcdef01234567 无效",
-      "hidden": ["0123456789ABCDEF0123456789abcdef01234567"],
-      "kept": ["凭证", "无效"]
+      "hidden": [
+        "0123456789ABCDEF0123456789abcdef01234567"
+      ],
+      "ts": "凭证 <已隐藏> 无效",
+      "go": "凭证 [REDACTED] 无效"
     },
     {
       "name": "裸 {{SECRET_ 占位符",
       "text": "令牌 {{SECRET_ab12cd}} 与预期不一致",
-      "hidden": ["{{SECRET_ab12cd}}"],
-      "kept": ["令牌", "与预期不一致"]
+      "hidden": [
+        "{{SECRET_ab12cd}}"
+      ],
+      "ts": "令牌 <已隐藏> 与预期不一致",
+      "go": "令牌 [REDACTED] 与预期不一致"
     },
     {
       "name": "Bearer 鉴权头",
       "text": "网关报错 Authorization: Bearer abcdefghijklmnopqrstuvwxyz 请重试",
-      "hidden": ["abcdefghijklmnopqrstuvwxyz"],
-      "kept": ["请重试"]
+      "hidden": [
+        "abcdefghijklmnopqrstuvwxyz"
+      ],
+      "ts": "网关报错 <已隐藏> 请重试",
+      "go": "网关报错 Authorization=[REDACTED] [REDACTED] 请重试"
     },
     {
       "name": "key=value 凭据",
       "text": "gateway_key=gw-abcdef123456 连接失败",
-      "hidden": ["gw-abcdef123456"],
-      "kept": ["连接失败"]
+      "hidden": [
+        "gw-abcdef123456"
+      ],
+      "ts": "<已隐藏> 连接失败",
+      "go": "gateway_key=[REDACTED] 连接失败"
     },
     {
       "name": "sk- 独立密钥",
       "text": "密钥 sk-abcdef123456 被拒绝",
-      "hidden": ["sk-abcdef123456"],
-      "kept": ["被拒绝"]
+      "hidden": [
+        "sk-abcdef123456"
+      ],
+      "ts": "密钥 <已隐藏> 被拒绝",
+      "go": "密钥 [REDACTED] 被拒绝"
     },
     {
       "name": "本机 Windows 路径",
       "text": "打开 C:\\Users\\me\\画板\\项目.kacha 失败",
-      "hidden": ["C:\\Users\\me"],
-      "kept": ["打开", "失败"]
+      "hidden": [
+        "C:\\Users\\me"
+      ],
+      "ts": "打开 <本地路径> 失败",
+      "go": "打开 [REDACTED] 失败"
     },
     {
       "name": "普通文本（对照）",
       "text": "生成失败，请重试。",
       "hidden": [],
-      "kept": ["生成失败，请重试。"]
+      "ts": "生成失败，请重试。",
+      "go": "生成失败，请重试。"
+    },
+    {
+      "name": "HTTPS 链接带查询参数（对照）",
+      "text": "参考 https://example.com/models/foo?capability=image-generation 的说明",
+      "hidden": [],
+      "ts": "参考 https://example.com/models/foo?capability=image-generation 的说明",
+      "go": "参考 https://example.com/models/foo?capability=image-generation 的说明"
+    },
+    {
+      "name": "带端口的局域网 HTTP 链接（对照）",
+      "text": "接口地址 http://lzxsvn:3001/models/foo?capability=image-generation 超时",
+      "hidden": [],
+      "ts": "接口地址 http://lzxsvn:3001/models/foo?capability=image-generation 超时",
+      "go": "接口地址 http://lzxsvn:3001/models/foo?capability=image-generation 超时"
+    },
+    {
+      "name": "纯域名 HTTPS 链接（对照）",
+      "text": "https://example.com",
+      "hidden": [],
+      "ts": "https://example.com",
+      "go": "https://example.com"
+    },
+    {
+      "name": "URL 查询参数携带 api_key",
+      "text": "调用 https://api.example.com/v1/image?api_key=url-secret-abcdef&capability=image-generation 失败",
+      "hidden": [
+        "url-secret-abcdef"
+      ],
+      "ts": "调用 https://api.example.com/v1/image?api_key=<已隐藏>&capability=image-generation 失败",
+      "go": "调用 https://api.example.com/v1/image?api_key=[REDACTED]&capability=image-generation 失败"
+    },
+    {
+      "name": "URL 携带 sk- 密钥",
+      "text": "回调 https://example.com/hook?key=sk-abcdef123456 被拒绝",
+      "hidden": [
+        "sk-abcdef123456"
+      ],
+      "ts": "回调 https://example.com/hook?key=<已隐藏> 被拒绝",
+      "go": "回调 https://example.com/hook?key=[REDACTED] 被拒绝"
+    },
+    {
+      "name": "无端口 IPv6 链接（对照）",
+      "text": "服务 http://[::1]/models/foo?capability=image-generation 在线",
+      "hidden": [],
+      "ts": "服务 http://[::1]/models/foo?capability=image-generation 在线",
+      "go": "服务 http://[::1]/models/foo?capability=image-generation 在线"
+    },
+    {
+      "name": "URL 路径含盘符样式片段（对照）",
+      "text": "镜像 https://cdn.example.com/C:/Users/public/pkg.zip?capability=image-generation 可下载",
+      "hidden": [],
+      "ts": "镜像 https://cdn.example.com/C:/Users/public/pkg.zip?capability=image-generation 可下载",
+      "go": "镜像 https://cdn.example.com/C:/Users/public/pkg.zip?capability=image-generation 可下载"
+    },
+    {
+      "name": "URL userinfo 凭据隐藏",
+      "text": "仓库 https://ci-user:PwSecret987654@registry.example.com/team/repo.git 认证失败",
+      "hidden": [
+        "ci-user",
+        "PwSecret987654"
+      ],
+      "ts": "仓库 https://<已隐藏>@registry.example.com/team/repo.git 认证失败",
+      "go": "仓库 https://[REDACTED]@registry.example.com/team/repo.git 认证失败"
+    },
+    {
+      "name": "URL 末尾敏感参数保留 fragment 与中文后缀",
+      "text": "回调 https://example.com/hook?next=%2Fdash&access_token=AtSecret888&password=PwSecret777#done。请查收",
+      "hidden": [
+        "AtSecret888",
+        "PwSecret777"
+      ],
+      "ts": "回调 https://example.com/hook?next=%2Fdash&access_token=<已隐藏>&password=<已隐藏>#done。请查收",
+      "go": "回调 https://example.com/hook?next=%2Fdash&access_token=[REDACTED]&password=[REDACTED]#done。请查收"
+    },
+    {
+      "name": "URL 外凭据值中的 & 后半段继续隐藏",
+      "text": "环境变量 token=firsthalf&secondhalf 泄露",
+      "hidden": [
+        "firsthalf",
+        "secondhalf"
+      ],
+      "ts": "环境变量 <已隐藏> 泄露",
+      "go": "环境变量 token=[REDACTED] 泄露"
+    },
+    {
+      "name": "URL 旁边的真实本机路径继续隐藏",
+      "text": "本地 D:\\work\\board.kacha 与 \\\\nas\\share\\draft.png 及 https://example.com/D:/ok 对照",
+      "hidden": [
+        "D:\\work",
+        "\\\\nas\\share"
+      ],
+      "ts": "本地 <本地路径> 与 <本地路径> 及 https://example.com/D:/ok 对照",
+      "go": "本地 [REDACTED] 与 [REDACTED] 及 https://example.com/D:/ok 对照"
+    },
+    {
+      "name": "URL api-key 与 gatewaykey 变体参数隐藏",
+      "text": "链接 https://example.com/a?api-key=ApiKeySecret123&gatewaykey=GwSecret456&x=1 结束",
+      "hidden": [
+        "ApiKeySecret123",
+        "GwSecret456"
+      ],
+      "ts": "链接 https://example.com/a?api-key=<已隐藏>&gatewaykey=<已隐藏>&x=1 结束",
+      "go": "链接 https://example.com/a?api-key=[REDACTED]&gatewaykey=[REDACTED]&x=1 结束"
+    },
+    {
+      "name": "URL 百分号编码敏感参数名",
+      "text": "https://example.com/?%74oken=EncodedSecret789&safe=yes",
+      "hidden": [
+        "EncodedSecret789"
+      ],
+      "ts": "https://example.com/?%74oken=<已隐藏>&safe=yes",
+      "go": "https://example.com/?%74oken=[REDACTED]&safe=yes"
+    },
+    {
+      "name": "URL fragment 内显式敏感参数",
+      "text": "https://example.com/doc#access_token=FragSecret321&view=full",
+      "hidden": [
+        "FragSecret321"
+      ],
+      "ts": "https://example.com/doc#access_token=<已隐藏>&view=full",
+      "go": "https://example.com/doc#access_token=[REDACTED]&view=full"
+    },
+    {
+      "name": "URL 带双引号敏感参数值",
+      "text": "https://example.com/a?token=\"QuotedSecret99\"&ok=1",
+      "hidden": [
+        "QuotedSecret99"
+      ],
+      "ts": "https://example.com/a?token=<已隐藏>&ok=1",
+      "go": "https://example.com/a?token=[REDACTED]&ok=1"
+    },
+    {
+      "name": "跨 URL 边界的赋值与 Bearer 凭据",
+      "text": "token=https://example.com/opaque 与 Bearer https://example.net/opaque2",
+      "hidden": [
+        "https://example.com/opaque",
+        "https://example.net/opaque2"
+      ],
+      "ts": "token=<已隐藏> 与 Bearer <已隐藏>",
+      "go": "token=[REDACTED] 与 Bearer [REDACTED]"
+    },
+    {
+      "name": "含撇号与盘符样式路径的 URL（对照）",
+      "text": "https://example.com/catalog/it's/C:/Public/guide?capability=image-generation",
+      "hidden": [],
+      "ts": "https://example.com/catalog/it's/C:/Public/guide?capability=image-generation",
+      "go": "https://example.com/catalog/it's/C:/Public/guide?capability=image-generation"
+    },
+    {
+      "name": "fragment 内含问号的普通锚点（对照）",
+      "text": "https://example.com/doc#details?key=arrow-up",
+      "hidden": [],
+      "ts": "https://example.com/doc#details?key=arrow-up",
+      "go": "https://example.com/doc#details?key=arrow-up"
+    },
+    {
+      "name": "括号包裹的敏感参数 URL 保留右括号",
+      "text": "(https://example.com/a?token=ParenSecret77)",
+      "hidden": [
+        "ParenSecret77"
+      ],
+      "ts": "(https://example.com/a?token=<已隐藏>)",
+      "go": "(https://example.com/a?token=[REDACTED])"
+    },
+    {
+      "name": "逗号分隔链接不吞后一链接",
+      "text": "https://example.com/a?token=demo-value,https://example.net/safe",
+      "hidden": [
+        "demo-value"
+      ],
+      "ts": "https://example.com/a?token=<已隐藏>,https://example.net/safe",
+      "go": "https://example.com/a?token=[REDACTED],https://example.net/safe"
+    },
+    {
+      "name": "全角空格分隔两个普通链接（对照）",
+      "text": "https://example.com/a　https://example.net/b",
+      "hidden": [],
+      "ts": "https://example.com/a　https://example.net/b",
+      "go": "https://example.com/a　https://example.net/b"
+    },
+    {
+      "name": "URL 敏感参数单引号值完整隐藏",
+      "text": "https://example.com/a?token='SingleQuotedSecret99'&ok=1",
+      "hidden": [
+        "SingleQuotedSecret99"
+      ],
+      "ts": "https://example.com/a?token=<已隐藏>&ok=1",
+      "go": "https://example.com/a?token=[REDACTED]&ok=1"
+    },
+    {
+      "name": "URL 敏感参数逗号后半段继续隐藏",
+      "text": "https://example.com/a?token=first,second&ok=1",
+      "hidden": [
+        "first",
+        "second"
+      ],
+      "ts": "https://example.com/a?token=<已隐藏>&ok=1",
+      "go": "https://example.com/a?token=[REDACTED]&ok=1"
+    },
+    {
+      "name": "URL 敏感参数分号后半段继续隐藏",
+      "text": "https://example.com/a?token=first;second&ok=1",
+      "hidden": [
+        "first",
+        "second"
+      ],
+      "ts": "https://example.com/a?token=<已隐藏>&ok=1",
+      "go": "https://example.com/a?token=[REDACTED]&ok=1"
+    },
+    {
+      "name": "Windows 路径紧邻连字符标点仍脱敏",
+      "text": "路径-C:\\Users\\me\\board.md",
+      "hidden": [
+        "C:\\Users\\me"
+      ],
+      "ts": "路径-<本地路径>",
+      "go": "路径-[REDACTED]"
+    },
+    {
+      "name": "URL 无等号参数对照",
+      "text": "https://example.com/?token",
+      "hidden": [],
+      "ts": "https://example.com/?token",
+      "go": "https://example.com/?token"
+    },
+    {
+      "name": "URL 空值敏感参数紧邻空格对照",
+      "text": "https://example.com/?token= 说明",
+      "hidden": [],
+      "ts": "https://example.com/?token= 说明",
+      "go": "https://example.com/?token= 说明"
+    },
+    {
+      "name": "URL fragment 含斜杠参数名对照",
+      "text": "https://example.com/#a/b=1",
+      "hidden": [],
+      "ts": "https://example.com/#a/b=1",
+      "go": "https://example.com/#a/b=1"
+    },
+    {
+      "name": "URL 非法百分号编码参数名对照",
+      "text": "https://example.com/?%zz=1",
+      "hidden": [],
+      "ts": "https://example.com/?%zz=1",
+      "go": "https://example.com/?%zz=1"
+    },
+    {
+      "name": "URL 内 Go 标记幂等对照",
+      "text": "https://[REDACTED]@example.com/a?token=[REDACTED]",
+      "hidden": [],
+      "ts": "https://[REDACTED]@example.com/a?token=[REDACTED]",
+      "go": "https://[REDACTED]@example.com/a?token=[REDACTED]"
+    },
+    {
+      "name": "非敏感参数带双引号值对照",
+      "text": "https://example.com/?x=\"hello\"",
+      "hidden": [],
+      "ts": "https://example.com/?x=\"hello\"",
+      "go": "https://example.com/?x=\"hello\""
+    },
+    {
+      "name": "URL 内占位符隐藏",
+      "text": "https://example.com/{{SECRET_url_key}}",
+      "hidden": [
+        "{{SECRET_url_key}}"
+      ],
+      "ts": "https://example.com/<已隐藏>",
+      "go": "https://example.com/[REDACTED]"
+    },
+    {
+      "name": "URL 内裸十六进制密钥词边界",
+      "text": "https://example.com/t/0123456789abcdef0123456789abcdef01234567 https://example.com/t/xfedcba9876543210fedcba9876543210fedcba98 https://example.com/t/fedcba9876543210fedcba9876543210fedcba98y",
+      "hidden": [
+        "0123456789abcdef0123456789abcdef01234567"
+      ],
+      "ts": "https://example.com/t/<已隐藏> https://example.com/t/xfedcba9876543210fedcba9876543210fedcba98 https://example.com/t/fedcba9876543210fedcba9876543210fedcba98y",
+      "go": "https://example.com/t/[REDACTED] https://example.com/t/xfedcba9876543210fedcba9876543210fedcba98 https://example.com/t/fedcba9876543210fedcba9876543210fedcba98y"
+    },
+    {
+      "name": "URL 敏感参数 fragment 后缀保留",
+      "text": "https://example.com/?token=skip1#frag",
+      "hidden": [
+        "skip1"
+      ],
+      "ts": "https://example.com/?token=<已隐藏>#frag",
+      "go": "https://example.com/?token=[REDACTED]#frag"
+    },
+    {
+      "name": "TS 非 URL 密码参数保留 next 与 fragment",
+      "text": "https://example.com/h?password=pw123&next=/a#top",
+      "hidden": [
+        "pw123"
+      ],
+      "ts": "https://example.com/h?password=<已隐藏>&next=/a#top",
+      "go": "https://example.com/h?password=[REDACTED]&next=/a#top"
+    },
+    {
+      "name": "fragment 双引号敏感参数值完整隐藏",
+      "text": "https://e.test/a#token=\"FragQuoteValue77\"&keep=yes",
+      "hidden": [
+        "FragQuoteValue77"
+      ],
+      "ts": "https://e.test/a#token=<已隐藏>&keep=yes",
+      "go": "https://e.test/a#token=[REDACTED]&keep=yes"
+    },
+    {
+      "name": "query 单引号敏感参数值含与号",
+      "text": "https://e.test/a?token='AmpValueOne&AmpValueTwo'&keep=yes",
+      "hidden": [
+        "AmpValueOne",
+        "AmpValueTwo"
+      ],
+      "ts": "https://e.test/a?token=<已隐藏>&keep=yes",
+      "go": "https://e.test/a?token=[REDACTED]&keep=yes"
+    },
+    {
+      "name": "query 单引号敏感参数值含空格",
+      "text": "https://e.test/a?token='Space Value Part'&keep=yes",
+      "hidden": [
+        "Space Value Part"
+      ],
+      "ts": "https://e.test/a?token=<已隐藏>&keep=yes",
+      "go": "https://e.test/a?token=[REDACTED]&keep=yes"
+    },
+    {
+      "name": "query 双引号敏感参数值含空格与链接",
+      "text": "https://e.test/a?token=\"Outer Part https://inner.test/path\"&keep=yes",
+      "hidden": [
+        "Outer Part",
+        "https://inner.test/path"
+      ],
+      "ts": "https://e.test/a?token=<已隐藏>&keep=yes",
+      "go": "https://e.test/a?token=[REDACTED]&keep=yes"
+    },
+    {
+      "name": "fragment 单引号敏感参数值含与号与空格",
+      "text": "https://e.test/a#access_token='Frag A&B'&view=full",
+      "hidden": [
+        "Frag A&B"
+      ],
+      "ts": "https://e.test/a#access_token=<已隐藏>&view=full",
+      "go": "https://e.test/a#access_token=[REDACTED]&view=full"
+    },
+    {
+      "name": "逗号分隔多链接各自脱敏敏感参数",
+      "text": "https://e.test/a?x=1,https://other.test/b?token=LinkTwoValue88",
+      "hidden": [
+        "LinkTwoValue88"
+      ],
+      "ts": "https://e.test/a?x=1,https://other.test/b?token=<已隐藏>",
+      "go": "https://e.test/a?x=1,https://other.test/b?token=[REDACTED]"
+    },
+    {
+      "name": "分号分隔多链接各自脱敏敏感参数",
+      "text": "https://e.test/a?x=1;https://other.test/b?token=SemiTwoValue66",
+      "hidden": [
+        "SemiTwoValue66"
+      ],
+      "ts": "https://e.test/a?x=1;https://other.test/b?token=<已隐藏>",
+      "go": "https://e.test/a?x=1;https://other.test/b?token=[REDACTED]"
+    },
+    {
+      "name": "Windows 盘符根文件紧邻加号脱敏",
+      "text": "路径+C:\\board.md",
+      "hidden": [
+        "C:\\board.md"
+      ],
+      "ts": "路径+<本地路径>",
+      "go": "路径+[REDACTED]"
+    },
+    {
+      "name": "Windows 盘符根文件独立脱敏",
+      "text": "C:\\board.md",
+      "hidden": [
+        "C:\\board.md"
+      ],
+      "ts": "<本地路径>",
+      "go": "[REDACTED]"
+    },
+    {
+      "name": "Windows 盘符根文件紧邻文字脱敏",
+      "text": "文件 C:\\board.md 完",
+      "hidden": [
+        "C:\\board.md"
+      ],
+      "ts": "文件 <本地路径> 完",
+      "go": "文件 [REDACTED] 完"
+    },
+    {
+      "name": "Windows 正斜杠路径紧邻加号脱敏",
+      "text": "路径+D:/work/a.png",
+      "hidden": [
+        "D:/work/a.png"
+      ],
+      "ts": "路径+<本地路径>",
+      "go": "路径+[REDACTED]"
+    },
+    {
+      "name": "query 单引号敏感值含井号不切分 fragment",
+      "text": "https://e.test/cb?token='Alpha#Beta99'&keep=yes",
+      "hidden": [
+        "Alpha#Beta99"
+      ],
+      "ts": "https://e.test/cb?token=<已隐藏>&keep=yes",
+      "go": "https://e.test/cb?token=[REDACTED]&keep=yes"
+    },
+    {
+      "name": "query 双引号敏感值含井号与与号",
+      "text": "https://e.test/cb?token=\"QHash#Amp&V55\"&keep=yes",
+      "hidden": [
+        "QHash#Amp&V55"
+      ],
+      "ts": "https://e.test/cb?token=<已隐藏>&keep=yes",
+      "go": "https://e.test/cb?token=[REDACTED]&keep=yes"
+    },
+    {
+      "name": "fragment 单引号敏感值含井号",
+      "text": "https://e.test/cb#token='Frag#Part55'&view=1",
+      "hidden": [
+        "Frag#Part55"
+      ],
+      "ts": "https://e.test/cb#token=<已隐藏>&view=1",
+      "go": "https://e.test/cb#token=[REDACTED]&view=1"
+    },
+    {
+      "name": "普通参数值撇号不吞后续敏感参数",
+      "text": "https://e.test/a?note=don't&token=TokenAfterApos123",
+      "hidden": [
+        "TokenAfterApos123"
+      ],
+      "ts": "https://e.test/a?note=don't&token=<已隐藏>",
+      "go": "https://e.test/a?note=don't&token=[REDACTED]"
+    },
+    {
+      "name": "参数名撇号不吞后续敏感参数",
+      "text": "https://e.test/a?author's=x&secret=SecretAfterNameApos9",
+      "hidden": [
+        "SecretAfterNameApos9"
+      ],
+      "ts": "https://e.test/a?author's=x&secret=<已隐藏>",
+      "go": "https://e.test/a?author's=x&secret=[REDACTED]"
+    },
+    {
+      "name": "fragment 普通参数撇号不吞后续敏感参数",
+      "text": "https://e.test/a#note=it's&token=FragAposToken77",
+      "hidden": [
+        "FragAposToken77"
+      ],
+      "ts": "https://e.test/a#note=it's&token=<已隐藏>",
+      "go": "https://e.test/a#note=it's&token=[REDACTED]"
+    },
+    {
+      "name": "敏感参数后普通参数含撇号原样保留",
+      "text": "https://e.test/a?token=FirstPart88&note=don't",
+      "hidden": [
+        "FirstPart88"
+      ],
+      "ts": "https://e.test/a?token=<已隐藏>&note=don't",
+      "go": "https://e.test/a?token=[REDACTED]&note=don't"
+    },
+    {
+      "name": "URL 未闭合单引号敏感值整段隐藏",
+      "text": "https://e.test/a?token='UnclosedSecret99&keep=yes",
+      "hidden": [
+        "UnclosedSecret99"
+      ],
+      "ts": "https://e.test/a?token=<已隐藏>&keep=yes",
+      "go": "https://e.test/a?token=[REDACTED]&keep=yes"
+    },
+    {
+      "name": "URL 未闭合双引号敏感值整段隐藏",
+      "text": "https://e.test/a?token=\"DoubleUnclosed99&keep=yes",
+      "hidden": [
+        "DoubleUnclosed99"
+      ],
+      "ts": "https://e.test/a?token=<已隐藏>&keep=yes",
+      "go": "https://e.test/a?token=[REDACTED]&keep=yes"
+    },
+    {
+      "name": "NBSP 分隔的 token 赋值跨 URL 边界隐藏",
+      "text": "token= https://example.com/nbsvalue",
+      "hidden": [
+        "https://example.com/nbsvalue"
+      ],
+      "ts": "token= <已隐藏>",
+      "go": "token= [REDACTED]"
+    },
+    {
+      "name": "NBSP 分隔的 Bearer 跨 URL 边界隐藏",
+      "text": "Bearer https://example.com/nbbearer",
+      "hidden": [
+        "https://example.com/nbbearer"
+      ],
+      "ts": "Bearer <已隐藏>",
+      "go": "Bearer [REDACTED]"
+    },
+    {
+      "name": "query 值内问号不开启新 query（对照）",
+      "text": "https://example.com/a?next=/go?tab=1",
+      "hidden": [],
+      "ts": "https://example.com/a?next=/go?tab=1",
+      "go": "https://example.com/a?next=/go?tab=1"
+    },
+    {
+      "name": "query 值内等号保留（对照）",
+      "text": "https://example.com/a?next=foo=bar",
+      "hidden": [],
+      "ts": "https://example.com/a?next=foo=bar",
+      "go": "https://example.com/a?next=foo=bar"
+    },
+    {
+      "name": "非值起始撇号原样保留（对照）",
+      "text": "https://example.com/?x=a'b",
+      "hidden": [],
+      "ts": "https://example.com/?x=a'b",
+      "go": "https://example.com/?x=a'b"
+    },
+    {
+      "name": "纯域名后接空白原文保留（对照）",
+      "text": "见 https://example.com 完",
+      "hidden": [],
+      "ts": "见 https://example.com 完",
+      "go": "见 https://example.com 完"
+    },
+    {
+      "name": "非 URL api_key 赋值",
+      "text": "api_key=hunter2",
+      "hidden": [
+        "hunter2"
+      ],
+      "ts": "<已隐藏>",
+      "go": "api_key=[REDACTED]"
+    },
+    {
+      "name": "非 URL 带引号冒号凭据",
+      "text": "token: 'fixture-secret'",
+      "hidden": [
+        "fixture-secret"
+      ],
+      "ts": "<已隐藏>",
+      "go": "token=[REDACTED]"
+    },
+    {
+      "name": "非 URL gateway_key 逗号截断",
+      "text": "gateway_key=abc,more",
+      "hidden": [
+        "abc"
+      ],
+      "ts": "<已隐藏>",
+      "go": "gateway_key=[REDACTED],more"
+    },
+    {
+      "name": "非 URL GitHub token",
+      "text": "ghp_0123456789abcdef0123",
+      "hidden": [
+        "ghp_0123456789abcdef0123"
+      ],
+      "ts": "<已隐藏>",
+      "go": "[REDACTED]"
+    },
+    {
+      "name": "非 URL AWS 密钥",
+      "text": "AKIAEXAMPLE123456789",
+      "hidden": [
+        "AKIAEXAMPLE123456789"
+      ],
+      "ts": "<已隐藏>",
+      "go": "[REDACTED]"
+    },
+    {
+      "name": "非 URL Bearer 保留前缀",
+      "text": "Bearer topsecretvalue",
+      "hidden": [
+        "topsecretvalue"
+      ],
+      "ts": "<已隐藏>",
+      "go": "Bearer [REDACTED]"
+    },
+    {
+      "name": "独立 UNC 路径脱敏",
+      "text": "\\\\server\\share\\draft.png",
+      "hidden": [
+        "\\\\server\\share"
+      ],
+      "ts": "<本地路径>",
+      "go": "[REDACTED]"
+    },
+    {
+      "name": "独立 Unix 路径保留前缀空白",
+      "text": "in /home/me/board.kacha ok",
+      "hidden": [
+        "/home/me/board.kacha"
+      ],
+      "ts": "in <本地路径> ok",
+      "go": "in [REDACTED] ok"
+    },
+    {
+      "name": "纯域名后逗号分隔新 URL 独立扫描 userinfo",
+      "text": "https://first.test,https://user:pass@second.test/?ok=1",
+      "hidden": [
+        "user",
+        "pass"
+      ],
+      "ts": "https://first.test,https://<已隐藏>@second.test/?ok=1",
+      "go": "https://first.test,https://[REDACTED]@second.test/?ok=1"
+    },
+    {
+      "name": "纯域名后分号分隔新 URL 独立扫描 userinfo",
+      "text": "https://first.test;https://user:pass@second.test/?ok=1",
+      "hidden": [
+        "user",
+        "pass"
+      ],
+      "ts": "https://first.test;https://<已隐藏>@second.test/?ok=1",
+      "go": "https://first.test;https://[REDACTED]@second.test/?ok=1"
+    },
+    {
+      "name": "非敏感参数未闭合撇号不吞后续敏感参数",
+      "text": "https://outer.test/?note='tis&token=LeakedExample77&tag=don't",
+      "hidden": [
+        "LeakedExample77"
+      ],
+      "ts": "https://outer.test/?note='tis&token=<已隐藏>&tag=don't",
+      "go": "https://outer.test/?note='tis&token=[REDACTED]&tag=don't"
+    },
+    {
+      "name": "非敏感参数双引号内嵌 URL 的 userinfo 继续隐藏",
+      "text": "https://outer.test/?next=\"https://nested-user:NestedPassword77@inner.test/x\"&ok=1",
+      "hidden": [
+        "nested-user",
+        "NestedPassword77"
+      ],
+      "ts": "https://outer.test/?next=\"https://<已隐藏>@inner.test/x\"&ok=1",
+      "go": "https://outer.test/?next=\"https://[REDACTED]@inner.test/x\"&ok=1"
+    },
+    {
+      "name": "非敏感参数内嵌未引号 URL 的敏感参数继续隐藏",
+      "text": "https://outer.test/?next=https://inner.test/hook?token=InnerNestedTok44",
+      "hidden": [
+        "InnerNestedTok44"
+      ],
+      "ts": "https://outer.test/?next=https://inner.test/hook?token=<已隐藏>",
+      "go": "https://outer.test/?next=https://inner.test/hook?token=[REDACTED]"
+    },
+    {
+      "name": "超 80 字符空白分隔的 token 跨 URL 赋值仍隐藏",
+      "text": "token=                                                                                                                        https://e.test/longspace-token",
+      "hidden": [
+        "https://e.test/longspace-token"
+      ],
+      "ts": "token=                                                                                                                        <已隐藏>",
+      "go": "token=                                                                                                                        [REDACTED]"
+    },
+    {
+      "name": "非敏感参数内嵌 URL 后接外层敏感参数继续隐藏",
+      "text": "https://outer.test/?next=https://nested-user:NestedPassword77@inner.test/hook&token=OuterTok55",
+      "hidden": [
+        "nested-user",
+        "NestedPassword77",
+        "OuterTok55"
+      ],
+      "ts": "https://outer.test/?next=https://<已隐藏>@inner.test/hook&token=<已隐藏>",
+      "go": "https://outer.test/?next=https://[REDACTED]@inner.test/hook&token=[REDACTED]"
+    },
+    {
+      "name": "普通字段名后缀 token 不误判跨 URL 凭据（对照）",
+      "text": "mytoken=https://public.test/models/foo?capability=image-generation",
+      "hidden": [],
+      "ts": "mytoken=https://public.test/models/foo?capability=image-generation",
+      "go": "mytoken=https://public.test/models/foo?capability=image-generation"
+    },
+    {
+      "name": "空格左边界后的 token 赋值跨 URL 继续隐藏",
+      "text": "备注 token=https://example.com/credential-value",
+      "hidden": [
+        "https://example.com/credential-value"
+      ],
+      "ts": "备注 token=<已隐藏>",
+      "go": "备注 token=[REDACTED]"
+    },
+    {
+      "name": "普通字段名后缀 bearer 不误判跨 URL 凭据（对照）",
+      "text": "The pallbearer https://example.test/articles/a?capability=image-generation",
+      "hidden": [],
+      "ts": "The pallbearer https://example.test/articles/a?capability=image-generation",
+      "go": "The pallbearer https://example.test/articles/a?capability=image-generation"
+    }
+  ],
+  "repass_samples": [
+    {
+      "name": "前端 userinfo 标记二次脱敏保持",
+      "ts_redacted": "https://<已隐藏>@example.com/a?x=1",
+      "go": "https://<已隐藏>@example.com/a?x=1"
+    },
+    {
+      "name": "前端查询标记后盘符样式参数二次脱敏保持",
+      "ts_redacted": "https://example.com/cb?token=<已隐藏>&next=D:/Users/pub/file",
+      "go": "https://example.com/cb?token=<已隐藏>&next=D:/Users/pub/file"
+    },
+    {
+      "name": "前端 fragment 标记二次脱敏保持",
+      "ts_redacted": "https://example.com/a#token=<已隐藏>&keep=yes",
+      "go": "https://example.com/a#token=<已隐藏>&keep=yes"
+    },
+    {
+      "name": "前端右括号与标记组合二次脱敏保持",
+      "ts_redacted": "(https://example.com/a?token=<已隐藏>)",
+      "go": "(https://example.com/a?token=<已隐藏>)"
+    },
+    {
+      "name": "前端 NBSP 赋值标记二次脱敏保持",
+      "ts_redacted": "token= <已隐藏>",
+      "go": "token= <已隐藏>"
+    },
+    {
+      "name": "前端 NBSP Bearer 标记二次脱敏保持",
+      "ts_redacted": "Bearer <已隐藏>",
+      "go": "Bearer <已隐藏>"
     }
   ]
 }
