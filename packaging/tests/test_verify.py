@@ -398,6 +398,18 @@ class DocumentationGateTest(unittest.TestCase):
             problems = documentation_problems(root)
             self.assertTrue(any("changelog.md" in problem and "统一写 token" in problem for problem in problems), problems)
 
+    def test_changelog_review_failure_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_tree(root)
+            changelog = root / "docs" / "release" / "changelog.md"
+            changelog.write_text(
+                "# 2.0.0\n\n## 修复\n\n- 修复 token 过期后无法发送反馈的问题。\n",
+                encoding="utf-8",
+            )
+            problems = documentation_problems(root)
+            self.assertTrue(any("当前版本审查失败" in problem for problem in problems), problems)
+
     def test_missing_adr_and_glossary_terms_are_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

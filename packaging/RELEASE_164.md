@@ -35,7 +35,7 @@
 # 发布身份已确定：先核对本次私钥与客户端内置公钥配对；非 0 就停止发布。
 go run ./desktop/cmd/verifyrelease -check-private-key
 $env:MYGO_UPDATER_PRIVATE_KEY = Get-Content mygo-update.key -Raw
-# 构建安装器（构建前会检查版本与更新说明）
+# 发布 PR 已完成人工更新说明复核，并在开发机通过 python packaging\verify.py 后，构建安装器。
 python packaging\build_desktop.py
 # 签名并写更新描述（说明取 changelog.md 的当前版本一节）
 go run ./tools/signrelease -installer build/windows-amd64/kacha-setup-<版本>-amd64.exe -version <版本> -notes docs/release/changelog.md -out build/windows-amd64
@@ -45,6 +45,8 @@ go run ./desktop/cmd/verifyrelease -installer build/windows-amd64/kacha-setup-<�
 $env:GITEA_TOKEN = "<token>"
 python packaging\publish_release.py
 ```
+
+发布顺序只有四个门槛：更新说明审查、完整验证、私钥配对、资产验签。任何一步失败都停止，不直接上传，也不另写一份发布说明。
 
 发布说明只有一个来源：`docs/release/changelog.md` 的当前版本一节（ADR 0024）。
 签名工具与发布脚本都从那里取说明，不另写 `release-notes-<版本>.md`：
