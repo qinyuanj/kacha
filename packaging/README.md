@@ -96,7 +96,7 @@ Go 单测覆盖本地存储、路径边界、导入、剪贴板契约与服务�
 本机 `verify.py` 未传 `--tasks` 时行为**完全不变**（全量预检、Phase 1 `typecheck`→`lint:dead`、Phase 2 双链并发、同样汇总）。传了 `--tasks` 时：
 
 - 只接受 `docs,frontend,backend,packaging,build,e2e` 的非空逗号分隔组合，自动去重并按 `TASK_ORDER` 排序；空串、尾逗号或未知任务名以退出码 `2` 报错。
-- 始终执行完整性预检与文档门禁（通过后打印 `文档与完整性预检：通过`）；`dependencies_preflight`（前端依赖检查）仅在任务组含 `frontend` 或 `build` 时执行（纯 `docs` / 纯 `backend` / 纯 `packaging` 没有 `client/node_modules` 也能跑；含 `build` 因内部跑前端构建必须检查依赖）。
+- 始终执行完整性预检、跟踪树卫生预检（`git ls-files` 拦截 `node_modules`、退役 `server/`、`client/src-tauri/`、Cargo/Tauri/`*.rs` 路径，规则唯一定义在 `verify.py`）与文档门禁（通过后打印 `文档与完整性预检：通过`）；`dependencies_preflight`（前端依赖检查）仅在任务组含 `frontend` 或 `build` 时执行（纯 `docs` / 纯 `backend` / 纯 `packaging` 没有 `client/node_modules` 也能跑；含 `build` 因内部跑前端构建必须检查依赖）。
 - 汇总按规范顺序列出全部 8 条 `verify.py` 命令：执行过的标 `通过` / `失败`（或无 C 工具链时 `-race` 标 `未运行`），本次选中但因前置失败跳过的标 `未运行（前置失败）`，本次未选中的标 `未运行（计划未选择）`（`0.0s`，绝不打印 `通过`）。`未运行（前置失败）` 与 `失败` 返回退出码 `1`；仅因计划未选择而未运行不影响退出码（返回 `0`）。`--tasks` 组合永不产生 `--mutate`，`QUALITY` 永不脱离 `CLIENT_TEST` 单独执行。
 
 ~~~powershell
