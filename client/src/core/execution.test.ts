@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { newBoard, type Board, type BoardEdge, type TaskNode } from "./board";
 import { BUILTIN_TABLE, findModel, inputImageRuleOf } from "./capabilities";
 import { inputImageAdvice, planFit } from "./fitImage";
-import { buildGenerationRequest, categoryForStatus, defaultOutputOptions, effectiveOutputOptions, GatewayError, generate, isLayerSize, isRequestShapeImplemented, LAYER_SIZES, outputOptions, type GenerationInput } from "./gateway";
+import { buildGenerationRequest, categoryForStatus, defaultOutputOptions, effectiveOutputOptions, GatewayError, generate, isLayerSize, isRequestShapeImplemented, LAYER_SIZES, outputOptions, validTextRecognition, type GenerationInput } from "./gateway";
 import { applyHighlightOverlay, denormalizeRect, REGION_COLORS } from "./overlay";
 import { effectiveRegionRender, expandImageEdges, setEdgeRegion } from "./region";
 import { executeJob, failureLabel, prepareJob, prepareRegenerate, writeJob } from "./run";
@@ -411,6 +411,162 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     releaseRead();
     await submitPromise;
     expect(dropRunner.getSnapshot().pending("k-drop")).toBe(0);
+  });
+
+  // 恢复 #277 收口 gateway.test.ts 时漏掉的网关契约覆盖（quality.py 对改动文件内所有函数跑 CRAP<=10）：
+  // OCR 仓库内无独立真实夹具（见 team-gateway-contract.md），按契约文档记录的形状验证公开 generate 接缝行为。
+  it("Flash 图层 text_recognition 逐行局部丢弃、样式白名单与完整形状回传契约", async () => {
+    const flashModel = findModel(BUILTIN_TABLE, "doubao-seedream-5-5-261028")!;
+    const b64 = Buffer.from(PNG_1X1).toString("base64");
+    const box = (i: number) => ({ absolute: [0, 0, 100, 100], normalized: [0, 0, 0.1 * i, 0.1 * i] });
+    const richBox = { absolute: [0, 0, 10, 10], normalized: [0, 0, 1, 1] };
+
+    const richOcr = {
+      text: "海报标题",
+      lines: [
+        {
+          bounding_box: richBox,
+          runs: [
+            { text: "A", style: { similar_font_family: "Inter", foreground_color: "#111111", bold: true, italic: false, underline: true, strikethrough: false, shadow: true, translucent: false, extra_ignored: 1 } },
+            { text: "B" },
+          ],
+        },
+        { bounding_box: [1, 2, 3, 4], runs: [{ text: "C", style: { bold: true, italic: "not-bool", similar_font_family: 123 } }] },
+        { bounding_box: { absolute: [5, 6, 7, 8], normalized: "bad" }, runs: [{ text: "D", style: {} }] },
+        { runs: [{ text: "无框" }] },
+        // 以下 8 行各自命中不同的局部丢弃分支，均只丢本行、不连累整段 OCR
+        "not-an-object",
+        { runs: "not-array" },
+        { bounding_box: "bad-box", runs: [{ text: "x" }] },
+        { bounding_box: [0, 1, 2], runs: [{ text: "x" }] },
+        { bounding_box: [0, 0, "NaN", 4], runs: [{ text: "x" }] },
+        { bounding_box: [0, 0, 4, 4], runs: ["plain"] },
+        { bounding_box: [0, 0, 4, 4], runs: [{ text: 5 }] },
+        { bounding_box: [0, 0, 4, 4], runs: [{ text: "s", style: [] }] },
+      ],
+    };
+
+    const layerBodies = [
+      { b64_json: b64, z_index: 0, name: "base" },
+      { b64_json: b64, z_index: 1, name: "l1", bounding_box: box(1), text_recognition: richOcr },
+      { b64_json: b64, z_index: 2, name: "l2", bounding_box: box(2), text_recognition: { text: "   ", lines: [] } },
+      { b64_json: b64, z_index: 3, name: "l3", bounding_box: box(3), text_recognition: { text: "  ", lines: [{ runs: [{ text: "字" }] }] } },
+      { b64_json: b64, z_index: 4, name: "l4", bounding_box: box(4), text_recognition: { text: "仅文本", lines: "bad-lines-type" } },
+      { b64_json: b64, z_index: 5, name: "l5", bounding_box: box(5), text_recognition: { text: "" } },
+      { b64_json: b64, z_index: 6, name: "l6", bounding_box: box(6), text_recognition: { text: 123, lines: [] } },
+      { b64_json: b64, z_index: 7, name: "l7", bounding_box: box(7), text_recognition: "not-an-object" },
+    ];
+    const fetch = async () => ({
+      status: 200,
+      headers: { get: () => "application/json" },
+      text: async () => JSON.stringify({ data: layerBodies }),
+      arrayBuffer: async () => PNG_1X1.buffer as ArrayBuffer,
+    });
+    const res = await generate(
+      { baseUrl: "https://gw.test", apiKey: "sk", fetch },
+      {
+        model: flashModel, text: "拆分", nativeNegativePrompt: null, size: { width: 1024, height: 1024 },
+        references: [{ mediaType: "image/png", bytes: PNG_1X1 }],
+        layerDecomposition: true, layerSize: "1K", textRecognition: true,
+      },
+    );
+    expect(res.images).toHaveLength(8);
+    expect(res.images[0].layer && "text_recognition" in res.images[0].layer).toBe(false);
+    expect(res.images.slice(1).map((i) => i.layer?.text_recognition)).toEqual([
+      {
+        text: "海报标题",
+        lines: [
+          {
+            bounding_box: richBox,
+            runs: [
+              { text: "A", style: { similar_font_family: "Inter", foreground_color: "#111111", bold: true, italic: false, underline: true, strikethrough: false, shadow: true, translucent: false } },
+              { text: "B" },
+            ],
+          },
+          { bounding_box: [1, 2, 3, 4], runs: [{ text: "C", style: { bold: true } }] },
+          { bounding_box: [5, 6, 7, 8], runs: [{ text: "D" }] },
+          { runs: [{ text: "无框" }] },
+        ],
+      },
+      undefined,
+      { text: "  ", lines: [{ runs: [{ text: "字" }] }] },
+      { text: "仅文本", lines: [] },
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    // 被丢弃 text_recognition 的图层记录里不出现该键；保留的 OCR 全部满足存储层校验器
+    for (const i of [2, 5, 6, 7]) {
+      expect(res.images[i].layer && "text_recognition" in res.images[i].layer).toBe(false);
+    }
+    expect(res.images.every((i) => validTextRecognition(i.layer?.text_recognition))).toBe(true);
+  });
+
+  it("seedream_images_generations 请求构造与 parseImageUrls 解析契约（含 #83 真实夹具回放）", async () => {
+    const pro = findModel(BUILTIN_TABLE, "doubao-seedream-5-0-pro-260628")!;
+    expect(pro.request_shape).toBe("seedream_images_generations");
+    const baseInput = (extra: Partial<GenerationInput> = {}): GenerationInput => ({
+      model: pro, text: "几何图案", nativeNegativePrompt: "bad", size: { width: 1024, height: 1024 }, references: [], ...extra,
+    });
+
+    expect(buildGenerationRequest(baseInput())).toEqual({
+      path: "/v1/images/generations",
+      body: {
+        model: "doubao-seedream-5-0-pro-260628", prompt: "几何图案", size: "1024x1024",
+        response_format: "url", watermark: false, output_format: "png",
+      },
+    });
+    // outputOptions 覆盖 fixed_params 的格式/水印；非默认 optimize 模式与链式 opaque 背景显式发送；负向不发自生字段
+    expect(buildGenerationRequest(baseInput({
+      outputOptions: { output_format: "jpeg", response_format: "url", watermark: true }, optimizePromptMode: "fast", chainedEdit: true,
+    })).body).toEqual({
+      model: "doubao-seedream-5-0-pro-260628", prompt: "几何图案", size: "1024x1024",
+      response_format: "url", watermark: true, output_format: "jpeg",
+      optimize_prompt_options: { mode: "fast" }, background: "opaque",
+    });
+    // fixed_params 自带 optimize_prompt_options 时即使等于默认模式也发送，且只在嵌套键里出现一次
+    const withFixedOptimize = { ...pro, fixed_params: { ...pro.fixed_params, optimize_prompt_options: { mode: "standard" } } };
+    expect(buildGenerationRequest(baseInput({ model: withFixedOptimize })).body).toEqual({
+      model: "doubao-seedream-5-0-pro-260628", prompt: "几何图案", size: "1024x1024",
+      response_format: "url", watermark: false, output_format: "png", optimize_prompt_options: { mode: "standard" },
+    });
+    // 不支持润色参数时 optimizeMode 为 null，不发 optimize_prompt_options
+    const noOptimize = { ...pro, optimize_prompt_modes: [], fixed_params: {} };
+    expect(buildGenerationRequest(baseInput({ model: noOptimize })).body).toEqual({
+      model: "doubao-seedream-5-0-pro-260628", prompt: "几何图案", size: "1024x1024", response_format: "url",
+    });
+
+    // 透明背景与链式背景开关边界
+    expect(buildGenerationRequest(baseInput({ transparentBackground: true })).body.background).toBe("transparent");
+    expect("background" in buildGenerationRequest(baseInput({ model: { ...pro, transparent_background: "unsupported" }, transparentBackground: true })).body).toBe(false);
+    expect("background" in buildGenerationRequest(baseInput({ chainedEdit: true, chainedOpaqueBackground: false })).body).toBe(false);
+
+    // 有序参考图编码为顶层 image data-URL 数组（独立用 Buffer 验证 base64）
+    const ref1 = new Uint8Array([1, 2, 3]);
+    const ref2 = PNG_1X1;
+    expect(buildGenerationRequest(baseInput({ references: [{ mediaType: "image/png", bytes: ref1 }, { mediaType: "image/jpeg", bytes: ref2 }] })).body.image).toEqual([
+      `data:image/png;base64,${Buffer.from(ref1).toString("base64")}`,
+      `data:image/jpeg;base64,${Buffer.from(ref2).toString("base64")}`,
+    ]);
+
+    // 真实 #83 Seedream Pro 夹具回放 parseImageUrls → data[].url
+    const fx = JSON.parse(readFileSync(resolve(__dirname, "../../../contracts/fixtures/2026-09-17-team-gateway-seedream/pro-probe-gen-t2i.json"), "utf-8"));
+    const replay = async (body: unknown) => generate(
+      {
+        baseUrl: "https://gw.test", apiKey: "sk",
+        fetch: async () => ({ status: 200, headers: { get: () => "application/json" }, text: async () => JSON.stringify(body), arrayBuffer: async () => PNG_1X1.buffer as ArrayBuffer }),
+      },
+      baseInput(),
+    );
+    const replayed = await replay(fx.response.body);
+    expect(replayed.images).toEqual([{ kind: "url", url: "https://example.invalid/redacted" }]);
+
+    // parseImageUrls 跳过非 http(s) 项并保留合法项；空结果或 data 非数组在 generate 层明确失败
+    const mixed = await replay({ data: [{ url: "https://x.test/1.png" }, { url: "ftp://x.test/2" }, { url: 7 }, {}, null, { url: "http://x.test/3.png" }] });
+    expect(mixed.images).toEqual([{ kind: "url", url: "https://x.test/1.png" }, { kind: "url", url: "http://x.test/3.png" }]);
+    for (const bad of [{}, { data: "not-array" }, { data: [] }, { data: [{ url: "data:image/png;base64,AA==" }] }]) {
+      await expect(replay(bad)).rejects.toMatchObject({ name: "GatewayError", category: "invalid_response" });
+    }
   });
 
   // ---- MOSS 文生图（#300）：真实脱敏夹具为最强证据，断言不复制实现内部步骤 ----
