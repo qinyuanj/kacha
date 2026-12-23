@@ -18,8 +18,12 @@ CI_PLAN = ROOT / "packaging" / "ci_plan.py"
 
 
 def clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
-    """剥掉 GIT_DIR / GIT_WORK_TREE 等外部变量，避免污染真实仓库或被外部钩子环境干扰。"""
-    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    """剥掉 GIT_* 与 GITHUB_OUTPUT 等宿主环境变量，避免污染真实仓库或在 CI runner 内误写宿主文件。"""
+    env = {
+        key: value for key, value in os.environ.items()
+        if not key.upper().startswith("GIT_")
+        and key.upper() not in ("GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_STEP_SUMMARY")
+    }
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_GLOBAL"] = os.devnull
     if extra:
