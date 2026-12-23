@@ -3,7 +3,7 @@ import policy from "../../../contracts/board-policy.json" with { type: "json" };
 import type { BoardAction, MenuItem } from "./contextMenu";
 import { boardsDir, dirname, joinPath } from "./paths";
 
-/** TS 与 Rust 同读共享契约。 */
+/** TS 与桌面存储 Go 共用的画板策略契约（contracts/board-policy.json）。 */
 export const ARCHIVE_DIR_NAME = policy.archive_dir;
 
 export const archiveDir = (userRoot: string) => joinPath(boardsDir(userRoot), ARCHIVE_DIR_NAME);

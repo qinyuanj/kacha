@@ -35,6 +35,8 @@ dist/
 # 旧检出残留缓存保持忽略；清理源码不删除这些本地产物
 /server/target/
 /client/src-tauri/
+
+# 现役前端浏览器端到端测试（Playwright）的输出目录
 test-results/
 
 # 前端质量门禁：覆盖率与变异 worker、指标快照、生成的 UML 图都不提交
