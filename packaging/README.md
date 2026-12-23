@@ -87,7 +87,7 @@ python packaging\verify.py --base origin/main --tasks docs,backend
 
 Go 单测覆盖本地存储、路径边界、导入、剪贴板契约与服务绑定；前端单测使用壳端口替身。它们不能替代 Windows 已解锁交互会话里的真实剪贴板、外部软件粘贴、窗口激活与打包产物检查。debug 构建只证明程序可构建，不宣称这些交互验收通过。完整验证顺序与质量门禁前置条件见 [verify.py](verify.py) 的 `commands()` 与依赖预检；`--quality` 默认比较当前分支与目标分支的 merge-base，目标引用缺失或历史不足会失败。
 
-非 Draft PR 的 Windows CI 使用同一 `verify.py` 入口（不带 `--quality`，按分层计划透传 `--tasks`），质量基线为 PR 的实际目标分支（固定 40 位提交 SHA）；目标引用缺失、历史不足或没有共同祖先会失败。PR 更新取消同 PR 的过期运行；推送到 `main` 也会触发该 workflow 做全量审计（`mode=full`），push 与手工运行各自独立成组、互不取消。非 `main` 分支的直接 push 不触发该 workflow。CI 与本机门禁都不运行 mutator。PR CI 在本机门禁之外，另在同一 workflow 里安装 Playwright Chromium 并单独跑一遍 `npm --prefix client run e2e`（见 `.github/workflows/pr-verification.yml`）；本机 `python packaging\verify.py` 不跑 e2e。
+非 Draft PR 的 Windows CI 使用同一 `verify.py` 入口（不带 `--quality`，按分层计划透传 `--tasks`），质量基线为 PR 的实际目标分支（固定 40 位提交 SHA）；目标引用缺失、历史不足或没有共同祖先会失败。PR 更新取消同 PR 的过期运行；推送到 `main` 也会触发该 workflow 做全量审计（`mode=full`），push 与手工运行各自独立成组、互不取消。非 `main` 分支的直接 push 不触发该 workflow。CI 与本机门禁都不运行 mutator。PR CI 在本机门禁之外，只在计划选中 `task_e2e`（`task_e2e == 'true'`）时由同一 workflow 安装 Playwright Chromium 并单独跑一遍 `npm --prefix client run e2e`（`full` 模式与 `main` push 全量审计总是包含 `e2e`；见 `.github/workflows/pr-verification.yml`）；本机 `python packaging\verify.py` 不跑 e2e。
 
 #### PR CI 分层验证计划（#291，第二阶段：按计划执行）
 

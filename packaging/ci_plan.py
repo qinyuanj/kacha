@@ -91,6 +91,11 @@ FEEDBACK_SYNC_PATHS = frozenset({
     "client/src/ui/redaction.parity.test.ts",
     "desktop/internal/redaction/parity_test.go",
 })
+# packaging/tests/test_release_repo.py 与 test_installer_include.py 读取的 Go 端发布/安装器契约声明
+# （精确到单个文件，不扩大普通 desktop/**/*.go 的 tiered 规则）。
+RELEASE_CONTRACT_PATHS = frozenset({
+    "desktop/internal/updateservice/service.go",
+})
 
 
 class PlanError(RuntimeError):
@@ -186,8 +191,9 @@ def _classify_single_path(path: str) -> tuple[str, str, list[str], str]:
         path.startswith("contracts/")
         or path.startswith("client/fixtures/")
         or path in FEEDBACK_SYNC_PATHS
+        or path in RELEASE_CONTRACT_PATHS
     ):
-        return "full", "shared_contract", list(TASK_ORDER), "共享契约/跨语言测试夹具或反馈跨语言同步文件（前后端与打包测试共同读取）"
+        return "full", "shared_contract", list(TASK_ORDER), "共享契约/跨语言测试夹具或跨语言同步契约文件（前后端与打包测试共同读取）"
     if path.startswith("docs/release/"):
         return "full", "release_docs", list(TASK_ORDER), "发布文档（changelog 被前端 import、单测与构建门禁共同读取）"
     if path in PRODUCT_CONFIGS:

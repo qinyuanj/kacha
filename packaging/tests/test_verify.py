@@ -288,55 +288,6 @@ class VerificationCommandsTest(unittest.TestCase):
         selected = commands(["--quality", "--base", "origin/pr-base"])
         self.assertIn([*QUALITY, "--base", "origin/pr-base"], selected)
 
-    def test_main_default_mode_with_base_summarizes_quality_by_its_actual_argv(self):
-        """默认模式传 --base 时，带 --base 的 QUALITY 汇总准确区分 通过 / 失败 / 未运行（前置失败）。"""
-        quality_base = [*QUALITY, "--base", "origin/pr-base"]
-        scenarios = [
-            ("通过", (), 0),
-            ("失败", (quality_base,), 1),
-            ("LCOV前置失败", (CLIENT_TEST,), 1),
-        ]
-        for label, fail_cmds, expected_rc in scenarios:
-            with self.subTest(scenario=label):
-                started: list[list[str]] = []
-                lock = threading.Lock()
-
-                def fake_run(command, **kwargs):
-                    key = list(command[1:])
-                    with lock:
-                        started.append(key)
-                    code = 1 if any(key == list(f[1:]) for f in fail_cmds) else 0
-                    return subprocess.CompletedProcess(command, code, stdout="", stderr="")
-
-                out = io.StringIO()
-                with (
-                    mock.patch.object(verify, "preflight", return_value=0),
-                    mock.patch.object(verify, "dependencies_preflight", return_value=0),
-                    mock.patch.object(verify, "documentation_preflight", return_value=0),
-                    mock.patch.object(verify, "race_toolchain_available", return_value=True),
-                    mock.patch.object(verify.shutil, "which", return_value="tool"),
-                    mock.patch("subprocess.run", side_effect=fake_run),
-                    mock.patch("sys.stdout", out),
-                ):
-                    code = main(["--base", "origin/pr-base"])
-                summary = out.getvalue().split("=== 汇总", 1)[1]
-                self.assertEqual(code, expected_rc)
-                self.assertNotIn("未运行（计划未选择）", summary, "默认模式不存在计划未选择")
-                if label == "通过":
-                    self.assertIn(quality_base[1:], started)
-                    self.assertIn(f"通过  {' '.join(quality_base)}", summary)
-                    self.assertEqual(summary.count("通过  "), 8)
-                elif label == "失败":
-                    self.assertIn(quality_base[1:], started)
-                    self.assertIn(f"失败  {' '.join(quality_base)}", summary)
-                    self.assertNotIn(f"通过  {' '.join(quality_base)}", summary)
-                else:
-                    self.assertNotIn(quality_base[1:], started, "CLIENT_TEST 失败后 QUALITY 不应启动")
-                    self.assertIn(f"失败  {' '.join(CLIENT_TEST)}", summary)
-                    self.assertIn(f"未运行（前置失败）  {' '.join(quality_base)} (0.0s)", summary)
-                    self.assertNotIn(f"通过  {' '.join(quality_base)}", summary)
-                    self.assertNotIn(f"未运行  {' '.join(quality_base)} (0.0s)", summary)
-
     def test_retired_e2e_flag_is_rejected(self):
         with mock.patch("sys.stderr"), self.assertRaises(SystemExit) as caught:
             commands(["--e2e"])
@@ -808,80 +759,64 @@ class TaskSelectionTest(unittest.TestCase):
         self.assertNotIn(f"未运行（计划未选择）  {' '.join(RACE)}", summary)
         self.assertNotIn(f"通过  {' '.join(RACE)}", summary)
 
-    def test_tasks_with_base_summary_covers_success_failure_prereq_failure_and_unselected_frontend(self):
-        """回归：分档模式传 --base 时，汇总按同一基线键准确区分 通过 / 失败 / 未运行（前置失败） / 未运行（计划未选择）。"""
-        quality_base = [*QUALITY, "--base", "abc1234def"]
-        expected_order = [
+    def test_quality_summary_with_base_has_exactly_one_matching_line(self):
+        """带 --base 的 QUALITY 汇总唯一 owner：默认全量与分档模式共用同一键回填，且汇总中 packaging/quality.py 恰好 1 行。"""
+        base = "abc1234def"
+        quality_base = [*QUALITY, "--base", base]
+        canonical = [
             TYPECHECK, LINT_DEAD, CLIENT_TEST, quality_base,
             PACKAGING_TESTS, GO_TEST, RACE, DEBUG_BUILD,
         ]
+        # 每条 case 给出 8 个规范位置各自的期望状态（对应 canonical 中的 8 条带 --base 命令）
+        cases = [
+            # (label, argv, fail_cmds, expected_rc, expected_8_states)
+            ("默认-成功", ["--base", base], (), 0, ["通过"] * 8),
+            ("默认-QUALITY命令失败", ["--base", base], (quality_base,), 1, ["通过", "通过", "通过", "失败", "通过", "通过", "通过", "通过"]),
+            ("默认-LCOV前置失败", ["--base", base], (CLIENT_TEST,), 1, ["通过", "通过", "失败", "未运行（前置失败）", "通过", "通过", "通过", "通过"]),
+            ("分档frontend-成功", ["--tasks", "docs,frontend", "--base", base], (), 0, ["通过", "通过", "通过", "通过", "未运行（计划未选择）", "未运行（计划未选择）", "未运行（计划未选择）", "未运行（计划未选择）"]),
+            ("分档frontend-QUALITY命令失败", ["--tasks", "docs,frontend", "--base", base], (quality_base,), 1, ["通过", "通过", "通过", "失败", "未运行（计划未选择）", "未运行（计划未选择）", "未运行（计划未选择）", "未运行（计划未选择）"]),
+            ("分档frontend-LCOV前置失败", ["--tasks", "docs,frontend", "--base", base], (CLIENT_TEST,), 1, ["通过", "通过", "失败", "未运行（前置失败）", "未运行（计划未选择）", "未运行（计划未选择）", "未运行（计划未选择）", "未运行（计划未选择）"]),
+            ("分档未选frontend", ["--tasks", "docs,backend", "--base", base], (), 0, ["未运行（计划未选择）", "未运行（计划未选择）", "未运行（计划未选择）", "未运行（计划未选择）", "未运行（计划未选择）", "通过", "通过", "未运行（计划未选择）"]),
+        ]
+        for label, argv, fail_cmds, expected_rc, expected_states in cases:
+            with self.subTest(scenario=label):
+                code, started, report, _, deps_mock, _ = self._run_main_with_fake_commands(argv, fail=fail_cmds)
+                self.assertEqual(code, expected_rc, report)
+                summary = report.split("=== 汇总", 1)[1]
 
-        # 1. 分档 frontend 全部成功
-        with self.subTest(scenario="frontend_success"):
-            code, started, report, *_ = self._run_main_with_fake_commands(
-                ["--tasks", "docs,frontend", "--base", "abc1234def"]
-            )
-            self.assertEqual(code, 0, report)
-            self.assertIn(quality_base[1:], started, "带 --base 的 QUALITY 确实启动执行")
-            summary = report.split("=== 汇总", 1)[1]
-            self.assertNotIn(f"未运行（计划未选择）  {' '.join(quality_base)}", summary)
-            self.assertNotIn(f"通过  {' '.join(QUALITY)}\n", summary)
-            for cmd in expected_order[:4]:
-                self.assertIn(f"通过  {' '.join(cmd)}", summary)
-            for cmd in expected_order[4:]:
-                self.assertIn(f"未运行（计划未选择）  {' '.join(cmd)} (0.0s)", summary)
-                self.assertNotIn(f"通过  {' '.join(cmd)}", summary)
-            positions = [summary.index(" ".join(c)) for c in expected_order]
-            self.assertEqual(positions, sorted(positions), "带 --base 时汇总仍按规范顺序输出全部 8 条命令")
+                # 解析汇总命令行 "<状态>  <命令> (<耗时>s)"（排除「文档与完整性预检：通过」与「总耗时」）
+                parsed: list[tuple[str, str]] = []
+                for line in summary.splitlines():
+                    if "  " in line and line.endswith("s)"):
+                        state, body = line.split("  ", 1)
+                        parsed.append((state, body[: body.rfind(" (")]))
 
-        # 2. 分档 frontend 中 QUALITY 命令失败
-        with self.subTest(scenario="quality_command_failure"):
-            code, started, report, *_ = self._run_main_with_fake_commands(
-                ["--tasks", "docs,frontend", "--base", "abc1234def"], fail=(quality_base,)
-            )
-            self.assertEqual(code, 1, report)
-            self.assertIn(quality_base[1:], started)
-            summary = report.split("=== 汇总", 1)[1]
-            self.assertIn(f"通过  {' '.join(CLIENT_TEST)}", summary)
-            self.assertIn(f"失败  {' '.join(quality_base)}", summary)
-            self.assertNotIn(f"通过  {' '.join(quality_base)}", summary)
-            self.assertNotIn(f"未运行（计划未选择）  {' '.join(quality_base)}", summary)
-            self.assertNotIn(f"未运行（前置失败）  {' '.join(quality_base)}", summary)
-            for cmd in expected_order[4:]:
-                self.assertIn(f"未运行（计划未选择）  {' '.join(cmd)} (0.0s)", summary)
+                # 汇总恰为规范顺序的 8 条带 --base 命令与各自精确预期状态（不多行、不残留不带 --base 的行、不误标）
+                expected_pairs = [
+                    (expected_state, " ".join(cmd))
+                    for expected_state, cmd in zip(expected_states, canonical)
+                ]
+                self.assertEqual(parsed, expected_pairs, f"{label} 汇总不符：\n{summary}")
 
-        # 3. 分档 frontend 中 CLIENT_TEST（LCOV 前置）失败 → 带 --base 的 QUALITY 标「未运行（前置失败）」而非计划未选择
-        with self.subTest(scenario="lcov_prereq_failure"):
-            code, started, report, *_ = self._run_main_with_fake_commands(
-                ["--tasks", "docs,frontend", "--base", "abc1234def"], fail=(CLIENT_TEST,)
-            )
-            self.assertEqual(code, 1, report)
-            self.assertEqual(started, [TYPECHECK[1:], LINT_DEAD[1:], CLIENT_TEST[1:]])
-            summary = report.split("=== 汇总", 1)[1]
-            self.assertIn(f"通过  {' '.join(TYPECHECK)}", summary)
-            self.assertIn(f"通过  {' '.join(LINT_DEAD)}", summary)
-            self.assertIn(f"失败  {' '.join(CLIENT_TEST)}", summary)
-            self.assertIn(f"未运行（前置失败）  {' '.join(quality_base)} (0.0s)", summary)
-            self.assertNotIn(f"通过  {' '.join(quality_base)}", summary)
-            self.assertNotIn(f"未运行（计划未选择）  {' '.join(quality_base)}", summary)
-            for cmd in expected_order[4:]:
-                self.assertIn(f"未运行（计划未选择）  {' '.join(cmd)} (0.0s)", summary)
+                # 显式核对 packaging/quality.py 在汇总中恰好 1 行且以预期状态与完整带 --base 命令开头
+                quality_lines = [line for line in summary.splitlines() if "packaging/quality.py" in line]
+                self.assertEqual(len(quality_lines), 1, f"QUALITY 汇总行必须恰好 1 条，实际 {quality_lines}")
+                expected_state = expected_states[3]
+                self.assertTrue(
+                    quality_lines[0].startswith(f"{expected_state}  {' '.join(quality_base)} (") and quality_lines[0].endswith("s)"),
+                    quality_lines[0],
+                )
 
-        # 4. 分档未选 frontend（如 docs,backend）但传了 --base → 带 --base 的 QUALITY 标「未运行（计划未选择）」
-        with self.subTest(scenario="unselected_frontend"):
-            code, started, report, _, deps_mock, _ = self._run_main_with_fake_commands(
-                ["--tasks", "docs,backend", "--base", "abc1234def"], race=True
-            )
-            self.assertEqual(code, 0, report)
-            deps_mock.assert_not_called()
-            self.assertEqual(started, [GO_TEST[1:], RACE[1:]])
-            summary = report.split("=== 汇总", 1)[1]
-            self.assertIn(f"通过  {' '.join(GO_TEST)}", summary)
-            self.assertIn(f"通过  {' '.join(RACE)}", summary)
-            self.assertIn(f"未运行（计划未选择）  {' '.join(quality_base)} (0.0s)", summary)
-            self.assertNotIn(f"通过  {' '.join(quality_base)}", summary)
-            self.assertNotIn(f"失败  {' '.join(quality_base)}", summary)
-            self.assertNotIn(f"未运行（前置失败）  {' '.join(quality_base)}", summary)
+                # 实际启动记录与期望状态一致（计划未选择/前置失败绝不能执行质量命令）
+                quality_tail = quality_base[1:]
+                if expected_state in ("通过", "失败"):
+                    self.assertIn(quality_tail, started)
+                else:
+                    self.assertNotIn(quality_tail, started)
+                    self.assertNotIn(QUALITY[1:], started)
+
+                if argv[0:1] == ["--tasks"] and argv[1] == "docs,backend":
+                    deps_mock.assert_not_called()
 
 
 if __name__ == "__main__":

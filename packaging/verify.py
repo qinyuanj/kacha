@@ -83,10 +83,6 @@ PHASE2_CHAINS = (
     (CLIENT_TEST, QUALITY),
     (PACKAGING_TESTS, GO_TEST, RACE, DEBUG_BUILD),
 )
-COMMANDS = (
-    *PHASE1_COMMANDS,
-    *(command for chain in PHASE2_CHAINS for command in chain),
-)
 # #291 第二阶段任务组 → verify.py 内命令的唯一映射（ci_plan._task_commands 复用此常量，不复制命令清单）。
 # docs 由进程内 preflight + documentation_preflight 完成；e2e 属于 workflow 独立步骤，不在 verify.py 内运行。
 TASK_COMMANDS: dict[str, tuple[list[str], ...]] = {

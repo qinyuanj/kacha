@@ -156,6 +156,19 @@ class TieredPlanTest(unittest.TestCase):
             self.assertNotIn("frontend", plan["tasks"])
             self.assertNotIn("e2e", plan["tasks"])
 
+        # 同目录的另一普通 Go 实现文件不受 updateservice/service.go 精确共享契约规则影响
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            base = repo.commit({"desktop/internal/updateservice/release.go": "package updateservice\n"})
+            repo.git("switch", "-c", "other-go-change")
+            repo.commit({
+                "desktop/internal/updateservice/release.go": "package updateservice // changed\n",
+                "desktop/internal/boardmeasure/boardmeasure.go": "package boardmeasure\n",
+            })
+            plan = repo.plan_json("--base", base)
+            self.assertEqual(plan["mode"], "tiered")
+            self.assertEqual(plan["tasks"], ["docs", "backend", "build"])
+
     def test_packaging_scripts_and_tests_select_packaging_and_build(self):
         """打包脚本与其测试修改：docs + packaging + build（完整打包单测含发布/签名/版本/安装器契约）。"""
         with tempfile.TemporaryDirectory() as tmp:
@@ -248,6 +261,8 @@ class FullFallbackTest(unittest.TestCase):
             "desktop/internal/feedbackservice/feedbackservice.go",
             "client/src/ui/redaction.parity.test.ts",
             "desktop/internal/redaction/parity_test.go",
+            # 更新服务同时承载发布仓库与安装器契约的 Go 端声明（被 packaging 测试跨层读取）
+            "desktop/internal/updateservice/service.go",
             # 发布文档
             "docs/release/changelog.md",
             "docs/release/changelog-sources.md",

@@ -64,7 +64,7 @@
 
 | 规则标识 `rule` | 匹配路径 | 原因说明 |
 |---|---|---|
-| `shared_contract` | `contracts/**`、`client/fixtures/**`，以及反馈/脱敏跨语言同步文件 `client/src/core/feedback.ts`、`desktop/internal/feedbackservice/feedbackservice.go`、`client/src/ui/redaction.parity.test.ts`、`desktop/internal/redaction/parity_test.go` | 共享契约、跨语言测试夹具与反馈跨语言同步文件（前两类契约 JSON 被 TS/Go/Python 共同读取；`client/fixtures/` 被 Go 测试读取；上述 4 个反馈同步文件被 `packaging/tests/test_feedback_contract_sync.py` 跨语言断言直接读取，纯前端或纯 Go 分档不含 `packaging` 套件，故按已知共享契约回退全量） |
+| `shared_contract` | `contracts/**`、`client/fixtures/**`，以及反馈/脱敏跨语言同步文件 `client/src/core/feedback.ts`、`desktop/internal/feedbackservice/feedbackservice.go`、`client/src/ui/redaction.parity.test.ts`、`desktop/internal/redaction/parity_test.go` 和更新服务契约文件 `desktop/internal/updateservice/service.go` | 共享契约、跨语言测试夹具与跨语言同步契约文件（前两类契约 JSON 被 TS/Go/Python 共同读取；`client/fixtures/` 被 Go 测试读取；4 个反馈同步文件被 `packaging/tests/test_feedback_contract_sync.py` 跨语言断言直接读取；`desktop/internal/updateservice/service.go` 中的 `OwnerRepo` 与 `relaunchFlag` 分别被 `packaging/tests/test_release_repo.py` 与 `test_installer_include.py` 跨层读取，该文件按精确路径单独纳入全量。纯前端或纯 Go 分档不含 `packaging` 套件，故按已知共享契约回退全量，不扩大普通 `desktop/**/*.go` 规则） |
 | `release_docs` | `docs/release/**` | 发布文档目录（`changelog.md` 被 `ChangelogDialog.tsx` `?raw` import、`changelog-sources.md` 被 `changelog.test.ts` 读取，并被构建与文档门禁检查；同目录验收文档按目录保守回退） |
 | `product_config` | `mygo.config.ts`、`installer/**`、`resources/**` | 产品构建/唯一版本配置（MyGo CLI 与版本门禁读取）、NSIS 安装器钩子（`test_installer_include.py` 交叉检查）、打包图标与运行时资源 |
 | `quality_config` | `uml-quality.json`、`examples/kacha.policy.edn`、`client/` 根下名称含 `.knip.` 的 `*.config.*`（如 `client/knip.config.ts`） | 质量门禁范围/阈值配置、死代码检查配置、UML 架构策略配置 |
@@ -109,8 +109,8 @@
    - `client/fixtures/packs/*.ugcpack` ↔ Go `packimport/fixtures_test.go`。
    - `tools/signrelease/main.go` ↔ `go test ./...` + `test_release_repo.py`。
    - **反馈/脱敏跨语言同步文件（已按已知契约纳入 `shared_contract` 全量）**：`test_feedback_contract_sync.py` 读取的 `client/src/core/feedback.ts`、`desktop/internal/feedbackservice/feedbackservice.go` 以及其断言检查的两端 parity 测试文件 `client/src/ui/redaction.parity.test.ts`、`desktop/internal/redaction/parity_test.go` 均已回退 `full`，因此反馈常量（截图上限、分类码、失败文案、token scope 权限说明）不会漏跑跨语言同步断言。
+   - **更新服务发布/安装器契约（已按精确路径纳入 `shared_contract` 全量）**：`packaging/tests/test_release_repo.py` 跨层读取 `desktop/internal/updateservice/service.go` 的 `OwnerRepo` 校验三处发布仓库声明一致并指向 `qinyuanj/kacha-cd`，`packaging/tests/test_installer_include.py` 跨层读取同文件的 `relaunchFlag` 校验与 `installer/installer.nsh` 一致；该精确文件已纳入 `shared_contract` 回退 `full`，跨层断言由全量运行兜底，同目录其他普通 `.go` 文件仍走 `tiered`（`docs,backend,build`）。
 2. **已知残余跨层读取（低概率，如实记录供第二阶段矩阵与评审评估）**：
-   - `packaging/tests/test_release_repo.py` 读取 `desktop/internal/updateservice/service.go` 的 `OwnerRepo`（另两处声明 `publish_release.py` 在 `packaging` 内、`tools/signrelease/main.go` 已全量回退）与 `test_installer_include.py` 读取同文件的 `relaunchFlag`（`installer.nsh` 与 `mygo.config.ts` 已全量回退）。单独修改 `service.go` 这两个字符串属于纯 Go 分档（不含 `packaging`），概率低但理论存在。
    - 非普通文件（symlink/submodule）与类型变化 `T` 已通过 `--raw -z` 全部强制回退 `full`（例如历史 #259 那种 `client/node_modules` symlink 一旦重新出现也会命中 `non_regular_file` 全量）。
 3. **合并后全量审计是兜底而非合并前拦截**：第二阶段已加入 `main` push 全量审计（`push` 到 `main` 强制 `mode=full` 跑全部命令与 E2E，且独立并发组不被取消）。若未来要求每个合并提交在合并前必须通过全量，正确机制是 GitHub merge queue，而不是无限扩张路径猜测规则。
 
@@ -184,7 +184,7 @@ python packaging/ci_plan.py --base "$PLAN_BASE" --mode "$PLAN_MODE" --github-out
 - **传了 `--tasks`**：
   - `preflight(ROOT)` 与 `documentation_preflight(ROOT)` **始终执行**（包括 `--preflight --tasks docs`）；`dependencies_preflight(ROOT)` 仅当所选任务组与 `{"frontend", "build"}` 有交集时执行。预检失败在启动任何验证命令前返回非零（`2`）。
   - 预检通过后打印 **`文档与完整性预检：通过`**；`--preflight` 同时传入时只跑预检并返回 `0`。
-  - 汇总 `=== 汇总` 按规范顺序列出全部 **8 条** `verify.py` 命令，且汇总查找键与执行结果键由**同一个 `--base` 参数**构造（`--base` 非空时 `QUALITY` 行的命令与查找键都带 `--base`，绝不因静态无 `--base` 的 `COMMANDS` 键不匹配而误标 `未运行（计划未选择）`）：
+  - 汇总 `=== 汇总` 按规范顺序列出全部 **8 条** `verify.py` 命令，且汇总查找键与执行结果键由**同一个 `--base` 参数**构造（`--base` 非空时 `QUALITY` 行的命令与查找键都带 `--base`，绝不因键不匹配而误标 `未运行（计划未选择）`，汇总中 `packaging/quality.py` 恰好只有 1 行）：
     - 本次选中且执行过的：`通过` / `失败`（无 C 工具链时选中的 `-race` 标 `未运行`）；
     - 本次选中但因前置失败跳过的：**`未运行（前置失败）`**（`0.0s`，例如 Phase 1 失败后的后续选中命令、或 `CLIENT_TEST` 失败后的 `QUALITY`）；
     - 本次未被 `--tasks` 选中的：**`未运行（计划未选择）`**（`0.0s`，绝不打印 `通过`）。
