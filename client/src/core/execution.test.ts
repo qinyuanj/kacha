@@ -926,7 +926,7 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     expect(problems).toEqual(["模型不支持图片编辑"]);
     expect(runnerFetch).not.toHaveBeenCalled();
     expect(writeNewFile).not.toHaveBeenCalled();
-    expect(apply).not.toHaveBeenCalledWith(expect.objectContaining({ kind: "runResult" }));
+    expect(apply).not.toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ kind: "runResult" }));
     expect(runner.getSnapshot().pending("k-moss-ref")).toBe(0);
   });
 });
