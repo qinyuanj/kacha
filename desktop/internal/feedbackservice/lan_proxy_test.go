@@ -21,6 +21,11 @@ func TestDefaultGiteaClientBypassesProxyForIssueAndAttachments(t *testing.T) {
 	// 独立契约字面量：Gitea API 路径来自服务端接口约定，不从被测代码推导。
 	apiBase := "/api/v1/repos/" + DefaultOwnerRepo
 	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/user" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":5,"login":"lan","full_name":"局域网用户"}`))
+			return
+		}
 		if !strings.HasPrefix(r.URL.Path, apiBase) {
 			http.NotFound(w, r)
 			return
@@ -100,7 +105,9 @@ func TestExplicitFeedbackHTTPClientIsUsedUnchanged(t *testing.T) {
 		calls++
 		status := http.StatusOK
 		body := `[]`
-		if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/issues") {
+		if strings.HasSuffix(req.URL.Path, "/user") {
+			body = `{"id":8,"login":"custom","full_name":"自定义客户端用户"}`
+		} else if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/issues") {
 			status = http.StatusCreated
 			body = `{"number":11,"html_url":"http://custom/issues/11"}`
 		}

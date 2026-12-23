@@ -142,11 +142,11 @@ export type DiagnosticsPackOutcome =
 
 export interface FeedbackSpec {
   title: string; category: string; body: string; version: string; build: string; os: string;
-  board_name: string; contact?: string; screenshots?: FeedbackAttachment[]; diagnostics_pack?: FeedbackAttachment;
+  board_name: string; screenshots?: FeedbackAttachment[]; diagnostics_pack?: FeedbackAttachment;
 }
 export type FeedbackKind = "ok" | "duplicate" | "unreachable" | "unauthorized" | "rejected" | "invalid" | "too_large" | "unavailable";
 export interface FeedbackOutcome { ok: boolean; kind: FeedbackKind; message: string; number?: number; url?: string }
-export interface FeedbackAuthStatus { authorized: boolean; pending: boolean; message: string }
+export interface FeedbackAuthStatus { authorized: boolean; pending: boolean; message: string; user_id?: number; user_name?: string }
 export interface FeedbackAuthStart { ok: boolean; url: string; message: string }
 
 export interface FeedbackPort {

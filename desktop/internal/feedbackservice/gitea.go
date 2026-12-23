@@ -18,7 +18,24 @@ type metadata struct {
 	build     string
 	os        string
 	boardName string
-	contact   string
+	submitter string
+}
+
+type giteaUser struct {
+	ID       int64  `json:"id"`
+	Login    string `json:"login"`
+	FullName string `json:"full_name"`
+}
+
+func (u giteaUser) displayName() string {
+	if name := strings.Join(strings.Fields(u.FullName), " "); name != "" {
+		return name
+	}
+	return strings.Join(strings.Fields(u.Login), " ")
+}
+
+func (u giteaUser) submitterLabel() string {
+	return fmt.Sprintf("%s（ID: %d）", u.displayName(), u.ID)
 }
 
 func composeBody(body string, m metadata) string {
@@ -38,11 +55,7 @@ func composeBody(body string, m metadata) string {
 	if m.boardName != "" {
 		b.WriteString("- 画板：" + m.boardName + "\n")
 	}
-	if m.contact != "" {
-		b.WriteString("- 提交者：" + m.contact + "\n")
-	} else {
-		b.WriteString("- 提交者：匿名\n")
-	}
+	b.WriteString("- 提交者：" + m.submitter + "\n")
 	b.WriteString("\n_由 Kacha 直接提交_")
 	return b.String()
 }
@@ -145,6 +158,17 @@ func (s *Service) labelIDs(category, token string) []int64 {
 		}
 	}
 	return ids
+}
+
+func (s *Service) fetchUser(token string) (giteaUser, error) {
+	var out giteaUser
+	if err := s.doJSON(http.MethodGet, "/user", token, nil, &out); err != nil {
+		return giteaUser{}, err
+	}
+	if out.ID <= 0 || out.displayName() == "" {
+		return giteaUser{}, errors.New("Gitea 用户信息缺少 ID 或名称")
+	}
+	return out, nil
 }
 
 func (s *Service) uploadAsset(number int, attachment Attachment, token string) (string, error) {

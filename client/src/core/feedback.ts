@@ -33,5 +33,5 @@ export const FEEDBACK_TOKEN_NOTICE = "将使用本机 Gitea 授权提交此反�
 export const FEEDBACK_AUTH_REQUIRED = "请先完成 Gitea 一键授权再预览或发送";
 
 /** 预览里说明 token 的权限范围：只说用途，不展开实现（#216 项3）。 */
-export const FEEDBACK_TOKEN_SCOPE = "权限限于对 kacha-feedback 建 issue、评论、打标签与上传附件";
+export const FEEDBACK_TOKEN_SCOPE = "权限限于读取本人账号 ID 与名称，以及对 kacha-feedback 建 issue、评论、打标签与上传附件";
 

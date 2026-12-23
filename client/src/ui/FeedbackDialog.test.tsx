@@ -102,6 +102,26 @@ describe("FeedbackDialog 授权、附件、脱敏、预览、发送与重试", (
     expect(container.querySelector('a[href="http://gitea/oauth"]')).not.toBeNull();
   });
 
+  it("已授权时提交者显示 Gitea 自定义名称与 ID，不再匿名或手填称呼", async () => {
+    const port = createFakePort({
+      feedbackAuthStatus: { authorized: true, pending: false, message: "已完成 Gitea 授权", user_id: 7, user_name: "小画师" },
+      feedbackOutcome: { ok: false, kind: "unreachable", message: "网络不可达" },
+    });
+    await show(port);
+    expect(container.textContent).toContain("将以 小画师（ID: 7）的身份提交反馈。");
+    expect(container.textContent).not.toContain("默认匿名");
+
+    await setField("textarea", "界面显示身份");
+    await clickBtn("预览");
+    expect(container.textContent).toContain("提交者：小画师（ID: 7）");
+    expect(container.textContent).not.toContain("匿名");
+
+    await clickBtn("确认发送");
+    expect("contact" in port.calls.feedback[0]).toBe(false);
+    await clickBtn("复制内容");
+    expect(port.calls.copyText[0]).toContain("提交者：小画师（ID: 7）");
+  });
+
   it("发送报 token 无效或权限不足时提供重新授权并清除旧凭据", async () => {
     const port = createFakePort({
       feedbackAuthStatus: { authorized: true, pending: false, message: "已完成 Gitea 授权" },
