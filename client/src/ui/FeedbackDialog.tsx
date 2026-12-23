@@ -14,7 +14,7 @@ const URL_SCHEME = /https?:\/\//gi;
 const URL_SCHEME_AT = /^https?:\/\//i;
 const URL_STOP_CHAR = /[\s"<>\\，。；！？、（）【】《》]/;
 const AUTHORITY_DELIM = /[/?#]/;
-const URL_CREDENTIAL_PREFIX = /(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)\s*[:=]\s*["']?$|bearer\s+["']?$/i;
+const URL_CREDENTIAL_PREFIX = /\b(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)\s*[:=]\s*["']?$|\bbearer\s+["']?$/i;
 const TRAILING_CLOSE_PARENS = /\)*$/;
 const URL_PLACEHOLDER = /\{\{SECRET_[A-Za-z0-9_]+\}\}/gi;
 const URL_TOKEN = /(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|[0-9a-f]{40})/gi;

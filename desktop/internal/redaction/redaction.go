@@ -39,7 +39,7 @@ var (
 	UnixPath             = regexp.MustCompile(`(^|[\s(（])(/(?:Users|home|tmp|var|mnt)/[^\s，。；,;]+)`)
 
 	urlSchemePattern    = regexp.MustCompile(`(?i)https?://`)
-	urlCredentialPrefix = regexp.MustCompile(`(?i)(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)` + spaceClass + `*[:=]` + spaceClass + `*["']?$|bearer` + spaceClass + `+["']?$`)
+	urlCredentialPrefix = regexp.MustCompile(`(?i)\b(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)` + spaceClass + `*[:=]` + spaceClass + `*["']?$|\bbearer` + spaceClass + `+["']?$`)
 	trailingCloseParens = regexp.MustCompile(`\)*$`)
 	urlPlaceholder      = regexp.MustCompile(`(?i)\{\{SECRET_[A-Za-z0-9_]+\}\}`)
 	urlEmbeddedToken    = regexp.MustCompile(`(?i)(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|[0-9a-f]{40})`)

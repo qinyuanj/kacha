@@ -733,6 +733,29 @@
       ],
       "ts": "https://outer.test/?next=https://<已隐藏>@inner.test/hook&token=<已隐藏>",
       "go": "https://outer.test/?next=https://[REDACTED]@inner.test/hook&token=[REDACTED]"
+    },
+    {
+      "name": "普通字段名后缀 token 不误判跨 URL 凭据（对照）",
+      "text": "mytoken=https://public.test/models/foo?capability=image-generation",
+      "hidden": [],
+      "ts": "mytoken=https://public.test/models/foo?capability=image-generation",
+      "go": "mytoken=https://public.test/models/foo?capability=image-generation"
+    },
+    {
+      "name": "空格左边界后的 token 赋值跨 URL 继续隐藏",
+      "text": "备注 token=https://example.com/credential-value",
+      "hidden": [
+        "https://example.com/credential-value"
+      ],
+      "ts": "备注 token=<已隐藏>",
+      "go": "备注 token=[REDACTED]"
+    },
+    {
+      "name": "普通字段名后缀 bearer 不误判跨 URL 凭据（对照）",
+      "text": "The pallbearer https://example.test/articles/a?capability=image-generation",
+      "hidden": [],
+      "ts": "The pallbearer https://example.test/articles/a?capability=image-generation",
+      "go": "The pallbearer https://example.test/articles/a?capability=image-generation"
     }
   ],
   "repass_samples": [
