@@ -184,7 +184,7 @@ python packaging/ci_plan.py --base "$PLAN_BASE" --mode "$PLAN_MODE" --github-out
 - **传了 `--tasks`**：
   - `preflight(ROOT)` 与 `documentation_preflight(ROOT)` **始终执行**（包括 `--preflight --tasks docs`）；`dependencies_preflight(ROOT)` 仅当所选任务组与 `{"frontend", "build"}` 有交集时执行。预检失败在启动任何验证命令前返回非零（`2`）。
   - 预检通过后打印 **`文档与完整性预检：通过`**；`--preflight` 同时传入时只跑预检并返回 `0`。
-  - 汇总 `=== 汇总` 按 `COMMANDS` 规范顺序列出全部 **8 条** `verify.py` 命令：
+  - 汇总 `=== 汇总` 按规范顺序列出全部 **8 条** `verify.py` 命令，且汇总查找键与执行结果键由**同一个 `--base` 参数**构造（`--base` 非空时 `QUALITY` 行的命令与查找键都带 `--base`，绝不因静态无 `--base` 的 `COMMANDS` 键不匹配而误标 `未运行（计划未选择）`）：
     - 本次选中且执行过的：`通过` / `失败`（无 C 工具链时选中的 `-race` 标 `未运行`）；
     - 本次选中但因前置失败跳过的：**`未运行（前置失败）`**（`0.0s`，例如 Phase 1 失败后的后续选中命令、或 `CLIENT_TEST` 失败后的 `QUALITY`）；
     - 本次未被 `--tasks` 选中的：**`未运行（计划未选择）`**（`0.0s`，绝不打印 `通过`）。
@@ -249,7 +249,7 @@ gh workflow run "PR Verification" --repo qinyuanj/kacha --ref <要验证的分�
 3. **同一提交交替性能对照（至少五组 `auto` / `full`）**：
    - 选一个**非全量规则**的前端改动矩阵提交（`task_frontend=true`、`task_e2e=true` 或对应前端样本）作为代表样本（纯文档样本天然差异更大，前端样本是规格给定的 15% 基准门槛；也可附记纯文档对照）。先用 `mode=full` 预热缓存。
    - 在**同一提交 SHA** 上以独立并发组交替运行 `mode=auto` 与 `mode=full` 至少 5 组（`auto, full` 各至少 5 次），记录每个 run ID、结论、整 job 耗时、各步骤耗时与缓存命中情况，报告中位数、最小–最大范围与最长剩余步骤。
-   - 达标条件：前端样本整 job（或剩余步骤口径需在报告中明确且以工单「前端样本中位耗时」为准）中位耗时相对 `full` **至少降低 15%**，且两组耗时分布范围**不重叠**（节省幅度超过两侧波动范围；若范围重叠则结论为不可证实，不合入自动分档）。
+   - 达标条件：前端样本整 job 中位耗时相对 `full` **至少降低 15%**，且两组耗时分布范围**不重叠**（节省幅度超过两侧波动范围；若范围重叠则结论为不可证实，不合入自动分档）。
 4. **一键回滚方式（双向门，低成本回退）**：
    - 分档执行完全由 workflow 中 `Run planned verification against resolved base` 传入 `--tasks` 以及各安装/E2E 步骤的 `if: steps.plan.outputs...` 控制，不涉及分支保护 check 名称变更（始终是 `PR Verify`）或数据迁移。
    - 若发现路径漏配需要立即恢复全量：revert 第二阶段启用提交，或将 `Run planned verification against resolved base` 的 `python packaging/verify.py --base $env:PLAN_BASE --tasks $env:PLAN_TASKS` 改回不带 `--tasks` 的 `python packaging/verify.py --base $env:PLAN_BASE` 并去掉安装与 E2E 步骤的 `if`，即恢复每次全量安装与全量验证。`ci_plan.py` 判定规则与 `verify.py` 默认（未传 `--tasks`）行为不受影响。

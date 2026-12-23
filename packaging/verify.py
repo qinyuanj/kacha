@@ -454,6 +454,9 @@ def _run_chain(chain: list[list[str]], print_lock: threading.Lock) -> list[StepR
 def main(argv: list[str]) -> int:
     args, selected_groups = _parse_args(argv)
     phase1, phase2 = _build_plan(args.base, selected_groups)
+    # 汇总使用与执行计划相同的 --base 构造全部 8 条命令（如 QUALITY 带 --base），保证 results 键与实际 argv 完全一致。
+    all_phase1, all_phase2 = _build_plan(args.base, None)
+    summary_commands = [*all_phase1, *(command for chain in all_phase2 for command in chain)]
     if selected_groups is None:
         # 未传 --tasks：默认全量预检、执行与汇总行为完全不变
         code = preflight(ROOT) or dependencies_preflight(ROOT) or documentation_preflight(ROOT)
@@ -496,7 +499,7 @@ def main(argv: list[str]) -> int:
     print("\n=== 汇总", flush=True)
     if selected_groups is not None:
         print("文档与完整性预检：通过", flush=True)
-    for command in COMMANDS:
+    for command in summary_commands:
         result = results.get(tuple(command))
         if result is None:
             state, duration = "未运行（计划未选择）", 0.0
