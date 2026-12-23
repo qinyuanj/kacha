@@ -56,6 +56,8 @@ class TrackedTreeTest(unittest.TestCase):
             (["server/internal/api/handler.rs"], ["server/internal/api/handler.rs"]),
             (["client/src-tauri/tauri.conf.json"], ["client/src-tauri/tauri.conf.json"]),
             (["client/src-tauri/src/main.rs"], ["client/src-tauri/src/main.rs"]),
+            (["client/src-tauri/icons/icon.png"], ["client/src-tauri/icons/icon.png"]),
+            (["client/src-tauri/README.md"], ["client/src-tauri/README.md"]),
             (["Cargo.toml"], ["Cargo.toml"]),
             (["crates/foo/Cargo.toml"], ["crates/foo/Cargo.toml"]),
             (["Cargo.lock"], ["Cargo.lock"]),

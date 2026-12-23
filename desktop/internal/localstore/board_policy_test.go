@@ -9,7 +9,7 @@ import (
 
 // 共享画板策略契约（contracts/board-policy.json）由 TS 前端直接 import，
 // Go 本地存储常量无法编译期引用 JSON；这里直接比对编译后的常量值，
-// 任一端单独修改 archive_dir 或 default_board_title 都会使本测试失败。
+// Go 常量或 contracts/board-policy.json 任一方单独修改都会使本测试失败。
 func TestBoardPolicyMatchesSharedContract(t *testing.T) {
 	path := filepath.Join("..", "..", "..", "contracts", "board-policy.json")
 	data, err := os.ReadFile(path)
