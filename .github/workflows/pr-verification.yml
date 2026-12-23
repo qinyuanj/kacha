@@ -101,6 +101,28 @@ jobs:
             return $resolved.ToLowerInvariant()
           }
 
+          function Resolve-HexPrefixCommitSha([string]$HexInput) {
+            $lowerHex = $HexInput.ToLowerInvariant()
+            $out = git rev-parse "--disambiguate=$lowerHex" 2>$null
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "git rev-parse --disambiguate=$lowerHex 失败（退出码 $LASTEXITCODE）"
+              exit 1
+            }
+            $oids = @($out | ForEach-Object { "$_".Trim() } | Where-Object { $_ -ne '' })
+            if ($oids.Count -ne 1 -or $oids[0] -notmatch '^[0-9a-fA-F]{40}$') {
+              Write-Error "短 SHA/前缀 '$HexInput' 在对象库中匹配到 $($oids.Count) 个 OID（须恰好唯一匹配 1 个对象，拒绝同名 tag 劫持）"
+              exit 1
+            }
+            $oid = $oids[0].ToLowerInvariant()
+            $objType = (git cat-file -t $oid 2>$null | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or $objType -ne 'commit') {
+              Write-Error "对象 '$HexInput'（解析为 $oid）类型为 '$objType'，不是 commit"
+              exit 1
+            }
+            return $oid
+          }
+
+          $hexInput = $null
           if ($env:EVENT_NAME -eq 'pull_request') {
             $branchRef = $env:PR_BASE_REF
             if ([string]::IsNullOrWhiteSpace($branchRef) -or $branchRef.StartsWith('-') -or $branchRef -match '[\s~^:?*\[\\]') {
@@ -141,11 +163,11 @@ jobs:
               Invoke-StrictFetch "+${requested}:refs/remotes/ci-plan-dispatch/base"
               $fullRef = 'refs/remotes/ci-plan-dispatch/base'
             } elseif ($requested -match '^[0-9a-fA-F]{40}$') {
-              git rev-parse --verify --quiet "$requested`^{commit}" | Out-Null
-              if ($LASTEXITCODE -ne 0) {
+              $existing = @(git rev-parse "--disambiguate=$($requested.ToLowerInvariant())" 2>$null)
+              if ($LASTEXITCODE -ne 0 -or $existing.Count -eq 0) {
                 Invoke-StrictFetch $requested
               }
-              $fullRef = $requested.ToLowerInvariant()
+              $hexInput = $requested
             } else {
               if (Test-RemoteRef "refs/heads/${requested}") {
                 Invoke-StrictFetch "+refs/heads/${requested}:refs/remotes/origin/${requested}"
@@ -153,8 +175,8 @@ jobs:
               } elseif (Test-RemoteRef "refs/tags/${requested}") {
                 Invoke-StrictFetch "+refs/tags/${requested}:refs/tags/${requested}"
                 $fullRef = "refs/tags/${requested}"
-              } elseif ($requested -match '^[0-9a-fA-F]{7,40}$') {
-                $fullRef = $requested.ToLowerInvariant()
+              } elseif ($requested -match '^[0-9a-fA-F]{7,39}$') {
+                $hexInput = $requested
               } else {
                 Write-Error "无法解析比较基线 base_ref='$requested'（不是可获取的分支、标签或 commit SHA）"
                 exit 1
@@ -163,7 +185,12 @@ jobs:
           }
 
           # 固定为 40 位 commit SHA 传给 ci_plan.py 与 verify.py --base，彻底杜绝同名 tag 劫持缩写引用。
-          $baseSha = Get-CommitSha $fullRef
+          if ($null -ne $hexInput) {
+            $baseSha = Resolve-HexPrefixCommitSha $hexInput
+            $fullRef = $baseSha
+          } else {
+            $baseSha = Get-CommitSha $fullRef
+          }
           Write-Host "比较基线：$fullRef（固定提交 SHA $baseSha）；计划请求模式：$planMode（第一阶段仅报告计划，仍执行全量验证）"
           "PLAN_BASE=$baseSha" >> $env:GITHUB_ENV
           "PLAN_BASE_REF=$fullRef" >> $env:GITHUB_ENV

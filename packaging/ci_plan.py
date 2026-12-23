@@ -118,25 +118,45 @@ def _git(repo: Path, *args: str) -> bytes:
     return run.stdout
 
 
-def _resolve_commit(repo: Path, ref: str, label: str) -> str:
-    """解析引用为 commit SHA，避免裸分支名被同名 tag 劫持（refs/tags 在 git 默认 rev-parse 顺序中优先于 refs/heads）。
+def _resolve_hex_prefix(repo: Path, ref: str, label: str) -> str:
+    """只用对象库 OID 前缀消歧解析十六进制 SHA/短 SHA，不走 refs/tags 查找。
 
-    只把构造出的完整 refs/... 或 40 位 SHA 交给 rev-parse，不把用户输入原样作为 revision 表达式求值。
+    git rev-parse <hex>^{commit} 会优先匹配同名本地 tag（tag 指向别的 commit 时被劫持）。
+    这里用 `git rev-parse --disambiguate=<lowerHex>`（只查对象库 OID），要求恰好唯一 1 个匹配且类型为 commit。
+    """
+    lower = ref.lower()
+    raw = _git(repo, "rev-parse", f"--disambiguate={lower}")
+    oids = [line.strip() for line in raw.decode("ascii", errors="strict").splitlines() if line.strip()]
+    if len(oids) != 1 or not SHA_RE.fullmatch(oids[0]):
+        raise PlanError(
+            f"{label}短 SHA/前缀 {ref} 在对象库中匹配到 {len(oids)} 个 OID"
+            f"（必须恰好唯一匹配 1 个对象，同名 tag 不计入；请提供 40 位完整 SHA 或完整分支/tag 引用）"
+        )
+    oid = oids[0]
+    obj_type = _git(repo, "cat-file", "-t", oid).decode("ascii", errors="strict").strip()
+    if obj_type != "commit":
+        raise PlanError(f"{label}短 SHA/前缀 {ref}（解析为对象 {oid}）类型为 {obj_type!r}，不是 commit")
+    return oid
+
+
+def _resolve_commit(repo: Path, ref: str, label: str) -> str:
+    """解析引用为 commit SHA，避免裸分支名/短 SHA 被同名 tag 劫持。
+
+    只把构造出的完整 refs/... 交给 rev-parse，不把用户输入原样作为 revision 表达式求值；
+    7–40 位十六进制输入一律走对象库 OID 前缀消歧。
     """
     if not ref or ref.startswith("-") or any(ord(ch) < 32 or ch.isspace() for ch in ref):
         raise PlanError(f"{label}引用无效：{ref!r}")
+    if HEX_SHA_PREFIX_RE.fullmatch(ref):
+        return _resolve_hex_prefix(repo, ref, label)
     if ref == "HEAD":
         candidates = ["HEAD"]
-    elif SHA_RE.fullmatch(ref.lower()):
-        candidates = [ref.lower()]
     elif ref.startswith("refs/"):
         candidates = [ref]
     elif ref.startswith("origin/"):
         candidates = [f"refs/remotes/{ref}"]
     else:
         candidates = [f"refs/heads/{ref}", f"refs/remotes/{ref}", f"refs/tags/{ref}"]
-        if HEX_SHA_PREFIX_RE.fullmatch(ref):
-            candidates.append(ref)
     for candidate in candidates:
         try:
             raw = _git(repo, "rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}")
@@ -290,7 +310,7 @@ def build_plan(repo: Path, base: str, head: str, requested_mode: str = "auto") -
     if not merge_base_raw:
         raise PlanError(f"{base} 与 {head} 没有共同祖先（merge-base 为空）")
     merge_base = merge_base_raw[0]
-    raw = _git(repo, "diff", "--raw", "-z", "-M", "--no-ext-diff", "--no-textconv",
+    raw = _git(repo, "diff", "--raw", "-z", "-M", "--ignore-submodules=none", "--no-ext-diff", "--no-textconv",
                merge_base, head_sha, "--")
     # 每条记录格式：":<src_mode> <dst_mode> <src_sha> <dst_sha> <status>\0<path1>\0[<path2>\0]"（-z 下路径间用 NUL 分隔）。
     tokens = raw.decode("utf-8", errors="strict").split("\0")

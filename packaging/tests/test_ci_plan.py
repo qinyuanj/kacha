@@ -884,6 +884,143 @@ class RefDisambiguationTest(unittest.TestCase):
             self.assertEqual(plan_short["base_sha"], base)
             self.assertEqual(plan_short["merge_base"], base)
 
+    def test_short_sha_uses_object_prefix_not_same_named_tag(self):
+        """7–39 位短 SHA 只按对象库 OID 前缀解析（rev-parse --disambiguate）：
+
+        构造本地小写 tag 名 == 目标 commit 的 8 位短 SHA、却指向另一个 commit，验证传大写短 SHA
+        仍解析到目标 commit 本身而非同名 tag 指向的 commit。
+        """
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            target = repo.commit({"client/src/target.ts": "export const target = 1;\n"})
+            decoy = repo.commit({"docs/decoy.md": "# decoy\n"})
+            prefix8 = target[:8]
+            # 本地 tag 名恰好等于 target 的 8 位小写短 SHA，但指向 decoy
+            repo.git("tag", prefix8, decoy)
+
+            for candidate in (prefix8, prefix8.upper()):
+                with self.subTest(candidate=candidate):
+                    plan = repo.plan_json("--base", candidate, "--head", target)
+                    self.assertEqual(plan["base_sha"], target, plan)
+                    self.assertEqual(plan["merge_base"], target, plan)
+                    # target..target 空 diff 回退 full，与 decoy..target 完全不同
+                    self.assertEqual(plan["mode"], "full")
+
+            # 40 位完整 SHA 同样不接受同名 tag 劫持（构造 tag 名 == 40 位 SHA 指向 decoy）
+            repo.git("tag", target, decoy)
+            plan40 = repo.plan_json("--base", target, "--head", target)
+            self.assertEqual(plan40["base_sha"], target)
+            self.assertEqual(plan40["head_sha"], target)
+
+            # 前缀指向 blob（非 commit），即使存在同名 tag 指向合法 commit 也必须拒绝而非被 tag 劫持
+            blob_sha = repo.git("hash-object", "-w", "README.md").stdout.strip() if (repo.root / "README.md").exists() else None
+            if blob_sha is None:
+                (repo.root / "note.bin").write_bytes(b"plain blob payload\n")
+                repo.git("add", "note.bin")
+                blob_sha = repo.git("hash-object", "-w", "note.bin").stdout.strip()
+            blob_short = blob_sha[:8]
+            repo.git("tag", blob_short, target)  # 同名 tag 指向合法 commit target
+            proc = repo.run_plan("--base", blob_short, "--head", target, "--format", "json")
+            self.assertNotEqual(proc.returncode, 0, f"blob 前缀不得被同名 tag 劫持成 commit：{proc.stdout}")
+            self.assertEqual(proc.stdout, "")
+
+            # 7 位短前缀在对象库中匹配到 2 个不同 OID（歧义）：即使有同名 tag 指向 commit 也必须拒绝
+            seen: dict[str, bytes] = {}
+            pair: tuple[bytes, bytes] | None = None
+            for i in range(200000):
+                data = f"collision-{i}".encode("ascii")
+                header = f"blob {len(data)}\0".encode("ascii")
+                oid = hashlib.sha1(header + data).hexdigest()
+                if oid[:7] in seen and seen[oid[:7]] != data:
+                    pair = (seen[oid[:7]], data)
+                    ambig_prefix = oid[:7]
+                    break
+                seen[oid[:7]] = data
+            self.assertIsNotNone(pair, "200000 次尝试内应找到 7 位十六进制 blob OID 前缀碰撞")
+            b1 = subprocess.run(
+                ["git", "hash-object", "-w", "--stdin"], cwd=repo.root, env=clean_env(),
+                input=pair[0], capture_output=True, check=True,
+            ).stdout.decode("ascii").strip()
+            b2 = subprocess.run(
+                ["git", "hash-object", "-w", "--stdin"], cwd=repo.root, env=clean_env(),
+                input=pair[1], capture_output=True, check=True,
+            ).stdout.decode("ascii").strip()
+            self.assertNotEqual(b1, b2)
+            self.assertTrue(b1.startswith(ambig_prefix) and b2.startswith(ambig_prefix))
+            repo.git("tag", ambig_prefix, target)  # 同名 tag 指向合法 commit，也不得掩盖对象库歧义
+
+            proc_ambig = repo.run_plan("--base", ambig_prefix, "--head", target, "--format", "json")
+            self.assertNotEqual(proc_ambig.returncode, 0, f"歧义短前缀必须非零退出：{proc_ambig.stdout}")
+            self.assertEqual(proc_ambig.stdout, "")
+
+
+class SubmoduleIgnoreConfigTest(unittest.TestCase):
+    def test_gitlink_change_detected_despite_diff_and_gitmodules_ignore_all(self):
+        """仓库配置 diff.ignoreSubmodules=all 与 .gitmodules ignore=all 时，gitlink 改动也不能被隐藏。
+
+        同时改普通文档 docs/a.md 与 160000 gitlink 指针：公开 CLI 必须因 non_regular_file 返回 full，
+        绝不能因 gitlink 被配置忽略而误判成纯文档 docs。
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            c1 = repo.commit({"README.md": "base\n"})
+            other = repo.commit({"README.md": "other\n"})
+            repo.git("switch", "-C", "sub-work", c1)
+            repo.git("config", "diff.ignoreSubmodules", "all")
+
+            # 干净构造 base（含 gitlink + .gitmodules + docs/a.md）
+            repo.git("update-index", "--add", "--cacheinfo", f"160000,{c1},sub/mod")
+            (repo.root / ".gitmodules").write_text(
+                '[submodule "sub/mod"]\n\tpath = sub/mod\n\turl = https://example.invalid/sub.git\n\tignore = all\n',
+                encoding="utf-8",
+            )
+            (repo.root / "docs").mkdir(exist_ok=True)
+            (repo.root / "docs" / "a.md").write_text("v1\n", encoding="utf-8")
+            repo.git("add", ".gitmodules", "docs/a.md")
+            repo.git("update-index", "--add", "--cacheinfo", f"160000,{c1},sub/mod")
+            repo.git("commit", "--no-gpg-sign", "--allow-empty", "-m", "base with gitlink and docs/a.md")
+            base = repo.git("rev-parse", "HEAD").stdout.strip()
+
+            # 下一步：只改普通文档 docs/a.md + 移动 gitlink 指针（也验证 diff 不为空）
+            (repo.root / "docs" / "a.md").write_text("v2\n", encoding="utf-8")
+            repo.git("add", "docs/a.md")
+            repo.git("update-index", "--cacheinfo", f"160000,{other},sub/mod")
+            repo.git("commit", "--no-gpg-sign", "-m", "doc + gitlink bump")
+            tip = repo.git("rev-parse", "HEAD").stdout.strip()
+
+            # 反证：不加 --ignore-submodules=none 的原生 git diff 只看见 docs/a.md，完全漏掉 sub/mod gitlink
+            plain_diff = repo.git("diff", "--raw", "-z", "-M", base, tip, "--").stdout
+            self.assertIn("docs/a.md", plain_diff)
+            self.assertNotIn("sub/mod", plain_diff, "前提校验失败：无 --ignore-submodules=none 时 git diff 应隐藏 gitlink")
+
+            # 直接验证去掉 --ignore-submodules=none 后判定器确实把该提交误判成纯文档 docs（证明测试非恒真）
+            source = CI_PLAN.read_text(encoding="utf-8")
+            self.assertEqual(source.count('"--ignore-submodules=none"'), 1)
+            mutated_script = Path(tmp) / "ci_plan_without_ignore_none.py"
+            mutated_script.write_text(source.replace('"--ignore-submodules=none", ', ""), encoding="utf-8")
+            mutated = subprocess.run(
+                [sys.executable, str(mutated_script), "--base", base, "--head", tip, "--format", "json"],
+                cwd=repo.root, env=clean_env(), capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(mutated.returncode, 0, mutated.stderr)
+            self.assertEqual(
+                json.loads(mutated.stdout)["mode"], "docs",
+                "反事实检查：撤掉 --ignore-submodules=none 后计划应退化为错误的纯文档 docs 模式",
+            )
+
+            # 公开 CLI 必须穿透 ignore 配置看到 gitlink 160000，并整份回退 full
+            plan = repo.plan_json("--base", base, "--head", tip)
+            self.assertEqual(plan["mode"], "full", plan)
+            self.assertEqual(plan["tasks"], ALL_TASKS)
+            sub_entries = [e for e in plan["entries"] if e["path"] == "sub/mod"]
+            self.assertTrue(sub_entries, f"entries 中应包含 sub/mod gitlink 变更：{plan['entries']}")
+            self.assertEqual(sub_entries[0]["rule"], "non_regular_file")
+            self.assertEqual(sub_entries[0]["src_mode"], "160000")
+            self.assertEqual(sub_entries[0]["dst_mode"], "160000")
+            self.assertIn("docs/a.md", [e["path"] for e in plan["entries"]])
+
 
 if __name__ == "__main__":
     unittest.main()

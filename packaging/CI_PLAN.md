@@ -47,14 +47,18 @@
 
 判定算法：**先对每个分类路径应用全量规则；有任一全量/未知命中（或空 diff、`mode=full`）则整份 `full`；否则对其余路径贡献的任务组取并集。**
 
-路径与文件模式输入来自 `git -c core.quotepath=false diff --raw -z -M --no-ext-diff --no-textconv <merge_base> <head_sha> --`（每条记录形如 `:<src_mode> <dst_mode> <src_sha> <dst_sha> <status>\0<path>\0[<new_path>\0]`）：
+路径与文件模式输入来自 `git -c core.quotepath=false diff --raw -z -M --ignore-submodules=none --no-ext-diff --no-textconv <merge_base> <head_sha> --`（每条记录形如 `:<src_mode> <dst_mode> <src_sha> <dst_sha> <status>\0<path>\0[<new_path>\0]`）：
 
 - 用三点语义（`merge-base(base, head)` 到 `head`），基线分支在分叉后新增的无关提交不会混入 PR 改动。
 - `-z`（NUL 分隔）加 `core.quotepath=false`：含空格、中文等非 ASCII 的路径不会被加引号或八进制转义，也不会在空格处截断。
 - 不按磁盘文件是否存在过滤：已删除（`D`）的文件照常参与分类。
 - 重命名（`R*`，同时兼容 `C*`）：旧路径与新路径**各自独立分类**，JSON `entries` 分别给出 `path_role: "old" | "new"` 与 `other_path`（对端路径）。旧路径未知或新路径未知都会触发全量；跨类重命名把新旧两类任务都并入候选并集。
 - **文件类型与非普通文件（高于路径规则）**：凡状态为 `T`（类型变化，`rule = type_change`），或任一侧 mode 不在普通文件集合 `{'000000', '100644', '100755'}` 内（`120000` 符号链接、`160000` 子模块/gitlink 及其他非普通模式，`rule = non_regular_file`；`000000` 仅允许出现在新增/删除的空侧），无论路径看似 `.md` 文档还是 `client/src` 源码，都**整份计划强制回退 `full`**。普通权限位变化 `100644 ↔ 100755`（状态仍为 `M`）不属于非普通文件，正常走分档。每条 `entries` 都记录 `src_mode` 与 `dst_mode`。
-- **引用解析防同名 tag 劫持**：`ci_plan.py` 不直接用裸引用名做 `git rev-parse`（git 默认 `refs/tags/` 优先于 `refs/heads/`，同名 tag 会劫持裸分支名）。解析顺序：40 位十六进制 SHA 精确解析；`refs/...` 按完整 ref 解析；`origin/<b>` 解析为 `refs/remotes/origin/<b>`；其他裸名 `<b>` 依次尝试 `refs/heads/<b>`、`refs/remotes/<b>`、`refs/tags/<b>`（分支优先于 tag）。
+- **`--ignore-submodules=none` 防配置吞掉子模块变更**：仓库本地 `git config diff.ignoreSubmodules all` 或 `.gitmodules` 的 `ignore = all` 会让默认 `git diff` 把 gitlink（`160000`）指针变更隐藏起来；显式传 `--ignore-submodules=none` 后 `sub/mod` 的 `160000→160000`（状态 `M`）仍会出现在 `--raw` 输出中并命中 `non_regular_file` 全量回退。
+- **引用解析防同名 tag 劫持**：`ci_plan.py` 不直接用用户输入的引用名做通用 `git rev-parse <ref>^{commit}`（git 默认 `refs/tags/` 优先于 `refs/heads/`，连 7–39 位短十六进制字符串都会被同名本地 tag 劫持）。解析顺序：
+  - **7–40 位十六进制字符串（不分大小写）**：一律走只匹配对象库 OID 的 `git rev-parse --disambiguate=<lowerHex>`，要求**恰好唯一匹配 1 个** 40 位 OID，且 `git cat-file -t <oid>` 为 `commit`（不是 tag 对象）；匹配 0 个、匹配多个（歧义）或对象类型不是 `commit`（如 blob/tree/tag）均明确失败（退出码 `2`），绝不查 tag。因此本地存在 `tag <短SHA>` 指向其他 commit 也不会劫持结果。
+  - `refs/...`：按完整 ref 解析；`origin/<b>`：解析为 `refs/remotes/origin/<b>`。
+  - 其他裸名 `<b>`：依次尝试 `refs/heads/<b>`、`refs/remotes/<b>`、`refs/tags/<b>`（分支优先于 tag，且只把完整 refs 路径传给 `rev-parse`）。
 
 ### 3.1 第一步：全量回退规则（顺序即优先级，命中即返回）
 
@@ -191,8 +195,9 @@ python packaging/ci_plan.py --base "$PLAN_BASE" --mode "$PLAN_MODE" --github-out
     - `origin/<b>` 或 `refs/heads/<b>`：严格 fetch `+refs/heads/<b>:refs/remotes/origin/<b>` → `refs/remotes/origin/<b>`；
     - `refs/tags/<t>`：严格 fetch `+refs/tags/<t>:refs/tags/<t>` → `refs/tags/<t>`（并校验其 peel 到 commit，tag 指向 blob/tree 直接失败）；
     - 其他 `refs/...`：严格 fetch 到独立远端跟踪 ref `refs/remotes/ci-plan-dispatch/base`（避免与当前 checkout 的本地分支同名冲突）；
-    - 40 位十六进制 SHA：本地不存在时严格 `git fetch --no-tags origin <sha>`（fetch 失败立即非零退出）；
-    - 裸名 `<name>`：先用 `git ls-remote --exit-code origin refs/heads/<name>` 精确查询远端分支（退出码 `0` 存在、`2` 不存在、**其他退出码视为网络/远端错误立即失败**），分支存在则严格 fetch 分支；分支不存在再同样查询远端 tag `refs/tags/<name>`；都不是分支/标签时若是 `7..40` 位十六进制则按短 SHA 处理（本地完整历史查找，不跨命名空间猜 tag）；全不匹配立即失败，不回退默认分支。
+    - 40 位十六进制 SHA：本地对象库不存在时严格 `git fetch --no-tags origin <sha>`（fetch 失败立即非零退出），随后按下方十六进制对象前缀规则解析；
+    - 裸名 `<name>`：先用 `git ls-remote --exit-code origin refs/heads/<name>` 精确查询远端分支（退出码 `0` 存在、`2` 不存在、**其他退出码视为网络/远端错误立即失败**），分支存在则严格 fetch 分支；分支不存在再同样查询远端 tag `refs/tags/<name>`；都不是分支/标签时若是 `7..39` 位十六进制则按对象前缀处理；全不匹配立即失败，不回退默认分支。
+    - **所有十六进制输入（7–40 位，含短 SHA）**统一经 `Resolve-HexPrefixCommitSha`：`git rev-parse --disambiguate=<lowerHex>` 只匹配对象库 OID（不查 tag），要求恰好唯一 1 个 40 位 OID 且 `git cat-file -t <oid>` 为 `commit`；0 个、多个（歧义）或非 commit 一律 `exit 1`。
   - 解析出的完整 ref（`PLAN_BASE_REF`）统一经 `git rev-parse --verify` 固化为 40 位 SHA `PLAN_BASE`；后续 `ci_plan.py --base $PLAN_BASE` 与 `python packaging/verify.py --base $PLAN_BASE`（含 `quality.py --base`）**全部接收固定 40 位 SHA**，同名 tag 无法劫持。
 - 计划报告步骤（`id: plan`）运行一次 `ci_plan.py --github-output`，打印模式/任务/命中原因并写 Job Summary；之后 `verify.py --base $env:PLAN_BASE`（质量门禁基线仍是实际目标分支的 merge-base，LCOV 复用不变，US 28、29）与 Playwright Chromium E2E **无条件执行**。
 
