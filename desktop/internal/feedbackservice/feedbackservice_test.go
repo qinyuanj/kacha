@@ -1,11 +1,16 @@
 package feedbackservice
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qinyuanj/kacha/desktop/internal/feedbackauth"
 )
@@ -72,5 +77,78 @@ func TestFeedbackSendAuthRedactionAndDedup(t *testing.T) {
 	// 2 分钟内重复提交返回 duplicate
 	if dup := svc.Send(spec); dup.Kind != "duplicate" {
 		t.Fatalf("dup = %+v", dup)
+	}
+}
+
+type oauthMemStore struct{ v string }
+
+func (s *oauthMemStore) Load() (string, error) { return s.v, nil }
+func (s *oauthMemStore) Save(v string) error   { s.v = v; return nil }
+func (s *oauthMemStore) Delete() error         { s.v = ""; return nil }
+
+func testAccessJWT(exp int64) string {
+	payload := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, exp)))
+	return "eyJhbGciOiJub25lIn0." + payload + ".sig"
+}
+
+func TestSendWithExpiredOAuthTokenRefreshesInsteadOfUnauthorized(t *testing.T) {
+	now := time.Now()
+	expiredToken := testAccessJWT(now.Add(-time.Hour).Unix())
+	freshToken := testAccessJWT(now.Add(time.Hour).Unix())
+	var authedIssues int
+
+	mux := http.NewServeMux()
+	gitea := httptest.NewServer(mux)
+	defer gitea.Close()
+	mux.HandleFunc("/login/oauth/access_token", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		w.Header().Set("Content-Type", "application/json")
+		if r.FormValue("grant_type") == "refresh_token" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": freshToken, "refresh_token": "rt-2", "expires_in": 3600})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": expiredToken, "refresh_token": "rt-1", "expires_in": -3600})
+	})
+	mux.HandleFunc("/api/v1/repos/org/repo/labels", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	})
+	mux.HandleFunc("/api/v1/repos/org/repo/issues", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "token "+freshToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "invalid username, password or token"})
+			return
+		}
+		authedIssues++
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"number": 42, "html_url": "http://gitea/issues/42"})
+	})
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	authSvc := feedbackauth.New(feedbackauth.Config{
+		GiteaBase: gitea.URL, RedirectURL: "http://" + addr + "/callback",
+		ClientID: "kacha-client", Store: &oauthMemStore{},
+		OpenBrowser: func(string) error { return nil }, HTTPClient: gitea.Client(),
+	})
+	t.Cleanup(func() { _ = authSvc.Reset() })
+
+	start := authSvc.Start()
+	u, _ := url.Parse(start.URL)
+	resp, err := gitea.Client().Get("http://" + addr + "/callback?code=abc&state=" + url.QueryEscape(u.Query().Get("state")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+
+	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", Auth: authSvc, HTTPClient: gitea.Client()})
+	out := svc.Send(Spec{Category: "bug", Body: "崩溃反馈"})
+	if !out.OK || out.Number != 42 || authedIssues != 1 {
+		t.Fatalf("Send with expired OAuth token = %+v, authedIssues=%d, want success #42 without token error", out, authedIssues)
 	}
 }

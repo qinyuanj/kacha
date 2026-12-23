@@ -7,12 +7,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,11 +30,82 @@ const (
 	MessageAuthorized   = "已完成 Gitea 授权"
 	MessagePending      = "正在浏览器里完成 Gitea 授权"
 	MessageUnauthorized = "尚未完成 Gitea 授权"
+	MessageExpired      = "Gitea 授权已过期或已失效，请重新授权"
 	MessageBusy         = "授权窗口已经打开，请在浏览器里完成"
 	MessageFailed       = "Gitea 授权失败，请重试"
 )
 
-var ErrUnsupported = errors.New("当前平台不支持本机凭据保护")
+const tokenExpirySkew = 30 * time.Second
+
+var (
+	ErrUnsupported  = errors.New("当前平台不支持本机凭据保护")
+	errTokenExpired = errors.New("Gitea token 已过期")
+)
+
+type oauthCredential struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token,omitempty"`
+	ExpiresAt    int64  `json:"expires_at,omitempty"`
+}
+
+type tokenEndpointError struct{ status int }
+
+func (e *tokenEndpointError) Error() string {
+	return fmt.Sprintf("token endpoint returned HTTP %d", e.status)
+}
+
+func jwtExpiry(token string) int64 {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return 0
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return 0
+	}
+	var claims struct {
+		Exp int64 `json:"exp"`
+	}
+	if json.Unmarshal(raw, &claims) != nil {
+		return 0
+	}
+	return claims.Exp
+}
+
+func parseCredential(raw string) oauthCredential {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return oauthCredential{}
+	}
+	var cred oauthCredential
+	if strings.HasPrefix(trimmed, "{") && json.Unmarshal([]byte(trimmed), &cred) == nil && cred.AccessToken != "" {
+		if cred.ExpiresAt == 0 {
+			cred.ExpiresAt = jwtExpiry(cred.AccessToken)
+		}
+		return cred
+	}
+	return oauthCredential{AccessToken: trimmed, ExpiresAt: jwtExpiry(trimmed)}
+}
+
+func encodeCredential(cred oauthCredential) (string, error) {
+	raw, err := json.Marshal(cred)
+	return string(raw), err
+}
+
+func accessUsable(cred oauthCredential, now time.Time) bool {
+	if strings.TrimSpace(cred.AccessToken) == "" {
+		return false
+	}
+	return cred.ExpiresAt == 0 || now.Add(tokenExpirySkew).Unix() < cred.ExpiresAt
+}
+
+func refreshUsable(cred oauthCredential, now time.Time) bool {
+	if cred.RefreshToken == "" {
+		return false
+	}
+	exp := jwtExpiry(cred.RefreshToken)
+	return exp == 0 || now.Add(tokenExpirySkew).Unix() < exp
+}
 
 type Status struct {
 	Authorized bool   `json:"authorized"`
@@ -73,6 +146,7 @@ type Service struct {
 	cfg     Config
 	store   tokenStore
 	mu      sync.Mutex
+	tokenMu sync.Mutex
 	pending *pendingAuth
 }
 
@@ -113,23 +187,93 @@ func (s *Service) currentStore() tokenStore {
 }
 
 func (s *Service) Token() (string, error) {
-	return s.currentStore().Load()
+	s.tokenMu.Lock()
+	defer s.tokenMu.Unlock()
+
+	cred, err := s.loadCredential()
+	if err != nil {
+		return "", err
+	}
+	now := time.Now()
+	if accessUsable(cred, now) {
+		return cred.AccessToken, nil
+	}
+	if !refreshUsable(cred, now) {
+		return "", errTokenExpired
+	}
+	updated, err := s.requestToken(s.refreshForm(cred.RefreshToken))
+	if err != nil {
+		var endpointErr *tokenEndpointError
+		if errors.As(err, &endpointErr) && endpointErr.status >= 400 && endpointErr.status < 500 {
+			_ = s.currentStore().Delete()
+		}
+		return "", err
+	}
+	if updated.RefreshToken == "" {
+		updated.RefreshToken = cred.RefreshToken
+	}
+	if err := s.saveCredential(updated); err != nil {
+		return "", err
+	}
+	return updated.AccessToken, nil
+}
+
+func (s *Service) loadCredential() (oauthCredential, error) {
+	raw, err := s.currentStore().Load()
+	if err != nil {
+		return oauthCredential{}, err
+	}
+	return parseCredential(raw), nil
+}
+
+func (s *Service) saveCredential(cred oauthCredential) error {
+	raw, err := encodeCredential(cred)
+	if err != nil {
+		return err
+	}
+	return s.currentStore().Save(raw)
+}
+
+func (s *Service) localAuthorized() bool {
+	cred, err := s.loadCredential()
+	if err != nil {
+		return false
+	}
+	now := time.Now()
+	return accessUsable(cred, now) || refreshUsable(cred, now)
+}
+
+func (s *Service) StoredSecrets() []string {
+	cred, err := s.loadCredential()
+	if err != nil {
+		return nil
+	}
+	var secrets []string
+	if cred.AccessToken != "" {
+		secrets = append(secrets, cred.AccessToken)
+	}
+	if cred.RefreshToken != "" {
+		secrets = append(secrets, cred.RefreshToken)
+	}
+	return secrets
 }
 
 func (s *Service) Status() Status {
-	if token, err := s.Token(); err == nil && token != "" {
+	if s.localAuthorized() {
 		return Status{Authorized: true, Message: MessageAuthorized}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if p := s.pending; p != nil {
-		if p.finished {
-			if p.err != nil {
-				return Status{Message: MessageFailed}
-			}
-			return Status{Authorized: true, Message: MessageAuthorized}
+		if !p.finished {
+			return Status{Pending: true, Message: MessagePending}
 		}
-		return Status{Pending: true, Message: MessagePending}
+		if p.err != nil {
+			return Status{Message: MessageFailed}
+		}
+	}
+	if cred, err := s.loadCredential(); err == nil && cred.AccessToken != "" {
+		return Status{Message: MessageExpired}
 	}
 	return Status{Message: MessageUnauthorized}
 }
@@ -150,11 +294,13 @@ func (s *Service) Reset() error {
 		}
 		<-p.closed
 	}
+	s.tokenMu.Lock()
+	defer s.tokenMu.Unlock()
 	return s.currentStore().Delete()
 }
 
 func (s *Service) Start() Start {
-	if token, err := s.Token(); err == nil && token != "" {
+	if s.localAuthorized() {
 		return Start{OK: true, Message: MessageAuthorized}
 	}
 	s.mu.Lock()
@@ -164,7 +310,7 @@ func (s *Service) Start() Start {
 		<-closed
 		s.mu.Lock()
 	}
-	if token, err := s.Token(); err == nil && token != "" {
+	if s.localAuthorized() {
 		s.mu.Unlock()
 		return Start{OK: true, Message: MessageAuthorized}
 	}
@@ -294,7 +440,7 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request, p *pendingAut
 	verifier := p.verifier
 	s.mu.Unlock()
 
-	token, err := s.exchange(code, verifier)
+	cred, err := s.requestToken(s.codeForm(code, verifier))
 	if err != nil {
 		s.finish(p, err)
 		http.Error(w, "换取授权失败，请关闭窗口后重试", http.StatusBadGateway)
@@ -307,7 +453,7 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request, p *pendingAut
 		http.Error(w, "授权状态不匹配", http.StatusBadRequest)
 		return
 	}
-	if err := s.currentStore().Save(token); err != nil {
+	if err := s.saveCredential(cred); err != nil {
 		s.finish(p, err)
 		http.Error(w, "保存本机授权失败", http.StatusInternalServerError)
 		return
@@ -318,39 +464,76 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request, p *pendingAut
 }
 
 func (s *Service) exchange(code, verifier string) (string, error) {
+	cred, err := s.requestToken(s.codeForm(code, verifier))
+	if err != nil {
+		return "", err
+	}
+	return cred.AccessToken, nil
+}
+
+func (s *Service) codeForm(code, verifier string) url.Values {
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", code)
 	form.Set("client_id", s.cfg.ClientID)
 	form.Set("redirect_uri", s.cfg.RedirectURL)
 	form.Set("code_verifier", verifier)
+	return form
+}
+
+func (s *Service) refreshForm(refreshToken string) url.Values {
+	form := url.Values{}
+	form.Set("grant_type", "refresh_token")
+	form.Set("refresh_token", refreshToken)
+	form.Set("client_id", s.cfg.ClientID)
+	return form
+}
+
+func (s *Service) requestToken(form url.Values) (oauthCredential, error) {
 	endpoint := strings.TrimRight(s.cfg.GiteaBase, "/") + "/login/oauth/access_token"
 	req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", err
+		return oauthCredential{}, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	resp, err := s.cfg.HTTPClient.Do(req)
 	if err != nil {
-		return "", err
+		return oauthCredential{}, err
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", errors.New("token endpoint rejected code")
+		return oauthCredential{}, &tokenEndpointError{status: resp.StatusCode}
 	}
+	return parseTokenResponse(data)
+}
+
+func parseTokenResponse(data []byte) (oauthCredential, error) {
 	var jsonResponse struct {
-		AccessToken string `json:"access_token"`
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		ExpiresIn    int64  `json:"expires_in"`
 	}
 	if json.Unmarshal(data, &jsonResponse) == nil && jsonResponse.AccessToken != "" {
-		return jsonResponse.AccessToken, nil
+		return buildCredential(jsonResponse.AccessToken, jsonResponse.RefreshToken, jsonResponse.ExpiresIn), nil
 	}
 	formResponse, err := url.ParseQuery(string(data))
 	if err == nil && formResponse.Get("access_token") != "" {
-		return formResponse.Get("access_token"), nil
+		expiresIn, _ := strconv.ParseInt(formResponse.Get("expires_in"), 10, 64)
+		return buildCredential(formResponse.Get("access_token"), formResponse.Get("refresh_token"), expiresIn), nil
 	}
-	return "", errors.New("token endpoint returned no access token")
+	return oauthCredential{}, errors.New("token endpoint returned no access token")
+}
+
+func buildCredential(accessToken, refreshToken string, expiresIn int64) oauthCredential {
+	cred := oauthCredential{AccessToken: accessToken, RefreshToken: refreshToken}
+	if expiresIn != 0 {
+		cred.ExpiresAt = time.Now().Add(time.Duration(expiresIn) * time.Second).Unix()
+	} else {
+		cred.ExpiresAt = jwtExpiry(accessToken)
+	}
+	return cred
 }
 
 func (s *Service) finish(p *pendingAuth, err error) {

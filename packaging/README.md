@@ -29,6 +29,7 @@ python packaging\build_desktop.py
 ## 反馈直连与发布资产（#260）
 
 反馈保留本机 Gitea OAuth2 + PKCE 一键授权，token 由 Windows DPAPI 保护，React 页面只读取授权状态。发送时桌面 Go 服务读取本机 token，直接向 `http://lzxsvn:3000` 的 `qinyuanj/kacha-feedback` 创建 issue、上传附件并回写链接，不再经过 `lzxsvn:3005` 或任何远端应用中继。
+access token 有效期约 1 小时，过期后 Go 服务用同一受保护存储中的 refresh token 自动续期并轮换凭据；旧版只存 access token 且已过期、或 refresh token 被拒绝时，授权状态回到未授权/已失效，界面可直接重新一键授权，发送遇到 401/403 的回执页也提供「重新授权 Gitea」入口。
 
 debug/release 都不再构建 `feedbackrelay.exe`，发布资产只包含桌面安装器、更新签名、更新描述与 `SHA256SUMS`。中继部署脚本、nssm 环境与中继地址设置已移除；旧设置中的 `feedback_relay_url` 在读取时丢弃。真实 token、密码、凭据文件不写入仓库、更新说明、测试夹具或客户端产物。
 
