@@ -4,12 +4,12 @@ import { syncAutoRatios } from "./autoRatio";
 import { base64Of, base64ToBytes } from "./base64";
 import { BOARD_EXTENSION, newBoard, openBoard, parseBoard, runCopies, serializeBoard, uniqueBoardFileName, type Board, type PromptNode } from "./board";
 import { bySizeDescending, sizeTier } from "./boardSize";
-import { BUILTIN_TABLE, effectiveTable, findModel, isRetiredModel, modelsByTier, RETIRED_LITE_MODEL } from "./capabilities";
+import { BUILTIN_TABLE, effectiveTable, findModel, isRetiredModel, mediaTypeOf, modelsByMediaAndTier, modelsByTier, parseCapabilityTable, RETIRED_LITE_MODEL, type ModelCapability } from "./capabilities";
 import { cardDropConnection, dragCreateItems } from "./dragCreate";
 import { changeClass, continueEditingChange, editBoard, type BoardChange } from "./edit";
 import { errorText } from "./errors";
 import { expandedTasks, forgetOnSelectionChange, toggleExpanded } from "./expand";
-import { canConnect, connect, forkPrompt, imageSources, moveImagePort, promptText, removeNodes, sourceLayerRecord, splitReferenceRefusal, workflowOf } from "./graph";
+import { canConnect, connect, forkPrompt, imageSources, moveImagePort, promptText, removeNodes, sourceLayerRecord, splitReferenceRefusal, taskPorts, workflowOf } from "./graph";
 import { emptyHistory, recordChange, redo, redoLabel, undo, undoLabel } from "./history";
 import { newId } from "./ids";
 import { addAsReference, addAsReferenceTarget, continueEditing, copySelection, lineage, pasteClip } from "./iterate";
@@ -20,6 +20,8 @@ import { connectablePorts, edgeClassName, portDragClassName } from "./ports";
 import { findReferenceFile, findResultFile } from "./relocate";
 import { applySelection, duplicateNodes, isTrackpadPan, nudgeDelta, nudgeNodes, settleAltDrag } from "./selection";
 import { sha256Hex } from "./sha256";
+import { effectiveRegionRender } from "./region";
+import { availableModels } from "./settings";
 import { autoSizeSpec, commitRatioInput, defaultSizeSpec, inferRatio, resolveSize } from "./size";
 import { parseUiState, serializeUiState } from "./uiState";
 
@@ -300,5 +302,98 @@ describe("画板模型、编辑、连线、历史与基础工具契约", () => {
     expect(portDragClassName(drag, "r1", "out")).toBe("port-origin");
     expect(portDragClassName(drag, "t1", "image:0")).toBe("port-valid");
     expect(portDragClassName(drag, "t1", "positive")).toBe("port-invalid");
+  });
+
+  it("MOSS 双档文生图能力表上架、实测尺寸预设与参考图工作流边界（#300）", () => {
+    const mossBaseId = "moss-image-base-1.0";
+    const mossSftId = "moss-image-sft-1.0";
+    const base = findModel(BUILTIN_TABLE, mossBaseId);
+    const sft = findModel(BUILTIN_TABLE, mossSftId);
+    expect(base?.tier).toBe("economy");
+    expect(sft?.tier).toBe("flagship");
+    for (const m of [base!, sft!]) {
+      expect(m).toBeDefined();
+      expect(mediaTypeOf(m)).toBe("image");
+      expect(m.request_shape).toBe("moss_images_generations");
+      expect(parseCapabilityTable({ format_version: 1, models: [JSON.parse(JSON.stringify(m))] }).ok).toBe(true);
+      expect(m.workflows.text_to_image).toMatchObject({
+        min_references: 0, max_references: 0, layer_decomposition: "unsupported", supports_negative_prompt: "untested",
+      });
+      expect(m.workflows.image_edit).toMatchObject({
+        min_references: 0, max_references: 0, layer_decomposition: "unsupported", supports_negative_prompt: "untested",
+      });
+      expect(m.workflows.text_to_image.size_rule).toEqual({
+        tiers: { "1K": { "1:1": [1024, 1024] }, "2K": { "2:1": [2048, 1024] } },
+        custom: null,
+      });
+      expect(resolveSize(m.workflows.text_to_image.size_rule, defaultSizeSpec(m.workflows.text_to_image.size_rule))).toEqual({ width: 1024, height: 1024 });
+      expect(m.transparent_background).toBe("unsupported");
+      expect(m.native_mask).toBe("unsupported");
+      expect(m.region_hint).toEqual({ highlight_overlay: "unsupported", marked_image: "unsupported", bbox_tag: "unsupported" });
+      expect(effectiveRegionRender(m)).toBeNull();
+    }
+
+    // 上架清单分组：SFT 在图片·旗舰、Base 在图片·经济，绝不混入视频分区
+    const groups = modelsByMediaAndTier(BUILTIN_TABLE);
+    const idsInGroup = (label: string) => groups.find((g) => g.label === label)?.models.map((m) => m.model_id) ?? [];
+    expect(idsInGroup("图片 · 经济")).toContain(mossBaseId);
+    expect(idsInGroup("图片 · 经济")).not.toContain(mossSftId);
+    expect(idsInGroup("图片 · 旗舰")).toContain(mossSftId);
+    expect(idsInGroup("图片 · 旗舰")).not.toContain(mossBaseId);
+    expect(groups.find((g) => g.mediaType === "video")?.models.some((m) => m.model_id.startsWith("moss-"))).toBe(false);
+
+    // 去掉 tier 即退出上架清单，即使网关发现列表有该 ID 也不会出现
+    const rawSft = JSON.parse(JSON.stringify(sft));
+    rawSft.tier = null;
+    const unshelvedParsed = parseCapabilityTable({ format_version: 1, models: [rawSft] });
+    expect(unshelvedParsed.ok).toBe(true);
+    const unshelvedTable = {
+      format_version: BUILTIN_TABLE.format_version,
+      models: [...BUILTIN_TABLE.models.filter((m) => m.model_id !== mossSftId), rawSft as ModelCapability],
+    };
+    expect(modelsByMediaAndTier(unshelvedTable).flatMap((g) => g.models).some((m) => m.model_id === mossSftId)).toBe(false);
+    expect(availableModels(unshelvedTable, { source: "live", ids: [mossSftId], fetchedAt: "2026-12-23T00:00:00Z" })).toEqual([]);
+
+    // 参考图与负向端口名额为 0：连线守卫与端口视图一致拒绝
+    const mossBoard: Board = {
+      ...newBoard("MOSS"),
+      nodes: [
+        { id: "p1", type: "prompt", pos: [0, 0], size: [200, 100], extra: {}, text: "几何" },
+        { id: "r1", type: "reference", pos: [0, 140], size: [200, 100], extra: {}, path: "ref.png", sha256: "s", display_name: "ref.png" },
+        { id: "t1", type: "task", pos: [300, 0], size: [240, 240], extra: {}, model: mossBaseId, size_spec: defaultSizeSpec(base!.workflows.text_to_image.size_rule), image_ports: 0, layer_decomposition: false, transparent_background: false, last_submitted: null },
+      ],
+      edges: [{ from: ["p1", "out"], to: ["t1", "positive"], source_layer: null, region: null, system: false, extra: {} }],
+    };
+    expect(taskPorts(mossBoard, BUILTIN_TABLE, "t1")).toMatchObject({
+      negative: false, imageSlots: 0, maxReferences: 0, keyframePorts: false, layerDecomposition: false, transparentBackground: false,
+    });
+    expect(canConnect(mossBoard, BUILTIN_TABLE, { source: "r1", sourceHandle: "out", target: "t1", targetHandle: "image:0" })).toEqual({
+      ok: false, reason: "模型不支持图片编辑",
+    });
+    expect(canConnect(mossBoard, BUILTIN_TABLE, { source: "p1", sourceHandle: "out", target: "t1", targetHandle: "negative" }).ok).toBe(false);
+
+    // 「以此继续编辑」：源结果来自 MOSS 且工具栏最近模型也是 MOSS 时，新编辑任务回落到支持参考图的图片模型
+    const mossDiscovery = { source: "live" as const, ids: [mossBaseId, mossSftId, MODEL], fetchedAt: "2026-12-23T00:00:00Z" };
+    const withMossResult: Board = {
+      ...mossBoard,
+      last_model: mossSftId,
+      nodes: [
+        ...mossBoard.nodes,
+        {
+          id: "res1", type: "result", pos: [600, 0], size: [200, 200], extra: {}, task_id: "sub1", file: "result.png", path: "2026-12-23/sub1/result.png", layer_count: 0,
+          record: { model: mossBaseId, prompt: "几何", negative_prompt: "", size_spec: defaultSizeSpec(base!.workflows.text_to_image.size_rule), submitted_at: "2026-12-23T00:00:00Z" },
+        },
+      ],
+    };
+    const ce = continueEditing(withMossResult, BUILTIN_TABLE, mossDiscovery, ["res1"], "res1", { taskId: "ce_moss", promptId: "ce_p" });
+    expect(ce.ok).toBe(true);
+    if (ce.ok) {
+      const ceTask = ce.board.nodes.find((n) => n.id === "ce_moss");
+      expect(ceTask?.type).toBe("task");
+      if (ceTask?.type === "task") {
+        expect([mossBaseId, mossSftId]).not.toContain(ceTask.model);
+        expect(findModel(BUILTIN_TABLE, ceTask.model)?.workflows.image_edit.max_references).toBeGreaterThan(0);
+      }
+    }
   });
 });

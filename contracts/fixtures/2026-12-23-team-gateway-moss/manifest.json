@@ -1,0 +1,181 @@
+{
+  "schema_version": 1,
+  "verified_at": "2026-12-23",
+  "gateway": {
+    "base_url": "http://lzxsvn:3001",
+    "version": "X-New-Api-Version: v1.0.0-rc.52",
+    "vendor": {
+      "id": 9,
+      "name": "MOSS",
+      "description": "模思智能 (OpenMOSS)"
+    },
+    "authentication": {
+      "header": "Authorization",
+      "scheme": "Bearer"
+    },
+    "response_headers": [
+      "X-New-Api-Version",
+      "X-Oneapi-Request-Id"
+    ],
+    "billing_note": "Reference prices below come from public GET /api/pricing. Account quota/balance data is deliberately not recorded."
+  },
+  "authorization_and_budget": {
+    "authorized_by": "Owner (#300, factory/human-authorized) via lead; scope Base economy + SFT flagship, one 1024x1024 and one 2048x1024 each.",
+    "paid_generation_post_limit": 4,
+    "paid_generation_post_attempts": 4,
+    "succeeded_200_count": 4,
+    "retries": 0,
+    "non_generation_requests": [
+      "GET /v1/models (Bearer 200, bogus-Bearer 401)",
+      "GET /api/pricing (public, no auth)",
+      "4x GET returned image URL without Bearer (free download)"
+    ],
+    "reference_total_cny": 0.1369863,
+    "prompt_policy": "4 self-made non-private pure geometric prompts; originals redacted to [REDACTED_PROMPT] in fixtures."
+  },
+  "interfaces": {
+    "models": {
+      "path": "/v1/models",
+      "method": "GET",
+      "exchanges": [
+        {
+          "evidence": "models-success.json",
+          "summary": "HTTP 200 with team token: 15 models visible; both moss-image-base-1.0 and moss-image-sft-1.0 present with supported_endpoint_types=['openai']."
+        },
+        {
+          "evidence": "models-auth-error.json",
+          "summary": "HTTP 401 Invalid token (error.type=new_api_error, code='') on invalid Bearer for GET /v1/models. Generation 401 mapping shares gateway auth middleware; POST 401 not probed to avoid burning budget."
+        }
+      ]
+    },
+    "pricing": {
+      "path": "/api/pricing",
+      "method": "GET",
+      "exchanges": [
+        {
+          "evidence": "pricing-moss.json",
+          "summary": "Public HTTP 200: both models billing_mode=tiered_expr; size WxH pixels >1048576 => 0.0410958904109589 yuan/image, else 0.027397260273972605 yuan/image; group_ratio=1 for default/中级/高级; enable_groups cover all three."
+        }
+      ]
+    },
+    "text_to_image": {
+      "path": "/v1/images/generations",
+      "method": "POST",
+      "note": "Actual working path is /v1/images/generations (not /v1/chat/completions, despite supported_endpoint_types=['openai']). Probed body keys: model, prompt, size, n=1, response_format='url', output_watermark={enabled:false}.",
+      "exchanges": [
+        {
+          "evidence": "moss-base-1k.json",
+          "summary": "Base 文生图 1024x1024（1:1，1,048,576 像素）：HTTP 200，19.61s；返回 data 恰 1 项且仅含 url，usage={generated_images:1, output_width:1024, output_height:1024}；不带 Bearer 立即下载为 1024x1024 RGB PNG（无 alpha），无可见水印；尺寸未超 1048576，适用低档参考单价。"
+        },
+        {
+          "evidence": "moss-base-2m.json",
+          "summary": "Base 文生图 2048x1024（2:1，2,097,152 像素）：HTTP 200，38.49s；返回 data 恰 1 项且仅含 url，usage={generated_images:1, output_width:2048, output_height:1024}；不带 Bearer 立即下载为 2048x1024 RGB PNG（无 alpha），无可见水印；像素数 >1048576，适用高档参考单价。"
+        },
+        {
+          "evidence": "moss-sft-1k.json",
+          "summary": "SFT 文生图 1024x1024（1:1，1,048,576 像素）：HTTP 200，19.41s；返回 data 恰 1 项且仅含 url，usage={generated_images:1, output_width:1024, output_height:1024}；不带 Bearer 立即下载为 1024x1024 RGB PNG（无 alpha），无可见水印；适用低档参考单价。"
+        },
+        {
+          "evidence": "moss-sft-2m.json",
+          "summary": "SFT 文生图 2048x1024（2:1，2,097,152 像素）：HTTP 200，37.91s；返回 data 恰 1 项且仅含 url，usage={generated_images:1, output_width:2048, output_height:1024}；不带 Bearer 立即下载为 2048x1024 RGB PNG（无 alpha），无可见水印；适用高档参考单价。"
+        }
+      ]
+    },
+    "image_download": {
+      "path": "response data[0].url (https://img.mosi.cn/... with signed query string)",
+      "method": "GET",
+      "exchanges": [
+        {
+          "evidence": "verified_download field inside each text_to_image fixture",
+          "summary": "All 4 URLs downloaded without Authorization header with HTTP 200 Content-Type image/png. Signed query parameters present and stripped from fixtures; URLs must be downloaded immediately and never persisted in task records."
+        }
+      ]
+    }
+  },
+  "observed_facts": {
+    "response_json_shape": {
+      "top_level_keys": [
+        "created",
+        "data",
+        "usage"
+      ],
+      "data_item_keys": [
+        "url"
+      ],
+      "usage_keys": [
+        "generated_images",
+        "output_width",
+        "output_height"
+      ],
+      "note": "Top-level response has NO model field and data[0] has NO size/output_format fields (unlike Seedream Flash). Client only parses data[0].url and does not depend on unverified fields."
+    },
+    "output_media": {
+      "container": "PNG",
+      "mode": "RGB",
+      "has_alpha": false,
+      "watermark_enabled_false_visual_result": "No visible watermark on all 4 images (collector visual inspection of downloaded PNGs)."
+    },
+    "size_presets_proven_on_gateway": [
+      {
+        "size": "1024x1024",
+        "ratio": "1:1",
+        "pixels": 1048576,
+        "pricing_tier": "low (<=1048576)"
+      },
+      {
+        "size": "2048x1024",
+        "ratio": "2:1",
+        "pixels": 2097152,
+        "pricing_tier": "high (>1048576)"
+      }
+    ],
+    "official_doc_size_bounds_not_fully_probed": {
+      "source": "https://platform.moss.cn/docs/reference/images-generations",
+      "rule": "Each side 256-2048 and multiple of 16, total pixels <= 2097152; n only 1; response_format only url; negative_prompt native field exists upstream but was NOT sent in this budget.",
+      "client_policy": "Capability table size_rule only exposes the two fixture-proven presets with custom=null; native negative_prompt marked untested (UI-disabled)."
+    }
+  },
+  "behaviors": {
+    "reference_image_edit": {
+      "status": "untested_disabled",
+      "reason": "Text-to-image only in scope; official model card lists text input only. image_edit.max_references=0, min_references=0."
+    },
+    "layer_decomposition": {
+      "status": "unsupported"
+    },
+    "transparent_background": {
+      "status": "unsupported",
+      "evidence": "Downloaded PNGs are RGB with no alpha; no transparency parameter sent."
+    },
+    "native_negative_prompt": {
+      "status": "untested",
+      "reason": "Official docs list negative_prompt, not probed in 4-request budget; capability table untested keeps UI off and builder rejects nativeNegativePrompt."
+    },
+    "prompt_enhance": {
+      "status": "untested_omitted",
+      "reason": "Official default false; omitted from request so no extra prompt-enhancement fee applies. Prompt optimization modes not exposed."
+    },
+    "n_greater_than_1": {
+      "status": "unsupported",
+      "reason": "Official docs and pricing description state single image per request; n fixed to 1 and parser requires data.length===1."
+    },
+    "b64_json_response": {
+      "status": "unsupported",
+      "reason": "Official response_format only supports url; parser only accepts http(s) URL."
+    },
+    "idempotency_key": {
+      "status": "unknown"
+    },
+    "remote_cancel": {
+      "status": "unknown"
+    },
+    "task_query": {
+      "status": "unsupported",
+      "reason": "Synchronous POST returns final image URL; no async task id returned."
+    },
+    "429_and_5xx": {
+      "status": "untested_on_moss",
+      "note": "4/4 requests returned HTTP 200. Existing gateway categoryForStatus mapping applies (401 auth, 429 rate_limited, other 4xx rejected, 5xx server); ADR 0015 non-Flash 429 backoff applies at runner level without model switching."
+    }
+  }
+}

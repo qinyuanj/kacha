@@ -1,0 +1,32 @@
+{
+  "interface": "models",
+  "recorded_at": "2026-12-23T07:59:01.359645+00:00",
+  "note": "Free unauthenticated/invalid-Bearer GET probe (not a generation request, zero charge).",
+  "request": {
+    "method": "GET",
+    "path": "/v1/models",
+    "headers": {
+      "Accept": "application/json",
+      "Connection": "close",
+      "Authorization": "[REDACTED]"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-New-Api-Version": "v1.0.0-rc.52",
+      "X-Oneapi-Request-Id": "202612230759023220609008268d9d6HaJ5TChS",
+      "Date": "Wed, 23 Dec 2026 07:59:02 GMT",
+      "Content-Length": "124"
+    },
+    "body": {
+      "error": {
+        "code": "",
+        "message": "Invalid token (request id: 202612230759023220609008268d9d6HaJ5TChS)",
+        "type": "new_api_error"
+      }
+    }
+  }
+}

@@ -362,6 +362,110 @@
       }
     },
     {
+      "model_id": "moss-image-base-1.0",
+      "display_name": "MOSS Base 1.0",
+      "tier": "economy",
+      "help_url": "https://platform.moss.cn/docs/models/moss-image-base-1.0",
+      "pricing": {
+        "kind": "image",
+        "input_per_image": 0,
+        "output_tiers": [
+          { "max_pixels": 1048576, "per_image": 0.02739726, "label": "≤1M 像素" },
+          { "max_pixels": null, "per_image": 0.04109589, "label": ">1M 像素" }
+        ]
+      },
+      "request_shape": "moss_images_generations",
+      "fixed_params": { "n": 1, "response_format": "url", "output_watermark": { "enabled": false } },
+      "input_image_rule": {
+        "formats": [],
+        "max_bytes": null,
+        "min_total_pixels": null,
+        "max_total_pixels": null,
+        "min_short_edge": null,
+        "min_aspect_ratio": null,
+        "max_aspect_ratio": null
+      },
+      "reference_phrasing": { "en_verified": "unsupported" },
+      "region_hint": { "highlight_overlay": "unsupported", "marked_image": "unsupported", "bbox_tag": "unsupported" },
+      "region_hint_phrasing": {},
+      "native_mask": "unsupported",
+      "transparent_background": "unsupported",
+      "workflows": {
+        "text_to_image": {
+          "supports_negative_prompt": "untested",
+          "min_references": 0,
+          "max_references": 0,
+          "size_rule": {
+            "tiers": { "1K": { "1:1": [1024, 1024] }, "2K": { "2:1": [2048, 1024] } },
+            "custom": null
+          },
+          "layer_decomposition": "unsupported"
+        },
+        "image_edit": {
+          "supports_negative_prompt": "untested",
+          "min_references": 0,
+          "max_references": 0,
+          "size_rule": {
+            "tiers": { "1K": { "1:1": [1024, 1024] }, "2K": { "2:1": [2048, 1024] } },
+            "custom": null
+          },
+          "layer_decomposition": "unsupported"
+        }
+      }
+    },
+    {
+      "model_id": "moss-image-sft-1.0",
+      "display_name": "MOSS SFT 1.0",
+      "tier": "flagship",
+      "help_url": "https://platform.moss.cn/docs/models/moss-image-sft-1.0",
+      "pricing": {
+        "kind": "image",
+        "input_per_image": 0,
+        "output_tiers": [
+          { "max_pixels": 1048576, "per_image": 0.02739726, "label": "≤1M 像素" },
+          { "max_pixels": null, "per_image": 0.04109589, "label": ">1M 像素" }
+        ]
+      },
+      "request_shape": "moss_images_generations",
+      "fixed_params": { "n": 1, "response_format": "url", "output_watermark": { "enabled": false } },
+      "input_image_rule": {
+        "formats": [],
+        "max_bytes": null,
+        "min_total_pixels": null,
+        "max_total_pixels": null,
+        "min_short_edge": null,
+        "min_aspect_ratio": null,
+        "max_aspect_ratio": null
+      },
+      "reference_phrasing": { "en_verified": "unsupported" },
+      "region_hint": { "highlight_overlay": "unsupported", "marked_image": "unsupported", "bbox_tag": "unsupported" },
+      "region_hint_phrasing": {},
+      "native_mask": "unsupported",
+      "transparent_background": "unsupported",
+      "workflows": {
+        "text_to_image": {
+          "supports_negative_prompt": "untested",
+          "min_references": 0,
+          "max_references": 0,
+          "size_rule": {
+            "tiers": { "1K": { "1:1": [1024, 1024] }, "2K": { "2:1": [2048, 1024] } },
+            "custom": null
+          },
+          "layer_decomposition": "unsupported"
+        },
+        "image_edit": {
+          "supports_negative_prompt": "untested",
+          "min_references": 0,
+          "max_references": 0,
+          "size_rule": {
+            "tiers": { "1K": { "1:1": [1024, 1024] }, "2K": { "2:1": [2048, 1024] } },
+            "custom": null
+          },
+          "layer_decomposition": "unsupported"
+        }
+      }
+    },
+    {
       "model_id": "happywan-prime",
       "display_name": "HappyWan Prime",
       "tier": "flagship",

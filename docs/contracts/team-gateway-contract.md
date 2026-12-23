@@ -38,6 +38,18 @@
 - 成片下载：默认走 `GET /v1/videos/{id}/content`（**必须携带网关 Bearer 鉴权**，网关直接流式转发 `video/mp4`，无 302 跳转，带 `Content-Length` 与 `Accept-Ranges: bytes`）；响应内 `video_url` 为 24 小时有效期的上游预签名直链（不带 Bearer），仅作兜底。实测成片为 `isom` 容器 H.264 High@L3.0（`avc1`）+ AAC（`mp4a`），可直接流式落盘并在 WebView2 原生播放与截首帧。任务记录在网关侧长期可查，产物链接 24 小时后失效。
 - 远端取消：不支持（`POST /v1/videos/{id}/cancel` 返回 `404`，`DELETE /v1/videos/{id}` 返回 `405`），客户端取消仅本地停等并写取消结局，不发远端取消请求。
 
+## MOSS 文生图通路
+
+完整 ID 为 `moss-image-base-1.0`（Base，上架经济档）与 `moss-image-sft-1.0`（SFT，上架旗舰档）。2026-12-23 在 `new-api v1.0.0-rc.52` 实测：团队 token 的 `GET /v1/models` 返回 15 个模型并同时包含这两个 ID（条目 `supported_endpoint_types` 标 `["openai"]`，但**实际文生图端点是同步 `POST /v1/images/generations`**，不是 `/v1/chat/completions`）。
+
+- **请求字段**：顶层 `model`、`prompt`、`size`（精确 `WxH`）、`n: 1`、`response_format: "url"`、`output_watermark: {"enabled": false}`，Bearer 鉴权，无异步任务、流式或远端查询。**不发** `image`、`watermark`、`output_format`、`negative_prompt`、`prompt_enhance`、`seed` 等本轮未发送的字段。原生 `negative_prompt` 在官方文档中存在但本轮未实测，能力表标 `untested`（界面等同不支持，请求构造拒绝非空 `nativeNegativePrompt`）。
+- **`size` 与内置尺寸表**：本轮网关实测成功并落盘的尺寸只有 `1024x1024`（1:1，1,048,576 像素）与 `2048x1024`（2:1，2,097,152 像素）。内置 `size_rule` 只开放这两个预设（`1K · 1:1` 与 `2K · 2:1`，`custom: null`），不把官方文档的边长 256–2048、16 倍数、总像素 ≤ 2,097,152 上限当作网关全量实测集合。
+- **响应 JSON 与严格单图**：200 响应顶层键为 `created`、`data`、`usage`（**无顶层 `model` 字段**），`data` 恰 1 项且该项仅含 `url`，`usage` 为 `{generated_images: 1, output_width, output_height}`。客户端只取 `data[0].url`：空数组、≥2 项、非对象、存在自有属性 `error` 或 `b64_json`（即使值为 `null`/`false`/`0`/`""`）一律抛 `invalid_response`，不以 `parseImageUrls` 的宽松过滤放行。`url` 还必须在解析层满足严格规范：显式以 `http://` 或 `https://` 开头且紧跟非空 authority（不以 `/`、`?`、`#` 开头）、每个 `%` 后均为两位十六进制转义（拒绝 `%zz`、`%` 等非法转义）、且 `new URL(url).href === url`（拒绝被 WHATWG 补齐或改写的 `https:host/a`、`https:/host/a`、反斜杠、`/../`、首尾空白/内嵌制表符等非规范串）。不满足时在解析层抛 `invalid_response`，执行链不进入下载、不写 `result.png`、不重发 POST；返回给下载器的字符串即校验通过的同一字符串（与实际下载走 Go `net/url` / `http.NewRequest` 的边界一致）。
+- **下载落盘与水印**：`data[0].url` 为 `https://img.mosi.cn/...` 带签名查询参数的临时直链（带签名参数的事实已记录，签名本体脱敏）。四张均**不带网关 Bearer** 立即下载返回 `200 image/png`，落盘为 `RGB` PNG（无 alpha 通道，`transparent_background` 关闭）；`output_watermark.enabled: false` 实测四张均无可见水印（原采集者目视核对），尺寸与请求 `WxH` 完全一致。临时 URL 不写进长期任务记录。下载 HTTP 错误、空字节或非图片字节按既有 `fetchResultImage` / `validateDownloadedImage` 明确失败，不换模型。
+- **参考计费（不修改网关倍率）**：`/api/pricing` 公开实测两者均为 `tiered_expr`：`size` 像素乘积 `> 1048576` 时 `0.0410958904109589` 元/张，否则 `0.027397260273972605` 元/张（`default`/`中级`/`高级` 组倍率均为 `1`），按 `image_count` 计。能力表 `pricing` 写 `input_per_image: 0` 与两档 `max_pixels: 1048576`（`0.02739726` 元/张，含边界）/ `max_pixels: null`（`0.04109589` 元/张）。本轮 4 次生成（两模型各 1024×1024 与 2048×1024 一张）全部 200、0 重试，参考合计 `¥0.1369863`（约 ¥0.137）；账务配额数字不入库。
+- **工作流与上架边界**：`workflows.text_to_image` 与 `workflows.image_edit` 的参考图范围均为 `min_references: 0, max_references: 0`（schema 要求 `max >= min`，故 `image_edit.min_references` 也写 `0`）。`max_references = 0` 使节点不露出空参考图端口与「拖图进来」，`canConnect` 拒绝接图并返回「模型不支持图片编辑」；若旧画板或粘贴绕过连线守卫产生 ≥1 条图片线，`taskView` 与 `submissionBlockers` 报 `imageEditUnsupported`，`prepareJob` 在发请求前抛 `LocalError`。默认编辑模型与「以此继续编辑」回落（`defaultEditModel` / `canInheritEditModel`）均要求 `image_edit.max_references > 0`，不会把 MOSS 选作编辑目标。负向、图层拆分、透明背景、区域指示、原生蒙版与水印/润色开关均不露出。选择器只在 `tier` 非空且与网关 `/v1/models` 发现结果命中时上架，分组为 `图片 · 经济`（Base）与 `图片 · 旗舰`（SFT）。
+- **错误映射**：当日实测无效 Bearer 的 `GET /v1/models` 返回 `401 {"error":{"code":"","message":"Invalid token (...)","type":"new_api_error"}}`；为避免把 4xx 探测计入付费预算，未另发 MOSS POST 401 探测。4 次生成全部 200，MOSS 的 429/其他 4xx/5xx 未触发，统一按既有 `categoryForStatus`（401 `auth`、429 `rate_limited`、其余 4xx `rejected`、5xx `server`）与 `send` 脱敏（API key 替换为 `[REDACTED]`）处理；生成层不重发，429 在运行器层沿用 ADR 0015 非 Flash 模型的既有退避策略且不自动换模型。
+
 ## 证据与限制
 
 - `contracts/fixtures/2026-08-17-team-gateway/`：模型发现、Qwen 文生图和错误响应。
@@ -46,6 +58,7 @@
 - `contracts/fixtures/2026-09-17-team-gateway-seedream/`：当时 pro/Lite 参考图和区域行为。不能直接用来证明 Flash 能力，Lite 不再上架。
 - [Flash 夹具](../../contracts/fixtures/2026-10-09-team-gateway-flash/manifest.json)：1024x1024 文生图、双图高亮叠加、1536x1536 透明三组真实脱敏交互。视觉结论来自原采集者，替代图片字节和合成测试只证明客户端处理。
 - [HappyWan 夹具](../../contracts/fixtures/2026-12-12-team-gateway-happywan/manifest.json)：`new-api v1.0.0-rc.52` + `alibaba_happywan@1.0.0` 实测脱敏交互，覆盖模型发现、`happywan` 与 `happywan-prime` 480P/2s 端到端提交-轮询-流式下载与 MP4 编解码校验（含文生/仅首帧/仅尾帧/首尾帧）、异步执行期失败、401/404/405/400 参数越界与多参考拒绝。
+- [MOSS 夹具](../../contracts/fixtures/2026-12-23-team-gateway-moss/manifest.json)：`new-api v1.0.0-rc.52` 实测脱敏交互，覆盖 `/v1/models` 双模型可见与 401、公开 `/api/pricing` 两档像素计费口径，以及 `moss-image-base-1.0` / `moss-image-sft-1.0` 各 `1024x1024`、`2048x1024` 共 4 次真实文生图 200 响应与免 Bearer PNG 下载校验（尺寸、RGB 无 alpha、无可见水印目视结论来自原采集者）；不含密钥、完整提示词、签名 URL 或账务信息。
 
 默认只有真实夹具确认的能力才准入。Flash 例外允许官方明确支持、客户端实现与自动化验证齐备的能力开放，官方支持、网关实测和实现证据仍分别记录，见 [ADR 0001](../adr/0001-integrate-only-through-team-gateway.md) 与 [Flash 依据](../research/seedream-flash.md)。未知协议保持未知，不将发现列表当生成成功。
 

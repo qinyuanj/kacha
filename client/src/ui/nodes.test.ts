@@ -3,14 +3,16 @@ import { act, createElement, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BUILTIN_TABLE, findModel } from "../core/capabilities";
-import type { ResultNode } from "../core/board";
+import { newBoard, type Board, type ResultNode } from "../core/board";
+import { availableModels } from "../core/settings";
 import type { TaskStatus } from "../core/run";
 import { TEST_VIDEO_MODEL_ID as VIDEO_MODEL_ID, tableWithTestVideoModels } from "../core/testing/videoCapabilities";
 
 const TABLE_WITH_VIDEO = tableWithTestVideoModels();
 import { createFakePort } from "../shell/testing/fakePort";
 import { BoardContext } from "./context";
-import { ImageNode, LayerCountInput, ModelInfo, PromptNodeView, RatioCombo, ResultNodeView, StatusBadge } from "./nodes";
+import { canvasNodes } from "./canvasNodes";
+import { ImageNode, LayerCountInput, ModelInfo, ModelOptions, PromptNodeView, RatioCombo, ResultNodeView, StatusBadge, TaskNodeView, type TaskFlowNode } from "./nodes";
 import { ShellProvider } from "./shell";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -21,6 +23,7 @@ vi.mock("@xyflow/react", async () => {
     Handle: (props: { id?: string }) => h("div", { "data-handle": props.id }),
     Position: { Left: "left", Right: "right", Top: "top", Bottom: "bottom" },
     useNodeId: () => "n1",
+    useUpdateNodeInternals: () => () => {},
   };
 });
 
@@ -258,5 +261,84 @@ describe("nodes 节点组件契约", () => {
     await act(async () => pickBtn.click());
     expect(relocate).toHaveBeenCalledWith("vid1", "pick");
     expect(port.calls.inspectImage).toEqual([]);
+  });
+
+  it("MOSS 文生图选择器按网关发现交集上架双档，节点隐藏参考图与未支持控件并显示参考成本（#300）", async () => {
+    const mossBaseId = "moss-image-base-1.0";
+    const mossSftId = "moss-image-sft-1.0";
+    const mossIds = [mossBaseId, mossSftId];
+
+    // 1. 选择器交集：网关同时提供时进入图片双档分组；网关未提供时不进选择器
+    const fullDiscovery = { source: "live" as const, ids: [...mossIds, "doubao-seedream-5-0-flash-260915", "happywan"], fetchedAt: "2026-12-23T00:00:00Z" };
+    await show(createElement(ModelOptions, { table: BUILTIN_TABLE, available: availableModels(BUILTIN_TABLE, fullDiscovery) }));
+    expect(container.querySelector('optgroup[label="图片 · 经济"] option[value="moss-image-base-1.0"]')).not.toBeNull();
+    expect(container.querySelector('optgroup[label="图片 · 旗舰"] option[value="moss-image-sft-1.0"]')).not.toBeNull();
+    expect(container.querySelector('optgroup[label="图片 · 旗舰"] option[value="moss-image-base-1.0"]')).toBeNull();
+    expect(container.querySelector('optgroup[label="图片 · 经济"] option[value="moss-image-sft-1.0"]')).toBeNull();
+    expect(container.querySelector('optgroup[label="视频"] option[value="moss-image-base-1.0"]')).toBeNull();
+    expect(container.querySelector('optgroup[label="视频"] option[value="happywan"]')).not.toBeNull();
+
+    const partialDiscovery = { source: "live" as const, ids: ["doubao-seedream-5-0-flash-260915", "happywan"], fetchedAt: "2026-12-23T00:00:00Z" };
+    await show(createElement(ModelOptions, { table: BUILTIN_TABLE, available: availableModels(BUILTIN_TABLE, partialDiscovery) }));
+    expect(container.querySelector('option[value="moss-image-base-1.0"]')).toBeNull();
+    expect(container.querySelector('option[value="moss-image-sft-1.0"]')).toBeNull();
+
+    // 2. 展开态任务节点：不露出参考图端口/拖图空位、负向端口、图层/透明/文字识别/水印/润色/框选控件
+    const makeBoard = (modelId: string, tier: string, ratio: string): Board => ({
+      ...newBoard("MOSS 画板"),
+      nodes: [
+        { id: "p1", type: "prompt", pos: [0, 0], size: [200, 100], extra: {}, text: "几何图形" },
+        { id: "t1", type: "task", pos: [300, 0], size: [240, 240], extra: {}, model: modelId, size_spec: { tier, ratio, width: null, height: null }, image_ports: 0, layer_decomposition: false, transparent_background: false, last_submitted: null },
+      ],
+      edges: [{ from: ["p1", "out"], to: ["t1", "positive"], source_layer: null, region: null, system: false, extra: {} }],
+    });
+    const renderMossTask = async (modelId: string, tier: string, ratio: string) => {
+      const board = makeBoard(modelId, tier, ratio);
+      const discovery = { source: "live" as const, ids: [...mossIds, "qwen-image-3.0"], fetchedAt: "2026-12-23T00:00:00Z" };
+      const rfNodes = canvasNodes({
+        board, table: BUILTIN_TABLE, userRoot: "/root", selected: new Set(["t1"]), measured: {},
+        lineageNodes: new Set(), drag: null, focusPrompt: null, promptDrafts: new Map(), missing: new Set(),
+        imageInfos: new Map(), alphaByNode: new Map(), discovery, concurrency: 4, expanded: new Set(["t1"]),
+        locked: new Set(), runStateOf: () => undefined, statusOf: () => null, menuFacts: () => ({}) as never,
+      });
+      const taskFlow = rfNodes.find((n) => n.id === "t1") as TaskFlowNode;
+      const actions = {
+        table: BUILTIN_TABLE, discovery, availableModels: availableModels(BUILTIN_TABLE, discovery), concurrency: 4,
+        userRoot: "/root", apply: vi.fn(), editRegion: vi.fn(), previewNode: vi.fn(), perform: vi.fn(),
+        setPromptDraft: vi.fn(), takePromptFocus: vi.fn(), relocate: vi.fn(),
+      } as never;
+      await show(
+        createElement(
+          BoardContext.Provider,
+          { value: actions },
+          createElement(TaskNodeView, { id: "t1", data: taskFlow.data, selected: true } as never),
+        ),
+      );
+    };
+
+    await renderMossTask(mossBaseId, "1K", "1:1");
+    expect(container.textContent).toContain("文生图");
+    expect(container.textContent).not.toContain("图片编辑");
+    expect(container.querySelector('[data-handle="positive"]')).not.toBeNull();
+    expect(container.querySelector('[data-handle="image:0"]')).toBeNull();
+    expect(container.querySelector('[data-handle="negative"]')).toBeNull();
+    expect(container.textContent).not.toContain("拖图进来");
+    expect(container.textContent).not.toContain("拆分图层");
+    expect(container.textContent).not.toContain("透明背景");
+    expect(container.textContent).not.toContain("文字识别");
+    expect(container.textContent).not.toContain("AI 水印");
+    expect(container.textContent).not.toContain("提示词润色");
+    expect(container.querySelector('select[aria-label="保存格式"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="框选修改区域"]')).toBeNull();
+    // 模型下拉同样只列发现交集内的 MOSS 条目
+    expect(container.querySelector('select[aria-label="模型"] option[value="moss-image-base-1.0"]')).not.toBeNull();
+    expect(container.querySelector('select[aria-label="模型"] option[value="moss-image-sft-1.0"]')).not.toBeNull();
+    // 默认 1K 1:1 → 1024×1024 → 低档参考价 ¥0.03
+    expect(container.querySelector('[aria-label="发送像素"]')?.textContent).toBe("1024×1024");
+    expect(container.textContent).toContain("¥0.03");
+
+    await renderMossTask(mossSftId, "2K", "2:1");
+    expect(container.querySelector('[aria-label="发送像素"]')?.textContent).toBe("2048×1024");
+    expect(container.textContent).toContain("¥0.04");
   });
 });

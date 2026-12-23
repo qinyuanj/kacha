@@ -1,0 +1,69 @@
+{
+  "interface": "text_to_image",
+  "recorded_at": "2026-12-23T08:00:04.985964+00:00",
+  "note": "Self-made non-private geometric prompt (redacted as [REDACTED_PROMPT] per contract); output_watermark.enabled=false.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/images/generations",
+    "headers": {
+      "Accept": "application/json",
+      "Authorization": "[REDACTED]",
+      "Content-Type": "application/json",
+      "Connection": "close"
+    },
+    "body": {
+      "model": "moss-image-sft-1.0",
+      "prompt": "[REDACTED_PROMPT]",
+      "size": "1024x1024",
+      "n": 1,
+      "response_format": "url",
+      "output_watermark": {
+        "enabled": false
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "elapsed_ms": 19406,
+    "headers": {
+      "Content-Length": "330",
+      "Content-Type": "application/json; charset=utf-8",
+      "Date": "Wed, 23 Dec 2026 08:00:25 GMT",
+      "X-New-Api-Version": "v1.0.0-rc.52",
+      "X-Oneapi-Request-Id": "202612230800059716718008268d9d6i4V8iURi"
+    },
+    "body": {
+      "created": 1798012806,
+      "data": [
+        {
+          "url": "https://example.invalid/redacted.png"
+        }
+      ],
+      "usage": {
+        "generated_images": 1,
+        "output_width": 1024,
+        "output_height": 1024
+      }
+    }
+  },
+  "verified_download": {
+    "http_status": 200,
+    "content_type": "image/png",
+    "bytes": 3148566,
+    "elapsed_ms": 656,
+    "url_is_https": true,
+    "url_has_signed_query_params": true,
+    "image": {
+      "format": "PNG",
+      "mode": "RGB",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": false,
+      "extrema_alpha": null
+    },
+    "matches_requested_size": true,
+    "download_without_bearer": true,
+    "visual_check_no_visible_watermark": true,
+    "visual_check_matches_geometric_prompt": true
+  }
+}

@@ -1,0 +1,64 @@
+{
+  "interface": "pricing",
+  "recorded_at": "2026-12-23T07:59:01.375270+00:00",
+  "note": "Public GET /api/pricing filtered to MOSS entries; group ratios for enable_groups are all 1.",
+  "request": {
+    "method": "GET",
+    "path": "/api/pricing",
+    "headers": {
+      "Accept": "application/json"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-New-Api-Version": "v1.0.0-rc.52",
+      "X-Oneapi-Request-Id": "202612230759023324155008268d9d6bpuZyS6J",
+      "Date": "Wed, 23 Dec 2026 07:59:02 GMT"
+    },
+    "body": {
+      "pricing_version": "a42d372ccf0b5dd13ecf71203521f9d2",
+      "data": [
+        {
+          "model_name": "moss-image-base-1.0",
+          "description": "【中】模思官方文生图底模（Base 版）：保留基础模型多样性与风格自由度，支持中英文长文本渲染与布局控制，单次生成 1 张（仅返回 url）。",
+          "tags": "文生图",
+          "model_price": 0.027397260273972605,
+          "billing_mode": "tiered_expr",
+          "billing_expr": "(param(\"size\") != nil && string(param(\"size\")) matches \"^[0-9]+[xX][0-9]+$\" && int(split(lower(string(param(\"size\"))), \"x\")[0]) * int(split(lower(string(param(\"size\"))), \"x\")[1]) > 1048576 ? tier(\"high_2m\", fixed(0.0410958904109589)) : tier(\"low_1m\", fixed(0.027397260273972605))) * image_count",
+          "enable_groups": [
+            "default",
+            "中级",
+            "高级"
+          ],
+          "supported_endpoint_types": [
+            "openai"
+          ]
+        },
+        {
+          "model_name": "moss-image-sft-1.0",
+          "description": "【中】模思官方文生图模型（SFT 版）：擅长中英文长文本渲染与精确排版，支持布局控制，单次生成 1 张（仅返回 url）。",
+          "tags": "文生图",
+          "model_price": 0.027397260273972605,
+          "billing_mode": "tiered_expr",
+          "billing_expr": "(param(\"size\") != nil && string(param(\"size\")) matches \"^[0-9]+[xX][0-9]+$\" && int(split(lower(string(param(\"size\"))), \"x\")[0]) * int(split(lower(string(param(\"size\"))), \"x\")[1]) > 1048576 ? tier(\"high_2m\", fixed(0.0410958904109589)) : tier(\"low_1m\", fixed(0.027397260273972605))) * image_count",
+          "enable_groups": [
+            "default",
+            "中级",
+            "高级"
+          ],
+          "supported_endpoint_types": [
+            "openai"
+          ]
+        }
+      ],
+      "group_ratio": {
+        "default": 1,
+        "中级": 1,
+        "高级": 1
+      }
+    }
+  }
+}

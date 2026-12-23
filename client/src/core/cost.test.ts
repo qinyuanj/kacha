@@ -45,8 +45,8 @@ function makeTask(modelId: string, overrides: Partial<TaskNode> = {}): { task: T
 }
 
 describe("内置模型链接校准、计费规则 schema 与运行前成本预估契约", () => {
-  it("全部 7 个内置模型均具备免跳转官方模型页 help_url 与完整结构化 pricing", () => {
-    expect(BUILTIN_TABLE.models).toHaveLength(7);
+  it("全部 9 个内置模型均具备免跳转官方模型页 help_url 与完整结构化 pricing", () => {
+    expect(BUILTIN_TABLE.models).toHaveLength(9);
     for (const model of BUILTIN_TABLE.models) {
       expect(model.help_url, model.model_id).toMatch(/^https:\/\//);
       expect(model.help_url, model.model_id).not.toContain("/docs/82379/");
@@ -59,6 +59,8 @@ describe("内置模型链接校准、计费规则 schema 与运行前成本预�
         expect(model.help_url).toMatch(/^https:\/\/docs\.volcengine\.com\/docs\/ark\/seedream-/);
       } else if (model.model_id.startsWith("happywan")) {
         expect(model.help_url).toBe("https://docs.bailian.console.aliyun.com/zh/model-studio/happywan-guide");
+      } else if (model.model_id.startsWith("moss-image-")) {
+        expect(model.help_url).toMatch(/^https:\/\/platform\.moss\.cn\/docs\/models\/moss-image-(base|sft)-1\.0$/);
       } else {
         expect(model.help_url).toMatch(/^https:\/\/docs\.bailian\.console\.aliyun\.com\/zh\/model-studio\/qwen-image-/);
       }
@@ -242,6 +244,37 @@ describe("内置模型链接校准、计费规则 schema 与运行前成本预�
     // 非法尺寸返回 null，不编造金额
     const invalidSize = makeTask("qwen-image-3.0", { size_spec: { tier: "9K", ratio: "99:1", width: null, height: null } });
     expect(estimateTaskCost({ task: invalidSize.task, model: invalidSize.model, workflow: "text_to_image", size: null, sentImageCount: 0, concurrency: 4 })).toBeNull();
+  });
+
+  it("MOSS 参考计费像素阈值：1048576（含）低档、1048577 起高档，单价与网关 tiered_expr 一致（#300）", () => {
+    // 期望值来自 2026-12-23 网关 /api/pricing 的 tiered_expr（单价按 8 位小数，见 #300），撤条目或改错阈值/单价即红。
+    for (const id of ["moss-image-base-1.0", "moss-image-sft-1.0"]) {
+      const { task, model } = makeTask(id);
+      expect(model.pricing).toEqual({
+        kind: "image",
+        input_per_image: 0,
+        output_tiers: [
+          { max_pixels: 1048576, per_image: 0.02739726, label: "≤1M 像素" },
+          { max_pixels: null, per_image: 0.04109589, label: ">1M 像素" },
+        ],
+      });
+
+      // 显式传 size 绕开 16 倍数尺寸预设，直测 cost.ts 的像素分段闭区间边界（1,048,576 与 1,048,577）。
+      const atBoundary = estimateTaskCost({ task, model, workflow: "text_to_image", size: { width: 1024, height: 1024 }, sentImageCount: 0, concurrency: 4 })!;
+      expect(atBoundary.singleMinCny).toBe(0.03);
+      expect(atBoundary.maxCny).toBe(0.03);
+      expect(atBoundary.formula).toBe("≤1M 像素 ¥0.03/张 = ¥0.03");
+
+      const aboveBoundary = estimateTaskCost({ task, model, workflow: "text_to_image", size: { width: 1048577, height: 1 }, sentImageCount: 0, concurrency: 4 })!;
+      expect(aboveBoundary.singleMinCny).toBe(0.04);
+      expect(aboveBoundary.maxCny).toBe(0.04);
+      expect(aboveBoundary.formula).toBe(">1M 像素 ¥0.04/张 = ¥0.04");
+
+      // 内置实测尺寸预设经 resolveSize 解析后分别命中低档与高档
+      expect(estimateTaskCost({ task, model, workflow: "text_to_image", size: null, sentImageCount: 0, concurrency: 4 })?.singleMinCny).toBe(0.03);
+      const largeTask = makeTask(id, { size_spec: { tier: "2K", ratio: "2:1", width: null, height: null } }).task;
+      expect(estimateTaskCost({ task: largeTask, model, workflow: "text_to_image", size: null, sentImageCount: 0, concurrency: 4 })?.singleMinCny).toBe(0.04);
+    }
   });
 
   it("视频模型成本公式：标准/极速 1.5× 倍率、分辨率档 × 秒数 × 并发截断份数、自动时长区间与批量勾选汇总", () => {
