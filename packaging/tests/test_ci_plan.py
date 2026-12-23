@@ -1036,6 +1036,169 @@ class WorkflowBaseRefResolutionTest(unittest.TestCase):
                     self.assertEqual(kv.get("PLAN_BASE_REF"), exp_ref, kv)
                     self.assertEqual(kv.get("PLAN_MODE"), "auto")
 
+    @unittest.skipIf(shutil.which("pwsh") is None, "本机没有 pwsh，workflow 脚本由云端 windows-latest 验收")
+    def test_push_event_forces_full_mode_and_resolves_before_or_parent(self):
+        """EVENT_NAME=push 时 PLAN_MODE 恒为 full（强制全量审计），基线取 github.event.before 或全零时的 HEAD~1。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            origin = tmp_path / "origin.git"
+            origin.mkdir()
+            subprocess.run(["git", "init", "--bare", "-b", "main", str(origin)], check=True, capture_output=True, env=clean_env())
+
+            seed = TempGitRepo(tmp_path)
+            c1 = seed.commit({"docs/a.md": "c1\n"})
+            c2 = seed.commit({"docs/a.md": "c2\n"})
+            subprocess.run(["git", "push", str(origin), "main:refs/heads/main"], cwd=seed.root, check=True, capture_output=True, env=clean_env())
+
+            runner = tmp_path / "runner"
+            subprocess.run(
+                ["git", "clone", "--no-local", "--branch", "main", str(origin), str(runner)],
+                check=True, capture_output=True, env=clean_env(),
+            )
+
+            # 远端再前进一个 commit C3（不在 runner 本地历史中），验证缺失 before 会严格 fetch
+            c3 = seed.commit({"docs/a.md": "c3\n"})
+            subprocess.run(["git", "push", str(origin), "main:refs/heads/main"], cwd=seed.root, check=True, capture_output=True, env=clean_env())
+
+            # 另一个只有单个根提交的仓库（无 HEAD~1）
+            single_dir = tmp_path / "single-root"
+            single_dir.mkdir()
+            for args in (
+                ["init", "-b", "main", str(single_dir)],
+                ["-C", str(single_dir), "config", "user.name", "t"],
+                ["-C", str(single_dir), "config", "user.email", "t@e.invalid"],
+            ):
+                subprocess.run(["git", *args], check=True, capture_output=True, env=clean_env())
+            (single_dir / "README.md").write_text("root\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=single_dir, check=True, capture_output=True, env=clean_env())
+            subprocess.run(
+                ["git", "-c", "commit.gpgsign=false", "commit", "--no-gpg-sign", "-m", "root"],
+                cwd=single_dir, check=True, capture_output=True, env=clean_env(),
+            )
+            root_only_sha = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=single_dir, check=True, capture_output=True, text=True, env=clean_env()
+            ).stdout.strip()
+
+            # 抽取 workflow 的 Resolve and fetch explicit base ref 脚本（复用同类的解析逻辑）
+            extractor = WorkflowBaseRefResolutionTest()
+            script_text = WorkflowBaseRefResolutionTest._extract_pwsh(extractor)
+            ps1 = tmp_path / "resolve_push.ps1"
+            ps1.write_text(script_text, encoding="utf-8")
+
+            def run_push(cwd: Path, before: str) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
+                gh_env = tmp_path / f"gh_env_{os.urandom(4).hex()}.txt"
+                gh_env.write_text("", encoding="utf-8")
+                env = clean_env({
+                    "EVENT_NAME": "push",
+                    "PR_BASE_REF": "",
+                    "DISPATCH_BASE_REF": "should-not-be-used-for-push",
+                    "DISPATCH_MODE": "auto",
+                    "PUSH_BEFORE": before,
+                    "GITHUB_ENV": str(gh_env),
+                })
+                proc = subprocess.run(
+                    ["pwsh", "-NoProfile", "-NonInteractive", "-File", str(ps1)],
+                    cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+                )
+                kv = dict(
+                    item.split("=", 1) for item in gh_env.read_text(encoding="utf-8").splitlines() if "=" in item
+                )
+                return proc, kv
+
+            # 1. 正常 before（C1）→ PLAN_MODE=full，PLAN_BASE=before
+            proc, kv = run_push(runner, c1)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(kv.get("PLAN_MODE"), "full")
+            self.assertEqual(kv.get("PLAN_BASE"), c1)
+
+            # 2. 全零 PUSH_BEFORE → 回退 HEAD~1（runner HEAD 为 C2，HEAD~1 为 C1）
+            proc, kv = run_push(runner, "0" * 40)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(kv.get("PLAN_MODE"), "full")
+            self.assertEqual(kv.get("PLAN_BASE"), c1)
+
+            # 3. 本地缺失的 before（C3）→ 严格 fetch 后解析到 C3
+            proc, kv = run_push(runner, c3)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(kv.get("PLAN_MODE"), "full")
+            self.assertEqual(kv.get("PLAN_BASE"), c3)
+
+            # 4. 全零且无父提交的根提交仓库 → 取 HEAD 本身
+            proc, kv = run_push(single_dir, "0" * 40)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(kv.get("PLAN_MODE"), "full")
+            self.assertEqual(kv.get("PLAN_BASE"), root_only_sha)
+
+    def test_workflow_phase2_step_conditions_and_order(self):
+        """workflow 第二阶段契约：main push 全量审计、先算计划再按 task_* 条件安装、verify.py 与 E2E 按输出执行。"""
+        lines = (ROOT / ".github" / "workflows" / "pr-verification.yml").read_text(encoding="utf-8").splitlines()
+        text = "\n".join(lines)
+        self.assertIn("push:\n    branches:\n      - main", text)
+        self.assertIn("permissions:\n  contents: read", text)
+        self.assertIn("name: PR Verify", text)
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", text)
+
+        blocks: list[tuple[str, str]] = []
+        for i, line in enumerate(lines):
+            if line.startswith("      - name: "):
+                name = line[len("      - name: "):].strip()
+                body = [line]
+                for nxt in lines[i + 1:]:
+                    if nxt.startswith("      - ") or (nxt and not nxt.startswith(" ")):
+                        break
+                    body.append(nxt)
+                blocks.append((name, "\n".join(body)))
+        names = [n for n, _ in blocks]
+        by_name = dict(blocks)
+
+        self.assertLess(names.index("Check out PR and full history"), names.index("Set up Python 3.12"))
+        self.assertLess(names.index("Set up Python 3.12"), names.index("Resolve and fetch explicit base ref"))
+        self.assertLess(names.index("Resolve and fetch explicit base ref"), names.index("Compute verification plan"))
+        self.assertLess(names.index("Compute verification plan"), names.index("Set up Node 24 LTS"))
+        self.assertLess(
+            names.index("Install the integrity-checked quality tool"),
+            names.index("Run planned verification against resolved base"),
+        )
+        self.assertLess(
+            names.index("Run planned verification against resolved base"),
+            names.index("Run browser end-to-end tests"),
+        )
+
+        def if_expr(block: str) -> str | None:
+            for ln in block.splitlines():
+                if ln.startswith("        if:"):
+                    return ln[len("        if:"):].strip()
+            return None
+
+        self.assertIn("id: plan", by_name["Compute verification plan"])
+
+        for name, expected_tasks in (
+            ("Set up Node 24 LTS", ("task_frontend", "task_build", "task_e2e")),
+            ("Set up Go from the module manifest", ("task_backend", "task_build")),
+            ("Install locked client dependencies", ("task_frontend", "task_build", "task_e2e")),
+            ("Install the integrity-checked quality tool", ("task_frontend",)),
+            ("Configure Playwright browser cache path", ("task_e2e",)),
+            ("Cache Playwright Chromium", ("task_e2e",)),
+            ("Run browser end-to-end tests", ("task_e2e",)),
+        ):
+            expr = if_expr(by_name[name])
+            self.assertIsNotNone(expr, name)
+            self.assertIn("steps.plan.outputs.", expr)
+            self.assertNotIn("client/src", expr)
+            for task in expected_tasks:
+                self.assertIn(f"steps.plan.outputs.{task} == 'true'", expr)
+        # 质量工具仅随 frontend 安装，不随 build 安装
+        self.assertNotIn("task_build", if_expr(by_name["Install the integrity-checked quality tool"]) or "")
+
+        chromium_if = if_expr(by_name["Install Playwright Chromium"]) or ""
+        self.assertIn("steps.plan.outputs.task_e2e == 'true'", chromium_if)
+        self.assertIn("steps.playwright-cache.outputs.cache-hit != 'true'", chromium_if)
+
+        verify_block = by_name["Run planned verification against resolved base"]
+        self.assertIsNone(if_expr(verify_block), "verify.py 步骤无 if，始终执行以跑 docs 门禁")
+        self.assertIn("steps.plan.outputs.tasks", verify_block)
+        self.assertIn("python packaging/verify.py --base $env:PLAN_BASE --tasks $env:PLAN_TASKS", verify_block)
+
 
 class SubmoduleIgnoreConfigTest(unittest.TestCase):
     def test_gitlink_change_detected_despite_diff_and_gitmodules_ignore_all(self):

@@ -1,6 +1,7 @@
 """桌面验证入口：验证清单、参数转发、Windows 完整性预检与前端依赖校验。"""
 
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -512,6 +513,273 @@ class IntegrityPreflightTest(unittest.TestCase):
             (root / "build").mkdir()
             self.assertEqual(integrity_problems(root), [])
             self.assertEqual(preflight(root), 0)
+
+
+class TaskSelectionTest(unittest.TestCase):
+    """#291 第二阶段：`verify.py --tasks` 任务选择、条件预检、汇总状态与退出码（公开入口验证）。"""
+
+    ALL_8 = [list(TYPECHECK), list(LINT_DEAD), list(CLIENT_TEST), list(QUALITY),
+             list(PACKAGING_TESTS), list(GO_TEST), list(RACE), list(DEBUG_BUILD)]
+
+    def _run_main_with_fake_commands(self, argv, fail=(), race=True, preflight_rc=0, deps_rc=0, docs_rc=0):
+        started: list[list[str]] = []
+        lock = threading.Lock()
+
+        def fake_run(command, **kwargs):
+            key = list(command[1:])
+            with lock:
+                started.append(key)
+            code = 1 if any(key == list(f[1:]) for f in fail) else 0
+            return subprocess.CompletedProcess(command, code, stdout="", stderr="")
+
+        out = io.StringIO()
+        deps_mock = mock.MagicMock(return_value=deps_rc)
+        with (
+            mock.patch.object(verify, "preflight", return_value=preflight_rc) as pre_mock,
+            mock.patch.object(verify, "dependencies_preflight", deps_mock),
+            mock.patch.object(verify, "documentation_preflight", return_value=docs_rc) as doc_mock,
+            mock.patch.object(verify, "race_toolchain_available", return_value=race),
+            mock.patch.object(verify.shutil, "which", return_value="tool"),
+            mock.patch("subprocess.run", side_effect=fake_run),
+            mock.patch("sys.stdout", out),
+        ):
+            code = main(list(argv))
+        return code, started, out.getvalue(), pre_mock, deps_mock, doc_mock
+
+    def test_task_commands_mapping_is_the_single_source_shared_with_ci_plan(self):
+        import ci_plan
+
+        self.assertEqual(dict(verify.TASK_COMMANDS), {
+            "docs": (),
+            "frontend": (TYPECHECK, LINT_DEAD, CLIENT_TEST, QUALITY),
+            "backend": (GO_TEST, RACE),
+            "packaging": (PACKAGING_TESTS,),
+            "build": (DEBUG_BUILD,),
+        })
+        # ci_plan._task_commands 直接复用 verify.TASK_COMMANDS，只有 e2e 来自 ci_plan.E2E_COMMAND
+        merged = ci_plan._task_commands()
+        for group in ("docs", "frontend", "backend", "packaging", "build"):
+            self.assertEqual(merged[group], verify.TASK_COMMANDS[group])
+        self.assertEqual(merged["e2e"], (ci_plan.E2E_COMMAND,))
+        # 验证真正的单一来源：运行时替换 verify.TASK_COMMANDS 会立刻反映到 ci_plan 命令映射
+        with mock.patch.dict(verify.TASK_COMMANDS, {"build": (["python", "custom-build.py"],)}):
+            self.assertEqual(ci_plan.commands_for_tasks(["build"]), [["python", "custom-build.py"]])
+
+    def test_commands_for_each_task_group_exact(self):
+        expected = {
+            "docs": [],
+            "frontend": [list(TYPECHECK), list(LINT_DEAD), list(CLIENT_TEST), list(QUALITY)],
+            "backend": [list(GO_TEST), list(RACE)],
+            "packaging": [list(PACKAGING_TESTS)],
+            "build": [list(DEBUG_BUILD)],
+            "e2e": [],  # verify.py 自身不跑 e2e，由 workflow 的独立步骤执行
+        }
+        for group, want in expected.items():
+            with self.subTest(group=group):
+                self.assertEqual(commands(["--tasks", group]), want)
+        self.assertEqual(commands(["--tasks", "docs,e2e"]), [])
+
+    def test_commands_mixed_tasks_deduplicate_and_keep_canonical_order(self):
+        self.assertEqual(commands(["--tasks", "build,backend,backend"]), [list(GO_TEST), list(RACE), list(DEBUG_BUILD)])
+        self.assertEqual(
+            commands(["--tasks", "packaging,backend,frontend,frontend"]),
+            [list(TYPECHECK), list(LINT_DEAD), list(CLIENT_TEST), list(QUALITY),
+             list(PACKAGING_TESTS), list(GO_TEST), list(RACE)],
+        )
+        quality_with_base = [*QUALITY, "--base", "abc123def"]
+        self.assertEqual(
+            commands(["--tasks", "build,frontend", "--base", "abc123def"]),
+            [list(TYPECHECK), list(LINT_DEAD), list(CLIENT_TEST), quality_with_base, list(DEBUG_BUILD)],
+        )
+
+    def test_invalid_tasks_exit_with_parser_error_code_2(self):
+        invalid = ["", ",", "docs,", ",docs", "docs,,backend", "docs, docs", "quality", "foo", "E2E", "docs quality"]
+        for raw in invalid:
+            with self.subTest(raw=raw):
+                with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as ctx:
+                    commands(["--tasks", raw])
+                self.assertEqual(ctx.exception.code, 2)
+
+        # 公开 CLI 子进程真实退出码也是 2，且不执行任何验证命令或输出汇总
+        for raw in ("", "docs,", "quality", "foo"):
+            run = subprocess.run(
+                [sys.executable, str(VERIFY), "--tasks", raw],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
+            self.assertEqual(run.returncode, 2, (raw, run.stdout, run.stderr))
+            self.assertNotIn("===", run.stdout)
+
+    def test_no_tasks_combination_can_produce_mutate_or_quality_without_client_test(self):
+        groups = ("docs", "frontend", "backend", "packaging", "build", "e2e")
+        for flags in itertools.product([False, True], repeat=len(groups)):
+            chosen = [g for g, on in zip(groups, flags) if on]
+            for extra in ([], ["--quality"], ["--base", "origin/main"]):
+                argv = ["--tasks", ",".join(chosen), *extra] if chosen else ["--tasks", *extra]
+                # 空串本身属于非法（上面已测），这里跳过 chosen 为空的组合
+                if not chosen:
+                    continue
+                selected = commands(argv)
+                flat = [part for cmd in selected for part in cmd]
+                self.assertNotIn("--mutate", flat, argv)
+                qualities = [i for i, cmd in enumerate(selected) if cmd[:2] == QUALITY[:2]]
+                clients = [i for i, cmd in enumerate(selected) if cmd == CLIENT_TEST]
+                for qi in qualities:
+                    self.assertTrue(clients and clients[0] < qi, (argv, selected))
+
+    def test_tasks_docs_without_node_modules_runs_docs_preflight_only_and_returns_0(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            DocumentationGateTest.make_tree(root)
+            (root / "client").mkdir(exist_ok=True)
+            (root / "client" / "package-lock.json").write_text(
+                json.dumps({"packages": LOCKED}), encoding="utf-8"
+            )
+            # 确认当前临时树确实没有安装前端依赖（真实 dependencies_preflight 会返回 2）
+            self.assertNotEqual(dependencies_preflight(root), 0)
+
+            for argv in (["--tasks", "docs"], ["--tasks", "docs", "--preflight"], ["--tasks", "docs,e2e"]):
+                with self.subTest(argv=argv):
+                    out = io.StringIO()
+                    with (
+                        mock.patch.object(verify, "ROOT", root),
+                        mock.patch.object(verify, "integrity_problems", return_value=[]),
+                        mock.patch("subprocess.run", side_effect=AssertionError("纯 docs 不应启动子进程命令")),
+                        mock.patch("sys.stdout", out),
+                    ):
+                        self.assertEqual(main(list(argv)), 0)
+                    report = out.getvalue()
+                    self.assertIn("文档与完整性预检：通过", report)
+
+            # --tasks docs 非 preflight-only：汇总打印全部 8 条命令均为「未运行（计划未选择）」，不含「通过  」
+            out = io.StringIO()
+            with (
+                mock.patch.object(verify, "ROOT", root),
+                mock.patch.object(verify, "integrity_problems", return_value=[]),
+                mock.patch("subprocess.run", side_effect=AssertionError("纯 docs 不应启动子进程命令")),
+                mock.patch("sys.stdout", out),
+            ):
+                self.assertEqual(main(["--tasks", "docs"]), 0)
+            summary = out.getvalue().split("=== 汇总", 1)[1]
+            self.assertIn("文档与完整性预检：通过", summary)
+            self.assertNotIn("通过  ", summary)
+            self.assertNotIn("前置失败", summary)
+            self.assertEqual(summary.count("未运行（计划未选择）"), 8)
+            for cmd in self.ALL_8:
+                self.assertIn(f"未运行（计划未选择）  {' '.join(cmd)} (0.0s)", summary)
+
+    def test_tasks_docs_documentation_gate_failure_returns_2_and_stops(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            DocumentationGateTest.make_tree(root, changelog_version="9.9.9")
+            with (
+                mock.patch.object(verify, "ROOT", root),
+                mock.patch.object(verify, "integrity_problems", return_value=[]),
+                mock.patch("subprocess.run", side_effect=AssertionError("文档门禁失败不应启动子进程命令")),
+                mock.patch("sys.stderr", io.StringIO()),
+                mock.patch("sys.stdout", io.StringIO()),
+            ):
+                self.assertEqual(main(["--tasks", "docs"]), 2)
+            # 纯 docs 同样始终执行 integrity preflight：完整性标签失败也返回 2
+            with tempfile.TemporaryDirectory() as tmp2:
+                root2 = Path(tmp2)
+                DocumentationGateTest.make_tree(root2)
+                with (
+                    mock.patch.object(verify, "ROOT", root2),
+                    mock.patch.object(verify, "preflight", return_value=2),
+                    mock.patch("subprocess.run", side_effect=AssertionError("完整性预检失败不应启动子进程命令")),
+                    mock.patch("sys.stdout", io.StringIO()),
+                ):
+                    self.assertEqual(main(["--tasks", "docs"]), 2)
+
+    def test_tasks_frontend_or_build_without_node_modules_fails_dependencies_preflight(self):
+        for tasks in ("docs,frontend", "docs,backend,build", "frontend", "build"):
+            with self.subTest(tasks=tasks):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    DocumentationGateTest.make_tree(root)
+                    client_tree(root, LOCKED, None)  # 有 lockfile、无 node_modules
+                    out = io.StringIO()
+                    with (
+                        mock.patch.object(verify, "ROOT", root),
+                        mock.patch.object(verify, "integrity_problems", return_value=[]),
+                        mock.patch("subprocess.run", side_effect=AssertionError("依赖预检失败不应启动命令")),
+                        mock.patch("sys.stderr", io.StringIO()),
+                        mock.patch("sys.stdout", out),
+                    ):
+                        self.assertEqual(main(["--tasks", tasks]), 2)
+                    self.assertNotIn("===", out.getvalue())
+
+    def test_tasks_pure_backend_and_packaging_skip_dependencies_preflight_call(self):
+        for tasks, ran in (
+            ("backend", [GO_TEST, RACE]),
+            ("packaging", [PACKAGING_TESTS]),
+            ("docs,packaging,backend", [PACKAGING_TESTS, GO_TEST, RACE]),
+        ):
+            with self.subTest(tasks=tasks):
+                code, started, report, _, deps_mock, _ = self._run_main_with_fake_commands(
+                    ["--tasks", tasks], race=True
+                )
+                self.assertEqual(code, 0)
+                deps_mock.assert_not_called()
+                self.assertEqual(started, [c[1:] for c in ran])
+                for cmd in ran:
+                    self.assertIn(f"通过  {' '.join(cmd)}", report)
+                for cmd in self.ALL_8:
+                    if cmd not in ran:
+                        self.assertIn(f"未运行（计划未选择）  {' '.join(cmd)} (0.0s)", report)
+
+    def test_tasks_phase1_failure_marks_selected_prereq_failed_and_unselected_plan_unselected(self):
+        code, started, report, *_ = self._run_main_with_fake_commands(["--tasks", "docs,frontend"], fail=(TYPECHECK,))
+        self.assertEqual(code, 1)
+        self.assertEqual(started, [TYPECHECK[1:]], "Phase 1 失败后不应再启动后续命令")
+        summary = report.split("=== 汇总", 1)[1]
+        self.assertIn(f"失败  {' '.join(TYPECHECK)}", summary)
+        for cmd in (LINT_DEAD, CLIENT_TEST, QUALITY):
+            self.assertIn(f"未运行（前置失败）  {' '.join(cmd)} (0.0s)", summary)
+            self.assertNotIn(f"未运行（计划未选择）  {' '.join(cmd)}", summary)
+        for cmd in (PACKAGING_TESTS, GO_TEST, RACE, DEBUG_BUILD):
+            self.assertIn(f"未运行（计划未选择）  {' '.join(cmd)} (0.0s)", summary)
+            self.assertNotIn(f"未运行（前置失败）  {' '.join(cmd)}", summary)
+            self.assertNotIn(f"通过  {' '.join(cmd)}", summary)
+        positions = [summary.index(" ".join(c)) for c in self.ALL_8]
+        self.assertEqual(positions, sorted(positions), "汇总应按规范顺序输出全部 8 条命令")
+
+    def test_tasks_client_test_failure_marks_quality_prereq_failed_not_unselected_plan(self):
+        code, started, report, *_ = self._run_main_with_fake_commands(["--tasks", "docs,frontend"], fail=(CLIENT_TEST,))
+        self.assertEqual(code, 1)
+        self.assertEqual(started, [TYPECHECK[1:], LINT_DEAD[1:], CLIENT_TEST[1:]])
+        summary = report.split("=== 汇总", 1)[1]
+        self.assertIn(f"通过  {' '.join(TYPECHECK)}", summary)
+        self.assertIn(f"通过  {' '.join(LINT_DEAD)}", summary)
+        self.assertIn(f"失败  {' '.join(CLIENT_TEST)}", summary)
+        self.assertIn(f"未运行（前置失败）  {' '.join(QUALITY)} (0.0s)", summary)
+        self.assertNotIn(f"通过  {' '.join(QUALITY)}", summary)
+        for cmd in (PACKAGING_TESTS, GO_TEST, RACE, DEBUG_BUILD):
+            self.assertIn(f"未运行（计划未选择）  {' '.join(cmd)} (0.0s)", summary)
+
+    def test_tasks_successful_subset_only_runs_selected_and_marks_rest_plan_unselected(self):
+        code, started, report, _, deps_mock, _ = self._run_main_with_fake_commands(
+            ["--tasks", "docs,backend,build"], race=True
+        )
+        self.assertEqual(code, 0)
+        deps_mock.assert_called_once()  # 含 build 必须检查前端依赖
+        self.assertEqual(started, [GO_TEST[1:], RACE[1:], DEBUG_BUILD[1:]])
+        summary = report.split("=== 汇总", 1)[1]
+        for cmd in (GO_TEST, RACE, DEBUG_BUILD):
+            self.assertIn(f"通过  {' '.join(cmd)}", summary)
+        for cmd in (TYPECHECK, LINT_DEAD, CLIENT_TEST, QUALITY, PACKAGING_TESTS):
+            self.assertIn(f"未运行（计划未选择）  {' '.join(cmd)} (0.0s)", summary)
+            self.assertNotIn(f"通过  {' '.join(cmd)}", summary)
+
+    def test_tasks_selected_race_without_c_toolchain_marks_not_run_and_still_passes(self):
+        code, started, report, *_ = self._run_main_with_fake_commands(["--tasks", "docs,backend"], race=False)
+        self.assertEqual(code, 0)
+        self.assertEqual(started, [GO_TEST[1:]])
+        summary = report.split("=== 汇总", 1)[1]
+        self.assertIn(f"通过  {' '.join(GO_TEST)}", summary)
+        self.assertIn(f"未运行  {' '.join(RACE)}", summary)
+        self.assertNotIn(f"未运行（计划未选择）  {' '.join(RACE)}", summary)
+        self.assertNotIn(f"通过  {' '.join(RACE)}", summary)
 
 
 if __name__ == "__main__":

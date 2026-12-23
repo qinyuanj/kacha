@@ -59,7 +59,7 @@ debug/release 都不再构建 `feedbackrelay.exe`，发布资产只包含桌面�
 
 ### 验证前的依赖准备
 
-`verify.py` 启动时先比对 `client/package-lock.json` 与 `client/node_modules/.package-lock.json`：`node_modules` 缺失、lockfile 声明了但没装、已装版本与 lockfile 不同，都判定为依赖未准备就绪。此时只打印原因与修复命令 `npm --prefix client ci`，并在跑任何命令前退出，不把环境问题报成类型错误或死代码。`optional` 的平台专属二进制（如各平台的 `@oxc-parser/binding-*`）按平台选择性安装，缺失不算不一致。
+默认（未传 `--tasks`）`verify.py` 启动时先比对 `client/package-lock.json` 与 `client/node_modules/.package-lock.json`：`node_modules` 缺失、lockfile 声明了但没装、已装版本与 lockfile 不同，都判定为依赖未准备就绪。此时只打印原因与修复命令 `npm --prefix client ci`，并在跑任何命令前退出，不把环境问题报成类型错误或死代码。`optional` 的平台专属二进制（如各平台的 `@oxc-parser/binding-*`）按平台选择性安装，缺失不算不一致。
 
 检查只读这两个文件、不调用 npm，通常十几毫秒；依赖完整时验证行为不变。`node_modules` 是空目录或安装被中断时不会有安装记录，同样按未准备就绪处理，重新 `npm ci` 即可。
 
@@ -71,6 +71,9 @@ python packaging\verify.py
 python packaging\verify.py --quality
 # 显式指定质量比较基线：
 python packaging\verify.py --base origin/main
+# 只运行指定任务组（#291 第二阶段；不传 --tasks 时始终全量）：
+python packaging\verify.py --base origin/main --tasks docs
+python packaging\verify.py --base origin/main --tasks docs,backend
 ~~~
 
 验证按两阶段执行，最后按稳定顺序汇总每项状态与耗时，任一失败即返回非零：
@@ -84,35 +87,47 @@ python packaging\verify.py --base origin/main
 
 Go 单测覆盖本地存储、路径边界、导入、剪贴板契约与服务绑定；前端单测使用壳端口替身。它们不能替代 Windows 已解锁交互会话里的真实剪贴板、外部软件粘贴、窗口激活与打包产物检查。debug 构建只证明程序可构建，不宣称这些交互验收通过。完整验证顺序与质量门禁前置条件见 [verify.py](verify.py) 的 `commands()` 与依赖预检；`--quality` 默认比较当前分支与目标分支的 merge-base，目标引用缺失或历史不足会失败。
 
-非 Draft PR 的 Windows CI 使用同一 `verify.py` 入口（不带 `--quality`，但质量步骤相同），质量基线为 PR 的实际目标分支；目标引用缺失、历史不足或没有共同祖先会失败。PR 更新取消过期运行，直接 push 不触发该 workflow。CI 与本机门禁都不运行 mutator。PR CI 在本机门禁之外，另在同一 workflow 里安装 Playwright Chromium 并单独跑一遍 `npm --prefix client run e2e`（见 `.github/workflows/pr-verification.yml`）；本机 `python packaging\verify.py` 不跑 e2e。
+非 Draft PR 的 Windows CI 使用同一 `verify.py` 入口（不带 `--quality`，按分层计划透传 `--tasks`），质量基线为 PR 的实际目标分支（固定 40 位提交 SHA）；目标引用缺失、历史不足或没有共同祖先会失败。PR 更新取消同 PR 的过期运行；推送到 `main` 也会触发该 workflow 做全量审计（`mode=full`），push 与手工运行各自独立成组、互不取消。非 `main` 分支的直接 push 不触发该 workflow。CI 与本机门禁都不运行 mutator。PR CI 在本机门禁之外，另在同一 workflow 里安装 Playwright Chromium 并单独跑一遍 `npm --prefix client run e2e`（见 `.github/workflows/pr-verification.yml`）；本机 `python packaging\verify.py` 不跑 e2e。
 
-#### PR CI 分层验证计划（#291，第一阶段仅报告）
+#### PR CI 分层验证计划（#291，第二阶段：按计划执行）
 
-变更判定器 [ci_plan.py](ci_plan.py) 按 PR 相对实际目标分支 `merge-base` 的改动计算建议验证计划（`docs` / `tiered` / `full` 三种模式，文档、前端、后端、打包、构建、浏览器 E2E 六个任务组，附命中原因）。**第一阶段只输出并报告建议计划，PR 与手工 `workflow_dispatch` 仍执行上述完整验证，不跳过任何命令或安装。**
+变更判定器 [ci_plan.py](ci_plan.py) 按改动相对比较基线的 `merge-base` 差异计算验证计划（`docs` / `tiered` / `full` 三种模式，`docs,frontend,backend,packaging,build,e2e` 六个任务组，附命中原因）。第二阶段在 CI 中**先算计划、再按计划的 `task_*` 输出条件安装 Node/Go/前端依赖/质量工具/Chromium，并按 `tasks` 透传给 `verify.py --tasks` 执行**；浏览器 E2E 由 workflow 在 `task_e2e == 'true'` 时单独运行。`main` push 与 `workflow_dispatch mode=full` 强制全量执行。
+
+本机 `verify.py` 未传 `--tasks` 时行为**完全不变**（全量预检、Phase 1 `typecheck`→`lint:dead`、Phase 2 双链并发、同样汇总）。传了 `--tasks` 时：
+
+- 只接受 `docs,frontend,backend,packaging,build,e2e` 的非空逗号分隔组合，自动去重并按 `TASK_ORDER` 排序；空串、尾逗号或未知任务名以退出码 `2` 报错。
+- 始终执行完整性预检与文档门禁（通过后打印 `文档与完整性预检：通过`）；`dependencies_preflight`（前端依赖检查）仅在任务组含 `frontend` 或 `build` 时执行（纯 `docs` / 纯 `backend` / 纯 `packaging` 没有 `client/node_modules` 也能跑；含 `build` 因内部跑前端构建必须检查依赖）。
+- 汇总按规范顺序列出全部 8 条 `verify.py` 命令：执行过的标 `通过` / `失败`（或无 C 工具链时 `-race` 标 `未运行`），本次选中但因前置失败跳过的标 `未运行（前置失败）`，本次未选中的标 `未运行（计划未选择）`（`0.0s`，绝不打印 `通过`）。`未运行（前置失败）` 与 `失败` 返回退出码 `1`；仅因计划未选择而未运行不影响退出码（返回 `0`）。`--tasks` 组合永不产生 `--mutate`，`QUALITY` 永不脱离 `CLIENT_TEST` 单独执行。
 
 ~~~powershell
-# 本机查看建议计划（不影响本机验证；本机 python packaging\verify.py 始终运行完整清单）
+# 本机查看变更验证计划（ci_plan.py 只计算计划，不执行测试）
 python packaging/ci_plan.py --base origin/main
 python packaging/ci_plan.py --base origin/main --format json
+
+# 本机按任务组执行验证子集
+python packaging\verify.py --base origin/main --tasks docs
+python packaging\verify.py --base origin/main --tasks docs,frontend
 
 # 本机定向运行判定器测试（真实临时 Git 仓库 + 公开命令行接缝）
 python -m unittest discover -s packaging/tests -p test_ci_plan.py
 ~~~
 
-手工入口（需本 workflow 含 `workflow_dispatch` 的版本已进入默认分支 `main` 后可在 GitHub 触发）：
+手工入口（GitHub 上的 workflow_dispatch 运行）：
 
 ~~~powershell
-# 强制全量（base_ref 支持分支、origin/分支、标签或 commit SHA）
+# 强制全量执行（base_ref 支持分支、origin/分支、标签或 commit SHA）
 gh workflow run "PR Verification" --repo qinyuanj/kacha --ref <分支> -f mode=full -f base_ref=main
-# 自动建议计划（第一阶段同样仍执行全量）
+# 按路径规则分档执行
 gh workflow run "PR Verification" --repo qinyuanj/kacha --ref <分支> -f mode=auto -f base_ref=main
 ~~~
 
-完整路径分类规则、跨层耦合说明、错误语义与第二阶段接口见 [CI_PLAN.md](CI_PLAN.md)；16 个历史真实 PR 的 merge-base/head 与人工核对记录见 [CI_PLAN_SAMPLES.md](CI_PLAN_SAMPLES.md)。第二阶段才增加 `verify.py` 任务选择参数、按任务条件安装、`main` push 全量审计与自动分档，并须通过真实任务矩阵与同提交性能对照后才合入。
+一键回滚分档执行而不改变 `PR Verify` check 名称：把 `Run planned verification against resolved base` 步骤恢复为不带 `--tasks` 调用 `python packaging/verify.py --base $env:PLAN_BASE`（或 revert 第二阶段启用提交），并将各安装/E2E 步骤的 `if` 去掉即可恢复全量；本机始终可用不带 `--tasks` 的 `python packaging\verify.py` 做全量。
+
+完整路径分类规则、跨层耦合残余风险、错误语义与第二阶段验收门槛见 [CI_PLAN.md](CI_PLAN.md)；16 个历史真实 PR 的 merge-base/head 与人工核对记录见 [CI_PLAN_SAMPLES.md](CI_PLAN_SAMPLES.md)。第二阶段改动须经真实临时分支任务矩阵与同提交至少五组交替 `auto`/`full` 性能对照达标后才合入。
 
 ### Windows 完整性标签
 
-输出目录若继承 Low 完整性标签，程序可能无法写临时文件或创建符号链接。`--preflight` 只检查 build、`client/target` 与前端依赖，发现问题只报告命令，不修改目录。在确认目标目录后用 PowerShell 修复：
+输出目录若继承 Low 完整性标签，程序可能无法写临时文件或创建符号链接。`--preflight`（未传 `--tasks` 时）只检查 build、`client/target` 与前端依赖，发现问题只报告命令，不修改目录。在确认目标目录后用 PowerShell 修复：
 
 ~~~powershell
 icacls build /setintegritylevel '(OI)(CI)M'

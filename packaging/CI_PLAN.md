@@ -1,20 +1,20 @@
 # PR CI 分层验证计划（#291）
 
-本文说明 Kacha PR CI 的变更判定器（`packaging/ci_plan.py`）与 `.github/workflows/pr-verification.yml` 的路径规则、任务组含义、手工全量方法和两阶段接口。历史真实 PR 样本复核见 [CI_PLAN_SAMPLES.md](CI_PLAN_SAMPLES.md)。
+本文说明 Kacha PR CI 的变更判定器（`packaging/ci_plan.py`）、`.github/workflows/pr-verification.yml` 与 `packaging/verify.py` 的路径规则、任务组含义、第二阶段分档执行语义、手工全量方法和验收/回滚约定。历史真实 PR 样本复核见 [CI_PLAN_SAMPLES.md](CI_PLAN_SAMPLES.md)。
 
 ## 1. 两阶段边界
 
-| 项目 | 第一阶段（本文与当前 PR） | 第二阶段（后续独立 PR，需验收通过才合入） |
+| 项目 | 第一阶段（已合入 #311，`2357acf`） | 第二阶段（本阶段实现；须矩阵与性能验收达标后才合入） |
 |---|---|---|
-| 变更判定器 `packaging/ci_plan.py` | 落地完整路径规则、计划 JSON、文本日志与 `GITHUB_OUTPUT` 输出 | 不变（或仅按第一阶段暴露的问题修正规则） |
-| `PR Verify`（非 Draft `pull_request`） | **只报告建议计划**，实际仍运行完整 `verify.py` 和浏览器 E2E | `mode` 自动分档：按建议任务组选择步骤与工具安装，同时报告计划 |
-| `workflow_dispatch` 手工入口 | 接受 `base_ref` 和 `mode=auto/full`，**只报告对应计划，仍执行全量** | `mode=auto` 执行显式选中任务组；`mode=full` 强制全量 |
-| `main` push 全量审计 | 未新增（保持 `pull_request` 与 `workflow_dispatch`） | 新增 `push` 到 `main` 触发，强制全量审计 |
-| `packaging/verify.py` | **不改行为、不加任务参数**：不传任务参数时永远是原完整命令清单、顺序与双链并发 | 增加任务选择参数、按任务条件预检/安装、`docs` 进程内预检与独立汇总状态 |
-| 本机默认 `python packaging/verify.py` | 全量（完全不变） | 全量（不传任务选择参数时完全不变） |
+| 变更判定器 `packaging/ci_plan.py` | 落地完整路径规则、计划 JSON、文本日志与 `GITHUB_OUTPUT` 输出 | 路径规则不变；命令映射复用 `verify.TASK_COMMANDS`（无重复清单） |
+| `PR Verify`（非 Draft `pull_request`） | 只报告建议计划，实际仍运行完整 `verify.py` 和浏览器 E2E | `PLAN_MODE=auto`：按 `steps.plan.outputs.tasks` / `task_*` 选择工具安装、`verify.py` 命令与浏览器 E2E |
+| `workflow_dispatch` 手工入口 | 接受 `base_ref` 和 `mode=auto/full`，只报告对应计划、仍执行全量 | `mode=auto` 按路径分档执行任务与安装；`mode=full` 强制全量执行 |
+| `main` push 全量审计 | 无 `push` 触发 | 新增 `push` 到 `main` 触发，强制 `mode=full` 全量审计 |
+| `packaging/verify.py` | 不加任务参数 | 新增 `--tasks`；顶层 `import ci_plan` 并定义唯一 `TASK_COMMANDS`；按任务条件预检；汇总区分 `未运行（计划未选择）` 与 `未运行（前置失败）` |
+| 本机默认 `python packaging/verify.py` | 全量（完全不变） | 全量（不传 `--tasks` 时预检、顺序、双链并发、汇总与退出码 100% 不变） |
 | 变异测试 | 永不启用（ADR 0020；`--mutate` 会打崩本机，本工单与 CI 均禁止） | 永不启用 |
 
-第一阶段的目的是在**不改变任何合并门禁强度**的前提下，让真实 PR 日志与 Job Summary 暴露建议计划，和人工核对及历史样本比对，验证路径分类是否完备。
+第一阶段在不改变合并门禁强度的前提下用真实 PR 日志和 16 个历史样本验证了路径分类规则；第二阶段启用真正的分档执行，但在真实任务矩阵、同提交交替五组性能对照与双轴复审全部达标前**不合入**，合入后由 `main` push 全量审计兜底。
 
 ## 2. 模式与六个任务组
 
@@ -99,7 +99,7 @@
 
 以上都返回 `category = "full"`，使整份计划进入 `full`。
 
-## 4. 已识别的跨层耦合与残余风险（第一阶段如实暴露）
+## 4. 已识别的跨层耦合与残余风险（分档执行仍需关注）
 
 路径所有权假设是工单明确指出的最脆弱假设。代码审计确认：把下面路径归为「共享」并全量回退是必要的，而剩余几处跨层读取仍需第二阶段与 owner 知晓：
 
@@ -112,7 +112,7 @@
 2. **已知残余跨层读取（低概率，如实记录供第二阶段矩阵与评审评估）**：
    - `packaging/tests/test_release_repo.py` 读取 `desktop/internal/updateservice/service.go` 的 `OwnerRepo`（另两处声明 `publish_release.py` 在 `packaging` 内、`tools/signrelease/main.go` 已全量回退）与 `test_installer_include.py` 读取同文件的 `relaunchFlag`（`installer.nsh` 与 `mygo.config.ts` 已全量回退）。单独修改 `service.go` 这两个字符串属于纯 Go 分档（不含 `packaging`），概率低但理论存在。
    - 非普通文件（symlink/submodule）与类型变化 `T` 已通过 `--raw -z` 全部强制回退 `full`（例如历史 #259 那种 `client/node_modules` symlink 一旦重新出现也会命中 `non_regular_file` 全量）。
-3. **合并后全量审计是兜底而非合并前拦截**：第二阶段会加入 `main` push 全量审计。若未来要求每个合并提交在合并前必须通过全量，正确机制是 GitHub merge queue，而不是无限扩张路径猜测规则。
+3. **合并后全量审计是兜底而非合并前拦截**：第二阶段已加入 `main` push 全量审计（`push` 到 `main` 强制 `mode=full` 跑全部命令与 E2E，且独立并发组不被取消）。若未来要求每个合并提交在合并前必须通过全量，正确机制是 GitHub merge queue，而不是无限扩张路径猜测规则。
 
 ## 5. 变更判定器公开接口
 
@@ -172,77 +172,84 @@ python packaging/ci_plan.py --base "$PLAN_BASE" --mode "$PLAN_MODE" --github-out
 
 ### 5.4 Python 任务命令映射
 
-`ci_plan.TASK_ORDER`、`ci_plan.TASK_DESCRIPTIONS`、`ci_plan.E2E_COMMAND` 与 `ci_plan.commands_for_tasks(tasks, base=None)` 提供任务组到命令的单一映射（复用 `verify.py` 的 `TYPECHECK`、`LINT_DEAD`、`CLIENT_TEST`、`QUALITY`、`GO_TEST`、`RACE`、`PACKAGING_TESTS`、`DEBUG_BUILD` 常量，不复制命令字符串）：
+唯一命令映射定义在 `verify.TASK_COMMANDS`（`packaging/verify.py`）：`docs: ()`、`frontend: (TYPECHECK, LINT_DEAD, CLIENT_TEST, QUALITY)`、`backend: (GO_TEST, RACE)`、`packaging: (PACKAGING_TESTS,)`、`build: (DEBUG_BUILD,)`。`ci_plan._task_commands()` 延迟导入 `verify` 后直接返回 `{**verify.TASK_COMMANDS, "e2e": (ci_plan.E2E_COMMAND,)}`（`e2e` 由 workflow 独立步骤执行，故不在 `TASK_COMMANDS` 里），不重复维护命令列表。
 
-- `docs` 对应的子进程命令列表为空 `[]`，因为 `docs` 由 `verify.py` 进程内执行 `preflight` + `documentation_preflight`。
-- 其他组按 `TASK_ORDER` 展开、按命令元组去重；`frontend` 始终保证 `CLIENT_TEST` 在 `QUALITY` 之前，`base` 非空时给 `QUALITY` 追加 `["--base", base]`。任何参数组合都不会产生 `--mutate`。
-- 传入未知任务组名抛 `ValueError`，不静默忽略拼写错误。
-- `ci_plan.py` **顶层不 import `verify`**（只在函数内部延迟导入），因此第二阶段 `verify.py` 可以在顶层安全 `import ci_plan` 而不产生循环导入。
+- `verify.commands(argv)` / `verify.main(argv)` 支持 `--tasks <逗号分隔任务组>`：合法集合为 `ci_plan.TASK_ORDER`，去重并按 `ci_plan.TASK_ORDER` 规范排序；空串、空段或未知任务名由 `argparse` `parser.error` 报 `SystemExit(2)`。`commands(["--tasks", "docs,e2e"]) == []`（`verify.py` 自身不执行 E2E）。
+- `ci_plan.commands_for_tasks(tasks, base=None)` 供外部查看某任务组对应的命令（含 `e2e`），按 `TASK_ORDER` 展开去重，`base` 非空时给 `QUALITY` 追加 `["--base", base]`。传入未知任务组抛 `ValueError`。任何组合都不含 `--mutate`，`QUALITY` 只随 `frontend` 的 `CLIENT_TEST` 一起出现。
+- `ci_plan.py` **顶层不 import `verify`**（只在函数内部延迟导入），因此 `verify.py` 在顶层 `import ci_plan` 无循环依赖（由 `test_importing_ci_plan_does_not_eagerly_import_verify` 锁定）。
+
+### 5.5 `verify.py --tasks` 预检与汇总状态契约（US 19）
+
+- **未传 `--tasks`**：预检（完整性 `preflight` → 前端依赖 `dependencies_preflight` → 文档 `documentation_preflight`）、Phase 1 同步顺序、Phase 2 双链并发（`max_workers=2`）、`commands([])` 顺序、汇总格式与退出码**完全不变**。
+- **传了 `--tasks`**：
+  - `preflight(ROOT)` 与 `documentation_preflight(ROOT)` **始终执行**（包括 `--preflight --tasks docs`）；`dependencies_preflight(ROOT)` 仅当所选任务组与 `{"frontend", "build"}` 有交集时执行。预检失败在启动任何验证命令前返回非零（`2`）。
+  - 预检通过后打印 **`文档与完整性预检：通过`**；`--preflight` 同时传入时只跑预检并返回 `0`。
+  - 汇总 `=== 汇总` 按 `COMMANDS` 规范顺序列出全部 **8 条** `verify.py` 命令：
+    - 本次选中且执行过的：`通过` / `失败`（无 C 工具链时选中的 `-race` 标 `未运行`）；
+    - 本次选中但因前置失败跳过的：**`未运行（前置失败）`**（`0.0s`，例如 Phase 1 失败后的后续选中命令、或 `CLIENT_TEST` 失败后的 `QUALITY`）；
+    - 本次未被 `--tasks` 选中的：**`未运行（计划未选择）`**（`0.0s`，绝不打印 `通过`）。
+  - 退出码：存在 `失败` 或 `未运行（前置失败）` 返回 `1`；仅 `未运行（计划未选择）`（或无 C 工具链的 `未运行`）不影响通过，返回 `0`。
+  - 当选中命令集合为空（如 `--tasks docs` 或 `--tasks e2e`）时**不启动 `ThreadPoolExecutor`**，预检通过后直接打印汇总并返回 `0`。
 
 ## 6. Workflow 行为、缓存与手工全量入口
 
-`.github/workflows/pr-verification.yml` 第一阶段保持以下契约不变：
+`.github/workflows/pr-verification.yml` 第二阶段保持以下门禁身份与平台契约不变：
 
 - 唯一工作流 `PR Verification`、唯一 job、固定 check 名称 **`PR Verify`**，仍为 `windows-latest`、超时 60 分钟、`permissions: contents: read`（US 20、31）。
-- 非 Draft `pull_request`（`opened, synchronize, reopened, ready_for_review, edited`）才触发；Draft PR 继续不运行（US 24）。
-- `pull_request` 并发组仍是 `pr-verify-<PR 编号>` 且 `cancel-in-progress: true`（同 PR 新提交取消旧运行，US 25）。
-- `workflow_dispatch` 并发组为 `pr-verify-<run_id>` 且 `cancel-in-progress: false`：每次手工运行独立成组、永不互相取消，保证第二阶段五组交替性能对照与矩阵运行不会被自己的前一次运行杀掉。
-- `actions/checkout` 固定原 commit SHA（`fetch-depth: 0`），`setup-node`（npm 缓存）、`setup-go`（Go 缓存）、`setup-python`、质量工具 SHA-512 校验下载、Playwright Chromium 缓存与安装全部保留；不新增任何第三方 Action、外部服务或凭据（US 26、31）。
-- 基线解析步骤 `Resolve and fetch explicit base ref`（**防同名 tag 劫持 + 严格检查 fetch 失败**）：
-  - 所有 `git fetch` 都显式检查 `$LASTEXITCODE -ne 0` 并立即失败退出；不用 `2>$null` 静默吞掉远端连接/认证错误。
-  - PR 事件：严格 fetch `+refs/heads/<base.ref>:refs/remotes/origin/<base.ref>`，得到完整 ref `refs/remotes/origin/<base.ref>`，再 `git rev-parse --verify` 解析为固定 **40 位 commit SHA**。写入 `PLAN_BASE=<40 位 SHA>`、`PLAN_BASE_REF=refs/remotes/origin/<base.ref>`、`PLAN_MODE=auto`。绝不传缩写 `origin/<base>`。
-  - `workflow_dispatch`（`PLAN_MODE` 取输入 `mode`）：
-    - **裸 7–40 位十六进制字符串（优先级最高，与 `ci_plan.py` 完全一致）**：只要输入整体匹配 `^[0-9a-fA-F]{7,40}$`，**一律**经 `Resolve-HexPrefixCommitSha`（`git rev-parse --disambiguate=<lowerHex>` 只匹配本地对象库 OID，不查任何本地/远端分支或 tag）解析为唯一 commit OID（要求恰好 1 个匹配且 `git cat-file -t <oid>` 为 `commit`，否则 `exit 1`）；因此即使远端存在同名分支/tag 或本地存在同名 tag 指向别的 commit，也不会先走 `ls-remote` 或分支解析。仅当输入为 **40 位完整 SHA** 且本地对象库中尚无匹配对象时，才先严格 `git fetch --no-tags origin <sha>`（fetch 失败立即非零退出）再做 OID 消歧。
-    - `origin/<b>` 或 `refs/heads/<b>`（含 `b` 本身为 hex 的显式 `refs/heads/` 写法）：严格 fetch `+refs/heads/<b>:refs/remotes/origin/<b>` → `refs/remotes/origin/<b>`；
-    - `refs/tags/<t>`：严格 fetch `+refs/tags/<t>:refs/tags/<t>` → `refs/tags/<t>`（并校验其 peel 到 commit，tag 指向 blob/tree 直接失败）；
-    - 其他 `refs/...`：严格 fetch 到独立远端跟踪 ref `refs/remotes/ci-plan-dispatch/base`（避免与当前 checkout 的本地分支同名冲突）；
-    - 非纯 hex 裸名 `<name>`：先用 `git ls-remote --exit-code origin refs/heads/<name>` 精确查询远端分支（退出码 `0` 存在、`2` 不存在、**其他退出码视为网络/远端错误立即失败**），分支存在则严格 fetch 分支；分支不存在再同样查询远端 tag `refs/tags/<name>`；全不匹配立即失败，不回退默认分支。
-  - 解析出的完整 ref（`PLAN_BASE_REF`）统一经 `git rev-parse --verify` 固化为 40 位 SHA `PLAN_BASE`；后续 `ci_plan.py --base $PLAN_BASE` 与 `python packaging/verify.py --base $PLAN_BASE`（含 `quality.py --base`）**全部接收固定 40 位 SHA**，同名 tag 无法劫持。
-- 计划报告步骤（`id: plan`）运行一次 `ci_plan.py --github-output`，打印模式/任务/命中原因并写 Job Summary；之后 `verify.py --base $env:PLAN_BASE`（质量门禁基线仍是实际目标分支的 merge-base，LCOV 复用不变，US 28、29）与 Playwright Chromium E2E **无条件执行**。
+- 触发事件：`pull_request`（`opened, synchronize, reopened, ready_for_review, edited`；仅非 Draft PR 运行，Draft PR 不运行，US 24）、`workflow_dispatch`、以及 `push` 到 **`main`** 分支（第二阶段新增全量审计）。非 `main` 分支的 push 不触发。
+- 并发与取消：
+  - `pull_request` 并发组仍是 `pr-verify-<PR 编号>` 且 `cancel-in-progress: true`（同 PR 新提交取消旧运行，US 25）。
+  - `push` 与 `workflow_dispatch` 并发组分别为 `pr-verify-push-<run_id>` 与 `pr-verify-workflow_dispatch-<run_id>`，且 `cancel-in-progress: false`：每次 `main` 合并全量审计和手工矩阵/性能对照都独立成组、永不互相取消。
+- `actions/checkout` 固定原 commit SHA（`fetch-depth: 0`），`setup-node`（npm 缓存）、`setup-go`（Go 缓存）、`setup-python`、质量工具 SHA-512 校验下载、Playwright Chromium 缓存与安装逻辑保留；不新增任何第三方 Action、外部服务或凭据（US 26、31）。
+- **步骤顺序（先算计划，再按 `task_*` 条件安装，YAML 中零路径规则）**：
+  1. `Check out PR and full history`（`fetch-depth: 0`，无 `if`）
+  2. `Set up Python 3.12`（无 `if`，计划判定与 `verify.py` 都需要 Python）
+  3. `Resolve and fetch explicit base ref`（无 `if`，`shell: pwsh`）：
+     - 所有 `git fetch` 显式检查 `$LASTEXITCODE` 非零立即失败退出；`ls-remote` 退出码非 `0`/`2`（网络/远端故障）也立即失败，绝不降级到 tag。
+     - `pull_request`：严格 fetch `+refs/heads/<base.ref>:refs/remotes/origin/<base.ref>`，`PLAN_BASE` 取 `refs/remotes/origin/<base.ref>` 解析出的 40 位 commit SHA，`PLAN_MODE=auto`。
+     - `push`（`PUSH_BEFORE` 来自 `github.event.before`）：强制 `PLAN_MODE=full`；`PUSH_BEFORE` 为非全零 40 位 hex 时本地对象库缺失先严格 fetch、再经 `Resolve-HexPrefixCommitSha` 固化为 40 位 `PLAN_BASE`；`PUSH_BEFORE` 全零（初始推送）时取 `HEAD~1^{commit}`（无父提交则取 `HEAD^{commit}`）。
+     - `workflow_dispatch`（`PLAN_MODE` 取 `inputs.mode`）：
+       - **裸 7–40 位纯十六进制最高优先级**走 `Resolve-HexPrefixCommitSha`（`git rev-parse --disambiguate=<lowerHex>` 只查对象库 OID，`cat-file -t` 须为 `commit`，唯一匹配否则失败）；仅 40 位 SHA 本地对象库缺失时才严格 `git fetch --no-tags origin <sha>`；
+       - `origin/<b>` / `refs/heads/<b>` → `refs/remotes/origin/<b>`；`refs/tags/<t>` → `refs/tags/<t>`（须 peel 到 commit）；其他 `refs/...` → 独立 `refs/remotes/ci-plan-dispatch/base`；
+       - 非纯 hex 裸名先用 `git ls-remote --exit-code` 查远端 `refs/heads/<name>` 再查 `refs/tags/<name>`，全不匹配立即失败。
+     - 写入 `PLAN_BASE`（固定 40 位 SHA）、`PLAN_BASE_REF`（完整 ref 或 hex 展示）与 `PLAN_MODE` 到 `$GITHUB_ENV`。
+  4. `Compute verification plan`（`id: plan`，无 `if`）：运行 `ci_plan.py --base "$PLAN_BASE" --mode "$PLAN_MODE" --github-output --format json`，把 `mode`、`tasks` 与 `task_*` 写入 `steps.plan.outputs` 与 `$GITHUB_OUTPUT`，打印计划模式/请求模式/选中任务组/基线/单行化命中原因并写第二阶段 Job Summary；计划失败非零退出、不继续执行。
+  5. **按 `steps.plan.outputs.task_*` 条件安装**（YAML 中没有任何文件路径规则）：
+     - `Set up Node 24 LTS`：`if: steps.plan.outputs.task_frontend == 'true' || steps.plan.outputs.task_build == 'true' || steps.plan.outputs.task_e2e == 'true'`
+     - `Set up Go from the module manifest`：`if: steps.plan.outputs.task_backend == 'true' || steps.plan.outputs.task_build == 'true'`
+     - `Install locked client dependencies`：`if: steps.plan.outputs.task_frontend == 'true' || steps.plan.outputs.task_build == 'true' || steps.plan.outputs.task_e2e == 'true'`
+     - `Install the integrity-checked quality tool`：`if: steps.plan.outputs.task_frontend == 'true'`
+  6. `Run planned verification against resolved base`（**无 `if`，始终执行**以运行 `docs` 门禁）：`PLAN_TASKS: ${{ steps.plan.outputs.tasks }}`，执行 `python packaging/verify.py --base $env:PLAN_BASE --tasks $env:PLAN_TASKS`。质量门禁基线仍是实际目标分支的 40 位提交（`--base` 继续透传给 `quality.py`），LCOV 复用不变（US 28、29）。
+  7. Playwright E2E 四步按 `task_e2e` 条件执行：`Configure Playwright browser cache path`、`Cache Playwright Chromium`、`Run browser end-to-end tests` 均为 `if: steps.plan.outputs.task_e2e == 'true'`；`Install Playwright Chromium` 为 `if: steps.plan.outputs.task_e2e == 'true' && steps.playwright-cache.outputs.cache-hit != 'true'`。
 
 ### 手工触发与复核方法
 
-注意 GitHub 平台规则：`workflow_dispatch` 只有在包含该触发的 workflow 文件进入**默认分支 `main`** 后才能从 `gh workflow run` 或网页触发。第一阶段合并进 `main` 后即可使用以下命令：
+`workflow_dispatch` 可以指定 `--ref` 运行该分支上的 workflow 文件（默认分支 `main` 上已有含 `workflow_dispatch` 的 workflow）：
 
 ```powershell
-# 强制全量复核（显式指定比较基线；第一阶段计划与执行都是全量，第二阶段执行也是全量）
+# 强制全量执行（--ref 选择运行哪个分支的代码与 workflow）
 gh workflow run "PR Verification" --repo qinyuanj/kacha --ref <要验证的分支> -f mode=full -f base_ref=main
 
-# 自动模式手工运行（第一阶段只报告自动建议计划并执行全量；第二阶段执行计划选中的任务组）
+# 按路径规则分档执行
 gh workflow run "PR Verification" --repo qinyuanj/kacha --ref <要验证的分支> -f mode=auto -f base_ref=<分支名|origin/分支|标签|40位commit SHA>
 ```
 
-第二阶段相对某个固定 commit（例如二阶段基线 commit）验证临时分支时：
+`base_ref` 传分支名（如 `main`）时取远端分支最新提交作为起点再求 `merge-base`；传 commit SHA（7–40 位 hex）时直接以该提交与 checkout 的 `HEAD` 求 `merge-base`（若 `base_ref` 本身就是 `HEAD` 的祖先，`merge-base` 即该提交本身）。
 
-```powershell
-gh workflow run "PR Verification" --repo qinyuanj/kacha --ref <临时分支> -f mode=auto -f base_ref=<二阶段40位commit SHA>
-gh workflow run "PR Verification" --repo qinyuanj/kacha --ref <临时分支> -f mode=full -f base_ref=<二阶段40位commit SHA>
-```
+## 7. 第二阶段验收门槛与回滚（未达标不合入）
 
-`base_ref` 传分支名（如 `main`）时取远端分支最新提交作为起点再求 `merge-base`；传 commit SHA 时直接以该提交与 checkout 的 `HEAD` 求 `merge-base`（若 `base_ref` 本身就是 `HEAD` 的祖先，`merge-base` 即该提交本身）。
+第二阶段在实现上已具备 `--tasks`、`TASK_COMMANDS`、条件安装、`main` push 审计和按输出条件执行 E2E；**是否合入自动分档由以下真实验收决定**：
 
-## 7. 第二阶段接口契约（交接给第二阶段实现与验收）
-
-第二阶段在同一工作流、同一 job、同一 `PR Verify` check 上启用分档时，按以下已就绪接口对接，不重复发明参数或输出：
-
-1. **输入映射**：
-   - `workflow_dispatch`：`mode=auto` → `ci_plan.py --mode auto`；`mode=full` → `ci_plan.py --mode full`（第一阶段 workflow 已按此映射传给 `ci_plan.py` 并写入 `steps.plan.outputs`）。第二阶段只需让执行步骤消费 `steps.plan.outputs`。
-   - `pull_request`：`PLAN_MODE=auto`（自动分档，覆盖直接合入 `main` 的 PR）；`PLAN_BASE` 为目标分支 `refs/remotes/origin/<base.ref>` 解析出的 40 位固定 SHA（`PLAN_BASE_REF` 为对应完整 ref）。
-   - `push`（第二阶段新增，仅 `branches: [main]`）：强制全量（`ci_plan.py --mode full`，`PLAN_BASE` 取 `github.event.before` 或 `origin/main`；注意 push 事件并发组建议为 `pr-verify-push-main-${{ github.run_id }}` 或固定 `main` 审计组且 `cancel-in-progress: false`，确保每个合并提交都有一次完整审计，不被下一次 push 取消漏审）。
-2. **消费计划输出**：
-   - 需要条件执行的步骤使用 `if:` 读取布尔字符串输出，例如：
-     - `task_frontend == 'true'`：安装 npm 依赖（若未装）、安装质量工具、执行前端步骤；
-     - `task_backend == 'true'` 或 `task_build == 'true'`：安装 Go 工具链并跑后端/构建（注意 debug 构建内部会执行前端 `npm run build`，因此 `task_build == 'true'` 也需要 `npm ci` 与 Node 环境！）；
-     - `task_e2e == 'true'`：配置 Playwright 缓存、安装 Chromium（`cache-hit != 'true'` 时）、运行 `npm --prefix client run e2e`；
-     - `task_docs` 恒为 `true`（`docs` 任务始终选中）。
-   - **路径规则不得在 YAML 或 `verify.py` 里再写一份**：所有路径判断只来自 `ci_plan.py` 输出的 `task_*`；命令清单由 `verify.py` 与 `ci_plan.commands_for_tasks` 共用同一来源。建议第二阶段在 `verify.py` 中实现任务选择参数 `--tasks <逗号分隔任务组>`（未传 `--tasks` 时 `commands([])`、`main([])` 与本地双链并发完全不变），并让 `ci_plan.commands_for_tasks` 委托给 `verify` 的同一实现（`ci_plan` 顶层未 import `verify`，无循环依赖），删除重复映射。
-   - `docs` 任务在 `verify.py` 中执行 `preflight(ROOT)` 与 `documentation_preflight(ROOT)`；`dependencies_preflight`（前端 `node_modules` 与 lockfile 一致性检查）只在任务涉及前端命令（`frontend`/`build`/`e2e`）时执行——纯文档分档不能因为没装 `client/node_modules` 而报依赖预检失败。同理 `desktop` 纯 Go 分档（`docs, backend, build`）若含 `build`，debug 构建需要前端依赖与 Vite build，故 `npm ci` 与 `dependencies_preflight` 条件要包含 `build`（不要仅按 `frontend` 判断依赖安装，否则 Go 改动会因缺 `node_modules` 在 debug 构建失败！）。
-   - 质量门禁 `quality.py --use-existing-coverage` 只能与 `CLIENT_TEST` 一起运行，并继续传 `--base`（基线引用与实际目标分支 merge-base 一致），不可脱离 LCOV 单测单独执行。
-3. **汇总状态语义（区分计划裁剪与前置失败）**：
-   - 计划未选择的步骤：汇总标 **`未运行（计划未选择）`**，不打印 `通过`，也不计入已执行测试。
-   - 前置失败跳过的步骤：继续标 **`未运行（前置失败）`**（现有 `verify.py` 行为），使整体返回非零（退出码 `1`）。
-   - 计划未选择本身不使 `verify.py` 失败；前置失败与命令失败继续使 `verify.py` 返回非零。
-4. **第二阶段真实验收门槛（未达标不合入自动分档）**：
-   - 临时分支矩阵：纯文档、前端、Go、打包、共享文件、未知文件六类改动 × `mode=auto` / `mode=full` 真实手工 workflow run；`auto` 核对每个选中命令有成功日志、未选中工具/测试未运行；`full` 核对完整命令与 E2E 全部执行；`main` push 观察全量审计真实发生。
-   - 性能对照：先预热缓存，对**同一提交**交替运行 `auto` 与 `full` 至少五组（使用独立并发组避免互杀），记录 run ID、结论、整 job 耗时、步骤耗时与缓存命中，报告中位数、范围和最长剩余步骤。前端样本中位耗时至少降低 **15%** 且节省幅度超过两侧波动范围（范围重叠则结论为不可证实），才合入 PR 自动分档。
-   - 回滚方式：第二阶段自动分档由 workflow 是否把 `steps.plan.outputs.task_*` 传给执行入口控制。若发现路径漏配，回退一个启用 commit（或让 `verify.py` 回到不带 `--tasks` 调用）即恢复全量，无需任何数据迁移或分支保护改名。
+1. **真实临时分支矩阵（六类改动 × `mode=auto` / `mode=full`）**：
+   - 六类改动：纯文档、纯前端、纯 Go、纯打包、共享文件/契约、未知路径（可加 `T` 类型变化/非普通文件用例）。
+   - **基线选择要点**：临时矩阵提交基于第二阶段分支固定 commit `P` 创建，每个矩阵分支只含**一个样本提交**，并以 `-f base_ref=<P 的 40 位 SHA>` 触发 `workflow_dispatch`（`--ref <矩阵分支>`）。这样 `ci_plan.py` 求 `merge-base(base_ref, head)` 时 diff 恰好只有该样本改动；若对未合并的第二阶段分支直接用 `main` 做 PR 基线，`diff` 会包含第二阶段自身的 CI 与判定器改动而命中全量规则，失去矩阵区分度。
+   - `auto` 核对：计划模式与选中任务组符合预期；选中任务对应命令在 `verify.py` 日志中实际执行且为 `通过`（或 `-race` 按 C 工具链规则）；未选中的工具未安装（如纯 `docs` 日志无 `npm ci`、`setup-go` 被 skip）、未选中的 `verify.py` 命令在汇总中明确标 **`未运行（计划未选择）`** 且绝不出现在已启动进程日志中；`task_e2e == 'false'` 时浏览器 E2E 步骤被跳过，`task_e2e == 'true'` 时 E2E 实际执行。
+   - `full` 核对：六个任务组全部执行（`verify.py` 8 条命令无 `未运行（计划未选择）`、E2E 步骤实际执行），证明 `mode=full` 完全恢复一阶段强度。
+2. **`main` push 全量审计观察**：本 PR 合入 `main` 后，观察合入提交触发 `push` 事件 `PR Verification` 运行：计划 `mode=full`（`requested_mode=full`）、`verify.py` 全命令执行、E2E 执行，且不与随后的 push 互相取消。
+3. **同一提交交替性能对照（至少五组 `auto` / `full`）**：
+   - 选一个**非全量规则**的前端改动矩阵提交（`task_frontend=true`、`task_e2e=true` 或对应前端样本）作为代表样本（纯文档样本天然差异更大，前端样本是规格给定的 15% 基准门槛；也可附记纯文档对照）。先用 `mode=full` 预热缓存。
+   - 在**同一提交 SHA** 上以独立并发组交替运行 `mode=auto` 与 `mode=full` 至少 5 组（`auto, full` 各至少 5 次），记录每个 run ID、结论、整 job 耗时、各步骤耗时与缓存命中情况，报告中位数、最小–最大范围与最长剩余步骤。
+   - 达标条件：前端样本整 job（或剩余步骤口径需在报告中明确且以工单「前端样本中位耗时」为准）中位耗时相对 `full` **至少降低 15%**，且两组耗时分布范围**不重叠**（节省幅度超过两侧波动范围；若范围重叠则结论为不可证实，不合入自动分档）。
+4. **一键回滚方式（双向门，低成本回退）**：
+   - 分档执行完全由 workflow 中 `Run planned verification against resolved base` 传入 `--tasks` 以及各安装/E2E 步骤的 `if: steps.plan.outputs...` 控制，不涉及分支保护 check 名称变更（始终是 `PR Verify`）或数据迁移。
+   - 若发现路径漏配需要立即恢复全量：revert 第二阶段启用提交，或将 `Run planned verification against resolved base` 的 `python packaging/verify.py --base $env:PLAN_BASE --tasks $env:PLAN_TASKS` 改回不带 `--tasks` 的 `python packaging/verify.py --base $env:PLAN_BASE` 并去掉安装与 E2E 步骤的 `if`，即恢复每次全量安装与全量验证。`ci_plan.py` 判定规则与 `verify.py` 默认（未传 `--tasks`）行为不受影响。
