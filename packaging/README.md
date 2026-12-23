@@ -26,6 +26,17 @@ python packaging\build_desktop.py
 
 两个 profile 都先检查版本与更新说明：`mygo.config.ts` 是唯一产品版本源；`docs/release/changelog.md` 必须包含与它同号的一级标题，且该节「新增 / 改进 / 修复」至少一组下有条目。当前版本在最前，历史版本可查并保留当时语境，历史恢复来源见 `docs/release/changelog-sources.md`；完整索引与弹窗可见范围由前端守护测试检查。检查失败即退出，不运行构建命令。MyGo CLI 随后执行配置中的前端 `buildCommand`，再将 `client/dist` 嵌入程序；Go 模块位于仓库根，源码入口为 `./desktop`。
 
+## 最短发布流程
+
+一次发布只改版本清单和同一份更新说明。按下面顺序执行：
+
+1. 在 `mygo.config.ts` 写入版本号，在 `docs/release/changelog.md` 的最前面写当前版本。
+2. 在发布 PR 中先审更新说明，再审代码和验证结果。更新说明只写用户能看到的结果，不写 token、API、网关、代理、错误码或内部服务名。每条不超过 72 个字符，当前版本最多写 5 条。
+3. 在开发机运行 `python packaging\verify.py`。它会在任何构建命令前检查版本、格式和更新说明审查。
+4. 在受限发布环境按 [安装器与发布链](RELEASE_163.md) 和 [可信自动更新与安全重启安装](RELEASE_164.md) 执行核对私钥、release 构建、签名验证和上传。
+
+更新说明审查失败时先改说明，不绕过门禁。发布 PR 的人工复核只确认用户视角、事实准确和条目取舍；构建、签名、版本和安装器契约仍由现有门禁负责。
+
 ## 反馈直连与发布资产（#260）
 
 反馈保留本机 Gitea OAuth2 + PKCE 一键授权，token 由 Windows DPAPI 保护，React 页面只读取授权状态。发送时桌面 Go 服务读取本机 token，直接向 `http://lzxsvn:3000` 的 `qinyuanj/kacha-feedback` 创建 issue、上传附件并回写链接，不再经过 `lzxsvn:3005` 或任何远端应用中继。
