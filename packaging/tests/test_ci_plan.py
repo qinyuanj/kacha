@@ -1,0 +1,724 @@
+"""变更判定器（#291）：公开命令行接缝 + 真实临时 Git 仓库行为证据。
+
+只通过子进程调用 `python packaging/ci_plan.py` 观察外部契约（退出码、stdout JSON/text、GITHUB_OUTPUT 文件），
+不测试私有辅助函数或内部规则排列。所有仓库都是测试临时创建的真实 Git 仓库。
+"""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+CI_PLAN = ROOT / "packaging" / "ci_plan.py"
+
+
+def clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """剥掉 GIT_DIR / GIT_WORK_TREE 等外部变量，避免污染真实仓库或被外部钩子环境干扰。"""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    if extra:
+        env.update(extra)
+    return env
+
+
+class TempGitRepo:
+    """最小真实 Git 仓库：支持提交文件、删除、重命名与分支切换。"""
+
+    def __init__(self, base_dir: Path) -> None:
+        self.root = base_dir / "repo"
+        self.root.mkdir(parents=True)
+        self.git("init", "-b", "main")
+        self.git("config", "user.name", "ci-plan-test")
+        self.git("config", "user.email", "ci-plan-test@example.invalid")
+        self.git("config", "core.autocrlf", "false")
+        self.git("config", "commit.gpgsign", "false")
+
+    def git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", *args], cwd=self.root, env=clean_env(), check=check,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+
+    def write(self, files: dict[str, str]) -> None:
+        for relative, content in files.items():
+            target = self.root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+
+    def commit(self, files: dict[str, str], message: str = "commit") -> str:
+        self.write(files)
+        self.git("add", "-A")
+        self.git("commit", "--no-gpg-sign", "-m", message)
+        return self.git("rev-parse", "HEAD").stdout.strip()
+
+    def run_plan(self, *args: str, cwd: Path | None = None, env_extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(CI_PLAN), *args],
+            cwd=str(cwd or self.root), env=clean_env(env_extra),
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+        )
+
+    def plan_json(self, *args: str) -> dict:
+        run = self.run_plan(*args, "--format", "json")
+        assert run.returncode == 0, f"判定器应成功退出，实际 {run.returncode}\nstderr={run.stderr}\nstdout={run.stdout}"
+        return json.loads(run.stdout)
+
+
+class DocsPlanTest(unittest.TestCase):
+    def test_pure_documentation_change_reports_docs_mode_and_docs_task_only(self):
+        """纯文档改动：mode=docs，任务组只有 docs（含 Windows 完整性与文档契约预检），不带任何代码/构建/E2E 任务。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            base = repo.commit({
+                "README.md": "# Kacha\n",
+                "docs/adr/0001-base.md": "# 0001\n",
+                "client/src/app.ts": "export const a = 1;\n",
+            })
+            repo.git("switch", "-c", "docs-change")
+            head = repo.commit({
+                "GLOSSARY.md": "# Glossary\n",
+                "docs/research/note.md": "研究笔记\n",
+            })
+
+            plan = repo.plan_json("--base", base)
+            self.assertEqual(plan["mode"], "docs")
+            self.assertEqual(plan["tasks"], ["docs"])
+            self.assertEqual(plan["merge_base"], base)
+            self.assertEqual(plan["head_sha"], head)
+            self.assertTrue(plan["reasons"], plan)
+
+            text_run = repo.run_plan("--base", "main")
+            self.assertEqual(text_run.returncode, 0, text_run.stderr)
+            self.assertIn("docs", text_run.stdout)
+            self.assertIn("GLOSSARY.md", text_run.stdout)
+            self.assertIn("docs/research/note.md", text_run.stdout)
+
+
+class TieredPlanTest(unittest.TestCase):
+    def test_frontend_change_selects_frontend_build_and_e2e_plus_always_docs(self):
+        """前端包修改：docs + frontend + build + e2e（US 3、4），不带 backend / packaging。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            base = repo.commit({"client/src/core/a.ts": "export const a = 1;\n"})
+            repo.git("switch", "-c", "feat")
+            repo.commit({"client/src/core/a.ts": "export const a = 2;\n"})
+
+            plan = repo.plan_json("--base", base)
+            self.assertEqual(plan["mode"], "tiered")
+            self.assertEqual(plan["tasks"], ["docs", "frontend", "build", "e2e"])
+            self.assertIn("frontend", " ".join(plan["reasons"]))
+
+    def test_frontend_e2e_and_html_entries_are_frontend_package(self):
+        """e2e 规格与入口 HTML 属于前端包：tsconfig 包含 e2e，改动后需 typecheck 与浏览器 E2E。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            base = repo.commit({"client/e2e/board.spec.ts": "test('x', () => {});\n"})
+            repo.git("switch", "-c", "feat")
+            repo.commit({
+                "client/e2e/board.spec.ts": "test('y', () => {});\n",
+                "client/e2e/new-case.spec.ts": "test('z', () => {});\n",
+                "client/index.html": "<html></html>\n",
+            })
+
+            plan = repo.plan_json("--base", "main")
+            self.assertEqual(plan["mode"], "tiered")
+            self.assertEqual(plan["tasks"], ["docs", "frontend", "build", "e2e"])
+
+    def test_desktop_go_change_selects_backend_and_build_without_frontend_or_e2e(self):
+        """纯桌面 Go 修改：docs + backend + build（含 go test ./... 与诊断包 -race），不跑前端单测和浏览器 E2E（US 5、6、7）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            base = repo.commit({
+                "desktop/main.go": "package main\n",
+                "client/src/a.ts": "export const a = 1;\n",
+            })
+            repo.git("switch", "-c", "go-change")
+            repo.commit({
+                "desktop/internal/gateway/request.go": "package gateway\n",
+                "desktop/service.go": "package desktop\n",
+            })
+
+            plan = repo.plan_json("--base", base)
+            self.assertEqual(plan["mode"], "tiered")
+            self.assertEqual(plan["tasks"], ["docs", "backend", "build"])
+            self.assertNotIn("frontend", plan["tasks"])
+            self.assertNotIn("e2e", plan["tasks"])
+
+    def test_packaging_scripts_and_tests_select_packaging_and_build(self):
+        """打包脚本与其测试修改：docs + packaging + build（完整打包单测含发布/签名/版本/安装器契约）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            base = repo.commit({"packaging/publish_release.py": "X = 1\n"})
+            repo.git("switch", "-c", "pkg-change")
+            repo.commit({
+                "packaging/publish_release.py": "X = 2\n",
+                "packaging/tests/test_publish_release.py": "def test_x(): pass\n",
+                "packaging/build_desktop.py": "Y = 1\n",
+            })
+
+            plan = repo.plan_json("--base", base)
+            self.assertEqual(plan["mode"], "tiered")
+            self.assertEqual(plan["tasks"], ["docs", "packaging", "build"])
+
+    def test_mixed_change_takes_union_without_duplicate_task_groups(self):
+        """混合改动取任务并集（US 10、11）：同一任务组（如 build）只出现一次，顺序稳定。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            base = repo.commit({"client/src/a.ts": "1\n", "desktop/a.go": "package a\n", "packaging/x.py": "1\n"})
+            repo.git("switch", "-c", "mixed")
+            repo.commit({
+                "client/src/a.ts": "2\n",
+                "desktop/a.go": "package a // 2\n",
+                "packaging/x.py": "2\n",
+            })
+
+            plan = repo.plan_json("--base", base)
+            self.assertEqual(plan["mode"], "tiered")
+            self.assertEqual(plan["tasks"], ["docs", "frontend", "backend", "packaging", "build", "e2e"])
+            self.assertEqual(len(plan["tasks"]), len(set(plan["tasks"])))
+
+            # 前端 + 打包（不含 Go）→ build 只出现一次，backend 不混入
+            repo.git("switch", "-c", "mixed-2", base)
+            repo.commit({"client/src/b.ts": "1\n", "packaging/y.py": "1\n"})
+            two = repo.plan_json("--base", base)
+            self.assertEqual(two["mode"], "tiered")
+            self.assertEqual(two["tasks"], ["docs", "frontend", "packaging", "build", "e2e"])
+
+    def test_diff_uses_merge_base_not_target_branch_tip(self):
+        """基线分支在分叉后前进了无关 Go 改动：判定只看 merge-base..head，不把目标分支自己的新提交算进 PR。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            fork = repo.commit({
+                "client/src/a.ts": "export const a = 1;\n",
+                "desktop/unrelated.go": "package desktop\n",
+            })
+            repo.git("switch", "-c", "feature")
+            repo.commit({"client/src/feature.ts": "export const f = 1;\n"})
+            repo.git("switch", "main")
+            tip = repo.commit({"desktop/unrelated.go": "package desktop // main moved\n"})
+            self.assertNotEqual(tip, fork)
+
+            plan = repo.plan_json("--base", "main", "--head", "feature")
+            self.assertEqual(plan["merge_base"], fork)
+            self.assertEqual(plan["base_sha"], tip)
+            self.assertEqual(plan["mode"], "tiered")
+            self.assertEqual(plan["tasks"], ["docs", "frontend", "build", "e2e"])
+            changed_paths = sorted({entry["path"] for entry in plan["entries"]})
+            self.assertEqual(changed_paths, ["client/src/feature.ts"])
+
+
+ALL_TASKS = ["docs", "frontend", "backend", "packaging", "build", "e2e"]
+
+
+class FullFallbackTest(unittest.TestCase):
+    def _assert_paths_full(self, repo: TempGitRepo, base: str, paths: list[str]) -> None:
+        repo.git("switch", "-C", "probe", base)
+        for index, path in enumerate(paths):
+            with self.subTest(path=path):
+                repo.git("switch", "-C", f"case-{index}", base)
+                repo.commit({path: f"content {index}\n"}, message=f"touch {path}")
+                plan = repo.plan_json("--base", base)
+                self.assertEqual(plan["mode"], "full", f"{path} 应回退全量，得到 {plan}")
+                self.assertEqual(plan["tasks"], ALL_TASKS, path)
+                self.assertTrue(any(path in r for r in plan["reasons"]), f"原因里应点名 {path}：{plan['reasons']}")
+
+    def test_shared_contracts_release_docs_and_product_configs_force_full(self):
+        """US 12：共享契约、发布文档、产品构建配置、质量配置、依赖清单自动回退全量。"""
+        full_paths = [
+            # 共享契约与跨语言测试夹具
+            "contracts/board-policy.json",
+            "contracts/redaction-samples.json",
+            "contracts/fixtures/2026-09-17-team-gateway-seedream/pro-t2i.json",
+            "contracts/smoke/board-pack/千问测试.ugcpack",
+            "client/fixtures/packs/v0.3.2-flash-layers.ugcpack",
+            # 发布文档
+            "docs/release/changelog.md",
+            "docs/release/changelog-sources.md",
+            "docs/release/ACCEPTANCE-179-RUNBOOK.md",
+            # 产品构建与安装器/资源配置
+            "mygo.config.ts",
+            "installer/installer.nsh",
+            "resources/icon.ico",
+            "resources/icon.png",
+            # 质量配置与架构策略
+            "uml-quality.json",
+            "client/knip.config.ts",
+            "examples/kacha.policy.edn",
+            # 依赖清单与模块声明
+            "go.mod",
+            "go.sum",
+            "client/package.json",
+            "client/package-lock.json",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            base = repo.commit({"README.md": "# base\n"})
+            self._assert_paths_full(repo, base, full_paths)
+
+    def test_ci_and_verifier_and_classifier_self_changes_force_full(self):
+        """US 13：CI、质量门禁、验证器与变更判定器自身修改自动回退全量（但普通打包测试仍走打包分档）。"""
+        full_paths = [
+            ".github/workflows/pr-verification.yml",
+            ".github/workflows/cache-warm.yml",
+            ".github/actions/local/action.yml",
+            ".githooks/pre-push",
+            "packaging/verify.py",
+            "packaging/tests/test_verify.py",
+            "packaging/quality.py",
+            "packaging/tests/test_quality.py",
+            "packaging/ci_plan.py",
+            "packaging/tests/test_ci_plan.py",
+            ".gitattributes",
+            ".gitignore",
+            "client/.gitignore",
+            "client/tsconfig.json",
+            "client/vite.config.ts",
+            "client/playwright.config.ts",
+            "client/playwright.beige.config.ts",
+            "tools/signrelease/main.go",
+            "tools/signrelease/main_test.go",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            base = repo.commit({"README.md": "# base\n"})
+            self._assert_paths_full(repo, base, full_paths)
+
+            # 反例护栏：非验证器自身的普通打包测试、release_gate.py、publish_release.py 不应被误伤为全量。
+            repo.git("switch", "-C", "ordinary-packaging", base)
+            repo.commit({
+                "packaging/tests/test_release_gate.py": "# t\n",
+                "packaging/release_gate.py": "# gate\n",
+                "packaging/build_desktop.py": "# build\n",
+            })
+            plan = repo.plan_json("--base", base)
+            self.assertEqual(plan["mode"], "tiered")
+            self.assertEqual(plan["tasks"], ["docs", "packaging", "build"])
+
+    def test_unknown_paths_and_new_file_types_force_full(self):
+        """US 14：未识别路径与已知目录里的新增文件类型回退全量，不能静默当文档或窄分档。"""
+        unknown_paths = [
+            "CONTEXT.md",
+            "CLAUDE.md",
+            "brand-new-root-file.xyz",
+            "scripts/deploy.sh",
+            "server/src/relay.rs",
+            "desktop/internal/updateservice/publisher_key.txt",
+            "packaging/helper.sh",
+            "client/src/assets/logo.svg",
+            "client/e2e/data/board.png",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            base = repo.commit({"README.md": "# base\n"})
+            self._assert_paths_full(repo, base, unknown_paths)
+
+    def test_empty_diff_and_unknown_override_tiered_union(self):
+        """US 14：空 diff 回退全量；混合改动里只要有全量规则/未知路径命中，整份计划就是全量。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            base = repo.commit({
+                "README.md": "# base\n",
+                "client/src/a.ts": "1\n",
+            })
+            repo.git("switch", "-c", "empty-branch")
+            # 空 diff：与 main 无文件差异
+            empty_plan = repo.plan_json("--base", "main")
+            self.assertEqual(empty_plan["mode"], "full")
+            self.assertEqual(empty_plan["tasks"], ALL_TASKS)
+            self.assertTrue(any("空 diff" in r for r in empty_plan["reasons"]), empty_plan["reasons"])
+
+            # 前端 + 文档 + 共享契约 → 并集会被共享契约提升为 full
+            repo.commit({
+                "client/src/a.ts": "2\n",
+                "docs/adr/0031-new.md": "# new\n",
+                "contracts/board-policy.json": "{}\n",
+            })
+            mixed = repo.plan_json("--base", base)
+            self.assertEqual(mixed["mode"], "full")
+            self.assertEqual(mixed["tasks"], ALL_TASKS)
+            joined = " ".join(mixed["reasons"])
+            self.assertIn("contracts/board-policy.json", joined)
+            self.assertIn("client/src/a.ts", joined)
+
+
+class DeletionRenameAndEncodingTest(unittest.TestCase):
+    def test_deleted_paths_participate_in_classification(self):
+        """US 15：删除文件参与分类（不能按现存文件过滤）——删除 Go 文件走 backend，删除共享契约仍回退全量。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            base = repo.commit({
+                "desktop/internal/a.go": "package a\n",
+                "client/src/a.ts": "export const a = 1;\n",
+                "contracts/policy.json": "{}\n",
+            })
+            repo.git("switch", "-c", "del-go")
+            repo.git("rm", "desktop/internal/a.go")
+            repo.git("commit", "--no-gpg-sign", "-m", "delete go")
+            go_plan = repo.plan_json("--base", base)
+            self.assertEqual(go_plan["mode"], "tiered")
+            self.assertEqual(go_plan["tasks"], ["docs", "backend", "build"])
+            self.assertTrue(any(e["path"] == "desktop/internal/a.go" and e["status"].startswith("D")
+                                for e in go_plan["entries"]), go_plan["entries"])
+
+            # 纯前端文件删除（文件已不在磁盘）同样要选中前端任务
+            repo.git("switch", "-c", "del-ts", base)
+            repo.git("rm", "client/src/a.ts")
+            repo.git("commit", "--no-gpg-sign", "-m", "delete ts")
+            ts_plan = repo.plan_json("--base", base)
+            self.assertEqual(ts_plan["mode"], "tiered")
+            self.assertEqual(ts_plan["tasks"], ["docs", "frontend", "build", "e2e"])
+
+            # 删除共享契约文件不能被当成「空 diff 之外的轻量改动」而漏掉
+            repo.git("switch", "-c", "del-contract", base)
+            repo.git("rm", "contracts/policy.json")
+            repo.git("commit", "--no-gpg-sign", "-m", "delete contract")
+            c_plan = repo.plan_json("--base", base)
+            self.assertEqual(c_plan["mode"], "full")
+            self.assertEqual(c_plan["tasks"], ALL_TASKS)
+            self.assertTrue(any(e["path"] == "contracts/policy.json" and e["status"].startswith("D")
+                                for e in c_plan["entries"]), c_plan["entries"])
+
+    def test_rename_classifies_both_old_and_new_paths(self):
+        """US 15：重命名同时分类旧路径和新路径（R 状态，不是简单拆成无关两条）。"""
+        body = "\n".join(f"line {i}" for i in range(40)) + "\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            base = repo.commit({
+                "desktop/old_name.go": "package old\n" + body,
+                "CONTEXT.md": body,
+                "docs/note.md": body,
+            })
+
+            # 同类重命名：旧新路径都是 Go → 分档 backend
+            repo.git("switch", "-c", "rename-same")
+            repo.git("mv", "desktop/old_name.go", "desktop/new_name.go")
+            repo.git("commit", "--no-gpg-sign", "-m", "rename go")
+            same = repo.plan_json("--base", base)
+            self.assertEqual(same["mode"], "tiered")
+            self.assertEqual(same["tasks"], ["docs", "backend", "build"])
+            rename_entries = [e for e in same["entries"] if e["status"].startswith("R")]
+            self.assertTrue(rename_entries, f"git 必须报告真实重命名状态 R：{same['entries']}")
+            seen = {e["path"]: e for e in same["entries"]}
+            self.assertEqual(set(seen), {"desktop/old_name.go", "desktop/new_name.go"})
+            self.assertEqual(seen["desktop/old_name.go"]["path_role"], "old")
+            self.assertEqual(seen["desktop/old_name.go"]["other_path"], "desktop/new_name.go")
+            self.assertEqual(seen["desktop/new_name.go"]["path_role"], "new")
+            self.assertEqual(seen["desktop/new_name.go"]["other_path"], "desktop/old_name.go")
+
+            # 旧路径未知 → 即便新路径是文档，整份计划也必须回退全量（#117 真实 PR 形态）
+            repo.git("switch", "-c", "rename-ctx", base)
+            repo.git("mv", "CONTEXT.md", "GLOSSARY.md")
+            repo.git("commit", "--no-gpg-sign", "-m", "rename CONTEXT to GLOSSARY")
+            ctx = repo.plan_json("--base", base)
+            self.assertEqual(ctx["mode"], "full")
+            self.assertEqual(ctx["tasks"], ALL_TASKS)
+            seen_ctx = {e["path"] for e in ctx["entries"]}
+            self.assertIn("CONTEXT.md", seen_ctx)
+            self.assertIn("GLOSSARY.md", seen_ctx)
+
+            # 跨类重命名：文档 → Go，两类任务都要进入并集
+            repo.git("switch", "-c", "rename-cross", base)
+            (repo.root / "desktop" / "from_doc.go").write_text("package old\n" + body, encoding="utf-8")
+            repo.git("rm", "docs/note.md")
+            repo.git("add", "desktop/from_doc.go")
+            repo.git("commit", "--no-gpg-sign", "-m", "move doc to go")
+            cross = repo.plan_json("--base", base)
+            self.assertTrue(any(e["status"].startswith("R") for e in cross["entries"]), cross["entries"])
+            self.assertEqual(cross["mode"], "tiered")
+            self.assertIn("backend", cross["tasks"])
+            self.assertIn("docs", cross["tasks"])
+
+    def test_paths_with_spaces_and_non_ascii_are_parsed_correctly(self):
+        """US 16：含空格与非 ASCII 字符的路径不被引号转义、截断或漏判。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            base = repo.commit({"README.md": "# base\n"})
+            repo.git("switch", "-c", "utf8-go")
+            go_path = "desktop/internal/反馈 服务/service file.go"
+            repo.commit({go_path: "package svc\n"})
+            go_plan = repo.plan_json("--base", base)
+            self.assertEqual(go_plan["mode"], "tiered")
+            self.assertEqual(go_plan["tasks"], ["docs", "backend", "build"])
+            self.assertTrue(any(go_path in r for r in go_plan["reasons"]), go_plan["reasons"])
+
+            repo.git("switch", "-c", "utf8-doc", base)
+            doc_path = "docs/设计 文档/说明 文档.md"
+            repo.commit({doc_path: "# 说明\n"})
+            doc_plan = repo.plan_json("--base", base)
+            self.assertEqual(doc_plan["mode"], "docs")
+            self.assertEqual(doc_plan["tasks"], ["docs"])
+            self.assertTrue(any(doc_path in r for r in doc_plan["reasons"]), doc_plan["reasons"])
+
+            repo.git("switch", "-c", "utf8-contract", base)
+            contract_path = "contracts/样本 数据/夹具 1.json"
+            repo.commit({contract_path: "{}\n"})
+            c_plan = repo.plan_json("--base", base)
+            self.assertEqual(c_plan["mode"], "full")
+            self.assertTrue(any(contract_path in r for r in c_plan["reasons"]), c_plan["reasons"])
+
+    def test_mode_values_and_tiered_full_union_semantics(self):
+        """模式只有 docs / tiered / full 三种：没有全量规则命中但并集恰好覆盖六组时，仍是 tiered（分档），不是全量回退。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            base = repo.commit({"README.md": "base\n"})
+            repo.git("switch", "-c", "all-tiers")
+            repo.commit({
+                "client/src/a.ts": "export const a = 1;\n",
+                "desktop/b.go": "package b\n",
+                "packaging/c.py": "C = 1\n",
+            })
+            plan = repo.plan_json("--base", base)
+            self.assertIn(plan["mode"], {"docs", "tiered", "full"})
+            self.assertEqual(plan["mode"], "tiered")
+            self.assertEqual(plan["tasks"], ALL_TASKS)
+
+
+sys.path.insert(0, str(ROOT / "packaging"))
+import ci_plan  # noqa: E402
+import verify  # noqa: E402
+
+
+class ErrorPathTest(unittest.TestCase):
+    """US 17：基线缺失、历史不完整、无共同祖先或 Git 失败必须非零退出，不能产出计划或静默成功。"""
+
+    def _assert_fails_cleanly(self, run: subprocess.CompletedProcess[str]) -> None:
+        self.assertNotEqual(run.returncode, 0, f"应非零退出\nstdout={run.stdout}\nstderr={run.stderr}")
+        self.assertEqual(run.stdout.strip(), "", f"失败时不应在 stdout 输出计划 JSON：{run.stdout[:200]}")
+        self.assertTrue(run.stderr.strip(), "失败必须在 stderr 说明原因")
+
+    def test_missing_base_or_head_ref_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            repo.commit({"README.md": "# base\n"})
+            repo.git("switch", "-c", "work")
+            repo.commit({"client/src/a.ts": "1\n"})
+
+            for base in ("origin/does-not-exist", "0000000000000000000000000000000000000000", "-bad-option", "a b"):
+                with self.subTest(base=base):
+                    self._assert_fails_cleanly(repo.run_plan("--base", base, "--format", "json"))
+            for head in ("does-not-exist-branch", "-bad-head"):
+                with self.subTest(head=head):
+                    self._assert_fails_cleanly(repo.run_plan("--base", "main", "--head", head, "--format", "json"))
+
+            # mode=full 也不能掩盖缺失基线
+            self._assert_fails_cleanly(
+                repo.run_plan("--base", "origin/missing", "--mode", "full", "--format", "json")
+            )
+
+    def test_unrelated_histories_without_common_ancestor_fail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            repo.commit({"README.md": "main\n"})
+            repo.git("switch", "--orphan", "island")
+            repo.commit({"README.md": "unrelated root\n"})
+            parents = repo.git("rev-list", "--parents", "-n", "1", "HEAD").stdout.split()
+            self.assertEqual(len(parents), 1, "island 必须是没有父提交的真实根提交")
+            run = repo.run_plan("--base", "main", "--head", "island", "--format", "json")
+            self._assert_fails_cleanly(run)
+            self.assertTrue("merge-base" in run.stderr or "共同祖先" in run.stderr or "Git" in run.stderr, run.stderr)
+
+    def test_shallow_repository_with_incomplete_history_fails(self):
+        """真实浅克隆（--depth 1）：即便 base 引用可解析，也不能在不完整历史上算 merge-base。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            first = repo.commit({"README.md": "1\n"})
+            repo.commit({"README.md": "2\n"})
+            # depth=1：base 提交不在浅克隆里
+            shallow_dir = Path(tmp) / "shallow-1"
+            repo.git("clone", "--depth", "1", "--no-local", f"file:///{repo.root.as_posix()}", str(shallow_dir))
+            # depth=2：base 与 head 都在浅克隆里，但历史仍有 graft 截断边界
+            shallow2_dir = Path(tmp) / "shallow-2"
+            repo.git("clone", "--depth", "2", "--no-local", f"file:///{repo.root.as_posix()}", str(shallow2_dir))
+            prev = repo.git("rev-parse", "HEAD~1").stdout.strip()
+            self.assertEqual(prev, first)
+
+            for repo_dir, base_ref in ((shallow_dir, first), (shallow2_dir, prev)):
+                with self.subTest(repo=repo_dir.name):
+                    is_shallow = subprocess.run(
+                        ["git", "rev-parse", "--is-shallow-repository"], cwd=repo_dir, env=clean_env(),
+                        check=True, capture_output=True, text=True,
+                    ).stdout.strip()
+                    self.assertEqual(is_shallow, "true")
+                    run = subprocess.run(
+                        [sys.executable, str(CI_PLAN), "--base", base_ref, "--head", "HEAD", "--format", "json"],
+                        cwd=repo_dir, env=clean_env(), capture_output=True, text=True,
+                        encoding="utf-8", errors="replace", timeout=30,
+                    )
+                    self._assert_fails_cleanly(run)
+                    self.assertIn("浅克隆", run.stderr)
+                    self.assertIn("历史", run.stderr)
+
+    def test_non_git_directory_missing_repo_or_git_failure_fails_and_writes_no_outputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plain = Path(tmp) / "not-a-git-repo"
+            plain.mkdir()
+            run = subprocess.run(
+                [sys.executable, str(CI_PLAN), "--base", "main", "--repo", str(plain), "--format", "json"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
+            self._assert_fails_cleanly(run)
+
+            # --repo 指向不存在的目录
+            run_missing_dir = subprocess.run(
+                [sys.executable, str(CI_PLAN), "--base", "main", "--repo", str(Path(tmp) / "nope"), "--format", "json"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
+            self._assert_fails_cleanly(run_missing_dir)
+
+            # PATH 里没有 git：Git 无法启动也是明确失败
+            empty_bin = Path(tmp) / "empty-bin"
+            empty_bin.mkdir()
+            repo = TempGitRepo(Path(tmp) / "real")
+            repo.commit({"README.md": "1\n"})
+            out_file = Path(tmp) / "github-output.txt"
+            out_file.write_text("existing=1\n", encoding="utf-8")
+            run_no_git = repo.run_plan(
+                "--base", "main", "--github-output", cwd=repo.root,
+                env_extra={"PATH": str(empty_bin), "GITHUB_OUTPUT": str(out_file)},
+            )
+            self.assertNotEqual(run_no_git.returncode, 0)
+            self.assertIn("Git", run_no_git.stderr)
+            self.assertEqual(out_file.read_text(encoding="utf-8"), "existing=1\n", "失败时不得写入任何计划输出")
+
+            # 请求写 GITHUB_OUTPUT 但环境变量缺失同样报错，不静默丢弃
+            run_no_env = repo.run_plan("--base", "main", "--github-output")
+            self.assertNotEqual(run_no_env.returncode, 0)
+
+
+class ModeAndOutputsTest(unittest.TestCase):
+    def test_mode_full_forces_full_plan_for_docs_and_go_but_keeps_auto_separate(self):
+        """手工 mode=full 强制全量；mode=auto 由路径决定（兼容二阶段 workflow_dispatch mode=auto/full）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            base = repo.commit({"README.md": "1\n", "desktop/a.go": "package a\n"})
+            repo.git("switch", "-c", "docs-only")
+            repo.commit({"README.md": "2\n"})
+
+            auto_plan = repo.plan_json("--base", base, "--mode", "auto")
+            self.assertEqual(auto_plan["mode"], "docs")
+            self.assertEqual(auto_plan["requested_mode"], "auto")
+
+            full_plan = repo.plan_json("--base", base, "--mode", "full")
+            self.assertEqual(full_plan["mode"], "full")
+            self.assertEqual(full_plan["requested_mode"], "full")
+            self.assertEqual(full_plan["tasks"], ALL_TASKS)
+            self.assertTrue(any("mode=full" in r or "强制全量" in r for r in full_plan["reasons"]), full_plan["reasons"])
+
+    def test_github_output_contains_structured_plan_and_per_task_flags_and_appends(self):
+        """向 workflow 提供结构化输出：mode、tasks、merge_base 与六个 task_* 布尔量，以追加方式写且不包含裸路径换行。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            base = repo.commit({"README.md": "1\n"})
+            repo.git("switch", "-c", "go-only")
+            repo.commit({"desktop/a.go": "package a\n"})
+
+            out_file = Path(tmp) / "github_output.txt"
+            out_file.write_text("prior=keep\n", encoding="utf-8")
+            run = repo.run_plan("--base", base, "--github-output", env_extra={"GITHUB_OUTPUT": str(out_file)})
+            self.assertEqual(run.returncode, 0, run.stderr)
+
+            lines = out_file.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(lines[0], "prior=keep")
+            kv = dict(line.split("=", 1) for line in lines[1:] if line)
+            self.assertEqual(kv["mode"], "tiered")
+            self.assertEqual(kv["tasks"], "docs,backend,build")
+            self.assertEqual(kv["merge_base"], base)
+            self.assertEqual(kv["task_docs"], "true")
+            self.assertEqual(kv["task_frontend"], "false")
+            self.assertEqual(kv["task_backend"], "true")
+            self.assertEqual(kv["task_packaging"], "false")
+            self.assertEqual(kv["task_build"], "true")
+            self.assertEqual(kv["task_e2e"], "false")
+            for key in ("tasks", "mode"):
+                self.assertNotIn("\n", kv[key])
+
+    def test_commands_for_tasks_reuses_verify_constants_without_duplicates_or_mutate(self):
+        """任务组 → 命令的唯一映射复用 verify.py 常量：不重复、质量门禁紧跟覆盖率单测、永不带 --mutate。"""
+        self.assertEqual(ci_plan.commands_for_tasks(["docs"]), [])
+        backend = ci_plan.commands_for_tasks(["docs", "backend"])
+        self.assertEqual(backend, [verify.GO_TEST, verify.RACE])
+
+        mixed = ci_plan.commands_for_tasks(["backend", "docs", "build", "backend"])
+        self.assertEqual(mixed, [verify.GO_TEST, verify.RACE, verify.DEBUG_BUILD], "同组命令去重并保持稳定顺序")
+
+        frontend = ci_plan.commands_for_tasks(["frontend"], base="origin/pr-base")
+        self.assertEqual(frontend[0], verify.TYPECHECK)
+        self.assertEqual(frontend[1], verify.LINT_DEAD)
+        self.assertEqual(frontend[2], verify.CLIENT_TEST)
+        self.assertEqual(frontend[3], [*verify.QUALITY, "--base", "origin/pr-base"])
+        self.assertLess(frontend.index(verify.CLIENT_TEST), len(frontend) - 1)  # QUALITY 在 CLIENT_TEST 之后
+
+        for groups in ([], list(ci_plan.TASK_ORDER)):
+            for cmd in ci_plan.commands_for_tasks(groups):
+                self.assertNotIn("--mutate", cmd)
+
+        # 未知任务组名直接报错，不静默忽略拼写错误
+        with self.assertRaises(ValueError):
+            ci_plan.commands_for_tasks(["not-a-task"])
+
+    def test_newline_in_filename_cannot_inject_github_outputs_or_extra_log_lines(self):
+        """防御：含换行的怪异文件名（纯 git 对象构造，不落 NTFS 磁盘）不会注入 GITHUB_OUTPUT 或伪造 :: 日志命令。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = TempGitRepo(Path(tmp))
+            base = repo.commit({"README.md": "1\n"})
+            # Windows NTFS 不允许文件名含换行，但 git tree 允许；用 mktree -z + commit-tree 直接构造真实提交树，
+            # 判定器只读 git 对象（diff merge_base..head_sha），不读工作区文件。
+            blob = subprocess.run(
+                ["git", "hash-object", "-w", "--stdin"], cwd=repo.root, env=clean_env(),
+                input=b"package x\n", capture_output=True, check=True,
+            ).stdout.decode("ascii").strip()
+            leaf_input = f"100644 blob {blob}\tevil\n::notice::fake.go\0".encode("utf-8")
+            leaf_tree = subprocess.run(
+                ["git", "mktree", "-z"], cwd=repo.root, env=clean_env(),
+                input=leaf_input, capture_output=True, check=True,
+            ).stdout.decode("ascii").strip()
+            root_input = f"040000 tree {leaf_tree}\tdesktop\0".encode("utf-8")
+            tree = subprocess.run(
+                ["git", "mktree", "-z"], cwd=repo.root, env=clean_env(),
+                input=root_input, capture_output=True, check=True,
+            ).stdout.decode("ascii").strip()
+            head = subprocess.run(
+                ["git", "commit-tree", tree, "-p", base, "-m", "weird filename"],
+                cwd=repo.root, env=clean_env(), capture_output=True, check=True,
+            ).stdout.decode("ascii").strip()
+
+            out_file = Path(tmp) / "gh_out.txt"
+            out_file.write_text("", encoding="utf-8")
+            run_json = repo.run_plan(
+                "--base", base, "--head", head, "--github-output", "--format", "json",
+                env_extra={"GITHUB_OUTPUT": str(out_file)},
+            )
+            self.assertEqual(run_json.returncode, 0, run_json.stderr)
+            plan = json.loads(run_json.stdout)
+            self.assertEqual(plan["mode"], "tiered")
+            kv_lines = out_file.read_text(encoding="utf-8").splitlines()
+            self.assertTrue(all("=" in line for line in kv_lines), kv_lines)
+            self.assertFalse(any("notice" in line for line in kv_lines), kv_lines)
+
+            run_text = repo.run_plan("--base", base, "--head", head)
+            self.assertEqual(run_text.returncode, 0)
+            lines = run_text.stdout.splitlines()
+            self.assertFalse(any(line.startswith("::") for line in lines), run_text.stdout)
+
+    def test_importing_ci_plan_does_not_eagerly_import_verify(self):
+        """ci_plan 顶层不导入 verify（verify 只在 commands_for_tasks 内延迟导入），二阶段 verify 可安全复用它。"""
+        code = (
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "import ci_plan; "
+            "assert 'verify' not in sys.modules, 'ci_plan 不应在顶层 eager import verify'"
+        )
+        run = subprocess.run(
+            [sys.executable, "-c", code, str(ROOT / "packaging")],
+            capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -86,6 +86,30 @@ Go 单测覆盖本地存储、路径边界、导入、剪贴板契约与服务�
 
 非 Draft PR 的 Windows CI 使用同一 `verify.py` 入口（不带 `--quality`，但质量步骤相同），质量基线为 PR 的实际目标分支；目标引用缺失、历史不足或没有共同祖先会失败。PR 更新取消过期运行，直接 push 不触发该 workflow。CI 与本机门禁都不运行 mutator。PR CI 在本机门禁之外，另在同一 workflow 里安装 Playwright Chromium 并单独跑一遍 `npm --prefix client run e2e`（见 `.github/workflows/pr-verification.yml`）；本机 `python packaging\verify.py` 不跑 e2e。
 
+#### PR CI 分层验证计划（#291，第一阶段仅报告）
+
+变更判定器 [ci_plan.py](ci_plan.py) 按 PR 相对实际目标分支 `merge-base` 的改动计算建议验证计划（`docs` / `tiered` / `full` 三种模式，文档、前端、后端、打包、构建、浏览器 E2E 六个任务组，附命中原因）。**第一阶段只输出并报告建议计划，PR 与手工 `workflow_dispatch` 仍执行上述完整验证，不跳过任何命令或安装。**
+
+~~~powershell
+# 本机查看建议计划（不影响本机验证；本机 python packaging\verify.py 始终运行完整清单）
+python packaging/ci_plan.py --base origin/main
+python packaging/ci_plan.py --base origin/main --format json
+
+# 本机定向运行判定器测试（真实临时 Git 仓库 + 公开命令行接缝）
+python -m unittest discover -s packaging/tests -p test_ci_plan.py
+~~~
+
+手工入口（需本 workflow 含 `workflow_dispatch` 的版本已进入默认分支 `main` 后可在 GitHub 触发）：
+
+~~~powershell
+# 强制全量（base_ref 支持分支、origin/分支、标签或 commit SHA）
+gh workflow run "PR Verification" --repo qinyuanj/kacha --ref <分支> -f mode=full -f base_ref=main
+# 自动建议计划（第一阶段同样仍执行全量）
+gh workflow run "PR Verification" --repo qinyuanj/kacha --ref <分支> -f mode=auto -f base_ref=main
+~~~
+
+完整路径分类规则、跨层耦合说明、错误语义与第二阶段接口见 [CI_PLAN.md](CI_PLAN.md)；16 个历史真实 PR 的 merge-base/head 与人工核对记录见 [CI_PLAN_SAMPLES.md](CI_PLAN_SAMPLES.md)。第二阶段才增加 `verify.py` 任务选择参数、按任务条件安装、`main` push 全量审计与自动分档，并须通过真实任务矩阵与同提交性能对照后才合入。
+
 ### Windows 完整性标签
 
 输出目录若继承 Low 完整性标签，程序可能无法写临时文件或创建符号链接。`--preflight` 只检查 build、`client/target` 与前端依赖，发现问题只报告命令，不修改目录。在确认目标目录后用 PowerShell 修复：
