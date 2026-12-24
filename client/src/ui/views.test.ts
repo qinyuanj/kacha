@@ -56,6 +56,9 @@ describe("UI 视图与纯逻辑合集", () => {
     expect(updateToolbarView({ snapshot: snap("installing"), preparing: true, prepareError: "busy", installError: "", updateEnabled: true })).toMatchObject({
       canInstall: false, reason: "busy",
     });
+    expect(updateToolbarView({ snapshot: snap("ready", { error: "安装失败，可重试", page_url: page }), preparing: false, prepareError: "", installError: "", updateEnabled: true })).toMatchObject({
+      reason: "安装失败，可重试", manualUrl: page,
+    });
 
     expect(usageNoticeOf(sampleUsage())).toEqual({ level: "warn", total: 1024, limit: 2048 });
     expect(usageNoticeOf(sampleUsage({ limit_level: null }))).toBeNull();

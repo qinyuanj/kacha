@@ -187,6 +187,55 @@ class ConfigVersionParsingTest(unittest.TestCase):
     def test_missing_version_is_none(self):
         self.assertIsNone(parse_config_version('export default {\n  name: "Kacha",\n};\n'))
 
+    def test_rejects_noncanonical_case_and_case_equivalent_aliases(self):
+        # MyGo 用 Go encoding/json 解析配置，字段匹配不区分大小写、后者覆盖前者；
+        # 预检若按精确键名读取 version，就会与 Node/Go 实际生效值不一致。
+        for text in (
+            'export default {\n  Version: "1.5.0",\n};\n',
+            'export default {\n  VERSION: "1.5.0",\n};\n',
+            'export default {\n  version: "1.5.0",\n  Version: "9.9.9",\n};\n',
+            'export default {\n  Version: "9.9.9",\n  version: "1.5.0",\n};\n',
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(parse_config_version(text))
+
+    def test_updater_config_rejects_case_aliases_of_protected_fields(self):
+        base = (
+            'export default {\n  version: "1.5.0",\n'
+            '  updates: {\n    url: "https://updates.kacha.invalid/updates",\n'
+            '    publicKey: "6su3Jn5oKFmNjgKR0ww1yTBvMJCT1W70XyLsyD/KSGk=",\n'
+            '    changelog: "build/derived/updater-changelog.md",\n    deltas: 0,\n  },\n};\n'
+        )
+        for bad in (
+            base.replace('version: "1.5.0"', 'Version: "1.5.0"'),
+            base.replace('version: "1.5.0"', 'version: "1.5.0", version: "1.5.0", VERSION: "1.5.0"'),
+            base.replace("updates: {", "Updates: {"),
+            base.replace('url: "https://', 'URL: "https://'),
+            base.replace('publicKey:', 'PublicKey:'),
+            base.replace('publicKey:', 'publicKey: "different", PUBLICKEY:'),
+            base.replace("deltas: 0", "DELTAS: 0"),
+            base.replace("deltas: 0", "deltas: 0, Deltas: 0"),
+            base.replace('changelog:', 'Changelog:'),
+        ):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "mygo.config.ts").write_text(bad, encoding="utf-8")
+                key_file = root / release_gate.PUBLISHER_KEY_FILE
+                key_file.parent.mkdir(parents=True)
+                key_file.write_text("6su3Jn5oKFmNjgKR0ww1yTBvMJCT1W70XyLsyD/KSGk=\n", encoding="utf-8")
+                problems = release_gate.updater_config_problems(root)
+                self.assertTrue(problems, f"非规范大小写/大小写别名不应通过预检：{bad}")
+                self.assertIsNone(parse_config_version(bad))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "mygo.config.ts").write_text(base, encoding="utf-8")
+            key_file = root / release_gate.PUBLISHER_KEY_FILE
+            key_file.parent.mkdir(parents=True)
+            key_file.write_text("6su3Jn5oKFmNjgKR0ww1yTBvMJCT1W70XyLsyD/KSGk=\n", encoding="utf-8")
+            self.assertEqual(release_gate.updater_config_problems(root), [])
+            self.assertEqual(parse_config_version(base), "1.5.0")
+
 
 class UpdaterChangelogDerivationTest(unittest.TestCase):
     """#316 AC2：派生说明从唯一 changelog.md 当前版本节派生，去注释、标题降一级、格式逐字固定。"""

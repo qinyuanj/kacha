@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/qinyuanj/kacha/desktop/internal/dataroot"
 	"github.com/qinyuanj/kacha/desktop/internal/diagnostics"
+	"github.com/qinyuanj/kacha/desktop/internal/startupgate"
 	"github.com/qinyuanj/kacha/desktop/internal/updateservice"
 )
 
@@ -103,37 +105,81 @@ func runWithMyGoAppLifecycle() {
 			_ = releaseMutex()
 		})
 	}
+	// 与生产 main.go 一致：App.Run() 前获取同身份跨进程启动门（不拿单实例锁或数据根锁）。
+	gate, gErr := startupgate.Acquire(mygo.App.Name(), os.Getenv("PROBE_GATE_KEY")+mygo.App.Name())
+	if gErr != nil {
+		fmt.Fprintf(os.Stderr, "startupgate.Acquire: %v\n", gErr)
+		os.Exit(2)
+	}
 	defer func() {
+		gate.Release()
 		_ = roots.ReleaseGuard()
 		dropMutex()
 	}()
 
+	// 可观测公开窗口显示事件：用于证明真正确认首启的就是展示首窗的那个进程。
+	if shownFile := os.Getenv("PROBE_WINDOW_SHOWN_FILE"); shownFile != "" {
+		mygo.App.OnWindowCreated(func(w *mygo.Window) {
+			w.OnShow(func() {
+				payload, _ := json.Marshal(map[string]any{"pid": os.Getpid(), "version": current})
+				_ = atomicWriteFile(shownFile, payload)
+			})
+		})
+	}
+
 	mygo.App.WhenReady(func() {
+		defer gate.Release()
 		if !mygo.App.RequestSingleInstanceLock() {
 			fmt.Fprintln(os.Stderr, "probe: native RequestSingleInstanceLock denied")
-			mygo.App.Quit()
+			gate.Release()
+			mygo.App.Exit(0)
 			return
 		}
 		rel, exists, mErr := acquireProbeMutex(os.Getenv("PROBE_MUTEX_NAME"))
 		if mErr != nil || exists {
 			fmt.Fprintf(os.Stderr, "probe: named mutex denied exists=%v err=%v\n", exists, mErr)
-			os.Exit(77)
+			gate.Release()
+			mygo.App.Exit(0)
+			return
 		}
 		releaseMutex = rel
 		mygo.App.OnQuit(func() {
 			dropMutex()
 		})
 
+		// 可选 OnQuit 屏障（在 stopSecondInstances 关闭监听与 named mutex 释放之后、根锁释放之前）：
+		// 精确模拟真实退出尾段——原生锁与根写锁仍由前任持有、但进程尚未彻底退出。
+		if qbDir := os.Getenv("PROBE_QUIT_BARRIER_DIR"); qbDir != "" {
+			mygo.App.OnQuit(func() {
+				_ = atomicWriteFile(filepath.Join(qbDir, "quit-barrier-entered"), []byte(fmt.Sprint(os.Getpid())))
+				deadline := time.Now().Add(20 * time.Second)
+				for time.Now().Before(deadline) {
+					if _, err := os.Stat(filepath.Join(qbDir, "quit-barrier-release")); err == nil {
+						return
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+			})
+		}
+
 		rootGuard, rErr := dataroot.AcquireRootGuard(dataRoot)
+		for deadline := time.Now().Add(5 * time.Second); rErr != nil && errors.Is(rErr, dataroot.ErrRootOccupied) && time.Now().Before(deadline); {
+			time.Sleep(25 * time.Millisecond)
+			rootGuard, rErr = dataroot.AcquireRootGuard(dataRoot)
+		}
 		if rErr != nil {
 			dropMutex()
 			fmt.Fprintf(os.Stderr, "probe: AcquireRootGuard denied: %v\n", rErr)
+			gate.Release()
 			os.Exit(78)
 		}
 		roots.SwitchGuarded(dataRoot, rootGuard)
 		mygo.App.OnQuit(func() {
 			_ = roots.ReleaseGuard()
 		})
+
+		// 与生产一致：实例锁与根锁均已到手后释放启动门。
+		gate.Release()
 
 		// 模拟新版本首窗显示前硬崩溃（不调用 App.Quit、不建窗、不触发 proveStart）。
 		if crashVer := os.Getenv("PROBE_CRASH_ON_VERSION"); crashVer != "" && current == crashVer {
@@ -185,7 +231,26 @@ func runWithMyGoAppLifecycle() {
 			}
 		}
 		fmt.Printf("PROBE %s\n", url)
+		if os.Getenv("PROBE_CREATE_WINDOW") == "1" {
+			_ = mygo.NewWindow(mygo.WindowOptions{
+				URL:    "data:text/html;charset=utf-8,probe",
+				Title:  "Kacha Probe",
+				Width:  640,
+				Height: 480,
+			})
+		}
 	})
+
+	// 测试并发屏障：两个进程启动后在进入 App.Run() 前对齐起跑（不影响生产路径）。
+	if barrier := os.Getenv("PROBE_START_BARRIER"); barrier != "" {
+		deadline := time.Now().Add(20 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(barrier); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 
 	if err := mygo.App.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "App.Run: %v\n", err)

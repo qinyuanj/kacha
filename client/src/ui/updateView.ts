@@ -68,12 +68,11 @@ export const updateToolbarView = (input: {
 }): UpdateToolbarViewModel => {
   const { snapshot, preparing, prepareError, installError, updateEnabled } = input;
   const section = updateSectionView({ snapshot, preparing, prepareError: prepareError || installError });
-  const failed = snapshot.phase === "error";
   return {
     showInstall: updateEnabled && UPDATE_PHASES.has(snapshot.phase),
     canInstall: section.canInstall,
     statusText: updateEnabled && VISIBLE_STATUS_PHASES.has(snapshot.phase) ? section.status : "",
-    reason: prepareError || installError || (failed ? snapshot.error : ""),
+    reason: prepareError || installError || snapshot.error,
     manualUrl: updateEnabled ? manualDownloadUrl(snapshot, installError, preparing) : "",
   };
 };

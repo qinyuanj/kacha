@@ -123,6 +123,31 @@ def check_release_notes(root: Path, version: str) -> None:
 
 _CONFIG_TOKEN = re.compile(r'''\s+|//[^\r\n\u2028\u2029]*|/\*[\s\S]*?\*/|"[^"\\\r\n]*"|'[^'\\\r\n]*'|[A-Za-z_][A-Za-z_0-9]*|-?(?:0|[1-9][0-9]*)|[{}\[\]:,;]''')
 
+# MyGo cmd/mygo Config 与 Updates 结构体的 json tag（MyGo 用 encoding/json 反序列化，
+# 对 tag 做不区分大小写匹配且后出现的同名/同折叠键覆盖先出现的）。
+_PROTECTED_TOP_KEYS = (
+    "name", "slug", "identifier", "version", "copyright", "publisher", "license", "icon", "main", "out",
+    "webBasePath", "bindings", "devUrl", "devCommand", "buildCommand", "frontendDist", "resources",
+    "resourcesExclude", "urlSchemes", "fileAssociations", "i18n", "updates", "macos", "windows", "linux",
+    "ios", "android",
+)
+_PROTECTED_UPDATE_KEYS = (
+    "publicKey", "github", "tagPrefix", "url", "s3", "privateKey", "publicKeys", "privateKeys", "changelog", "deltas",
+)
+
+
+def _check_canonical_protected_keys(obj: dict[str, object], protected: tuple[str, ...], where: str) -> None:
+    fold_map = {key.lower(): key for key in protected}
+    seen_fold: dict[str, str] = {}
+    for key in obj:
+        folded = key.lower()
+        if folded in seen_fold:
+            raise ValueError(f"{where}存在大小写等价重复属性：{seen_fold[folded]} 与 {key}")
+        seen_fold[folded] = key
+        canonical = fold_map.get(folded)
+        if canonical is not None and key != canonical:
+            raise ValueError(f"{where}受保护字段必须使用规范拼写 {canonical}，不接受 {key}")
+
 
 def _literal_config(text: str) -> dict[str, object]:
     """只接受 export default 字面对象；表达式、转义和重复属性一律拒绝。"""
@@ -190,6 +215,9 @@ def _literal_config(text: str) -> dict[str, object]:
         take()
     if head is not None or not isinstance(parsed, dict):
         raise ValueError("配置必须只导出一个普通字面对象")
+    _check_canonical_protected_keys(parsed, _PROTECTED_TOP_KEYS, "顶层配置")
+    if isinstance(parsed.get("updates"), dict):
+        _check_canonical_protected_keys(parsed["updates"], _PROTECTED_UPDATE_KEYS, "updates 段")
     return parsed
 
 

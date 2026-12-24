@@ -14,8 +14,57 @@ import (
 	"github.com/qinyuanj/kacha/desktop/internal/httpclient/httpclienttest"
 )
 
+const proxyChildPrintEnv = "KACHA_TEST_PRINT_HTTP_PROXY"
+
 func TestMain(m *testing.M) {
 	os.Exit(httpclienttest.RunMain(m))
+}
+
+func TestToolchainEnvRestoresOriginalProxyWhileClientUsesFakeProxy(t *testing.T) {
+	// 若子测试自身是打印代理环境变量的子进程：直接输出它收到的 HTTP_PROXY。
+	if os.Getenv(proxyChildPrintEnv) == "1" {
+		_, _ = os.Stdout.WriteString(os.Getenv("HTTP_PROXY"))
+		os.Exit(0)
+	}
+
+	fakeProxy := os.Getenv("HTTP_PROXY")
+	if fakeProxy == "" {
+		t.Fatal("RunMain 应已把测试进程的 HTTP_PROXY 指向本地假代理")
+	}
+
+	// 先证明：不经过 ToolchainEnv 的子进程确实会继承假代理（排除本测试因原环境恰好等于假代理而恒真）。
+	rawCmd := exec.Command(os.Args[0], "-test.run=TestToolchainEnvRestoresOriginalProxyWhileClientUsesFakeProxy")
+	rawCmd.Env = append(os.Environ(), proxyChildPrintEnv+"=1", httpclienttest.HelperEnvName+"=1")
+	rawOut, rawErr := rawCmd.Output()
+	if rawErr != nil || string(rawOut) != fakeProxy {
+		t.Fatalf("未还原的子进程应继承假代理 %q，实际 %q (err=%v)", fakeProxy, string(rawOut), rawErr)
+	}
+
+	childEnv := httpclienttest.ToolchainEnv(os.Environ())
+	cmd := exec.Command(os.Args[0], "-test.run=TestToolchainEnvRestoresOriginalProxyWhileClientUsesFakeProxy")
+	cmd.Env = append(childEnv, proxyChildPrintEnv+"=1", httpclienttest.HelperEnvName+"=1")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("运行环境探针子进程失败：%v", err)
+	}
+	if got := string(out); got == fakeProxy {
+		t.Fatalf("工具链子进程仍拿到了 TestMain 注入的假代理 %q，说明 ToolchainEnv 未还原原环境", fakeProxy)
+	}
+
+	// 同时验证测试进程内的被测客户端公网请求仍命中假代理（LAN/公网代理测试未被关闭或绕过）。
+	client := httpclient.NewClient(time.Second)
+	req, err := http.NewRequest(http.MethodGet, "http://203.0.113.10:3000/proxy-check", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := httpclienttest.ProxyHits()
+	resp, err := client.Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	if delta := httpclienttest.ProxyHits() - before; delta != 1 {
+		t.Fatalf("被测客户端公网请求应命中假代理 +1 次，实际 delta=%d (err=%v)", delta, err)
+	}
 }
 
 func TestProxyRoutesOnlyLANTargetsDirect(t *testing.T) {

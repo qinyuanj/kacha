@@ -11,7 +11,7 @@
 - **自定义静态源与选版**：通过 `mygo.Updater.SetSource` 接入内网 Gitea 静态源（默认 `http://lzxsvn:3000/qinyuanj/kacha-cd`，局域网直连绕过系统代理），从 `latest/update-windows-amd64.json` 读取 MyGo 清单，按 `mygo.CompareUpdateVersions` 选版并要求携带 `signature2`，归档下载地址锁定到不可变版本标签 `v<版本>/kacha-<版本>-windows-amd64.tar.gz`。
 - **两阶段本地缓存与预验签**：后台预下载先流式写入 `<数据根>/更新/kacha-<版本>-windows-amd64.tar.gz.part` 并实时上报进度，核对字节数与内置发布者公钥的 Ed25519 `signature2` 声明后才原子改名落盘并进入 `ready`（同时清理历史更新缓存）；预下载阶段不触碰安装目录。
 - **原子替换、重启与首启回滚**：只有用户确认安装时才在 `Install()` 中复核本地缓存完整性，并通过 `SetSource.Open` 把本地缓存交给 `(*mygo.Update).Install(ctx, nil)` 完成原子替换（保留 `.mygo-previous` 回滚数据），成功后清理缓存并调用 `mygo.App.Relaunch()`。替换失败时原地回退不重启，缓存完好则保持可重试并给出错误原因与手动下载页。启动时读取 `mygo.Updater.RolledBack()`，若发生首启崩溃自动回滚则写脱敏诊断日志、明确提示已恢复到上一版本并跳过坏版本。
-- **数据根迁移协同**：`downloading` 与 `installing` 阶段通过 `storageBusyReason` 阻止数据根迁移；`ready` 阶段允许迁移，迁移后 `Install()` 自动从新数据根读取并复核已验签缓存。
+- **数据根迁移协同**：通过 `dataroot.Roots` 原子租约（`TryUse` / `BeginMoveOrBusy`）让数据根迁移与更新下载、缓存清理及替换全程双向互斥；`ready` 静止态允许迁移，迁移后 `Install()` 自动从新数据根读取并复核已验签缓存。
 - **检查时机与安装前保护**：启动后约 3 秒检查一次，每次检查结束后约 6 小时再检查，设置里随时可手动检查。有未结束的生成任务时拒绝安装并提示「任务结束后可更新」；否则拒绝新提交、等在途操作结束、严格保存全部打开的画板与界面状态；任一保存失败就解除保护、恢复正常创作。
 
 ## 发布环境边界

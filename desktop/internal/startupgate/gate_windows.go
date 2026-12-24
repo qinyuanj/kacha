@@ -1,0 +1,79 @@
+//go:build windows
+
+package startupgate
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"runtime"
+	"time"
+
+	"golang.org/x/sys/windows"
+)
+
+func platformGateMutexName(identifier, appName string) string {
+	sum := sha256.Sum256([]byte(identifier + "\n" + appName))
+	return `Local\kacha-startup-gate-` + hex.EncodeToString(sum[:8])
+}
+
+func acquirePlatformGate(identifier, appName string) (*Gate, error) {
+	nameUTF16, err := windows.UTF16PtrFromString(platformGateMutexName(identifier, appName))
+	if err != nil {
+		return nil, err
+	}
+	ready := make(chan error, 1)
+	releaseCh := make(chan chan struct{}, 1)
+
+	go func() {
+		// Windows mutex 归属绑定 OS 线程：固定同一线程执行 WaitForSingleObject 与 ReleaseMutex。
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+
+		h, err := windows.CreateMutex(nil, false, nameUTF16)
+		if h == 0 {
+			if err == nil {
+				err = errors.New("CreateMutex 返回空句柄")
+			}
+			ready <- fmt.Errorf("创建启动门互斥量失败: %w", err)
+			return
+		}
+		if err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			_ = windows.CloseHandle(h)
+			ready <- fmt.Errorf("创建启动门互斥量失败: %w", err)
+			return
+		}
+		defer windows.CloseHandle(h)
+		// 句柄显式不可继承：恢复子进程或任何派生子进程都不会替前任继续持有启动门。
+		_ = windows.SetHandleInformation(h, windows.HANDLE_FLAG_INHERIT, 0)
+
+		r, err := windows.WaitForSingleObject(h, windows.INFINITE)
+		if err != nil {
+			ready <- fmt.Errorf("等待启动门失败: %w", err)
+			return
+		}
+		if r != windows.WAIT_OBJECT_0 && r != windows.WAIT_ABANDONED {
+			ready <- fmt.Errorf("等待启动门返回异常状态 0x%x", r)
+			return
+		}
+		ready <- nil
+
+		if done := <-releaseCh; done != nil {
+			_ = windows.ReleaseMutex(h)
+			close(done)
+		}
+	}()
+
+	if err := <-ready; err != nil {
+		return nil, err
+	}
+	return &Gate{releaseFn: func() {
+		done := make(chan struct{})
+		releaseCh <- done
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
+	}}, nil
+}

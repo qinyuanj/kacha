@@ -1,16 +1,19 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 
 	"github.com/qinyuanj/kacha/desktop/internal/dataroot"
 	"github.com/qinyuanj/kacha/desktop/internal/shellapp"
+	"github.com/qinyuanj/kacha/desktop/internal/startupgate"
 	"github.com/qinyuanj/kacha/desktop/internal/updateservice"
 )
 
@@ -19,9 +22,10 @@ const devVersion = "dev"
 func main() {
 	identifier, instanceName := resolveAppIdentity()
 
-	// App.Run 之前只注册协议与服务绑定，不拿任何单实例锁/数据根锁、不写盘：
-	// 这样 MyGo judgeUpdatedStart() 在更新首启崩溃后能无锁冲突恢复上一版本、启动旧版进程并立即退出，
-	// 同时 MYGO_GENERATE 仍完整输出全部绑定且不触碰 APPDATA。
+	// App.Run 之前只注册协议与服务绑定并获取同身份跨进程启动门，不拿任何单实例锁/数据根锁、不写盘：
+	// 启动门串行化「MyGo judgeUpdatedStart() → 取得实例锁与数据根锁（或拒绝退出）」，
+	// 防止 A 持有 started.lock 而 B 先拿实例锁导致顺序倒置；恢复子进程在 A 退出后无锁冲突继续。
+	// MYGO_GENERATE 下启动门为无操作，仍完整输出全部绑定且不触碰 APPDATA。
 	roots := dataroot.NewRoots("")
 	var (
 		statePathMu sync.RWMutex
@@ -35,6 +39,10 @@ func main() {
 	updates, err := bindDesktopServicesDynamic(roots, getStatePath)
 	if err != nil {
 		log.Fatalf("kacha: 初始化桌面协议与服务失败: %v", err)
+	}
+	gate, err := startupgate.Acquire(identifier, instanceName)
+	if err != nil {
+		log.Fatalf("kacha: 跨进程启动门不可用，拒绝无保护启动: %v", err)
 	}
 
 	var (
@@ -53,26 +61,43 @@ func main() {
 	})
 
 	defer func() {
+		gate.Release()
 		_ = roots.ReleaseGuard()
 		_ = instanceGuard.Release()
 	}()
 
 	mygo.App.WhenReady(func() {
+		defer gate.Release() // 幂等兜底：任何提前返回或异常路径都不遗留启动门
+
 		guard, acquired, guardErr := acquireSingleInstanceGuard(identifier, instanceName)
 		if guardErr != nil {
-			log.Fatalf("kacha: 单实例互斥保护不可用，拒绝无保护启动: %v", guardErr)
+			gate.Release()
+			log.Printf("kacha: 单实例互斥保护不可用，拒绝无保护启动: %v", guardErr)
+			os.Exit(5)
 		}
 		if !acquired {
-			// 二次实例未取得锁且非新版本首启（started.lock 已被持有或已确认），安全退出不碰数据根与首窗。
-			mygo.App.Quit()
+			// 被拒启动必须使用不触发 quit hook 的公开退出方式：
+			// 调用 App.Quit() 会触发框架 watchFirstStart 注册的 OnQuit(proveStart)，
+			// 若本进程在 judgeUpdatedStart 中持有 firstStart，就会在没有首窗展示时误删回滚副本。
+			// 先显式释放启动门让后续启动继续，再经 App.Exit(0)（文档保证不发出退出事件）退出。
+			gate.Release()
+			mygo.App.Exit(0)
 			return
 		}
 		instanceGuard = guard
 
+		// 前任进程在 OnQuit 中先释放 named mutex 再释放数据根写锁时，给短暂退出收尾留出有限等待；
+		// 超时仍被占用则明确非零退出（不触发 OnQuit/proveStart），保持同根 fail-closed。
 		root, resolvedStatePath, rootGuard, rootErr := acquireStartupDataRoot()
+		for deadline := time.Now().Add(5 * time.Second); rootErr != nil && errors.Is(rootErr, dataroot.ErrRootOccupied) && time.Now().Before(deadline); {
+			time.Sleep(25 * time.Millisecond)
+			root, resolvedStatePath, rootGuard, rootErr = acquireStartupDataRoot()
+		}
 		if rootErr != nil {
 			_ = instanceGuard.Release()
-			log.Fatalf("kacha: 数据根不可用或已被其他实例占用，拒绝并发写入: %v", rootErr)
+			gate.Release()
+			log.Printf("kacha: 数据根不可用或已被其他实例占用，拒绝并发写入: %v", rootErr)
+			os.Exit(6)
 		}
 		statePathMu.Lock()
 		statePath = resolvedStatePath
@@ -81,6 +106,9 @@ func main() {
 		mygo.App.OnQuit(func() {
 			_ = roots.ReleaseGuard()
 		})
+
+		// 实例锁与数据根写锁均已到手：释放启动门，让后续二次实例进入并由既有单实例机制正常激活窗口。
+		gate.Release()
 
 		mygo.Theme.SetSource(startupTheme(root))
 		updateservice.ObserveRolledBack(updates)
