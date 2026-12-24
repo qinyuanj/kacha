@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/qinyuanj/kacha/desktop/internal/httpclient/httpclienttest"
 )
 
 // tools/signrelease 的 NSIS 安装器签名契约（#317 改造前保持不动）：
@@ -36,7 +38,7 @@ func TestSignedInstallerFromReleaseToolVerifies(t *testing.T) {
 		"-out", work,
 	)
 	cmd.Dir = filepath.Join("..", "..", "..")
-	cmd.Env = append(os.Environ(), "MYGO_UPDATER_PRIVATE_KEY="+pub.privText())
+	cmd.Env = httpclienttest.ToolchainEnv(append(os.Environ(), "MYGO_UPDATER_PRIVATE_KEY="+pub.privText()))
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("签名工具失败：%v\n%s", err, out)
 	}

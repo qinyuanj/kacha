@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
+	"log"
 	"os"
 	"runtime"
 	"time"
@@ -45,9 +47,13 @@ func acquirePlatformGate(identifier, appName string) (*Gate, error) {
 			ready <- fmt.Errorf("创建启动门互斥量失败: %w", err)
 			return
 		}
-		defer windows.CloseHandle(h)
 		// 句柄显式不可继承：恢复子进程或任何派生子进程都不会替前任继续持有启动门。
-		_ = windows.SetHandleInformation(h, windows.HANDLE_FLAG_INHERIT, 0)
+		if err := windows.SetHandleInformation(h, windows.HANDLE_FLAG_INHERIT, 0); err != nil {
+			_ = windows.CloseHandle(h)
+			ready <- fmt.Errorf("设置启动门句柄不可继承失败: %w", err)
+			return
+		}
+		defer windows.CloseHandle(h)
 
 		r, err := windows.WaitForSingleObject(h, windows.INFINITE)
 		if err != nil {
@@ -61,7 +67,9 @@ func acquirePlatformGate(identifier, appName string) (*Gate, error) {
 		ready <- nil
 
 		if done := <-releaseCh; done != nil {
-			_ = windows.ReleaseMutex(h)
+			if err := windows.ReleaseMutex(h); err != nil {
+				log.Printf("startupgate: 释放启动门互斥量失败: %v", err)
+			}
 			close(done)
 		}
 	}()
@@ -99,11 +107,17 @@ func runningImageCurrentPlatform() (bool, error) {
 	}
 	fiOrig, err := os.Stat(origExe)
 	if err != nil {
-		return false, nil
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("读取启动可执行文件状态失败: %w", err)
 	}
 	fiLive, err := os.Stat(liveImg)
 	if err != nil {
-		return false, nil
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("读取当前进程映像文件状态失败: %w", err)
 	}
 	return os.SameFile(fiOrig, fiLive), nil
 }

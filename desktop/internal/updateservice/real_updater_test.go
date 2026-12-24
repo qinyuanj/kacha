@@ -22,6 +22,7 @@ import (
 
 	"github.com/qinyuanj/kacha/desktop/internal/dataroot"
 	"github.com/qinyuanj/kacha/desktop/internal/httpclient/httpclienttest"
+	"github.com/qinyuanj/kacha/desktop/internal/startupadmission"
 	"github.com/qinyuanj/kacha/desktop/internal/startupgate"
 )
 
@@ -934,14 +935,14 @@ func TestRealMyGoUpdaterFirstStartCrashRollsBackWithoutLockConflict(t *testing.T
 			crashMarker := filepath.Join(work, "crash-marker.json")
 			uniqueID := fmt.Sprintf("kacha-rb-%s-%d", tc.name, time.Now().UnixNano())
 			appName := "KachaProbe-" + uniqueID
-			mutexName := `Local\` + uniqueID
+			identifier := "app.kacha.probe." + uniqueID
 
 			baseEnv := filterEnv(os.Environ(), "MYGO_ENV", "MYGO_DEV", "MYGO_GENERATE", "TEMP", "TMP", "TMPDIR")
 			baseEnv = append(baseEnv,
 				"MYGO_ENV=production",
 				"PROBE_APP_RUN=1",
 				"PROBE_APP_NAME="+appName,
-				"PROBE_MUTEX_NAME="+mutexName,
+				"PROBE_IDENTIFIER="+identifier,
 				"PROBE_USERDATA="+userData,
 				"PROBE_DATA_ROOT="+dataRoot,
 				"PROBE_BASE_URL="+fx.base(),
@@ -996,6 +997,7 @@ func TestRealMyGoUpdaterFirstStartCrashRollsBackWithoutLockConflict(t *testing.T
 					if proc, err := os.FindProcess(info.PID); err == nil {
 						time.Sleep(150 * time.Millisecond)
 						_ = proc.Kill()
+						_, _ = proc.Wait()
 					}
 				}
 			}
@@ -1081,17 +1083,12 @@ func TestRealMyGoUpdaterFirstStartCrashRollsBackWithoutLockConflict(t *testing.T
 				t.Fatalf("首启崩溃后 .mygo-previous/mark 应记录 started，实际：%q", markBeforeRestore)
 			}
 
-			// 阶段 3：崩后再次启动 Kacha.exe（仍是坏版 1.6.0）-> judgeUpdatedStart() 在零锁持有时恢复 1.5.0、拉起恢复进程并 os.Exit(0)。
+			// 阶段 3：崩后再次启动 Kacha.exe（仍是坏版 1.6.0）-> 启动准入分流到待回滚分支 ->
+			// 零正式锁交接给框架 judgeUpdatedStart() 恢复 1.5.0、拉起恢复进程并 os.Exit(0)。
 			_ = os.Remove(urlFile)
 			var restoredInfo probeURLInfo
-			t.Cleanup(func() {
-				if restoredInfo.URL == "" {
-					if info, ok := readURLFile(); ok {
-						restoredInfo = info
-					}
-				}
-				shutdownURL(restoredInfo)
-			})
+			trackedRestoredPID := 0
+			t.Cleanup(func() { shutdownURL(restoredInfo) })
 
 			cmdRecover := exec.Command(installExe)
 			cmdRecover.Dir = installDir
@@ -1103,10 +1100,24 @@ func TestRealMyGoUpdaterFirstStartCrashRollsBackWithoutLockConflict(t *testing.T
 			}
 
 			// 恢复出的旧版 1.5.0 进程必须零锁冲突通过 RequestSingleInstanceLock + named mutex + AcquireRootGuard 并发布控制口。
+			// 一发现恢复孙进程 PID 立即登记到 trackedRestoredPID，保证后续任何断言失败都会 Kill + Wait 回收。
 			waitForProbe(t, 20*time.Second, "恢复出来的旧版 1.5.0 进程无锁冲突就绪", func() bool {
-				var ok bool
-				restoredInfo, ok = readURLFile()
-				return ok
+				info, ok := readURLFile()
+				if !ok || info.PID <= 0 {
+					return false
+				}
+				restoredInfo = info
+				if trackedRestoredPID == 0 {
+					trackedRestoredPID = info.PID
+					pid := info.PID
+					t.Cleanup(func() {
+						if proc, findErr := os.FindProcess(pid); findErr == nil {
+							_ = proc.Kill()
+							_, _ = proc.Wait()
+						}
+					})
+				}
+				return true
 			})
 			if restoredInfo.Version != "1.5.0" {
 				t.Fatalf("恢复进程版本 = %q, want 1.5.0 (stderrRecover=%s)", restoredInfo.Version, stderrRecover.String())
@@ -1294,129 +1305,1118 @@ func seedPreviousBackupFixture(t *testing.T, installDir, oldVersion, newVersion 
 	}
 }
 
-// TestRealMyGoUpdaterRejectedStartDoesNotConfirmFirstStart 验证：
-// A 在 judgeUpdatedStart 中持有 started.lock（标记已写 started），但在 WhenReady 被已有实例 P 拒绝后，
-// 通过不触发 quit hook 的退出离开，绝不调用 proveStart 删除回滚副本；
-// 随后释放 P 后再次启动，框架能按「首启未证实」正常恢复上一版本。
+// TestRealMyGoUpdaterRejectedStartDoesNotConfirmFirstStart 验证正式准入在 App.Run() 前拒启时不触发首启标记：
+// 在同身份占位（含无门历史 91d843a 风格及仅原生锁 854a679 风格）存在时，
+// 带 .mygo-previous/update（started=false）的新版候选经生产准入直接退出 0，
+// .mygo-previous/update 不含 started、未创建 started.lock、无 .mygo-previous.old-*、不改 shell-state.json；
+// 占位退出后再启同一候选：不回滚、健康展示首窗并清除 .mygo-previous、无 mygo-rolled-back。
 func TestRealMyGoUpdaterRejectedStartDoesNotConfirmFirstStart(t *testing.T) {
 	ensureRealProbeBuilt(t)
-	work := t.TempDir()
-	installDir := filepath.Join(work, "candidate-install")
-	occupantDir := filepath.Join(work, "occupant-install")
-	userData := filepath.Join(work, "userdata-candidate")
-	dataRoot := filepath.Join(work, "data-candidate")
-	for _, d := range []string{installDir, occupantDir, userData, dataRoot} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	candExe := filepath.Join(installDir, "Kacha.exe")
-	if err := copyFileBytes(realProbeV2Exe, candExe); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(installDir, "app.txt"), []byte("installed-1.6.0-unproven"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(installDir, ".mygo-files"), []byte("Kacha.exe\napp.txt\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	seedPreviousBackupFixture(t, installDir, "1.5.0", "1.6.0", mustReadFile(t, realProbeExe), false)
+	httpClient := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
 
-	// 占位实例 P：与 A 相同身份（PROBE_APP_NAME + named mutex）但在独立安装目录、独立用户数据目录，运行 1.5.0。
-	occupantExe := filepath.Join(occupantDir, "Kacha.exe")
-	if err := copyFileBytes(realProbeExe, occupantExe); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(occupantDir, "app.txt"), []byte("installed-1.5.0"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	suffix := fmt.Sprint(time.Now().UnixNano())
-	uniqueName := "KachaGateP-" + suffix
-	uniqueMutex := `Local\kacha-gate-p-` + suffix
-	envBase := filterEnv(os.Environ(), "MYGO_ENV", "MYGO_DEV", "MYGO_GENERATE", "PROBE_URL_FILE", "PROBE_DATA_ROOT", "PROBE_USERDATA")
-	envBase = append(envBase,
-		"MYGO_ENV=production",
-		"PROBE_APP_RUN=1",
-		"PROBE_APP_NAME="+uniqueName,
-		"PROBE_MUTEX_NAME="+uniqueMutex,
-		"PROBE_BASE_URL=http://127.0.0.1:1",
-		"PROBE_PUBKEY="+realProbePubB64,
-	)
-
-	pURLFile := filepath.Join(work, "p-url.json")
-	pEnv := append(append([]string(nil), envBase...), "PROBE_USERDATA="+filepath.Join(work, "userdata-p"), "PROBE_DATA_ROOT="+filepath.Join(work, "data-p"), "PROBE_URL_FILE="+pURLFile)
-	pLc := startLifecycleCmd(t, occupantExe, occupantDir, pEnv)
-	waitForProbe(t, 20*time.Second, "占位实例 P 发布控制端口", func() bool {
-		_, err := os.Stat(pURLFile)
-		return err == nil
-	})
-
-	// A（候选 1.6.0）启动：judgeUpdatedStart 写 started 并拿 started.lock -> WhenReady 被 P 拒 -> 必须退出 0 且不确认更新。
-	aURLFile := filepath.Join(work, "a-url.json")
-	aEnv := append(append([]string(nil), envBase...), "PROBE_USERDATA="+userData, "PROBE_DATA_ROOT="+dataRoot, "PROBE_URL_FILE="+aURLFile)
-	aLc := startLifecycleCmd(t, candExe, installDir, aEnv)
-	if err := aLc.wait(25 * time.Second); err != nil {
-		t.Fatalf("被拒的 A 应在 25 秒内正常退出：%v stderr=%s", err, aLc.stderrText())
-	}
-	if aLc.waitErr != nil {
-		t.Fatalf("被拒启动 A 退出码应为 0，实际 err=%v stderr=%s", aLc.waitErr, aLc.stderrText())
-	}
-	if _, err := os.Stat(aURLFile); !os.IsNotExist(err) {
-		t.Fatalf("被拒启动 A 不应进入主界面创建窗口或发布控制口：err=%v", err)
-	}
-
-	prevDir := filepath.Join(installDir, ".mygo-previous")
-	if got := readInstallFile(t, installDir, ".mygo-previous/app.txt"); got != "installed-1.5.0" {
-		t.Fatalf("被拒启动后回滚备份 app.txt 被改动：%q", got)
-	}
-	markContent := readInstallFile(t, installDir, ".mygo-previous/update")
-	if !strings.Contains(markContent, "started") {
-		t.Fatalf("测试前置失败：A 应已在 judgeUpdatedStart 中写入 started 标记，实际 mark=%q", markContent)
-	}
-	entries, _ := os.ReadDir(installDir)
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), ".mygo-previous.old-") {
-			t.Fatalf("被拒启动 A 竟执行了 confirmUpdate（发现 %s 残留）", e.Name())
-		}
-	}
-	if _, err := os.Stat(prevDir); err != nil {
-		t.Fatalf("被拒启动 A 删除了 .mygo-previous 回滚目录：%v", err)
-	}
-
-	// 干净关闭 P，释放所有实例锁与数据根锁。
-	pInfo := readProbeURLJSON(t, pURLFile)
-	pClient := &probeInstance{t: t, baseURL: pInfo.URL, client: &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}, stderr: &lockedStringBuffer{}}
-	pClient.postRaw("/shutdown", nil)
-	if err := pLc.wait(15 * time.Second); err != nil {
-		t.Fatalf("P 未正常退出：%v", err)
-	}
-
-	// 再次启动候选 1.6.0：started 标记已在且 started.lock 已被 OS 释放 -> 框架判定首启未证实并自动恢复 1.5.0。
-	restoreURLFile := filepath.Join(work, "restored-url.json")
-	rEnv := append(append([]string(nil), envBase...), "PROBE_USERDATA="+userData, "PROBE_DATA_ROOT="+dataRoot, "PROBE_URL_FILE="+restoreURLFile)
-	rLc := startLifecycleCmd(t, candExe, installDir, rEnv)
-	if err := rLc.wait(25 * time.Second); err != nil {
-		t.Fatalf("未证实版本的二次启动应在恢复后退出 0，实际：%v stderr=%s", err, rLc.stderrText())
-	}
-	waitForProbe(t, 20*time.Second, "恢复出来的 1.5.0 进程发布控制口", func() bool {
-		_, err := os.Stat(restoreURLFile)
-		return err == nil
-	})
-	if got := readInstallFile(t, installDir, "app.txt"); got != "installed-1.5.0" {
-		t.Fatalf("恢复后安装目录 app.txt = %q，期望 installed-1.5.0", got)
-	}
-	restoredInfo := readProbeURLJSON(t, restoreURLFile)
-	restoredClient := &probeInstance{t: t, baseURL: restoredInfo.URL, client: &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}, stderr: &lockedStringBuffer{}}
-	t.Cleanup(func() {
-		restoredClient.postRawNoFatal("/shutdown", nil)
-		if restoredInfo.PID > 0 {
-			if p, findErr := os.FindProcess(restoredInfo.PID); findErr == nil {
-				_ = p.Kill()
+	for _, tc := range []struct {
+		name          string
+		longTemp      bool
+		occupantStyle string
+	}{
+		{name: "short_temp_91d843a_native_and_mutex", longTemp: false, occupantStyle: "native-and-mutex"},
+		{name: "short_temp_854a679_native_only", longTemp: false, occupantStyle: "native-only"},
+		{name: "long_temp_no_8dot3_91d843a_native_and_mutex", longTemp: true, occupantStyle: "native-and-mutex"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := t.TempDir()
+			installDir := filepath.Join(work, "candidate-install")
+			userData := filepath.Join(work, "candidate-userdata")
+			dataRoot := filepath.Join(work, "candidate-data")
+			for _, d := range []string{installDir, userData, dataRoot} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
 			}
+			candExe := filepath.Join(installDir, "Kacha.exe")
+			if err := copyFileBytes(realProbeV2Exe, candExe); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(installDir, "app.txt"), []byte("installed-1.6.0"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(installDir, ".mygo-files"), []byte("Kacha.exe\napp.txt\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			const expectedMark = "1.6.0\nfrom 1.5.0\n"
+			seedPreviousBackupFixture(t, installDir, "1.5.0", "1.6.0", mustReadFile(t, realProbeExe), false)
+
+			statePath := dataroot.StatePath(userData)
+			if err := dataroot.Remember(statePath, dataRoot, ""); err != nil {
+				t.Fatal(err)
+			}
+			oldTime := time.Now().Add(-time.Hour).Truncate(time.Second)
+			if err := os.Chtimes(statePath, oldTime, oldTime); err != nil {
+				t.Fatal(err)
+			}
+			stateBefore := mustReadFile(t, statePath)
+			stateInfoBefore, err := os.Stat(statePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dataRoot, "sentinel.txt"), []byte("keep-me"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			suffix := fmt.Sprint(time.Now().UnixNano())
+			appName := "KachaReject-" + suffix
+			identifier := "app.kacha.probe.reject." + suffix
+
+			// 同身份占位进程（历史风格，不感知 startupgate）。
+			occUserData := filepath.Join(work, "occ-userdata")
+			occData := filepath.Join(work, "occ-data")
+			occURL := filepath.Join(work, "occ-url.json")
+			occEnv := probeBaseEnv(work, tc.longTemp,
+				"PROBE_APP_RUN=1",
+				"PROBE_APP_NAME="+appName,
+				"PROBE_IDENTIFIER="+identifier,
+				"PROBE_USERDATA="+occUserData,
+				"PROBE_DATA_ROOT="+occData,
+				"PROBE_BASE_URL=http://127.0.0.1:1",
+				"PROBE_PUBKEY="+realProbePubB64,
+				"PROBE_URL_FILE="+occURL,
+				"PROBE_LEGACY_OCCUPANT="+tc.occupantStyle,
+			)
+			occInstallDir := filepath.Join(work, "occ-install")
+			if err := os.MkdirAll(occInstallDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			occExe := filepath.Join(occInstallDir, "Kacha.exe")
+			if err := copyFileBytes(realProbeExe, occExe); err != nil {
+				t.Fatal(err)
+			}
+			occLc := startLifecycleCmd(t, occExe, occInstallDir, occEnv)
+			waitForProbe(t, 20*time.Second, "占位实例发布控制端口", func() bool {
+				_, err := os.Stat(occURL)
+				return err == nil
+			})
+			occInfo := readProbeURLJSON(t, occURL)
+
+			candURLFile := filepath.Join(work, "cand-url.json")
+			candShownFile := filepath.Join(work, "cand-shown.json")
+			candEnv := probeBaseEnv(work, tc.longTemp,
+				"PROBE_APP_RUN=1",
+				"PROBE_CREATE_WINDOW=1",
+				"PROBE_APP_NAME="+appName,
+				"PROBE_IDENTIFIER="+identifier,
+				"PROBE_USERDATA="+userData,
+				"PROBE_DATA_ROOT="+dataRoot,
+				"PROBE_BASE_URL=http://127.0.0.1:1",
+				"PROBE_PUBKEY="+realProbePubB64,
+				"PROBE_URL_FILE="+candURLFile,
+				"PROBE_WINDOW_SHOWN_FILE="+candShownFile,
+			)
+			candLc := startLifecycleCmd(t, candExe, installDir, candEnv)
+			if err := candLc.wait(25 * time.Second); err != nil {
+				t.Fatalf("被拒候选应在 25 秒内退出：%v stderr=%s", err, candLc.stderrText())
+			}
+			if candLc.waitErr != nil {
+				t.Fatalf("被拒候选退出码应为 0，实际 err=%v stderr=%s", candLc.waitErr, candLc.stderrText())
+			}
+			if _, err := os.Stat(candURLFile); !os.IsNotExist(err) {
+				t.Fatalf("被拒候选不应发布控制端口或建首窗：err=%v", err)
+			}
+			if got := readInstallFile(t, installDir, ".mygo-previous/update"); got != expectedMark {
+				t.Fatalf("被拒候选不得改写 .mygo-previous/update（不得写 started）：got=%q want=%q", got, expectedMark)
+			}
+			if _, err := os.Stat(filepath.Join(installDir, ".mygo-previous", "started.lock")); !os.IsNotExist(err) {
+				t.Fatalf("被拒候选不得创建 started.lock：err=%v", err)
+			}
+			assertNoPreviousOldDirs(t, installDir)
+
+			stateAfter := mustReadFile(t, statePath)
+			stateInfoAfter, err := os.Stat(statePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(stateAfter) != string(stateBefore) || !stateInfoAfter.ModTime().Equal(stateInfoBefore.ModTime()) {
+				t.Fatalf("被拒候选不得改写 shell-state.json")
+			}
+			if got := readInstallFile(t, dataRoot, "sentinel.txt"); got != "keep-me" {
+				t.Fatalf("被拒候选不得触碰数据根文件：%q", got)
+			}
+			if entries, err := os.ReadDir(dataRoot); err != nil || len(entries) != 1 {
+				t.Fatalf("被拒候选不得在数据根新增文件：entries=%v err=%v", entries, err)
+			}
+
+			// 关闭占位实例并确认其干净退出释放全部锁。
+			occClient := &probeInstance{t: t, baseURL: occInfo.URL, client: httpClient, stderr: &lockedStringBuffer{}}
+			occClient.postRaw("/shutdown", nil)
+			if err := occLc.wait(15 * time.Second); err != nil || occLc.waitErr != nil {
+				t.Fatalf("占位实例未正常退出：err=%v waitErr=%v stderr=%s", err, occLc.waitErr, occLc.stderrText())
+			}
+
+			// 占位退出后再启同一候选：不回滚、健康展示首窗并清除 .mygo-previous、无 mygo-rolled-back。
+			cand2URL := filepath.Join(work, "cand-active-url.json")
+			cand2Env := probeBaseEnv(work, tc.longTemp,
+				"PROBE_APP_RUN=1",
+				"PROBE_CREATE_WINDOW=1",
+				"PROBE_APP_NAME="+appName,
+				"PROBE_IDENTIFIER="+identifier,
+				"PROBE_USERDATA="+userData,
+				"PROBE_DATA_ROOT="+dataRoot,
+				"PROBE_BASE_URL=http://127.0.0.1:1",
+				"PROBE_PUBKEY="+realProbePubB64,
+				"PROBE_URL_FILE="+cand2URL,
+				"PROBE_WINDOW_SHOWN_FILE="+candShownFile,
+			)
+			_ = os.Remove(candShownFile)
+			cand2Lc := startLifecycleCmd(t, candExe, installDir, cand2Env)
+			waitForProbe(t, 30*time.Second, "占位释放后候选健康启动并展示首窗", func() bool {
+				_, e1 := os.Stat(cand2URL)
+				_, e2 := os.Stat(candShownFile)
+				return e1 == nil && e2 == nil
+			})
+			cand2Info := readProbeURLJSON(t, cand2URL)
+			if cand2Info.Version != "1.6.0" {
+				t.Fatalf("再启同一候选应保持版本 1.6.0 而非回滚，实际=%+v", cand2Info)
+			}
+			cand2Client := &probeInstance{t: t, baseURL: cand2Info.URL, client: httpClient, stderr: &lockedStringBuffer{}}
+			snap := cand2Client.status(t)
+			if snap.Current != "1.6.0" || snap.Error != "" {
+				t.Fatalf("再启候选应健康处于 1.6.0 且无错误：%+v", snap)
+			}
+			waitForProbe(t, 15*time.Second, ".mygo-previous 被首窗确认移除", func() bool {
+				_, err := os.Stat(filepath.Join(installDir, ".mygo-previous"))
+				return os.IsNotExist(err)
+			})
+			if got := readInstallFile(t, installDir, "app.txt"); got != "installed-1.6.0" {
+				t.Fatalf("再启后安装目录版本被错误回滚：%q", got)
+			}
+			if _, err := os.Stat(filepath.Join(userData, "mygo-rolled-back")); !os.IsNotExist(err) {
+				t.Fatalf("正常首启成功不应产生 mygo-rolled-back：err=%v", err)
+			}
+			cand2Client.postRaw("/shutdown", nil)
+			if err := cand2Lc.wait(15 * time.Second); err != nil || cand2Lc.waitErr != nil {
+				t.Fatalf("再启候选未正常退出：err=%v waitErr=%v stderr=%s", err, cand2Lc.waitErr, cand2Lc.stderrText())
+			}
+		})
+	}
+}
+
+// TestRealMyGoUpdaterDevOccupiedSharedRootRejectsBeforeAdmissionAndRollback 验证开发版/正式版共享实际数据根保护：
+// Kacha Dev 占用共享根时，带 started=false 的正式版候选在 App.Run() 前拒启退出 6，不写 started、不建/不改目录与状态文件；
+// Kacha Dev 退出后再启正式版健康首启确认。
+func TestRealMyGoUpdaterDevOccupiedSharedRootRejectsBeforeAdmissionAndRollback(t *testing.T) {
+	ensureRealProbeBuilt(t)
+	httpClient := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
+
+	for _, tc := range []struct {
+		name     string
+		longTemp bool
+	}{
+		{name: "short_temp", longTemp: false},
+		{name: "long_temp_no_8dot3", longTemp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := t.TempDir()
+			installDir := filepath.Join(work, "prod-install")
+			candUserData := filepath.Join(work, "prod-userdata")
+			devUserData := filepath.Join(work, "dev-userdata")
+			sharedRoot := filepath.Join(work, "shared-root")
+			for _, d := range []string{installDir, candUserData, devUserData, sharedRoot} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			candExe := filepath.Join(installDir, "Kacha.exe")
+			if err := copyFileBytes(realProbeV2Exe, candExe); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(installDir, "app.txt"), []byte("installed-1.6.0"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(installDir, ".mygo-files"), []byte("Kacha.exe\napp.txt\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			const expectedMark = "1.6.0\nfrom 1.5.0\n"
+			seedPreviousBackupFixture(t, installDir, "1.5.0", "1.6.0", mustReadFile(t, realProbeExe), false)
+			if err := os.WriteFile(filepath.Join(sharedRoot, "sentinel.txt"), []byte("dev-owns"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			suffix := fmt.Sprint(time.Now().UnixNano())
+			devAppName := startupadmission.DevAppName + "-" + suffix
+			devAppID := startupadmission.DevAppIdentifier + "." + suffix
+			prodAppName := startupadmission.AppName + "-" + suffix
+			prodAppID := startupadmission.AppIdentifier + "." + suffix
+			// 1. 启动 Kacha Dev 持有共享数据根。
+			devURL := filepath.Join(work, "dev-url.json")
+			devEnv := probeBaseEnv(work, tc.longTemp,
+				"PROBE_APP_RUN=1",
+				"PROBE_APP_NAME="+devAppName,
+				"PROBE_IDENTIFIER="+devAppID,
+				"PROBE_USERDATA="+devUserData,
+				"PROBE_DATA_ROOT="+sharedRoot,
+				"PROBE_BASE_URL=http://127.0.0.1:1",
+				"PROBE_PUBKEY="+realProbePubB64,
+				"PROBE_URL_FILE="+devURL,
+			)
+			// 使用独立目录副本运行 Dev，避免与正式候选共用 exe 路径触发 RunningImageCurrent 误判。
+			devInstall := filepath.Join(work, "dev-install")
+			if err := os.MkdirAll(devInstall, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			devExe := filepath.Join(devInstall, "Kacha.exe")
+			if err := copyFileBytes(realProbeExe, devExe); err != nil {
+				t.Fatal(err)
+			}
+			devLc := startLifecycleCmd(t, devExe, devInstall, devEnv)
+			waitForProbe(t, 20*time.Second, "Kacha Dev 启动并持有共享根", func() bool {
+				_, err := os.Stat(devURL)
+				return err == nil
+			})
+			devInfo := readProbeURLJSON(t, devURL)
+
+			// 2. 正式版候选 shell-state.json 指向同一共享实际根。
+			statePath := dataroot.StatePath(candUserData)
+			if err := dataroot.Remember(statePath, sharedRoot, ""); err != nil {
+				t.Fatal(err)
+			}
+			oldTime := time.Now().Add(-time.Hour).Truncate(time.Second)
+			_ = os.Chtimes(statePath, oldTime, oldTime)
+			stateBefore := mustReadFile(t, statePath)
+			stateInfoBefore, err := os.Stat(statePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			candURL := filepath.Join(work, "prod-url.json")
+			candEnv := probeBaseEnv(work, tc.longTemp,
+				"PROBE_APP_RUN=1",
+				"PROBE_CREATE_WINDOW=1",
+				"PROBE_APP_NAME="+prodAppName,
+				"PROBE_IDENTIFIER="+prodAppID,
+				"PROBE_USERDATA="+candUserData,
+				"PROBE_BASE_URL=http://127.0.0.1:1",
+				"PROBE_PUBKEY="+realProbePubB64,
+				"PROBE_URL_FILE="+candURL,
+			)
+			candLc := startLifecycleCmd(t, candExe, installDir, candEnv)
+			waitErr := candLc.wait(20 * time.Second)
+			if exitCode := exitCodeOf(waitErr); exitCode != 6 {
+				t.Fatalf("共享根被占用时期望退出码 6，实际 exitCode=%d err=%v stderr=%s", exitCode, waitErr, candLc.stderrText())
+			}
+			if got := readInstallFile(t, installDir, ".mygo-previous/update"); got != expectedMark {
+				t.Fatalf("拒启候选不得写 started：got=%q want=%q", got, expectedMark)
+			}
+			if _, err := os.Stat(filepath.Join(installDir, ".mygo-previous", "started.lock")); !os.IsNotExist(err) {
+				t.Fatalf("拒启候选不得创建 started.lock：err=%v", err)
+			}
+			assertNoPreviousOldDirs(t, installDir)
+			stateAfter := mustReadFile(t, statePath)
+			stateInfoAfter, err := os.Stat(statePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(stateAfter) != string(stateBefore) || !stateInfoAfter.ModTime().Equal(stateInfoBefore.ModTime()) {
+				t.Fatalf("被拒候选不得修改 shell-state.json")
+			}
+			if _, err := os.Stat(filepath.Join(candUserData, "data")); !os.IsNotExist(err) {
+				t.Fatalf("被拒候选不得创建默认目标数据根目录：err=%v", err)
+			}
+			if got := readInstallFile(t, sharedRoot, "sentinel.txt"); got != "dev-owns" {
+				t.Fatalf("共享根 sentinel 不应被改动：%q", got)
+			}
+
+			// 3. 关闭 Kacha Dev 后再启正式版候选：健康首启确认。
+			(&probeInstance{t: t, baseURL: devInfo.URL, client: httpClient}).postRaw("/shutdown", nil)
+			if err := devLc.wait(15 * time.Second); err != nil || devLc.waitErr != nil {
+				t.Fatalf("Kacha Dev 未正常退出：err=%v waitErr=%v stderr=%s", err, devLc.waitErr, devLc.stderrText())
+			}
+
+			candShown := filepath.Join(work, "prod-shown.json")
+			cand2Env := append(append([]string(nil), candEnv...), "PROBE_WINDOW_SHOWN_FILE="+candShown)
+			cand2Lc := startLifecycleCmd(t, candExe, installDir, cand2Env)
+			waitForProbe(t, 30*time.Second, "Kacha Dev 释放根后正式版候选健康启动并展示首窗", func() bool {
+				_, e1 := os.Stat(candURL)
+				_, e2 := os.Stat(candShown)
+				return e1 == nil && e2 == nil
+			})
+			candInfo := readProbeURLJSON(t, candURL)
+			if candInfo.Version != "1.6.0" {
+				t.Fatalf("正式版候选启动版本异常：%+v", candInfo)
+			}
+			candClient := &probeInstance{t: t, baseURL: candInfo.URL, client: httpClient, stderr: &lockedStringBuffer{}}
+			waitForProbe(t, 15*time.Second, "正式版候选 .mygo-previous 已清除", func() bool {
+				_, err := os.Stat(filepath.Join(installDir, ".mygo-previous"))
+				return os.IsNotExist(err)
+			})
+			if _, err := os.Stat(filepath.Join(candUserData, "mygo-rolled-back")); !os.IsNotExist(err) {
+				t.Fatalf("正式版正常首启后不应有 mygo-rolled-back：err=%v", err)
+			}
+			candClient.postRaw("/shutdown", nil)
+			if err := cand2Lc.wait(15 * time.Second); err != nil || cand2Lc.waitErr != nil {
+				t.Fatalf("正式版候选未正常退出：err=%v waitErr=%v stderr=%s", err, cand2Lc.waitErr, cand2Lc.stderrText())
+			}
+		})
+	}
+}
+
+// TestRealMyGoUpdaterLegacyRestoredBinaryWithoutStartupGateHandoff 验证崩后恢复不认识 startupgate 的历史旧版：
+// .mygo-previous 中放置无 startupgate、在 App.Run() 前无重试直拿原生锁 + 两把 named mutex 的 1.5.0 历史二进制模式，
+// 覆盖单崩恢复与两坏版同时争门恢复：坏版退出 0、失效排队坏版命中 RunningImageCurrent 拦截退出 0、
+// 历史恢复版零锁冲突就绪并消费 mygo-rolled-back，最后正常退出 0。
+func TestRealMyGoUpdaterLegacyRestoredBinaryWithoutStartupGateHandoff(t *testing.T) {
+	ensureRealProbeBuilt(t)
+	httpClient := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
+
+	for _, scenario := range []string{"single_crash", "two_bad_queued"} {
+		for _, tempMode := range []struct {
+			name     string
+			longTemp bool
+		}{
+			{name: "short_temp", longTemp: false},
+			{name: "long_temp_no_8dot3", longTemp: true},
+		} {
+			t.Run(scenario+"/"+tempMode.name, func(t *testing.T) {
+				work := t.TempDir()
+				installDir := filepath.Join(work, "install")
+				userData := filepath.Join(work, "userdata")
+				dataRoot := filepath.Join(work, "data")
+				for _, d := range []string{installDir, userData, dataRoot} {
+					if err := os.MkdirAll(d, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				candExe := filepath.Join(installDir, "Kacha.exe")
+				if err := copyFileBytes(realProbeV2Exe, candExe); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(installDir, "app.txt"), []byte("installed-1.6.0-bad"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(installDir, ".mygo-files"), []byte("Kacha.exe\napp.txt\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				seedPreviousBackupFixture(t, installDir, "1.5.0", "1.6.0", mustReadFile(t, realProbeExe), true)
+
+				suffix := fmt.Sprint(time.Now().UnixNano())
+				appName := "KachaLegacyRestore-" + suffix
+				identifier := "app.kacha.probe.legacy." + suffix
+				urlFile := filepath.Join(work, "active-url.json")
+				shownFile := filepath.Join(work, "window-shown.json")
+
+				extraBase := []string{
+					"PROBE_APP_RUN=1",
+					"PROBE_CREATE_WINDOW=1",
+					"PROBE_APP_NAME=" + appName,
+					"PROBE_IDENTIFIER=" + identifier,
+					"PROBE_USERDATA=" + userData,
+					"PROBE_DATA_ROOT=" + dataRoot,
+					"PROBE_BASE_URL=http://127.0.0.1:1",
+					"PROBE_PUBKEY=" + realProbePubB64,
+					"PROBE_URL_FILE=" + urlFile,
+					"PROBE_WINDOW_SHOWN_FILE=" + shownFile,
+					// 只有恢复后真正运行在 1.5.0 的二进制才走无 startupgate、无重试的历史旧版生命周期。
+					"PROBE_LEGACY_BEHAVIOR_VERSIONS=1.5.0",
+				}
+
+				var badPIDs []int
+				if scenario == "single_crash" {
+					lc := startLifecycleCmd(t, candExe, installDir, probeBaseEnv(work, tempMode.longTemp, extraBase...))
+					if err := lc.wait(30 * time.Second); err != nil || lc.waitErr != nil {
+						t.Fatalf("触发恢复的坏版进程应退出 0：err=%v waitErr=%v stderr=%s", err, lc.waitErr, lc.stderrText())
+					}
+					badPIDs = append(badPIDs, lc.cmd.Process.Pid)
+				} else {
+					holdGate, err := startupgate.Acquire(identifier, appName)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer holdGate.Release()
+
+					p1Before := filepath.Join(work, "p1-before-gate")
+					p2Before := filepath.Join(work, "p2-before-gate")
+					p1Env := append(probeBaseEnv(work, tempMode.longTemp, extraBase...), "PROBE_BEFORE_GATE_FILE="+p1Before)
+					p2Env := append(probeBaseEnv(work, tempMode.longTemp, extraBase...), "PROBE_BEFORE_GATE_FILE="+p2Before)
+					p1 := startLifecycleCmd(t, candExe, installDir, p1Env)
+					p2 := startLifecycleCmd(t, candExe, installDir, p2Env)
+					waitForProbe(t, 15*time.Second, "两个坏版 1.6.0 均已抵达启动门前", func() bool {
+						_, e1 := os.Stat(p1Before)
+						_, e2 := os.Stat(p2Before)
+						return e1 == nil && e2 == nil
+					})
+					time.Sleep(150 * time.Millisecond)
+					holdGate.Release()
+
+					for _, item := range []*lifecycleCmd{p1, p2} {
+						if err := item.wait(30 * time.Second); err != nil || item.waitErr != nil {
+							t.Fatalf("争门坏版应退出 0：err=%v waitErr=%v stderr=%s", err, item.waitErr, item.stderrText())
+						}
+						badPIDs = append(badPIDs, item.cmd.Process.Pid)
+					}
+					staleHits := 0
+					for _, s := range []string{p1.stderrText(), p2.stderrText()} {
+						if strings.Contains(s, "当前运行映像已被替换") {
+							staleHits++
+						}
+					}
+					if staleHits != 1 {
+						t.Fatalf("两坏版争门应恰好有 1 个失效排队进程命中 RunningImageCurrent 拦截，实际命中 %d", staleHits)
+					}
+				}
+
+				waitForProbe(t, 30*time.Second, "历史恢复版 1.5.0 零锁冲突就绪并展示首窗", func() bool {
+					_, e1 := os.Stat(urlFile)
+					_, e2 := os.Stat(shownFile)
+					return e1 == nil && e2 == nil
+				})
+				restored := readProbeURLJSON(t, urlFile)
+				// 一发现恢复孙进程 PID 立即注册 Kill + Wait 兜底回收。
+				t.Cleanup(func() { killAndReapPID(restored.PID) })
+
+				for _, bp := range badPIDs {
+					if restored.PID == bp {
+						t.Fatalf("恢复版 PID 不应是坏版进程 PID=%d（restored=%+v）", bp, restored)
+					}
+				}
+				if restored.Version != "1.5.0" {
+					t.Fatalf("恢复进程版本应为 1.5.0，实际=%+v", restored)
+				}
+				if got := readInstallFile(t, installDir, "app.txt"); got != "installed-1.5.0" {
+					t.Fatalf("磁盘文件应恢复为 1.5.0，实际 app.txt=%q", got)
+				}
+				restoredClient := &probeInstance{t: t, baseURL: restored.URL, client: httpClient, stderr: &lockedStringBuffer{}}
+				snap := restoredClient.status(t)
+				if snap.Current != "1.5.0" || !strings.Contains(snap.Error, "已自动恢复") || !strings.Contains(snap.Error, "1.6.0") {
+					t.Fatalf("历史恢复版应消费 RolledBack 并提示自动恢复：%+v", snap)
+				}
+				markerBytes, mErr := os.ReadFile(filepath.Join(userData, "mygo-rolled-back"))
+				if mErr != nil || strings.TrimSpace(string(markerBytes)) != "1.6.0\ntold" {
+					t.Fatalf("mygo-rolled-back 应更新为 told，实际=%q err=%v", string(markerBytes), mErr)
+				}
+
+				restoredClient.postRaw("/shutdown", nil)
+				code, ok := waitDetachedExitCode(restored.PID, 15*time.Second)
+				if !ok || code != 0 {
+					t.Fatalf("历史恢复版应零锁冲突正常退出 0（退出 91/92/93 代表历史直拿锁冲突），实际 exited=%v code=%d", ok, code)
+				}
+			})
 		}
-	})
-	restoredClient.postRaw("/shutdown", nil)
+	}
+}
+
+// TestRealMyGoUpdaterPendingRollbackBlockedWhenDevOccupiesSharedRoot 验证待回滚态遇到 Kacha Dev 占共享根时的拒启保护：
+// 待回滚（started=true）分支不做正式锁持有，但在非持有探测阶段发现目标根 mutex 被 Kacha Dev 占用时，
+// 立即释放启动门并拒启退出，不把历史旧版放进共享根；Kacha Dev 退出后同候选可正常恢复。
+func TestRealMyGoUpdaterPendingRollbackBlockedWhenDevOccupiesSharedRoot(t *testing.T) {
+	ensureRealProbeBuilt(t)
+	httpClient := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
+
+	for _, tc := range []struct {
+		name     string
+		longTemp bool
+	}{
+		{name: "short_temp", longTemp: false},
+		{name: "long_temp_no_8dot3", longTemp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := t.TempDir()
+			installDir := filepath.Join(work, "install")
+			userData := filepath.Join(work, "prod-userdata")
+			devUserData := filepath.Join(work, "dev-userdata")
+			sharedRoot := filepath.Join(work, "shared-root")
+			devInstall := filepath.Join(work, "dev-install")
+			for _, d := range []string{installDir, userData, devUserData, sharedRoot, devInstall} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			candExe := filepath.Join(installDir, "Kacha.exe")
+			if err := copyFileBytes(realProbeV2Exe, candExe); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(installDir, "app.txt"), []byte("installed-1.6.0-bad"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(installDir, ".mygo-files"), []byte("Kacha.exe\napp.txt\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			seedPreviousBackupFixture(t, installDir, "1.5.0", "1.6.0", mustReadFile(t, realProbeExe), true)
+			if err := os.WriteFile(filepath.Join(sharedRoot, "sentinel.txt"), []byte("dev-root"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			devExe := filepath.Join(devInstall, "Kacha.exe")
+			if err := copyFileBytes(realProbeExe, devExe); err != nil {
+				t.Fatal(err)
+			}
+			suffix := fmt.Sprint(time.Now().UnixNano())
+			appName := "KachaPRBlocked-" + suffix
+			identifier := "app.kacha.probe.prb." + suffix
+			devAppName := startupadmission.DevAppName + "-" + suffix
+			devAppID := startupadmission.DevAppIdentifier + "." + suffix
+
+			devURL := filepath.Join(work, "dev-url.json")
+			devEnv := probeBaseEnv(work, tc.longTemp,
+				"PROBE_APP_RUN=1",
+				"PROBE_APP_NAME="+devAppName,
+				"PROBE_IDENTIFIER="+devAppID,
+				"PROBE_USERDATA="+devUserData,
+				"PROBE_DATA_ROOT="+sharedRoot,
+				"PROBE_BASE_URL=http://127.0.0.1:1",
+				"PROBE_PUBKEY="+realProbePubB64,
+				"PROBE_URL_FILE="+devURL,
+			)
+			devLc := startLifecycleCmd(t, devExe, devInstall, devEnv)
+			waitForProbe(t, 20*time.Second, "Kacha Dev 持有共享根", func() bool {
+				_, err := os.Stat(devURL)
+				return err == nil
+			})
+			devInfo := readProbeURLJSON(t, devURL)
+
+			candEnv := probeBaseEnv(work, tc.longTemp,
+				"PROBE_APP_RUN=1",
+				"PROBE_APP_NAME="+appName,
+				"PROBE_IDENTIFIER="+identifier,
+				"PROBE_USERDATA="+userData,
+				"PROBE_DATA_ROOT="+sharedRoot,
+				"PROBE_BASE_URL=http://127.0.0.1:1",
+				"PROBE_PUBKEY="+realProbePubB64,
+			)
+			candLc := startLifecycleCmd(t, candExe, installDir, candEnv)
+			waitErr := candLc.wait(20 * time.Second)
+			if exitCode := exitCodeOf(waitErr); exitCode != 6 {
+				t.Fatalf("待回滚态遇共享根占用期望退出码 6，实际 exitCode=%d err=%v stderr=%s", exitCode, waitErr, candLc.stderrText())
+			}
+			if got := readInstallFile(t, installDir, "app.txt"); got != "installed-1.6.0-bad" {
+				t.Fatalf("拒启时不得把旧版文件覆盖到安装目录或数据根：app.txt=%q", got)
+			}
+			if !strings.Contains(readInstallFile(t, installDir, ".mygo-previous/update"), "started") {
+				t.Fatal("拒启后 .mygo-previous/update 标记应保持不变（仍含 started）")
+			}
+			if got := readInstallFile(t, sharedRoot, "sentinel.txt"); got != "dev-root" {
+				t.Fatalf("共享根不应被污染：%q", got)
+			}
+
+			// Kacha Dev 仍健康；关闭后同一候选能正常完成框架恢复。
+			devSnap := (&probeInstance{t: t, baseURL: devInfo.URL, client: httpClient}).status(t)
+			if devSnap.Current == "" {
+				t.Fatalf("占用期间 Kacha Dev 应健康响应：%+v", devSnap)
+			}
+			(&probeInstance{t: t, baseURL: devInfo.URL, client: httpClient}).postRaw("/shutdown", nil)
+			if err := devLc.wait(15 * time.Second); err != nil || devLc.waitErr != nil {
+				t.Fatalf("Kacha Dev 未正常退出：err=%v waitErr=%v", err, devLc.waitErr)
+			}
+
+			rURL := filepath.Join(work, "restored-url.json")
+			rEnv := append(candEnv, "PROBE_URL_FILE="+rURL)
+			cand2 := startLifecycleCmd(t, candExe, installDir, rEnv)
+			if err := cand2.wait(25 * time.Second); err != nil || cand2.waitErr != nil {
+				t.Fatalf("根释放后候选应触发恢复并退出 0：err=%v waitErr=%v stderr=%s", err, cand2.waitErr, cand2.stderrText())
+			}
+			waitForProbe(t, 25*time.Second, "共享根释放后恢复出的 1.5.0 进程就绪", func() bool {
+				_, err := os.Stat(rURL)
+				return err == nil
+			})
+			restored := readProbeURLJSON(t, rURL)
+			t.Cleanup(func() { killAndReapPID(restored.PID) })
+			if restored.Version != "1.5.0" {
+				t.Fatalf("恢复版本应为 1.5.0，实际=%+v", restored)
+			}
+			(&probeInstance{t: t, baseURL: restored.URL, client: httpClient}).postRaw("/shutdown", nil)
+			_, _ = waitDetachedExitCode(restored.PID, 15*time.Second)
+		})
+	}
+}
+
+// TestRealMyGoUpdaterConcurrentFirstStartKeepsWindowConfirmationOwner 并发起跑两个同身份首启进程：
+// 只有拿到单实例锁与数据根锁的进程能存活并展示首窗；被拒进程退出码 0；
+// 最终 .mygo-previous 由真实存活首窗所有者的 window.OnShow(proveStart) 清除。
+func TestRealMyGoUpdaterConcurrentFirstStartKeepsWindowConfirmationOwner(t *testing.T) {
+	ensureRealProbeBuilt(t)
+	httpClient := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
+
+	for round := 0; round < 3; round++ {
+		t.Run(fmt.Sprintf("round-%d", round+1), func(t *testing.T) {
+			work := t.TempDir()
+			installDir := filepath.Join(work, "install")
+			if err := os.MkdirAll(installDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			candExe := filepath.Join(installDir, "Kacha.exe")
+			if err := copyFileBytes(realProbeV2Exe, candExe); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(installDir, "app.txt"), []byte("installed-1.6.0-unproven"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(installDir, ".mygo-files"), []byte("Kacha.exe\napp.txt\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			seedPreviousBackupFixture(t, installDir, "1.5.0", "1.6.0", mustReadFile(t, realProbeExe), false)
+
+			suffix := fmt.Sprint(time.Now().UnixNano())
+			urlFile := filepath.Join(work, "active-url.json")
+			shownFile := filepath.Join(work, "window-shown.json")
+			barrierFile := filepath.Join(work, "start-barrier")
+
+			baseEnv := probeBaseEnv(work, false,
+				"PROBE_APP_RUN=1",
+				"PROBE_CREATE_WINDOW=1",
+				"PROBE_APP_NAME=KachaRace-"+suffix,
+				"PROBE_IDENTIFIER=app.kacha.race."+suffix,
+				"PROBE_USERDATA="+filepath.Join(work, "userdata"),
+				"PROBE_DATA_ROOT="+filepath.Join(work, "data"),
+				"PROBE_BASE_URL=http://127.0.0.1:1",
+				"PROBE_PUBKEY="+realProbePubB64,
+				"PROBE_URL_FILE="+urlFile,
+				"PROBE_WINDOW_SHOWN_FILE="+shownFile,
+				"PROBE_START_BARRIER="+barrierFile,
+			)
+
+			lc1 := startLifecycleCmd(t, candExe, installDir, baseEnv)
+			lc2 := startLifecycleCmd(t, candExe, installDir, baseEnv)
+			if err := os.WriteFile(barrierFile, []byte("go"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			waitForProbe(t, 45*time.Second, "并发首启产生唯一存活主实例", func() bool {
+				_, err := os.Stat(urlFile)
+				return err == nil
+			})
+			winnerInfo := readProbeURLJSON(t, urlFile)
+			loser := lc1
+			winner := lc2
+			if winnerInfo.PID == lc1.cmd.Process.Pid {
+				winner, loser = lc1, lc2
+			}
+
+			if err := loser.wait(15 * time.Second); err != nil {
+				t.Fatalf("并发败者未在 15 秒内退出：%v (stderr=%s, winner stderr=%s)", err, loser.stderrText(), winner.stderrText())
+			}
+			if loser.waitErr != nil {
+				t.Fatalf("并发败者退出码非 0：%v stderr=%s", loser.waitErr, loser.stderrText())
+			}
+			if winner.exitedNow() {
+				t.Fatalf("主实例在展示首窗前后异常退出：%v stderr=%s", winner.waitErr, winner.stderrText())
+			}
+
+			waitForProbe(t, 45*time.Second, "主实例首窗 OnShow 写入标记且回滚备份被 proveStart 清理", func() bool {
+				shownBytes, err := os.ReadFile(shownFile)
+				if err != nil {
+					return false
+				}
+				var shown struct {
+					PID int `json:"pid"`
+				}
+				if json.Unmarshal(shownBytes, &shown) != nil || shown.PID != winnerInfo.PID {
+					return false
+				}
+				if _, err := os.Stat(filepath.Join(installDir, ".mygo-previous")); !os.IsNotExist(err) {
+					return false
+				}
+				entries, _ := os.ReadDir(installDir)
+				for _, e := range entries {
+					if strings.Contains(e.Name(), ".old-") {
+						return false
+					}
+				}
+				return true
+			})
+
+			snap := (&probeInstance{t: t, baseURL: winnerInfo.URL, client: httpClient, stderr: &lockedStringBuffer{}}).status(t)
+			if snap.Current != "1.6.0" {
+				t.Fatalf("存活主实例 current 版本异常：%+v", snap)
+			}
+			(&probeInstance{t: t, baseURL: winnerInfo.URL, client: httpClient}).postRaw("/shutdown", nil)
+			if err := winner.wait(20 * time.Second); err != nil || winner.waitErr != nil {
+				t.Fatalf("存活主实例未正常退出：err=%v waitErr=%v stderr=%s", err, winner.waitErr, winner.stderrText())
+			}
+		})
+	}
+}
+
+// TestRealMyGoUpdaterNewStartWaitsForExitingPredecessor 验证前任进程退出尾段交接：
+// 短 TEMP 下前任 socket 已关闭但原生 singleInstance.lock 仍持有时，新实例等待前任退出后再接管；
+// 长 TEMP 下前任已在 OnQuit 中释放 named mutex 与根写锁但仍在完成剩余 OnQuit 回调时，新实例可直接接管已释放锁并健康启动。
+func TestRealMyGoUpdaterNewStartWaitsForExitingPredecessor(t *testing.T) {
+	ensureRealProbeBuilt(t)
+	httpClient := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
+
+	for _, tc := range []struct {
+		name     string
+		longTemp bool
+	}{
+		{name: "short_temp_native_lock_waits_until_predecessor_exits", longTemp: false},
+		{name: "long_temp_starts_after_root_lock_released_in_onquit", longTemp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := t.TempDir()
+			pDir := filepath.Join(work, "p")
+			qDir := filepath.Join(work, "q")
+			for _, d := range []string{pDir, qDir} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pExe := filepath.Join(pDir, "Kacha.exe")
+			qExe := filepath.Join(qDir, "Kacha.exe")
+			if err := copyFileBytes(realProbeExe, pExe); err != nil {
+				t.Fatal(err)
+			}
+			if err := copyFileBytes(realProbeExe, qExe); err != nil {
+				t.Fatal(err)
+			}
+
+			suffix := fmt.Sprint(time.Now().UnixNano())
+			qbDir := filepath.Join(work, "quit-barrier")
+			if err := os.MkdirAll(qbDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			sharedBase := probeBaseEnv(work, tc.longTemp,
+				"PROBE_APP_RUN=1",
+				"PROBE_APP_NAME=KachaExit-"+suffix,
+				"PROBE_IDENTIFIER=app.kacha.exit."+suffix,
+				"PROBE_USERDATA="+filepath.Join(work, "userdata-shared"),
+				"PROBE_DATA_ROOT="+filepath.Join(work, "data"),
+				"PROBE_BASE_URL=http://127.0.0.1:1",
+				"PROBE_PUBKEY="+realProbePubB64,
+			)
+
+			pURL := filepath.Join(work, "p-url.json")
+			pEnv := append(append([]string(nil), sharedBase...), "PROBE_URL_FILE="+pURL, "PROBE_QUIT_BARRIER_DIR="+qbDir)
+			pLc := startLifecycleCmd(t, pExe, pDir, pEnv)
+			waitForProbe(t, 20*time.Second, "P 启动并发布控制端口", func() bool {
+				_, err := os.Stat(pURL)
+				return err == nil
+			})
+
+			pInfo := readProbeURLJSON(t, pURL)
+			pClient := &probeInstance{t: t, baseURL: pInfo.URL, client: httpClient}
+			pClient.postRaw("/shutdown", nil)
+			waitForProbe(t, 15*time.Second, "P 进入 OnQuit 屏障（进程尚未退出）", func() bool {
+				_, err := os.Stat(filepath.Join(qbDir, "quit-barrier-entered"))
+				return err == nil
+			})
+
+			qURL := filepath.Join(work, "q-url.json")
+			qEnv := append(append([]string(nil), sharedBase...), "PROBE_URL_FILE="+qURL)
+			qLc := startLifecycleCmd(t, qExe, qDir, qEnv)
+			select {
+			case <-qLc.done:
+				t.Fatalf("交接阶段 Q 异常退出（%v）：stderr=%s", qLc.waitErr, qLc.stderrText())
+			case <-time.After(500 * time.Millisecond):
+			}
+
+			// 前任仍在 OnQuit 屏障未退出时，原生 singleInstance.lock 尚未释放，Q 应处于等待态而非提前取得控制口或报错退出。
+			if _, err := os.Stat(qURL); !os.IsNotExist(err) {
+				t.Fatalf("前任进程未退出时 Q 不应已取得控制口：err=%v", err)
+			}
+			if err := os.WriteFile(filepath.Join(qbDir, "quit-barrier-release"), []byte("go"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := pLc.wait(15 * time.Second); err != nil || pLc.waitErr != nil {
+				t.Fatalf("前任退出异常：err=%v waitErr=%v stderr=%s", err, pLc.waitErr, pLc.stderrText())
+			}
+
+			waitForProbe(t, 20*time.Second, "交接完成后 Q 正常启动", func() bool {
+				_, err := os.Stat(qURL)
+				return err == nil
+			})
+			qInfo := readProbeURLJSON(t, qURL)
+			qClient := &probeInstance{t: t, baseURL: qInfo.URL, client: httpClient}
+			qClient.postRaw("/shutdown", nil)
+			if err := qLc.wait(15 * time.Second); err != nil || qLc.waitErr != nil {
+				t.Fatalf("Q 未能正常退出：err=%v waitErr=%v stderr=%s", err, qLc.waitErr, qLc.stderrText())
+			}
+		})
+	}
+}
+
+// TestRealMyGoUpdaterStaleBadCandidateCannotUsurpRestoredVersionAfterRollback 验证 Major ①：
+// 坏版 1.6.0 首启崩溃后，两个已载入坏版映像的进程 P1、P2 同时等待同身份启动门；
+// 先拿门者进入待回滚分支（零正式锁交接给框架恢复），另一个早已载入内存的坏版进程即便抢在恢复版 R 前拿到启动门，
+// 也必须识别运行映像已失效并立即退出 0，绝不得取得正式实例锁/数据根锁或消费回滚标记。
+func TestRealMyGoUpdaterStaleBadCandidateCannotUsurpRestoredVersionAfterRollback(t *testing.T) {
+	ensureRealProbeBuilt(t)
+	httpClient := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
+
+	for _, tc := range []struct {
+		name     string
+		longTemp bool
+	}{
+		{name: "short_temp", longTemp: false},
+		{name: "long_temp_no_8dot3", longTemp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := t.TempDir()
+			installDir := filepath.Join(work, "install")
+			userData := filepath.Join(work, "userdata")
+			dataRoot := filepath.Join(work, "data")
+			for _, d := range []string{installDir, userData, dataRoot} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			candExe := filepath.Join(installDir, "Kacha.exe")
+			if err := copyFileBytes(realProbeV2Exe, candExe); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(installDir, "app.txt"), []byte("installed-1.6.0-crashed"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(installDir, ".mygo-files"), []byte("Kacha.exe\napp.txt\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			seedPreviousBackupFixture(t, installDir, "1.5.0", "1.6.0", mustReadFile(t, realProbeExe), true)
+
+			suffix := fmt.Sprint(time.Now().UnixNano())
+			appName := "KachaStale-" + suffix
+			identifier := "app.kacha.probe.stale." + suffix
+			urlFile := filepath.Join(work, "active-url.json")
+			shownFile := filepath.Join(work, "window-shown.json")
+			p1Before := filepath.Join(work, "p1-before-gate")
+			p2Before := filepath.Join(work, "p2-before-gate")
+
+			baseEnv := probeBaseEnv(work, tc.longTemp,
+				"PROBE_APP_RUN=1",
+				"PROBE_CREATE_WINDOW=1",
+				"PROBE_APP_NAME="+appName,
+				"PROBE_IDENTIFIER="+identifier,
+				"PROBE_USERDATA="+userData,
+				"PROBE_DATA_ROOT="+dataRoot,
+				"PROBE_BASE_URL=http://127.0.0.1:1",
+				"PROBE_PUBKEY="+realProbePubB64,
+				"PROBE_URL_FILE="+urlFile,
+				"PROBE_WINDOW_SHOWN_FILE="+shownFile,
+			)
+
+			holdGate, err := startupgate.Acquire(identifier, appName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holdGate.Release()
+
+			p1Env := append(append([]string(nil), baseEnv...), "PROBE_BEFORE_GATE_FILE="+p1Before)
+			p2Env := append(append([]string(nil), baseEnv...), "PROBE_BEFORE_GATE_FILE="+p2Before)
+			p1 := startLifecycleCmd(t, candExe, installDir, p1Env)
+			p2 := startLifecycleCmd(t, candExe, installDir, p2Env)
+
+			waitForProbe(t, 15*time.Second, "两个坏版 1.6.0 进程均已抵达启动门前", func() bool {
+				_, e1 := os.Stat(p1Before)
+				_, e2 := os.Stat(p2Before)
+				return e1 == nil && e2 == nil
+			})
+			time.Sleep(150 * time.Millisecond)
+			holdGate.Release()
+
+			if err := p1.wait(25 * time.Second); err != nil || p1.waitErr != nil {
+				t.Fatalf("坏版进程 P1 应退出 0：err=%v waitErr=%v stderr=%s", err, p1.waitErr, p1.stderrText())
+			}
+			if err := p2.wait(25 * time.Second); err != nil || p2.waitErr != nil {
+				t.Fatalf("坏版进程 P2 应退出 0：err=%v waitErr=%v stderr=%s", err, p2.waitErr, p2.stderrText())
+			}
+			staleHits := 0
+			for _, s := range []string{p1.stderrText(), p2.stderrText()} {
+				if strings.Contains(s, "当前运行映像已被替换") {
+					staleHits++
+				}
+			}
+			if staleHits != 1 {
+				t.Fatalf("预期恰好一个坏版进程命中 RunningImageCurrent 失效拦截日志，实际 %d\nP1 stderr=%s\nP2 stderr=%s", staleHits, p1.stderrText(), p2.stderrText())
+			}
+
+			waitForProbe(t, 30*time.Second, "恢复出来的 1.5.0 进程发布控制端口并展示首窗", func() bool {
+				_, e1 := os.Stat(urlFile)
+				_, e2 := os.Stat(shownFile)
+				return e1 == nil && e2 == nil
+			})
+
+			active := readProbeURLJSON(t, urlFile)
+			t.Cleanup(func() { killAndReapPID(active.PID) })
+			if active.PID == p1.cmd.Process.Pid || active.PID == p2.cmd.Process.Pid {
+				t.Fatalf("已失效的坏版候选进程竟抢占了正式实例锁：active=%+v p1=%d p2=%d", active, p1.cmd.Process.Pid, p2.cmd.Process.Pid)
+			}
+			if active.Version != "1.5.0" {
+				t.Fatalf("唯一存活进程版本应为恢复版 1.5.0，实际=%+v", active)
+			}
+			if got := readInstallFile(t, installDir, "app.txt"); got != "installed-1.5.0" {
+				t.Fatalf("磁盘安装目录应已恢复为 1.5.0，实际 app.txt=%q", got)
+			}
+
+			restoredClient := &probeInstance{t: t, baseURL: active.URL, client: httpClient, stderr: &lockedStringBuffer{}}
+			snap := restoredClient.status(t)
+			if snap.Current != "1.5.0" || !strings.Contains(snap.Error, "已自动恢复") || !strings.Contains(snap.Error, "1.6.0") {
+				t.Fatalf("恢复版 1.5.0 应完整消费回滚标记并报告已自动恢复 1.6.0，实际=%+v", snap)
+			}
+			restoredClient.postRaw("/shutdown", nil)
+		})
+	}
+}
+
+// TestRealMyGoUpdaterStartupGateCoversFirstWindowConfirmation 加固验证 Major ②：
+// - B 必须先写 before-gate 握手文件，测试确认 B 已抵达门前后再验证 A 持门期间 B 未进门；
+// - B 若在拿到门后进入 App.Run() 的 WhenReady，第一时间记录当下 .mygo-previous 是否已移走（不在 B 退出后事后查）；
+// 同时持续监控 A 建窗前不被并发启动触发回滚，确认后 B 再进入并按被拒二次实例退出 0。
+func TestRealMyGoUpdaterStartupGateCoversFirstWindowConfirmation(t *testing.T) {
+	ensureRealProbeBuilt(t)
+	httpClient := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
+
+	for _, tc := range []struct {
+		name     string
+		longTemp bool
+	}{
+		{name: "short_temp", longTemp: false},
+		{name: "long_temp_no_8dot3", longTemp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := t.TempDir()
+			installDir := filepath.Join(work, "install")
+			userData := filepath.Join(work, "userdata")
+			dataRoot := filepath.Join(work, "data")
+			bwDir := filepath.Join(work, "before-window")
+			for _, d := range []string{installDir, userData, dataRoot, bwDir} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			candExe := filepath.Join(installDir, "Kacha.exe")
+			if err := copyFileBytes(realProbeV2Exe, candExe); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(installDir, "app.txt"), []byte("installed-1.6.0-unproven"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(installDir, ".mygo-files"), []byte("Kacha.exe\napp.txt\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			seedPreviousBackupFixture(t, installDir, "1.5.0", "1.6.0", mustReadFile(t, realProbeExe), false)
+
+			suffix := fmt.Sprint(time.Now().UnixNano())
+			appName := "KachaWinGate-" + suffix
+			identifier := "app.kacha.wingate." + suffix
+			aURLFile := filepath.Join(work, "a-url.json")
+			aShownFile := filepath.Join(work, "a-shown.json")
+			bBeforeGate := filepath.Join(work, "b-before-gate")
+			bEntryObserve := filepath.Join(work, "b-entry-observe.json")
+
+			baseEnv := probeBaseEnv(work, tc.longTemp,
+				"PROBE_APP_RUN=1",
+				"PROBE_CREATE_WINDOW=1",
+				"PROBE_APP_NAME="+appName,
+				"PROBE_IDENTIFIER="+identifier,
+				"PROBE_USERDATA="+userData,
+				"PROBE_DATA_ROOT="+dataRoot,
+				"PROBE_BASE_URL=http://127.0.0.1:1",
+				"PROBE_PUBKEY="+realProbePubB64,
+			)
+
+			aEnv := append(append([]string(nil), baseEnv...),
+				"PROBE_URL_FILE="+aURLFile,
+				"PROBE_WINDOW_SHOWN_FILE="+aShownFile,
+				"PROBE_BEFORE_WINDOW_BARRIER_DIR="+bwDir,
+			)
+			aLc := startLifecycleCmd(t, candExe, installDir, aEnv)
+			waitForProbe(t, 20*time.Second, "主候选 A 拿到实例锁与根锁并停在建窗前屏障", func() bool {
+				_, err := os.Stat(filepath.Join(bwDir, "before-window-entered"))
+				return err == nil
+			})
+
+			// 启动 B，并等待 B 写出 before-gate 握手文件后才断言它未穿过启动门（避免把「B 尚未启动」误判为「B 被门挡住」）。
+			bEnv := append(append([]string(nil), baseEnv...),
+				"PROBE_URL_FILE="+filepath.Join(work, "b-url.json"),
+				"PROBE_BEFORE_GATE_FILE="+bBeforeGate,
+				"PROBE_ENTRY_OBSERVE_FILE="+bEntryObserve,
+			)
+			bLc := startLifecycleCmd(t, candExe, installDir, bEnv)
+			waitForProbe(t, 15*time.Second, "B 写出 before-gate 握手文件确认已抵达启动门前", func() bool {
+				_, err := os.Stat(bBeforeGate)
+				return err == nil
+			})
+
+			// 持续监控 A 建窗确认期间不被回滚（一旦中间态被覆盖或 mygo-rolled-back 出现即记录）。
+			rollbackObserved := make(chan string, 4)
+			stopMonitor := make(chan struct{})
+			go func() {
+				ticker := time.NewTicker(10 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-stopMonitor:
+						return
+					case <-ticker.C:
+						if data, err := os.ReadFile(filepath.Join(installDir, "app.txt")); err == nil && strings.Contains(string(data), "1.5.0") {
+							select {
+							case rollbackObserved <- "app.txt rolled back to 1.5.0":
+							default:
+							}
+						}
+						if _, err := os.Stat(filepath.Join(userData, "mygo-rolled-back")); err == nil {
+							select {
+							case rollbackObserved <- "mygo-rolled-back created":
+							default:
+							}
+						}
+					}
+				}
+			}()
+
+			select {
+			case <-bLc.done:
+				close(stopMonitor)
+				t.Fatalf("B 已确认抵达门前，但 A 尚未完成首窗确认时 B 已穿过启动门并退出（%v）：stderr=%s", bLc.waitErr, bLc.stderrText())
+			case <-time.After(500 * time.Millisecond):
+			}
+			if _, err := os.Stat(bEntryObserve); !os.IsNotExist(err) {
+				close(stopMonitor)
+				t.Fatalf("A 持门建窗前 B 不应已进入 App.Run() WhenReady，但观察到 entry-observe：%v", err)
+			}
+			select {
+			case msg := <-rollbackObserved:
+				close(stopMonitor)
+				t.Fatalf("A 首窗确认前监测到并发回滚：%s", msg)
+			default:
+			}
+			close(stopMonitor)
+
+			// 放行 A 建窗：NewWindow 同步 Show -> proveStart/confirmUpdate 移走 .mygo-previous -> OnReady 返回后释放启动门。
+			if err := os.WriteFile(filepath.Join(bwDir, "allow-window"), []byte("go"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := bLc.wait(25 * time.Second); err != nil || bLc.waitErr != nil {
+				t.Fatalf("A 首窗确认释放启动门后，B 应按被拒二次启动退出 0：err=%v waitErr=%v stderr=%s", err, bLc.waitErr, bLc.stderrText())
+			}
+			// 若 B 曾进入 WhenReady（例如回归成 App.Run 后才拒启），它进入当下记录的 prev_exists 必须为 false（已移走）。
+			if raw, err := os.ReadFile(bEntryObserve); err == nil {
+				var obs struct {
+					PrevExists bool `json:"prev_exists"`
+				}
+				if json.Unmarshal(raw, &obs) != nil || obs.PrevExists {
+					t.Fatalf("B 进入 App.Run() 当下观察到 .mygo-previous 尚未移走（提前放门或确认未完成）：%s", string(raw))
+				}
+			}
+
+			waitForProbe(t, 20*time.Second, "A 完成首窗展示且 .mygo-previous 已移走", func() bool {
+				if _, err := os.Stat(aShownFile); err != nil {
+					return false
+				}
+				_, prevErr := os.Stat(filepath.Join(installDir, ".mygo-previous"))
+				return os.IsNotExist(prevErr)
+			})
+			if got := readInstallFile(t, installDir, "app.txt"); got != "installed-1.6.0-unproven" {
+				t.Fatalf("首窗确认期间不得被并发启动提前回滚，实际 app.txt=%q", got)
+			}
+			if _, err := os.Stat(filepath.Join(userData, "mygo-rolled-back")); !os.IsNotExist(err) {
+				t.Fatalf("首窗正常确认后不应产生 mygo-rolled-back 标记：err=%v", err)
+			}
+			aInfo := readProbeURLJSON(t, aURLFile)
+			snap := (&probeInstance{t: t, baseURL: aInfo.URL, client: httpClient, stderr: &lockedStringBuffer{}}).status(t)
+			if snap.Current != "1.6.0" || snap.Error != "" {
+				t.Fatalf("主候选 A 应稳定留在 1.6.0 且无误回滚：%+v", snap)
+			}
+			(&probeInstance{t: t, baseURL: aInfo.URL, client: httpClient}).postRaw("/shutdown", nil)
+			if err := aLc.wait(15 * time.Second); err != nil || aLc.waitErr != nil {
+				t.Fatalf("A 未能正常退出：err=%v waitErr=%v stderr=%s", err, aLc.waitErr, aLc.stderrText())
+			}
+		})
+	}
 }
 
 func (p *probeInstance) postRawNoFatal(path string, body any) {
@@ -1455,531 +2455,110 @@ func readProbeURLJSON(t *testing.T, path string) struct {
 		Version string `json:"version"`
 		PID     int    `json:"pid"`
 	}
-	if err := json.Unmarshal(mustReadFile(t, path), &out); err != nil {
-		t.Fatalf("解析 %s 失败：%v", path, err)
+	var lastErr error
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			lastErr = err
+			time.Sleep(15 * time.Millisecond)
+			continue
+		}
+		if err := json.Unmarshal(b, &out); err != nil {
+			lastErr = err
+			time.Sleep(15 * time.Millisecond)
+			continue
+		}
+		return out
 	}
+	t.Fatalf("读取并解析 %s 失败：%v", path, lastErr)
 	return out
 }
 
-// TestRealMyGoUpdaterConcurrentFirstStartKeepsWindowConfirmationOwner 并发起跑两个同身份首启进程：
-// 只有拿到单实例锁与数据根锁的进程能存活并展示首窗；被拒进程退出码 0 且不写首窗确认标记；
-// 最终 .mygo-previous 由真实存活首窗所有者的 window.OnShow(proveStart) 清除，证明确认所有者没有丢失。
-func TestRealMyGoUpdaterConcurrentFirstStartKeepsWindowConfirmationOwner(t *testing.T) {
-	ensureRealProbeBuilt(t)
-	httpClient := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
+func probeBaseEnv(work string, longTemp bool, extra ...string) []string {
+	filtered := filterEnv(os.Environ(),
+		"MYGO_ENV", "MYGO_DEV", "MYGO_GENERATE",
+		"TEMP", "TMP", "TMPDIR",
+	)
+	// 同时剔除父测试环境可能残留的 PROBE_*，保证 extra 是唯一来源。
+	out := make([]string, 0, len(filtered)+len(extra)+6)
+	for _, kv := range filtered {
+		if strings.HasPrefix(kv, "PROBE_") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	out = append(out, "MYGO_ENV=production")
+	if longTemp {
+		segs := []string{work, "longtmp123"}
+		for _, s := range []string{"a1111111", "b2222222", "c3333333", "d4444444", "e5555555", "f6666666", "g7777777", "h8888888", "i9999999", "j0000000", "k1111111", "l2222222"} {
+			segs = append(segs, s)
+		}
+		lt := filepath.Join(segs...)
+		_ = os.MkdirAll(lt, 0o755)
+		out = append(out, "TEMP="+lt, "TMP="+lt, "TMPDIR="+lt)
+	} else {
+		shortTmp := filepath.Join(work, "tmp")
+		_ = os.MkdirAll(shortTmp, 0o755)
+		out = append(out, "TEMP="+shortTmp, "TMP="+shortTmp, "TMPDIR="+shortTmp)
+	}
+	return append(out, extra...)
+}
 
-	for round := 0; round < 3; round++ {
-		t.Run(fmt.Sprintf("round-%d", round+1), func(t *testing.T) {
-			work := t.TempDir()
-			installDir := filepath.Join(work, "install")
-			if err := os.MkdirAll(installDir, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			candExe := filepath.Join(installDir, "Kacha.exe")
-			if err := copyFileBytes(realProbeV2Exe, candExe); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(installDir, "app.txt"), []byte("installed-1.6.0-unproven"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(installDir, ".mygo-files"), []byte("Kacha.exe\napp.txt\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			seedPreviousBackupFixture(t, installDir, "1.5.0", "1.6.0", mustReadFile(t, realProbeExe), false)
-
-			suffix := fmt.Sprint(time.Now().UnixNano())
-			urlFile := filepath.Join(work, "active-url.json")
-			shownFile := filepath.Join(work, "window-shown.json")
-			barrierFile := filepath.Join(work, "start-barrier")
-
-			baseEnv := filterEnv(os.Environ(), "MYGO_ENV", "MYGO_DEV", "MYGO_GENERATE")
-			baseEnv = append(baseEnv,
-				"MYGO_ENV=production",
-				"PROBE_APP_RUN=1",
-				"PROBE_CREATE_WINDOW=1",
-				"PROBE_APP_NAME=KachaRace-"+suffix,
-				"PROBE_MUTEX_NAME="+`Local\kacha-race-`+suffix,
-				"PROBE_USERDATA="+filepath.Join(work, "userdata"),
-				"PROBE_DATA_ROOT="+filepath.Join(work, "data"),
-				"PROBE_BASE_URL=http://127.0.0.1:1",
-				"PROBE_PUBKEY="+realProbePubB64,
-				"PROBE_URL_FILE="+urlFile,
-				"PROBE_WINDOW_SHOWN_FILE="+shownFile,
-				"PROBE_START_BARRIER="+barrierFile,
-			)
-
-			lc1 := startLifecycleCmd(t, candExe, installDir, baseEnv)
-			lc2 := startLifecycleCmd(t, candExe, installDir, baseEnv)
-			// 对齐起跑屏障：两个进程均已启动并在屏障前等待后，原子发布起跑文件。
-			if err := os.WriteFile(barrierFile, []byte("go"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-
-			waitForProbe(t, 45*time.Second, "并发首启产生唯一存活主实例", func() bool {
-				_, err := os.Stat(urlFile)
-				return err == nil
-			})
-			winnerInfo := readProbeURLJSON(t, urlFile)
-			if winnerInfo.PID != lc1.cmd.Process.Pid && winnerInfo.PID != lc2.cmd.Process.Pid {
-				t.Fatalf("存活的 URL 文件 PID=%d 不属于本轮两个启动进程之一", winnerInfo.PID)
-			}
-			loser := lc1
-			winner := lc2
-			if winnerInfo.PID == lc1.cmd.Process.Pid {
-				winner, loser = lc1, lc2
-			}
-
-			// 被拒的另一个进程必须已退出且退出码为 0（App.Exit(0)，不触发 OnQuit proveStart）。
-			if err := loser.wait(15 * time.Second); err != nil {
-				t.Fatalf("并发败者未在 15 秒内退出：%v (stderr=%s, winner stderr=%s)", err, loser.stderrText(), winner.stderrText())
-			}
-			if loser.waitErr != nil {
-				t.Fatalf("并发败者退出码非 0：%v stderr=%s", loser.waitErr, loser.stderrText())
-			}
-			if winner.exitedNow() {
-				t.Fatalf("主实例在展示首窗前后异常退出：%v stderr=%s", winner.waitErr, winner.stderrText())
-			}
-
-			// 等待主实例首窗 OnShow -> 框架 proveStart 清理回滚目录（异步删除完成前等待 .mygo-previous 与 .old- 都消失）。
-			waitForProbe(t, 45*time.Second, "主实例首窗 OnShow 写入标记且回滚备份被 proveStart 清理", func() bool {
-				shownBytes, err := os.ReadFile(shownFile)
-				if err != nil {
-					return false
-				}
-				var shown struct {
-					PID int `json:"pid"`
-				}
-				if json.Unmarshal(shownBytes, &shown) != nil || shown.PID != winnerInfo.PID {
-					return false
-				}
-				if _, err := os.Stat(filepath.Join(installDir, ".mygo-previous")); !os.IsNotExist(err) {
-					return false
-				}
-				entries, _ := os.ReadDir(installDir)
-				for _, e := range entries {
-					if strings.Contains(e.Name(), ".old-") {
-						return false
-					}
-				}
-				return true
-			})
-
-			// 首窗确认完成后主实例依然健康响应状态接口。
-			snap := (&probeInstance{t: t, baseURL: winnerInfo.URL, client: httpClient, stderr: &lockedStringBuffer{}}).status(t)
-			if snap.Current != "1.6.0" {
-				t.Fatalf("存活主实例 current 版本异常：%+v", snap)
-			}
-
-			// 干净关闭存活主实例（此时 proveStart 已确认完成，OnQuit 不会二次回滚）。
-			(&probeInstance{t: t, baseURL: winnerInfo.URL, client: httpClient}).postRaw("/shutdown", nil)
-			if err := winner.wait(20 * time.Second); err != nil || winner.waitErr != nil {
-				t.Fatalf("存活主实例未正常退出：err=%v waitErr=%v stderr=%s", err, winner.waitErr, winner.stderrText())
-			}
-		})
+func assertNoPreviousOldDirs(t *testing.T, installDir string) {
+	t.Helper()
+	entries, err := os.ReadDir(installDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".mygo-previous.old-") {
+			t.Fatalf("不应存在 .mygo-previous.old-* 目录：%s", e.Name())
+		}
 	}
 }
 
-// TestRealMyGoUpdaterNewStartWaitsForExitingPredecessor 验证前任进程仍在退出（卡在 OnQuit 屏障、尚未释放实例锁）时：
-// 新实例先等在启动门 / 框架单实例锁之外，不抢数据根、不建首窗；前任完成退出后新实例再接管并健康启动。
-func TestRealMyGoUpdaterNewStartWaitsForExitingPredecessor(t *testing.T) {
-	ensureRealProbeBuilt(t)
-	httpClient := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
-
-	for _, tc := range []struct {
-		name     string
-		longTemp bool
-	}{
-		{name: "short_temp_native_lock_waits", longTemp: false},
-		{name: "long_temp_root_guard_retry_waits", longTemp: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			work := t.TempDir()
-			pDir := filepath.Join(work, "p")
-			qDir := filepath.Join(work, "q")
-			dataRoot := filepath.Join(work, "data")
-			qbDir := filepath.Join(work, "quit-barrier")
-			for _, d := range []string{pDir, qDir, dataRoot, qbDir} {
-				if err := os.MkdirAll(d, 0o755); err != nil {
-					t.Fatal(err)
-				}
-			}
-			pExe := filepath.Join(pDir, "Kacha.exe")
-			qExe := filepath.Join(qDir, "Kacha.exe")
-			if err := copyFileBytes(realProbeExe, pExe); err != nil {
-				t.Fatal(err)
-			}
-			if err := copyFileBytes(realProbeExe, qExe); err != nil {
-				t.Fatal(err)
-			}
-
-			suffix := fmt.Sprint(time.Now().UnixNano())
-			sharedBase := filterEnv(os.Environ(), "MYGO_ENV", "MYGO_DEV", "MYGO_GENERATE", "TEMP", "TMP", "TMPDIR")
-			sharedBase = append(sharedBase,
-				"MYGO_ENV=production",
-				"PROBE_APP_RUN=1",
-				"PROBE_APP_NAME=KachaExit-"+suffix,
-				"PROBE_MUTEX_NAME="+`Local\kacha-exit-`+suffix,
-				"PROBE_USERDATA="+filepath.Join(work, "userdata-shared"),
-				"PROBE_DATA_ROOT="+dataRoot,
-				"PROBE_BASE_URL=http://127.0.0.1:1",
-				"PROBE_PUBKEY="+realProbePubB64,
-			)
-			if tc.longTemp {
-				segs := []string{work, "longtmp123"}
-				for _, s := range []string{"a1111111", "b2222222", "c3333333", "d4444444", "e5555555", "f6666666", "g7777777", "h8888888", "i9999999", "j0000000", "k1111111", "l2222222"} {
-					segs = append(segs, s)
-				}
-				lt := filepath.Join(segs...)
-				if err := os.MkdirAll(lt, 0o755); err != nil {
-					t.Fatal(err)
-				}
-				sharedBase = append(sharedBase, "TEMP="+lt, "TMP="+lt, "TMPDIR="+lt)
-			} else {
-				shortTmp := filepath.Join(work, "tmp")
-				if err := os.MkdirAll(shortTmp, 0o755); err != nil {
-					t.Fatal(err)
-				}
-				sharedBase = append(sharedBase, "TEMP="+shortTmp, "TMP="+shortTmp, "TMPDIR="+shortTmp)
-			}
-
-			pURL := filepath.Join(work, "p-url.json")
-			pEnv := append(append([]string(nil), sharedBase...), "PROBE_URL_FILE="+pURL, "PROBE_QUIT_BARRIER_DIR="+qbDir)
-			pLc := startLifecycleCmd(t, pExe, pDir, pEnv)
-			waitForProbe(t, 20*time.Second, "P 启动并发布控制端口", func() bool {
-				_, err := os.Stat(pURL)
-				return err == nil
-			})
-
-			pInfo := readProbeURLJSON(t, pURL)
-			pClient := &probeInstance{t: t, baseURL: pInfo.URL, client: httpClient}
-			pClient.postRaw("/shutdown", nil)
-			waitForProbe(t, 15*time.Second, "P 进入 OnQuit 退出屏障（根写锁尚未释放、进程未退出）", func() bool {
-				_, err := os.Stat(filepath.Join(qbDir, "quit-barrier-entered"))
-				return err == nil
-			})
-
-			// 前任仍在退出时启动 Q：在确定性的 500ms 观察窗口内，Q 绝不能发布主实例控制口，且不能异常退出。
-			qURL := filepath.Join(work, "q-url.json")
-			qEnv := append(append([]string(nil), sharedBase...), "PROBE_URL_FILE="+qURL)
-			qLc := startLifecycleCmd(t, qExe, qDir, qEnv)
-			select {
-			case <-qLc.done:
-				t.Fatalf("前任尚未退出完成时 Q 提前退出（%v），应等待交接：stderr=%s", qLc.waitErr, qLc.stderrText())
-			case <-time.After(500 * time.Millisecond):
-			}
-			if _, err := os.Stat(qURL); !os.IsNotExist(err) {
-				t.Fatalf("前任仍在退出时 Q 不应已取得锁并发布主实例控制口：err=%v", err)
-			}
-
-			// 放行前任退出：前任干净退出后，Q 才取得实例锁与数据根锁并启动。
-			if err := os.WriteFile(filepath.Join(qbDir, "quit-barrier-release"), []byte("go"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if err := pLc.wait(15 * time.Second); err != nil || pLc.waitErr != nil {
-				t.Fatalf("前任退出异常：err=%v waitErr=%v stderr=%s", err, pLc.waitErr, pLc.stderrText())
-			}
-			waitForProbe(t, 20*time.Second, "前任退出后 Q 正常取得锁并启动", func() bool {
-				_, err := os.Stat(qURL)
-				return err == nil
-			})
-			qInfo := readProbeURLJSON(t, qURL)
-			qClient := &probeInstance{t: t, baseURL: qInfo.URL, client: httpClient}
-			qClient.postRaw("/shutdown", nil)
-			if err := qLc.wait(15 * time.Second); err != nil || qLc.waitErr != nil {
-				t.Fatalf("Q 未能正常退出：err=%v waitErr=%v stderr=%s", err, qLc.waitErr, qLc.stderrText())
-			}
-		})
+func exitCodeOf(err error) int {
+	if err == nil {
+		return 0
 	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitCode()
+	}
+	return -1
 }
 
-// TestRealMyGoUpdaterStaleBadCandidateCannotUsurpRestoredVersionAfterRollback 验证 Major ①：
-// 坏版 1.6.0 首启崩溃后，两个已载入坏版映像的进程 P1、P2 同时等待同身份启动门；
-// 先拿门者触发框架真实恢复（把 1.6.0 挪走、放回 1.5.0、写 mygo-rolled-back、拉起恢复版 R 并退出），
-// 另一个早已载入内存的坏版进程即便抢在恢复版 R 前拿到启动门，也必须识别运行映像已失效并立即退出，
-// 绝不得取得正式实例锁/数据根锁或消费回滚标记；最终唯一存活并展示首窗的是恢复出来的 1.5.0（R）。
-func TestRealMyGoUpdaterStaleBadCandidateCannotUsurpRestoredVersionAfterRollback(t *testing.T) {
-	ensureRealProbeBuilt(t)
-	httpClient := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
-
-	for _, tc := range []struct {
-		name     string
-		longTemp bool
-	}{
-		{name: "short_temp", longTemp: false},
-		{name: "long_temp_no_8dot3", longTemp: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			work := t.TempDir()
-			installDir := filepath.Join(work, "install")
-			userData := filepath.Join(work, "userdata")
-			dataRoot := filepath.Join(work, "data")
-			for _, d := range []string{installDir, userData, dataRoot} {
-				if err := os.MkdirAll(d, 0o755); err != nil {
-					t.Fatal(err)
-				}
-			}
-			candExe := filepath.Join(installDir, "Kacha.exe")
-			if err := copyFileBytes(realProbeV2Exe, candExe); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(installDir, "app.txt"), []byte("installed-1.6.0-crashed"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(installDir, ".mygo-files"), []byte("Kacha.exe\napp.txt\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			// started=true 且无进程持有 started.lock：模拟坏版 1.6.0 首启在首窗前硬崩溃后的磁盘状态。
-			seedPreviousBackupFixture(t, installDir, "1.5.0", "1.6.0", mustReadFile(t, realProbeExe), true)
-
-			suffix := fmt.Sprint(time.Now().UnixNano())
-			appName := "KachaStale-" + suffix
-			urlFile := filepath.Join(work, "active-url.json")
-			shownFile := filepath.Join(work, "window-shown.json")
-			p1Before := filepath.Join(work, "p1-before-gate")
-			p2Before := filepath.Join(work, "p2-before-gate")
-			staleExit := filepath.Join(work, "stale-exit")
-
-			baseEnv := filterEnv(os.Environ(), "MYGO_ENV", "MYGO_DEV", "MYGO_GENERATE", "TEMP", "TMP", "TMPDIR",
-				"PROBE_BEFORE_GATE_FILE", "PROBE_AFTER_GATE_FILE", "PROBE_BEFORE_WINDOW_BARRIER_DIR", "PROBE_STALE_EXIT_FILE")
-			baseEnv = append(baseEnv,
-				"MYGO_ENV=production",
-				"PROBE_APP_RUN=1",
-				"PROBE_CREATE_WINDOW=1",
-				"PROBE_APP_NAME="+appName,
-				"PROBE_MUTEX_NAME="+`Local\kacha-stale-`+suffix,
-				"PROBE_USERDATA="+userData,
-				"PROBE_DATA_ROOT="+dataRoot,
-				"PROBE_BASE_URL=http://127.0.0.1:1",
-				"PROBE_PUBKEY="+realProbePubB64,
-				"PROBE_URL_FILE="+urlFile,
-				"PROBE_WINDOW_SHOWN_FILE="+shownFile,
-			)
-			if tc.longTemp {
-				segs := []string{work, "longtmp123"}
-				for _, s := range []string{"a1111111", "b2222222", "c3333333", "d4444444", "e5555555", "f6666666", "g7777777", "h8888888", "i9999999", "j0000000", "k1111111", "l2222222"} {
-					segs = append(segs, s)
-				}
-				lt := filepath.Join(segs...)
-				if err := os.MkdirAll(lt, 0o755); err != nil {
-					t.Fatal(err)
-				}
-				baseEnv = append(baseEnv, "TEMP="+lt, "TMP="+lt, "TMPDIR="+lt)
-			} else {
-				shortTmp := filepath.Join(work, "tmp")
-				if err := os.MkdirAll(shortTmp, 0o755); err != nil {
-					t.Fatal(err)
-				}
-				baseEnv = append(baseEnv, "TEMP="+shortTmp, "TMP="+shortTmp, "TMPDIR="+shortTmp)
-			}
-
-			// 测试先占住同身份启动门，确保 P1、P2 都从磁盘载入坏版 1.6.0 并同时排队等待启动门。
-			holdGate, err := startupgate.Acquire(appName, appName)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer holdGate.Release()
-
-			p1Env := append(append([]string(nil), baseEnv...), "PROBE_BEFORE_GATE_FILE="+p1Before, "PROBE_STALE_EXIT_FILE="+staleExit)
-			p2Env := append(append([]string(nil), baseEnv...), "PROBE_BEFORE_GATE_FILE="+p2Before, "PROBE_STALE_EXIT_FILE="+staleExit)
-			p1 := startLifecycleCmd(t, candExe, installDir, p1Env)
-			p2 := startLifecycleCmd(t, candExe, installDir, p2Env)
-
-			waitForProbe(t, 15*time.Second, "两个坏版 1.6.0 进程均已载入映像并排队等待启动门", func() bool {
-				_, e1 := os.Stat(p1Before)
-				_, e2 := os.Stat(p2Before)
-				return e1 == nil && e2 == nil
-			})
-			// 留一小段时间让两个进程都进入 WaitForSingleObject 等待队列。
-			time.Sleep(150 * time.Millisecond)
-			holdGate.Release()
-
-			// 两个坏版进程都必须以退出码 0 退出（首个触发恢复后退出，第二个识别映像已失效后直接退出）。
-			if err := p1.wait(25 * time.Second); err != nil || p1.waitErr != nil {
-				t.Fatalf("坏版进程 P1 应退出 0：err=%v waitErr=%v stderr=%s", err, p1.waitErr, p1.stderrText())
-			}
-			if err := p2.wait(25 * time.Second); err != nil || p2.waitErr != nil {
-				t.Fatalf("坏版进程 P2 应退出 0：err=%v waitErr=%v stderr=%s", err, p2.waitErr, p2.stderrText())
-			}
-			// 确认其中一个排队的坏版进程确实命中了 RunningImageCurrent 失效拦截（而非依赖偶发调度顺序）。
-			if staleBytes, sErr := os.ReadFile(staleExit); sErr != nil {
-				t.Fatalf("预期第二个已载入坏版进程命中失效映像拦截，但未见 %s：%v", staleExit, sErr)
-			} else if pidStr := strings.TrimSpace(string(staleBytes)); pidStr != fmt.Sprint(p1.cmd.Process.Pid) && pidStr != fmt.Sprint(p2.cmd.Process.Pid) {
-				t.Fatalf("stale-exit 记录的 PID %q 不属于两个坏版进程之一（%d / %d）", pidStr, p1.cmd.Process.Pid, p2.cmd.Process.Pid)
-			}
-
-			waitForProbe(t, 30*time.Second, "恢复出来的 1.5.0 进程发布控制端口并展示首窗", func() bool {
-				_, e1 := os.Stat(urlFile)
-				_, e2 := os.Stat(shownFile)
-				return e1 == nil && e2 == nil
-			})
-
-			active := readProbeURLJSON(t, urlFile)
-			t.Cleanup(func() {
-				(&probeInstance{t: t, baseURL: active.URL, client: httpClient}).postRawNoFatal("/shutdown", nil)
-				if active.PID > 0 {
-					if p, findErr := os.FindProcess(active.PID); findErr == nil {
-						_ = p.Kill()
-					}
-				}
-			})
-			if active.PID == p1.cmd.Process.Pid || active.PID == p2.cmd.Process.Pid {
-				t.Fatalf("已失效的坏版候选进程竟抢占了正式实例锁：active=%+v p1=%d p2=%d", active, p1.cmd.Process.Pid, p2.cmd.Process.Pid)
-			}
-			if active.Version != "1.5.0" {
-				t.Fatalf("唯一存活进程版本应为恢复版 1.5.0，实际=%+v", active)
-			}
-			if got := readInstallFile(t, installDir, "app.txt"); got != "installed-1.5.0" {
-				t.Fatalf("磁盘安装目录应已恢复为 1.5.0，实际 app.txt=%q", got)
-			}
-
-			snap := (&probeInstance{t: t, baseURL: active.URL, client: httpClient, stderr: &lockedStringBuffer{}}).status(t)
-			if snap.Current != "1.5.0" || !strings.Contains(snap.Error, "已自动恢复") || !strings.Contains(snap.Error, "1.6.0") {
-				t.Fatalf("恢复版 1.5.0 应完整消费回滚标记并报告已自动恢复 1.6.0，实际=%+v", snap)
-			}
-			markerBytes, mErr := os.ReadFile(filepath.Join(userData, "mygo-rolled-back"))
-			if mErr != nil || strings.TrimSpace(string(markerBytes)) != "1.6.0\ntold" {
-				t.Fatalf("恢复版 1.5.0 应把 mygo-rolled-back 更新为 told，实际=%q err=%v", string(markerBytes), mErr)
-			}
-			(&probeInstance{t: t, baseURL: active.URL, client: httpClient}).postRaw("/shutdown", nil)
-		})
+func killAndReapPID(pid int) {
+	if pid <= 0 {
+		return
 	}
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return
+	}
+	_ = p.Kill()
+	_, _ = p.Wait()
 }
 
-// TestRealMyGoUpdaterStartupGateCoversFirstWindowConfirmation 验证 Major ②：
-// 候选新版 A 在首窗真正展示并由框架 proveStart/confirmUpdate 移走 .mygo-previous 之前，
-// 必须持续持有同身份启动门；另一同身份启动 B 必须被挡在 App.Run()（judgeUpdatedStart）之外，
-// 不得在 A 关闭 started.lock 与移走 .mygo-previous 之间闯入并提前触发回滚；
-// A 展示首窗确认后放行启动门，B 才进入并按常规二次实例被拒绝退出 0。
-func TestRealMyGoUpdaterStartupGateCoversFirstWindowConfirmation(t *testing.T) {
-	ensureRealProbeBuilt(t)
-	httpClient := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
-
-	for _, tc := range []struct {
-		name     string
-		longTemp bool
-	}{
-		{name: "short_temp", longTemp: false},
-		{name: "long_temp_no_8dot3", longTemp: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			work := t.TempDir()
-			installDir := filepath.Join(work, "install")
-			userData := filepath.Join(work, "userdata")
-			dataRoot := filepath.Join(work, "data")
-			bwDir := filepath.Join(work, "before-window")
-			for _, d := range []string{installDir, userData, dataRoot, bwDir} {
-				if err := os.MkdirAll(d, 0o755); err != nil {
-					t.Fatal(err)
-				}
-			}
-			candExe := filepath.Join(installDir, "Kacha.exe")
-			if err := copyFileBytes(realProbeV2Exe, candExe); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(installDir, "app.txt"), []byte("installed-1.6.0-unproven"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(installDir, ".mygo-files"), []byte("Kacha.exe\napp.txt\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			seedPreviousBackupFixture(t, installDir, "1.5.0", "1.6.0", mustReadFile(t, realProbeExe), false)
-
-			suffix := fmt.Sprint(time.Now().UnixNano())
-			appName := "KachaWinGate-" + suffix
-			aURLFile := filepath.Join(work, "a-url.json")
-			aShownFile := filepath.Join(work, "a-shown.json")
-			bAfterGate := filepath.Join(work, "b-after-gate")
-
-			baseEnv := filterEnv(os.Environ(), "MYGO_ENV", "MYGO_DEV", "MYGO_GENERATE", "TEMP", "TMP", "TMPDIR",
-				"PROBE_BEFORE_GATE_FILE", "PROBE_AFTER_GATE_FILE", "PROBE_BEFORE_WINDOW_BARRIER_DIR")
-			baseEnv = append(baseEnv,
-				"MYGO_ENV=production",
-				"PROBE_APP_RUN=1",
-				"PROBE_CREATE_WINDOW=1",
-				"PROBE_APP_NAME="+appName,
-				"PROBE_MUTEX_NAME="+`Local\kacha-wingate-`+suffix,
-				"PROBE_USERDATA="+userData,
-				"PROBE_DATA_ROOT="+dataRoot,
-				"PROBE_BASE_URL=http://127.0.0.1:1",
-				"PROBE_PUBKEY="+realProbePubB64,
-			)
-			if tc.longTemp {
-				segs := []string{work, "longtmp123"}
-				for _, s := range []string{"a1111111", "b2222222", "c3333333", "d4444444", "e5555555", "f6666666", "g7777777", "h8888888", "i9999999", "j0000000", "k1111111", "l2222222"} {
-					segs = append(segs, s)
-				}
-				lt := filepath.Join(segs...)
-				if err := os.MkdirAll(lt, 0o755); err != nil {
-					t.Fatal(err)
-				}
-				baseEnv = append(baseEnv, "TEMP="+lt, "TMP="+lt, "TMPDIR="+lt)
-			} else {
-				shortTmp := filepath.Join(work, "tmp")
-				if err := os.MkdirAll(shortTmp, 0o755); err != nil {
-					t.Fatal(err)
-				}
-				baseEnv = append(baseEnv, "TEMP="+shortTmp, "TMP="+shortTmp, "TMPDIR="+shortTmp)
-			}
-
-			aEnv := append(append([]string(nil), baseEnv...),
-				"PROBE_URL_FILE="+aURLFile,
-				"PROBE_WINDOW_SHOWN_FILE="+aShownFile,
-				"PROBE_BEFORE_WINDOW_BARRIER_DIR="+bwDir,
-			)
-			aLc := startLifecycleCmd(t, candExe, installDir, aEnv)
-			waitForProbe(t, 20*time.Second, "主候选 A 拿到实例锁与根锁并停在建窗前屏障", func() bool {
-				_, err := os.Stat(filepath.Join(bwDir, "before-window-entered"))
-				return err == nil
-			})
-
-			// A 尚未建窗/未完成首窗 confirmUpdate：此时启动同身份第二进程 B，B 必须被启动门挡在 App.Run() 之外。
-			bEnv := append(append([]string(nil), baseEnv...),
-				"PROBE_URL_FILE="+filepath.Join(work, "b-url.json"),
-				"PROBE_AFTER_GATE_FILE="+bAfterGate,
-			)
-			bLc := startLifecycleCmd(t, candExe, installDir, bEnv)
-			select {
-			case <-bLc.done:
-				t.Fatalf("主候选 A 尚未完成首窗确认时 B 已穿过启动门并退出（%v）：stderr=%s", bLc.waitErr, bLc.stderrText())
-			case <-time.After(500 * time.Millisecond):
-			}
-			if _, err := os.Stat(bAfterGate); !os.IsNotExist(err) {
-				t.Fatalf("主候选 A 尚未展示首窗并移走 .mygo-previous 时，启动门已被提前释放导致 B 提前进入 App.Run()")
-			}
-
-			// 放行 A 建窗：NewWindow 同步 Show -> proveStart/confirmUpdate 移走 .mygo-previous -> 释放启动门。
-			if err := os.WriteFile(filepath.Join(bwDir, "allow-window"), []byte("go"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if err := bLc.wait(25 * time.Second); err != nil || bLc.waitErr != nil {
-				t.Fatalf("A 首窗确认释放启动门后，B 应按被拒二次启动退出 0：err=%v waitErr=%v stderr=%s", err, bLc.waitErr, bLc.stderrText())
-			}
-			if _, err := os.Stat(bAfterGate); err != nil {
-				t.Fatalf("B 应在 A 释放启动门后才进入 App.Run()：%v", err)
-			}
-
-			waitForProbe(t, 20*time.Second, "A 完成首窗展示且 .mygo-previous 已移走", func() bool {
-				if _, err := os.Stat(aShownFile); err != nil {
-					return false
-				}
-				_, prevErr := os.Stat(filepath.Join(installDir, ".mygo-previous"))
-				return os.IsNotExist(prevErr)
-			})
-			if got := readInstallFile(t, installDir, "app.txt"); got != "installed-1.6.0-unproven" {
-				t.Fatalf("首窗确认期间不得被并发启动提前回滚，实际 app.txt=%q", got)
-			}
-			if _, err := os.Stat(filepath.Join(userData, "mygo-rolled-back")); !os.IsNotExist(err) {
-				t.Fatalf("首窗正常确认后不应产生 mygo-rolled-back 标记：err=%v", err)
-			}
-			aInfo := readProbeURLJSON(t, aURLFile)
-			snap := (&probeInstance{t: t, baseURL: aInfo.URL, client: httpClient, stderr: &lockedStringBuffer{}}).status(t)
-			if snap.Current != "1.6.0" || snap.Error != "" {
-				t.Fatalf("主候选 A 应稳定留在 1.6.0 且无误回滚：%+v", snap)
-			}
-			(&probeInstance{t: t, baseURL: aInfo.URL, client: httpClient}).postRaw("/shutdown", nil)
-			if err := aLc.wait(15 * time.Second); err != nil || aLc.waitErr != nil {
-				t.Fatalf("A 未能正常退出：err=%v waitErr=%v stderr=%s", err, aLc.waitErr, aLc.stderrText())
-			}
-		})
+func waitDetachedExitCode(pid int, timeout time.Duration) (int, bool) {
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return -1, false
+	}
+	ch := make(chan int, 1)
+	go func() {
+		ps, waitErr := p.Wait()
+		if waitErr != nil {
+			ch <- -999
+			return
+		}
+		ch <- ps.ExitCode()
+	}()
+	select {
+	case code := <-ch:
+		return code, true
+	case <-time.After(timeout):
+		return -1, false
 	}
 }

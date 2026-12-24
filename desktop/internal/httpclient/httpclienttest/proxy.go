@@ -48,6 +48,10 @@ func captureOriginalProxyEnv() {
 // 避免拉取模块的工具链子进程被导流到 502 假代理；测试进程自身的代理测试不受影响。
 func ToolchainEnv(env []string) []string {
 	captureOriginalProxyEnv()
+	return restoreProxyEnv(env, originalProxyEnv, originalProxySet)
+}
+
+func restoreProxyEnv(env []string, orig map[string]string, set map[string]bool) []string {
 	out := make([]string, 0, len(env)+len(proxyEnvKeys))
 	for _, kv := range env {
 		key := strings.SplitN(kv, "=", 2)[0]
@@ -58,8 +62,8 @@ func ToolchainEnv(env []string) []string {
 		out = append(out, kv)
 	}
 	for _, key := range proxyEnvKeys {
-		if originalProxySet[key] {
-			out = append(out, key+"="+originalProxyEnv[key])
+		if set[key] {
+			out = append(out, key+"="+orig[key])
 		}
 	}
 	return out
