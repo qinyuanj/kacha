@@ -238,8 +238,11 @@ func Run(opts Options) error {
 		log.Printf("kacha: 跨进程启动门不可用，拒绝无保护启动: %v", err)
 		os.Exit(5)
 	}
-	// 仅对 Run 正常返回兜底释放（幂等）；所有 os.Exit 路径上的 defer 不执行，门由 OS 在进程终止时原子释放。
-	defer gate.Release()
+	// 刻意不在外层 defer gate.Release()：
+	// - 正常首窗路径在 WhenReady 中 OnReady 正常返回后显式释放启动门（首窗确认后放门）；
+	// - 若 mygo.App.Run() 在 WhenReady 前因 backend.Init 失败提前返回错误，或在 OnReady/后端执行中 panic 展开，
+	//   本进程原生 socket 监听仍可能处于打开状态；此时绝不在进程退出前释放启动门，
+	//   由调用方 os.Exit 或运行时未恢复 panic 终止进程，让 OS 原子回收启动门与原生监听。
 
 	if current, imgErr := startupgate.RunningImageCurrent(); imgErr != nil {
 		gate.Release()
@@ -322,13 +325,14 @@ func Run(opts Options) error {
 		bindRootGuard(plan.Root, rootGuard)
 
 		mygo.App.WhenReady(func() {
-			defer gate.Release()
 			if opts.OnReady != nil {
 				if err := opts.OnReady(plan.Root, statePath); err != nil {
 					log.Printf("kacha: 启动就绪处理失败: %v", err)
 					os.Exit(7)
 				}
 			}
+			// 仅在 OnReady 正常完成（未 error、未 panic）后放门；panic 展开不会执行到此处。
+			gate.Release()
 		})
 		return mygo.App.Run()
 	}
@@ -370,7 +374,6 @@ func Run(opts Options) error {
 	// 不调用 RequestSingleInstanceLock、不持有两把正式 named mutex，仅持启动门进入 App.Run() 让框架自行原子判定与恢复。
 	// 若框架未在 judgeUpdatedStart 中恢复退出而落入 WhenReady，补执行完整正式准入（fail-closed）后建首窗再放门。
 	mygo.App.WhenReady(func() {
-		defer gate.Release()
 		if current, imgErr := startupgate.RunningImageCurrent(); imgErr != nil || !current {
 			gate.Release()
 			if imgErr != nil {
@@ -410,6 +413,8 @@ func Run(opts Options) error {
 				os.Exit(7)
 			}
 		}
+		// 仅在兜底 OnReady 正常完成后放门；panic 展开不会执行到此处。
+		gate.Release()
 	})
 
 	return mygo.App.Run()

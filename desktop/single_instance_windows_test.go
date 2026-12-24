@@ -210,7 +210,8 @@ func runSingleInstanceSubprocessHelper() int {
 	})
 	if err != nil {
 		log.Printf("helper App.Run failed: %v", err)
-		return 4
+		// 直接 os.Exit 而非向上返回，保持启动门直至进程退出由 OS 与原生监听一并释放。
+		os.Exit(4)
 	}
 	return 0
 }

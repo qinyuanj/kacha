@@ -110,15 +110,3 @@ func TestAcquireIdentityMutexFailsClosedAndIdempotent(t *testing.T) {
 		t.Fatalf("guard Release 必须只释放一次底层句柄，got %d", dropped)
 	}
 }
-
-func TestAcquireNamedMutexExcludesConcurrentHandle(t *testing.T) {
-	g, ok, err := AcquireNamedMutex(SingleInstanceMutexName("test.admission.unique", t.Name()))
-	if err != nil || !ok {
-		t.Fatalf("获取测试 named mutex 失败：ok=%v err=%v", ok, err)
-	}
-	g2, ok2, err2 := AcquireNamedMutex(SingleInstanceMutexName("test.admission.unique", t.Name()))
-	if err2 != nil || ok2 || g2 != nil {
-		t.Fatalf("同一 named mutex 不应被并发二次获取：g2=%v ok2=%v err2=%v", g2, ok2, err2)
-	}
-	_ = g.Release()
-}

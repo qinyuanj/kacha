@@ -21,11 +21,31 @@ func platformGateMutexName(identifier, appName string) string {
 	return `Local\kacha-startup-gate-` + hex.EncodeToString(sum[:8])
 }
 
-func acquirePlatformGate(identifier, appName string) (*Gate, error) {
+func openPlatformGateMutex(identifier, appName string) (windows.Handle, error) {
 	nameUTF16, err := windows.UTF16PtrFromString(platformGateMutexName(identifier, appName))
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
+	h, err := windows.CreateMutex(nil, false, nameUTF16)
+	if h == 0 {
+		if err == nil {
+			err = errors.New("CreateMutex 返回空句柄")
+		}
+		return 0, fmt.Errorf("创建启动门互斥量失败: %w", err)
+	}
+	if err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		_ = windows.CloseHandle(h)
+		return 0, fmt.Errorf("创建启动门互斥量失败: %w", err)
+	}
+	// 句柄显式不可继承：恢复子进程或任何派生子进程都不会替前任继续持有启动门。
+	if err := windows.SetHandleInformation(h, windows.HANDLE_FLAG_INHERIT, 0); err != nil {
+		_ = windows.CloseHandle(h)
+		return 0, fmt.Errorf("设置启动门句柄不可继承失败: %w", err)
+	}
+	return h, nil
+}
+
+func acquirePlatformGate(identifier, appName string) (*Gate, error) {
 	ready := make(chan error, 1)
 	releaseCh := make(chan chan struct{}, 1)
 
@@ -34,23 +54,9 @@ func acquirePlatformGate(identifier, appName string) (*Gate, error) {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 
-		h, err := windows.CreateMutex(nil, false, nameUTF16)
-		if h == 0 {
-			if err == nil {
-				err = errors.New("CreateMutex 返回空句柄")
-			}
-			ready <- fmt.Errorf("创建启动门互斥量失败: %w", err)
-			return
-		}
-		if err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-			_ = windows.CloseHandle(h)
-			ready <- fmt.Errorf("创建启动门互斥量失败: %w", err)
-			return
-		}
-		// 句柄显式不可继承：恢复子进程或任何派生子进程都不会替前任继续持有启动门。
-		if err := windows.SetHandleInformation(h, windows.HANDLE_FLAG_INHERIT, 0); err != nil {
-			_ = windows.CloseHandle(h)
-			ready <- fmt.Errorf("设置启动门句柄不可继承失败: %w", err)
+		h, err := openPlatformGateMutex(identifier, appName)
+		if err != nil {
+			ready <- err
 			return
 		}
 		defer windows.CloseHandle(h)

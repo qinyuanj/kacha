@@ -252,6 +252,7 @@ func runWithMyGoAppLifecycle() {
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "App.Run: %v\n", err)
+		// 若 backend.Init 提前失败，Run 保持启动门未释放；os.Exit 确保进程立即退出由 OS 回收门与原生监听。
 		os.Exit(3)
 	}
 }

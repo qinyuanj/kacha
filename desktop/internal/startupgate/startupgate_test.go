@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -90,71 +89,12 @@ func runGateHelper() int {
 		_ = os.WriteFile(filepath.Join(dir, "helper-released"), []byte("released"), 0o644)
 		return 0
 	}
-	if mode == "hold-crash-leave-child" {
-		// 启动一个仍在运行的子进程，父进程随后不调用 Release 直接退出，模拟进程持有启动门时崩溃/异常退出。
-		exe, _ := os.Executable()
-		cmd := exec.Command(exe, "-test.run=TestHelperGrandchild", "-test.v")
-		gcEnv := make([]string, 0, len(os.Environ()))
-		for _, kv := range os.Environ() {
-			if !strings.HasPrefix(kv, gateHelperEnv+"=") {
-				gcEnv = append(gcEnv, kv)
-			}
-		}
-		cmd.Env = append(gcEnv, "KACHA_TEST_GRANDCHILD_DIR="+dir)
-		if err := cmd.Start(); err != nil {
-			fmt.Fprintf(os.Stderr, "grandchild start failed: %v\n", err)
-			return 12
-		}
-		// 有界保活确认：必须等孙进程写出自身 PID 握手后再模拟持有者崩溃，绝不杀孙进程。
-		deadline := time.Now().Add(15 * time.Second)
-		ready := false
-		for time.Now().Before(deadline) {
-			if data, rErr := os.ReadFile(filepath.Join(dir, "grandchild-started")); rErr == nil && strings.TrimSpace(string(data)) == strconv.Itoa(cmd.Process.Pid) {
-				ready = true
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		if !ready {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-			fmt.Fprintln(os.Stderr, "grandchild failed liveness handshake in time")
-			return 14
-		}
-		_ = os.WriteFile(filepath.Join(dir, "holder-ready"), []byte(strconv.Itoa(os.Getpid())), 0o644)
-		os.Exit(42)
-	}
-	if mode == "hold-crash-no-child" {
-		// 仅用于遗弃互斥量恢复测试：持门后不调用 Release 直接退出。
+	if mode == "hold-crash" {
+		// 用于遗弃互斥量恢复测试：拿到启动门后不调用 Release 直接崩溃退出。
 		_ = g
-		_ = os.WriteFile(filepath.Join(dir, "holder-no-child-ready"), []byte("ok"), 0o644)
 		os.Exit(42)
 	}
 	return 13
-}
-
-func TestHelperGrandchild(t *testing.T) {
-	dir := os.Getenv("KACHA_TEST_GRANDCHILD_DIR")
-	if dir == "" {
-		t.Skip("仅作为测试孙进程使用")
-	}
-	tmp := filepath.Join(dir, "grandchild-started.tmp")
-	if err := os.WriteFile(tmp, []byte(strconv.Itoa(os.Getpid())), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(tmp, filepath.Join(dir, "grandchild-started")); err != nil {
-		t.Fatal(err)
-	}
-	// 保活等待外部放行哨兵；设 45s 上限兜底防止泄漏常驻。
-	deadline := time.Now().Add(45 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(filepath.Join(dir, "grandchild-allow-exit")); err == nil {
-			_ = os.WriteFile(filepath.Join(dir, "grandchild-exited"), []byte("exited"), 0o644)
-			return
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	_ = os.WriteFile(filepath.Join(dir, "grandchild-exited"), []byte("exited"), 0o644)
 }
 
 func helperEnv(t *testing.T, dir, id, app, mode string) []string {

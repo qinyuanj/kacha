@@ -70,6 +70,8 @@ func main() {
 			return nil
 		},
 	}); err != nil {
+		// startupadmission.Run 在 backend.Init 提前失败返回错误时仍保持启动门未释放；
+		// log.Fatalf 直接 os.Exit(1)，保持门直至进程退出由 OS 与原生监听一并回收。
 		log.Fatalf("kacha: %v", err)
 	}
 }
