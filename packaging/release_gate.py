@@ -134,13 +134,16 @@ _PROTECTED_TOP_KEYS = (
 _PROTECTED_UPDATE_KEYS = (
     "publicKey", "github", "tagPrefix", "url", "s3", "privateKey", "publicKeys", "privateKeys", "changelog", "deltas",
 )
+_ASCII_CONFIG_KEY = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*$")
 
 
 def _check_canonical_protected_keys(obj: dict[str, object], protected: tuple[str, ...], where: str) -> None:
-    fold_map = {key.lower(): key for key in protected}
+    fold_map = {key.casefold(): key for key in protected}
     seen_fold: dict[str, str] = {}
     for key in obj:
-        folded = key.lower()
+        if not key.isascii() or not _ASCII_CONFIG_KEY.fullmatch(key):
+            raise ValueError(f"{where}属性名必须为规范 ASCII 标识符，不接受 {key!r}")
+        folded = key.casefold()
         if folded in seen_fold:
             raise ValueError(f"{where}存在大小写等价重复属性：{seen_fold[folded]} 与 {key}")
         seen_fold[folded] = key

@@ -236,6 +236,59 @@ class ConfigVersionParsingTest(unittest.TestCase):
             self.assertEqual(release_gate.updater_config_problems(root), [])
             self.assertEqual(parse_config_version(base), "1.5.0")
 
+    def test_rejects_non_ascii_and_unicode_folded_keys_on_protected_levels_while_keeping_nested_keys(self):
+        # Go encoding/json 使用 Unicode simple case folding（如 U+017F 'ſ' 折叠到 's'、U+212A 'K' 折叠到 'k'），
+        # 顶层与 updates 段必须限制为规范 ASCII 属性名；更深嵌套对象里的业务/本地化键保持合法。
+        base = (
+            'export default {\n  version: "1.5.0",\n'
+            '  updates: {\n    url: "https://updates.kacha.invalid/updates",\n'
+            '    publicKey: "6su3Jn5oKFmNjgKR0ww1yTBvMJCT1W70XyLsyD/KSGk=",\n'
+            '    changelog: "build/derived/updater-changelog.md",\n    deltas: 0,\n  },\n};\n'
+        )
+        unicode_bad_configs = (
+            base.replace('version: "1.5.0"', 'version: "1.5.0", "ver\u017fion": "9.9.9"'),
+            base.replace('version: "1.5.0"', '"ver\u017fion": "1.5.0"'),
+            base.replace("updates: {", '"update\u017f": {'),
+            base.replace('version: "1.5.0"', 'version: "1.5.0", "版本": "9.9.9"'),
+            base.replace('version: "1.5.0"', 'version: "1.5.0", " version": "9.9.9"'),
+            base.replace('publicKey:', 'publicKey: "6su3Jn5oKFmNjgKR0ww1yTBvMJCT1W70XyLsyD/KSGk=", "public\u212aey":'),
+            base.replace("deltas: 0", 'deltas: 0, "delta\u017f": 1'),
+            base.replace("deltas: 0", 'deltas: 0, "增量": 1'),
+            base.replace('url: "https://', 'url: "https://updates.kacha.invalid/updates", "url\u200b": "https://'),
+        )
+        for bad in unicode_bad_configs:
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "mygo.config.ts").write_text(bad, encoding="utf-8")
+                key_file = root / release_gate.PUBLISHER_KEY_FILE
+                key_file.parent.mkdir(parents=True)
+                key_file.write_text("6su3Jn5oKFmNjgKR0ww1yTBvMJCT1W70XyLsyD/KSGk=\n", encoding="utf-8")
+                self.assertTrue(release_gate.updater_config_problems(root), f"两层受保护对象的非规范 ASCII/Unicode 键不应通过：{bad}")
+                self.assertIsNone(parse_config_version(bad))
+
+        nested_ok = (
+            'export default {\n'
+            '  name: "卡嚓",\n'
+            '  version: "1.5.0",\n'
+            '  windows: { installerInclude: "installer/installer.nsh" },\n'
+            '  i18n: { "zh-CN": { "启动提示": "欢迎使用" } },\n'
+            '  updates: {\n'
+            '    url: "https://updates.kacha.invalid/updates",\n'
+            '    publicKey: "6su3Jn5oKFmNjgKR0ww1yTBvMJCT1W70XyLsyD/KSGk=",\n'
+            '    changelog: "build/derived/updater-changelog.md",\n'
+            '    deltas: 0,\n'
+            '  },\n'
+            '};\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "mygo.config.ts").write_text(nested_ok, encoding="utf-8")
+            key_file = root / release_gate.PUBLISHER_KEY_FILE
+            key_file.parent.mkdir(parents=True)
+            key_file.write_text("6su3Jn5oKFmNjgKR0ww1yTBvMJCT1W70XyLsyD/KSGk=\n", encoding="utf-8")
+            self.assertEqual(release_gate.updater_config_problems(root), [])
+            self.assertEqual(parse_config_version(nested_ok), "1.5.0")
+
 
 class UpdaterChangelogDerivationTest(unittest.TestCase):
     """#316 AC2：派生说明从唯一 changelog.md 当前版本节派生，去注释、标题降一级、格式逐字固定。"""

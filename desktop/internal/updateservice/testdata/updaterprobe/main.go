@@ -105,6 +105,9 @@ func runWithMyGoAppLifecycle() {
 			_ = releaseMutex()
 		})
 	}
+	if beforeGate := os.Getenv("PROBE_BEFORE_GATE_FILE"); beforeGate != "" {
+		_ = atomicWriteFile(beforeGate, []byte(fmt.Sprint(os.Getpid())))
+	}
 	// 与生产 main.go 一致：App.Run() 前获取同身份跨进程启动门（不拿单实例锁或数据根锁）。
 	gate, gErr := startupgate.Acquire(mygo.App.Name(), os.Getenv("PROBE_GATE_KEY")+mygo.App.Name())
 	if gErr != nil {
@@ -116,6 +119,20 @@ func runWithMyGoAppLifecycle() {
 		_ = roots.ReleaseGuard()
 		dropMutex()
 	}()
+	if current, imgErr := startupgate.RunningImageCurrent(); imgErr != nil {
+		gate.Release()
+		fmt.Fprintf(os.Stderr, "probe: RunningImageCurrent: %v\n", imgErr)
+		os.Exit(2)
+	} else if !current {
+		if staleFile := os.Getenv("PROBE_STALE_EXIT_FILE"); staleFile != "" {
+			_ = atomicWriteFile(staleFile, []byte(fmt.Sprint(os.Getpid())))
+		}
+		gate.Release()
+		os.Exit(0)
+	}
+	if afterGate := os.Getenv("PROBE_AFTER_GATE_FILE"); afterGate != "" {
+		_ = atomicWriteFile(afterGate, []byte(fmt.Sprint(os.Getpid())))
+	}
 
 	// 可观测公开窗口显示事件：用于证明真正确认首启的就是展示首窗的那个进程。
 	if shownFile := os.Getenv("PROBE_WINDOW_SHOWN_FILE"); shownFile != "" {
@@ -129,6 +146,18 @@ func runWithMyGoAppLifecycle() {
 
 	mygo.App.WhenReady(func() {
 		defer gate.Release()
+		if current, imgErr := startupgate.RunningImageCurrent(); imgErr != nil {
+			gate.Release()
+			fmt.Fprintf(os.Stderr, "probe: RunningImageCurrent(WhenReady): %v\n", imgErr)
+			os.Exit(5)
+		} else if !current {
+			if staleFile := os.Getenv("PROBE_STALE_EXIT_FILE"); staleFile != "" {
+				_ = atomicWriteFile(staleFile, []byte(fmt.Sprint(os.Getpid())))
+			}
+			gate.Release()
+			mygo.App.Exit(0)
+			return
+		}
 		if !mygo.App.RequestSingleInstanceLock() {
 			fmt.Fprintln(os.Stderr, "probe: native RequestSingleInstanceLock denied")
 			gate.Release()
@@ -177,9 +206,6 @@ func runWithMyGoAppLifecycle() {
 		mygo.App.OnQuit(func() {
 			_ = roots.ReleaseGuard()
 		})
-
-		// 与生产一致：实例锁与根锁均已到手后释放启动门。
-		gate.Release()
 
 		// 模拟新版本首窗显示前硬崩溃（不调用 App.Quit、不建窗、不触发 proveStart）。
 		if crashVer := os.Getenv("PROBE_CRASH_ON_VERSION"); crashVer != "" && current == crashVer {
@@ -231,6 +257,16 @@ func runWithMyGoAppLifecycle() {
 			}
 		}
 		fmt.Printf("PROBE %s\n", url)
+		if bwDir := os.Getenv("PROBE_BEFORE_WINDOW_BARRIER_DIR"); bwDir != "" {
+			_ = atomicWriteFile(filepath.Join(bwDir, "before-window-entered"), []byte(fmt.Sprint(os.Getpid())))
+			deadline := time.Now().Add(20 * time.Second)
+			for time.Now().Before(deadline) {
+				if _, err := os.Stat(filepath.Join(bwDir, "allow-window")); err == nil {
+					break
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+		}
 		if os.Getenv("PROBE_CREATE_WINDOW") == "1" {
 			_ = mygo.NewWindow(mygo.WindowOptions{
 				URL:    "data:text/html;charset=utf-8,probe",
@@ -239,6 +275,8 @@ func runWithMyGoAppLifecycle() {
 				Height: 480,
 			})
 		}
+		// 与生产 main.go 一致：在首窗同步 Show -> proveStart/confirmUpdate 移走 .mygo-previous 后再释放启动门。
+		gate.Release()
 	})
 
 	// 测试并发屏障：两个进程启动后在进入 App.Run() 前对齐起跑（不影响生产路径）。

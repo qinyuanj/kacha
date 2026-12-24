@@ -44,6 +44,34 @@ func runGateHelper() int {
 	dir := os.Getenv(gateDirEnv)
 	mode := os.Getenv(gateModeEnv)
 
+	if mode == "check-image" {
+		cur, err := RunningImageCurrent()
+		if err != nil || !cur {
+			fmt.Fprintf(os.Stderr, "before replace: cur=%v err=%v\n", cur, err)
+			return 21
+		}
+		_ = os.WriteFile(filepath.Join(dir, "stage1-ok"), []byte("ok"), 0o644)
+		deadline := time.Now().Add(20 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(filepath.Join(dir, "replaced")); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		cur, err = RunningImageCurrent()
+		if err != nil || cur {
+			fmt.Fprintf(os.Stderr, "after replace: expected cur=false, got cur=%v err=%v\n", cur, err)
+			return 22
+		}
+		_ = os.Setenv("MYGO_GENERATE", "1")
+		cur, err = RunningImageCurrent()
+		if err != nil || !cur {
+			fmt.Fprintf(os.Stderr, "under MYGO_GENERATE: expected cur=true, got cur=%v err=%v\n", cur, err)
+			return 23
+		}
+		return 0
+	}
+
 	g, err := Acquire(id, app)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Acquire failed: %v\n", err)
@@ -246,5 +274,56 @@ func TestStartupGateIdentityIsolationAndGenerateBypass(t *testing.T) {
 	case <-doneGen:
 	case <-time.After(1 * time.Second):
 		t.Fatal("MYGO_GENERATE 下 Acquire 不应等待已被占用的启动门")
+	}
+}
+
+func TestRunningImageCurrentDetectsReplacedExecutable(t *testing.T) {
+	dir := t.TempDir()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exeBytes, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveExe := filepath.Join(dir, "Kacha.exe")
+	replacementExe := filepath.Join(dir, "Kacha-restored.exe")
+	if err := os.WriteFile(liveExe, exeBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(replacementExe, exeBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(liveExe, "-test.run=TestRunningImageCurrentDetectsReplacedExecutable")
+	cmd.Env = helperEnv(t, dir, "img", "img", "check-image")
+	out := make(chan error, 1)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { out <- cmd.Wait() }()
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+
+	waitForPath(t, filepath.Join(dir, "stage1-ok"), 10*time.Second)
+
+	// 精确模拟框架 restorePrevious：将运行中的可执行文件改名挪走，再把恢复版放到原路径。
+	movedAside := filepath.Join(dir, ".Kacha.exe.old-test")
+	if err := os.Rename(liveExe, movedAside); err != nil {
+		t.Fatalf("rename running exe failed: %v", err)
+	}
+	if err := os.Rename(replacementExe, liveExe); err != nil {
+		t.Fatalf("put replacement exe back failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "replaced"), []byte("go"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case waitErr := <-out:
+		if waitErr != nil {
+			t.Fatalf("RunningImageCurrent 替换检测子进程失败：%v", waitErr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("等待 RunningImageCurrent 检测子进程超时")
 	}
 }

@@ -33,3 +33,14 @@ func Acquire(identifier, appName string) (*Gate, error) {
 	}
 	return acquirePlatformGate(identifier, appName)
 }
+
+// RunningImageCurrent 校验当前进程映射的可执行映像是否仍与启动路径上的当前磁盘文件一致。
+// 若进程在排队等待启动门期间，原安装路径上的可执行文件已被回滚或更新替换（移走为 .old-* 或旧副本），
+// 返回 false，阻止已失效的候选映像进入 App.Run() 或取得正式实例/数据根锁。
+// MYGO_GENERATE 模式下直接返回 true，不产生文件系统副作用。
+func RunningImageCurrent() (bool, error) {
+	if os.Getenv("MYGO_GENERATE") != "" {
+		return true, nil
+	}
+	return runningImageCurrentPlatform()
+}

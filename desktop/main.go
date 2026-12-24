@@ -44,6 +44,15 @@ func main() {
 	if err != nil {
 		log.Fatalf("kacha: 跨进程启动门不可用，拒绝无保护启动: %v", err)
 	}
+	if current, imgErr := startupgate.RunningImageCurrent(); imgErr != nil {
+		gate.Release()
+		log.Fatalf("kacha: 校验运行映像失败，拒绝无保护启动: %v", imgErr)
+	} else if !current {
+		// 等待启动门期间磁盘可执行文件已被回滚或更新替换：当前进程映像已失效，
+		// 立即释放启动门并退出，不进入 App.Run()、不触碰单实例锁、数据根或回滚状态。
+		gate.Release()
+		os.Exit(0)
+	}
 
 	var (
 		win           *mygo.Window
@@ -68,6 +77,16 @@ func main() {
 
 	mygo.App.WhenReady(func() {
 		defer gate.Release() // 幂等兜底：任何提前返回或异常路径都不遗留启动门
+
+		if current, imgErr := startupgate.RunningImageCurrent(); imgErr != nil {
+			gate.Release()
+			log.Printf("kacha: 校验运行映像失败，拒绝无保护启动: %v", imgErr)
+			os.Exit(5)
+		} else if !current {
+			gate.Release()
+			mygo.App.Exit(0)
+			return
+		}
 
 		guard, acquired, guardErr := acquireSingleInstanceGuard(identifier, instanceName)
 		if guardErr != nil {
@@ -107,9 +126,6 @@ func main() {
 			_ = roots.ReleaseGuard()
 		})
 
-		// 实例锁与数据根写锁均已到手：释放启动门，让后续二次实例进入并由既有单实例机制正常激活窗口。
-		gate.Release()
-
 		mygo.Theme.SetSource(startupTheme(root))
 		updateservice.ObserveRolledBack(updates)
 
@@ -123,6 +139,11 @@ func main() {
 			StateKey:        "main",
 			BackgroundColor: windowBackgroundColor,
 		})
+
+		// 非 Hidden 主窗在 NewWindow 返回前已在主线程同步完成 Show -> 框架 proveStart/confirmUpdate
+		// （关闭 started.lock 并原子移走 .mygo-previous）；此时实例锁、根写锁、首窗确认与 win 均已就绪，
+		// 再释放启动门，避免另一同身份进程在关闭 started.lock 与移走旧版副本之间提前触发回滚。
+		gate.Release()
 	})
 
 	if err := mygo.App.Run(); err != nil {

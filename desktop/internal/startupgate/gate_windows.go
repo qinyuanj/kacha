@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"runtime"
 	"time"
 
@@ -76,4 +77,33 @@ func acquirePlatformGate(identifier, appName string) (*Gate, error) {
 		case <-time.After(5 * time.Second):
 		}
 	}}, nil
+}
+
+func queryCurrentProcessImagePath() (string, error) {
+	buf := make([]uint16, 32768)
+	n := uint32(len(buf))
+	if err := windows.QueryFullProcessImageName(windows.CurrentProcess(), 0, &buf[0], &n); err != nil {
+		return "", fmt.Errorf("查询当前进程映像路径失败: %w", err)
+	}
+	return windows.UTF16ToString(buf[:n]), nil
+}
+
+func runningImageCurrentPlatform() (bool, error) {
+	origExe, err := os.Executable()
+	if err != nil {
+		return false, fmt.Errorf("获取启动可执行路径失败: %w", err)
+	}
+	liveImg, err := queryCurrentProcessImagePath()
+	if err != nil {
+		return false, err
+	}
+	fiOrig, err := os.Stat(origExe)
+	if err != nil {
+		return false, nil
+	}
+	fiLive, err := os.Stat(liveImg)
+	if err != nil {
+		return false, nil
+	}
+	return os.SameFile(fiOrig, fiLive), nil
 }

@@ -232,6 +232,9 @@ class BuildDesktopGateTest(unittest.TestCase):
             CONFIG.replace("updates: {", "Updates: {"),
             CONFIG.replace(f'publicKey: "{FIXTURE_PUBKEY}"', f'PublicKey: "{FIXTURE_PUBKEY}"'),
             CONFIG.replace("deltas: 0", "DELTAS: 0"),
+            CONFIG.replace('version: "0.1.0"', 'version: "0.1.0", "ver\u017fion": "9.9.9"'),
+            CONFIG.replace("deltas: 0", 'deltas: 0, "delta\u017f": 1'),
+            CONFIG.replace(f'publicKey: "{FIXTURE_PUBKEY}"', f'publicKey: "{FIXTURE_PUBKEY}", "public\u212aey": "other"'),
         ):
             with self.subTest(config=config), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
