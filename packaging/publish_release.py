@@ -31,7 +31,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_desktop  # noqa: E402
 from release_gate import (  # noqa: E402
     DESCRIPTOR,
-    VERIFY_RELEASE_TOOL,
     desktop_version,
     ensure_formal_version,
     release_notes_section,
@@ -43,7 +42,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 RELEASE_BUILD_DIR = build_desktop.OUT
 DEFAULT_BASE_URL = "http://lzxsvn:3000"
 OWNER_REPO = "qinyuanj/kacha-cd"
-RELEASE_TOOL = VERIFY_RELEASE_TOOL
 _REDIRECT_CODES = (301, 302, 303, 307, 308)
 _MAX_DOWNLOAD_REDIRECTS = 5
 

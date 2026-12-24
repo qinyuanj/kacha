@@ -17,10 +17,11 @@ import (
 	"github.com/qinyuanj/kacha/desktop/internal/httpclient/httpclienttest"
 )
 
-// #317 AC2 集成测试：真实执行 `go run ./tools/signrelease`：
+// #317 AC2 集成测试（发布产物三契约的唯一 owner，真实执行 `go run ./tools/signrelease`）：
 //   - 执行前写入框架更新归档、框架 update-windows-amd64.json（含 signature2）与 NSIS 安装器；
 //   - 执行后框架 update-windows-amd64.json 字节完全未被改动；
-//   - 生成的 .exe.sig 可用内置同源 Verify 验签（换安装器字节失败），signature2 可用 VerifySignature2 验签；
+//   - 读回的 .exe.sig 严格为 <canonical base64>\n 且用内置同源 Verify 验签通过（换安装器字节失败），
+//     signature2 以实际从磁盘读回的描述字段经 VerifySignature2 验签通过；
 //   - SHA256SUMS 覆盖归档、更新描述、安装器、.exe.sig 四者且哈希与真实字节逐一一致。
 func TestSignedFiveAssetBundleFromReleaseToolVerifies(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
@@ -90,16 +91,35 @@ func TestSignedFiveAssetBundleFromReleaseToolVerifies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParsePublicKey: %v", err)
 	}
+	rawSig := string(sigBytes)
+	if !strings.HasSuffix(rawSig, "\n") || strings.Contains(rawSig[:len(rawSig)-1], "\n") || strings.Contains(rawSig, "\r") {
+		t.Fatalf(".exe.sig 必须是恰好一个 LF 行尾的文本，实际为 %q", rawSig)
+	}
+	sigText := rawSig[:len(rawSig)-1]
+	decodedSig, err := base64.StdEncoding.Strict().DecodeString(sigText)
+	if err != nil || len(decodedSig) != ed25519.SignatureSize || base64.StdEncoding.EncodeToString(decodedSig) != sigText {
+		t.Fatalf(".exe.sig 必须是 canonical base64 的 64 字节签名：err=%v len=%d", err, len(decodedSig))
+	}
 	pkgDigest := sha256.Sum256(pkg)
-	if err := Verify(key, pkgDigest[:], strings.TrimSpace(string(sigBytes))); err != nil {
+	if err := Verify(key, pkgDigest[:], sigText); err != nil {
 		t.Fatalf("安装器 .exe.sig 验签失败：%v", err)
 	}
 	otherDigest := sha256.Sum256([]byte("换掉的内容"))
-	if err := Verify(key, otherDigest[:], strings.TrimSpace(string(sigBytes))); err == nil {
+	if err := Verify(key, otherDigest[:], sigText); err == nil {
 		t.Fatalf("签名必须绑定到安装器的字节")
 	}
-	if err := VerifySignature2(key, version, archDigest[:], sig2); err != nil {
-		t.Fatalf("框架 signature2 验签失败：%v", err)
+	var readBackDesc struct {
+		Version    string `json:"version"`
+		Signature2 string `json:"signature2"`
+	}
+	if err := json.Unmarshal(afterDesc, &readBackDesc); err != nil {
+		t.Fatalf("解析读回的描述失败：%v", err)
+	}
+	if readBackDesc.Version != version {
+		t.Fatalf("读回的描述版本 = %q，期望 %q", readBackDesc.Version, version)
+	}
+	if err := VerifySignature2(key, readBackDesc.Version, archDigest[:], readBackDesc.Signature2); err != nil {
+		t.Fatalf("读回描述的框架 signature2 验签失败：%v", err)
 	}
 
 	sumsBytes, err := os.ReadFile(filepath.Join(work, "SHA256SUMS"))

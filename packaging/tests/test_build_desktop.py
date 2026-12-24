@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 from pathlib import Path
@@ -30,6 +31,7 @@ CONFIG = (
 )
 
 VALID_CHANGELOG = "# 0.1.0\n\n## 新增\n\n- 一条。\n"
+VALID_SIG2 = base64.b64encode(bytes(range(64))).decode("ascii")
 
 
 def write_stub(tools: Path, name: str, body: str) -> None:
@@ -88,6 +90,16 @@ def make_repo(
         "        real = os.environ.get('REAL_VERIFYRELEASE_EXE', '')\n"
         "        if not real:\n"
         "            sys.stderr.write('REAL_VERIFYRELEASE_EXE not set for -check-descriptor\\n')\n"
+        "            sys.exit(2)\n"
+        "        idx = next(i for i, a in enumerate(args) if a.endswith('verifyrelease'))\n"
+        "        done = subprocess.run([real, *args[idx + 1:]], capture_output=True, text=True, encoding='utf-8', errors='replace')\n"
+        "        sys.stdout.write(done.stdout)\n"
+        "        sys.stderr.write(done.stderr)\n"
+        "        sys.exit(done.returncode)\n"
+        "    if '-check-private-key' in args and os.environ.get('REAL_PRECHECK') == '1':\n"
+        "        real = os.environ.get('REAL_VERIFYRELEASE_EXE', '')\n"
+        "        if not real:\n"
+        "            sys.stderr.write('REAL_VERIFYRELEASE_EXE not set for -check-private-key\\n')\n"
         "            sys.exit(2)\n"
         "        idx = next(i for i, a in enumerate(args) if a.endswith('verifyrelease'))\n"
         "        done = subprocess.run([real, *args[idx + 1:]], capture_output=True, text=True, encoding='utf-8', errors='replace')\n"
@@ -496,7 +508,7 @@ class RequireSigningTest(unittest.TestCase):
         if manifest == "ok":
             lines.append(
                 "        (out / 'update-windows-amd64.json').write_bytes("
-                "b'{\"version\":\"0.1.0\",\"url\":\"https://updates.kacha.invalid/updates/kacha-0.1.0-windows-amd64.tar.gz\",\"size\":7,\"signature2\":\"sig2\"}')"
+                f"b'{{\"version\":\"0.1.0\",\"url\":\"https://updates.kacha.invalid/updates/kacha-0.1.0-windows-amd64.tar.gz\",\"size\":7,\"signature2\":\"{VALID_SIG2}\"}}')"
             )
         elif manifest == "empty":
             lines.append("        (out / 'update-windows-amd64.json').write_bytes(b'')")
@@ -511,6 +523,16 @@ class RequireSigningTest(unittest.TestCase):
             lines.append(
                 "        (out / 'update-windows-amd64.json').write_bytes("
                 "b'{\"version\":\"0.1.0\",\"url\":\"https://updates.kacha.invalid/updates/kacha-0.1.0-windows-amd64.tar.gz\",\"size\":7}')"
+            )
+        elif manifest == "short_sig2":
+            lines.append(
+                "        (out / 'update-windows-amd64.json').write_bytes("
+                "b'{\"version\":\"0.1.0\",\"url\":\"https://updates.kacha.invalid/updates/kacha-0.1.0-windows-amd64.tar.gz\",\"size\":7,\"signature2\":\"c2ln\"}')"
+            )
+        elif manifest == "whitespace_sig2":
+            lines.append(
+                "        (out / 'update-windows-amd64.json').write_bytes("
+                f"b'{{\"version\":\"0.1.0\",\"url\":\"https://updates.kacha.invalid/updates/kacha-0.1.0-windows-amd64.tar.gz\",\"size\":7,\"signature2\":\"{VALID_SIG2} \"}}')"
             )
         replacement = "\n".join(lines) + "\n" if lines else ""
         go_py.write_text(
@@ -557,6 +579,8 @@ class RequireSigningTest(unittest.TestCase):
             ("ok", "legacy", "更新描述"),
             ("ok", "invalid_json", "更新描述"),
             ("ok", "no_sig2", "signature2"),
+            ("ok", "short_sig2", "signature2"),
+            ("ok", "whitespace_sig2", "signature2"),
         ):
             with self.subTest(archive=archive, manifest=manifest), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -565,9 +589,27 @@ class RequireSigningTest(unittest.TestCase):
                 result = run_build(root, env, "--require-signing", "--skip-install")
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn(expected, result.stderr)
-                if manifest in ("legacy", "invalid_json", "no_sig2"):
+                if manifest in ("legacy", "invalid_json", "no_sig2", "short_sig2", "whitespace_sig2"):
                     self.assertIn("更新描述", result.stderr)
                     self.assertIn("-check-descriptor", (root / "calls.log").read_text(encoding="utf-8"))
+
+    def test_corrupted_private_key_rejected_by_real_precheck_before_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = self._signed_env(root)
+            self._enable_updater_assets(root)
+            bad_key = bytearray(os.urandom(64))
+            bad_key[-1] ^= 0xFF
+            env["MYGO_UPDATER_PRIVATE_KEY"] = base64.b64encode(bytes(bad_key)).decode("ascii")
+            env["REAL_PRECHECK"] = "1"
+            result = run_build(root, env, "--require-signing", "--skip-install")
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("私钥预检失败", result.stderr)
+            self.assertNotIn(env["MYGO_UPDATER_PRIVATE_KEY"], result.stderr)
+            calls = (root / "calls.log").read_text(encoding="utf-8")
+            self.assertIn("-check-private-key", calls)
+            self.assertNotIn("tool mygo build", calls)
+            self.assertNotIn("npm ", calls)
 
     def test_default_build_without_key_or_updater_outputs_still_succeeds(self):
         with tempfile.TemporaryDirectory() as tmp:

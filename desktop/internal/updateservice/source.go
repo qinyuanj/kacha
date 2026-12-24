@@ -14,13 +14,14 @@ import (
 	"sync"
 
 	"github.com/qinyuanj/kacha/desktop/internal/httpclient"
+	"github.com/qinyuanj/kacha/internal/releaseasset"
 )
 
 // cacheDirName 是数据根下的更新缓存子目录（<数据根>/更新/）。
 const (
 	cacheDirName = "更新"
 	// ManifestName 是 MyGo 更新清单位于 Gitea Release 附件中的固定文件名。
-	ManifestName = "update-windows-amd64.json"
+	ManifestName = releaseasset.ManifestName
 )
 
 // ReleaseURL 返回版本 version 在 Gitea 上的发布页面（手动下载入口）。
@@ -32,7 +33,7 @@ var releaseVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*
 
 // ArchiveName 是版本 version 的应用归档文件名（kacha-<版本>-windows-amd64.tar.gz）。
 func ArchiveName(version string) string {
-	return "kacha-" + version + "-windows-amd64.tar.gz"
+	return releaseasset.ArchiveName(version)
 }
 
 // manifestDownloadURL 把内网 Gitea 的 latest 清单地址拼出（不指向 mygo.config.ts 的占位地址）。

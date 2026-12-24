@@ -365,11 +365,6 @@ def installer_sig_name(version: str) -> str:
     return installer_name(version) + ".sig"
 
 
-def hashed_release_asset_names(version: str) -> tuple[str, ...]:
-    """SHA256SUMS 覆盖的四项资产文件名。"""
-    return (archive_name(version), installer_name(version), installer_sig_name(version), DESCRIPTOR)
-
-
 def five_release_asset_names(version: str) -> tuple[str, ...]:
     """五件套发布资产文件名（update-windows-amd64.json 严格位于最后，对齐上传顺序）。"""
     return (archive_name(version), installer_name(version), installer_sig_name(version), CHECKSUMS, DESCRIPTOR)

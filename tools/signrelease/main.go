@@ -28,19 +28,14 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/qinyuanj/kacha/internal/releaseasset"
 )
 
 type frameworkDescriptor struct {
 	Version    string `json:"version"`
 	Signature2 string `json:"signature2"`
 }
-
-const (
-	// target 是本项目的唯一发布目标。
-	target        = "windows-amd64"
-	descriptor    = "update-" + target + ".json"
-	checksumsFile = "SHA256SUMS"
-)
 
 var formalVersion = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
@@ -66,7 +61,7 @@ func run(installer, version, out string) error {
 	if err != nil {
 		return err
 	}
-	installerName := "kacha-setup-" + version + "-amd64.exe"
+	installerName := releaseasset.InstallerName(version)
 	if filepath.Base(installer) != installerName {
 		return fmt.Errorf("安装器文件名必须是 %s，当前是 %s", installerName, filepath.Base(installer))
 	}
@@ -86,39 +81,39 @@ func run(installer, version, out string) error {
 	if err != nil {
 		return err
 	}
-	archiveName := "kacha-" + version + "-" + target + ".tar.gz"
+	archiveName := releaseasset.ArchiveName(version)
 	archiveBytes, err := readNonEmpty(filepath.Join(dir, archiveName), archiveName)
 	if err != nil {
 		return fmt.Errorf("缺少框架更新归档（请先用 --require-signing 正式构建）：%w", err)
 	}
-	descriptorBytes, err := readNonEmpty(filepath.Join(dir, descriptor), descriptor)
+	descriptorBytes, err := readNonEmpty(filepath.Join(dir, releaseasset.ManifestName), releaseasset.ManifestName)
 	if err != nil {
 		return fmt.Errorf("缺少框架更新描述（请先用 --require-signing 正式构建）：%w", err)
 	}
 	var desc frameworkDescriptor
 	if err := json.Unmarshal(descriptorBytes, &desc); err != nil {
-		return fmt.Errorf("框架更新描述 %s 不是有效 JSON：%w", descriptor, err)
+		return fmt.Errorf("框架更新描述 %s 不是有效 JSON：%w", releaseasset.ManifestName, err)
 	}
 	if desc.Version != version {
-		return fmt.Errorf("框架更新描述 %s 的 version（%q）与本次发布版本 %q 不一致", descriptor, desc.Version, version)
+		return fmt.Errorf("框架更新描述 %s 的 version（%q）与本次发布版本 %q 不一致", releaseasset.ManifestName, desc.Version, version)
 	}
 	if strings.TrimSpace(desc.Signature2) == "" {
-		return fmt.Errorf("框架更新描述 %s 缺少 signature2（不是 MyGo 正式签名构建产物）", descriptor)
+		return fmt.Errorf("框架更新描述 %s 缺少 signature2（不是 MyGo 正式签名构建产物）", releaseasset.ManifestName)
 	}
 
 	pkgSum := sha256.Sum256(pkgBytes)
 	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(key, pkgSum[:]))
-	sigName := installerName + ".sig"
+	sigName := releaseasset.InstallerSigName(version)
 	sigBytes := []byte(sig + "\n")
 	if err := os.WriteFile(filepath.Join(dir, sigName), sigBytes, 0o644); err != nil {
 		return err
 	}
 
 	entries := map[string][]byte{
-		archiveName:   archiveBytes,
-		descriptor:    descriptorBytes,
-		installerName: pkgBytes,
-		sigName:       sigBytes,
+		archiveName:               archiveBytes,
+		releaseasset.ManifestName: descriptorBytes,
+		installerName:             pkgBytes,
+		sigName:                   sigBytes,
 	}
 	names := make([]string, 0, len(entries))
 	for name := range entries {
@@ -131,7 +126,7 @@ func run(installer, version, out string) error {
 		sum := sha256.Sum256(entries[name])
 		fmt.Fprintf(&sums, "%s  %s\n", hex.EncodeToString(sum[:]), name)
 	}
-	return os.WriteFile(filepath.Join(dir, checksumsFile), []byte(sums.String()), 0o644)
+	return os.WriteFile(filepath.Join(dir, releaseasset.ChecksumsName), []byte(sums.String()), 0o644)
 }
 
 func readNonEmpty(path, label string) ([]byte, error) {

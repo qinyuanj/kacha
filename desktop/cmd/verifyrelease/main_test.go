@@ -631,7 +631,8 @@ func TestExtractH2SectionFollowsMyGoHeadingAndFenceSemantics(t *testing.T) {
 }
 
 func TestVerifyDescriptorFileChecksMyGoFormatWithoutOtherAssets(t *testing.T) {
-	valid := `{"version":"0.1.0","notes":"### 新增\n\n- 一条。","url":"https://updates.kacha.invalid/updates/kacha-0.1.0-windows-amd64.tar.gz","size":7,"signature2":"c2ln"}` + "\n"
+	validSig2 := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x2a}, ed25519.SignatureSize))
+	valid := `{"version":"0.1.0","notes":"### 新增\n\n- 一条。","url":"https://updates.kacha.invalid/updates/kacha-0.1.0-windows-amd64.tar.gz","size":7,"signature2":"` + validSig2 + `"}` + "\n"
 	legacy := `{"version":"0.1.0","platform":"windows-amd64","url":"http://lzxsvn:3000/qinyuanj/kacha-cd/releases/download/v0.1.0/kacha-setup-0.1.0-amd64.exe","size":7,"signature":"old"}`
 	writeDesc := func(t *testing.T, content string) string {
 		t.Helper()
@@ -648,11 +649,23 @@ func TestVerifyDescriptorFileChecksMyGoFormatWithoutOtherAssets(t *testing.T) {
 		if err != nil {
 			t.Fatalf("仅含合法 MyGo 描述（无其余四件套资产）应通过构建后描述检查：%v", err)
 		}
-		if m.Version != "0.1.0" || m.Signature2 != "c2ln" {
+		if m.Version != "0.1.0" || m.Signature2 != validSig2 {
 			t.Fatalf("返回的描述内容不符：%+v", m)
 		}
 	})
 
+	descriptorWithSig2 := func(sig2 string) string {
+		raw, err := json.Marshal(map[string]any{
+			"version":    "0.1.0",
+			"url":        "https://updates.kacha.invalid/kacha-0.1.0-windows-amd64.tar.gz",
+			"size":       7,
+			"signature2": sig2,
+		})
+		if err != nil {
+			t.Fatalf("Marshal descriptor: %v", err)
+		}
+		return string(raw)
+	}
 	for _, tc := range []struct {
 		name    string
 		content string
@@ -662,6 +675,10 @@ func TestVerifyDescriptorFileChecksMyGoFormatWithoutOtherAssets(t *testing.T) {
 		{"legacy_four_asset_descriptor", legacy, "0.1.0", "更新描述"},
 		{"invalid_json", `{"version":`, "0.1.0", "JSON"},
 		{"missing_signature2", `{"version":"0.1.0","url":"https://updates.kacha.invalid/kacha-0.1.0-windows-amd64.tar.gz","size":7}`, "0.1.0", "signature2"},
+		{"short_signature2", descriptorWithSig2("c2ln"), "0.1.0", "signature2"},
+		{"non_base64_signature2", descriptorWithSig2("not-base64!!"), "0.1.0", "signature2"},
+		{"trailing_space_signature2", descriptorWithSig2(validSig2 + " "), "0.1.0", "signature2"},
+		{"embedded_newline_signature2", descriptorWithSig2(validSig2[:40] + "\n" + validSig2[40:]), "0.1.0", "signature2"},
 		{"wrong_version", valid, "0.2.0", "不一致"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -670,6 +687,50 @@ func TestVerifyDescriptorFileChecksMyGoFormatWithoutOtherAssets(t *testing.T) {
 				t.Fatalf("非法或非预期描述必须拒绝：%s", tc.name)
 			} else if !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("错误应包含 %q，实际：%v", tc.want, err)
+			}
+		})
+	}
+}
+
+// #317 AC1：私钥 64 字节内部种子与尾部附带公钥不一致（或种子损坏）时，即使 PrivateKey.Public()
+// 恰好等于内置公钥也必须拒绝——否则签名阶段才暴露失败，甚至构建出无法更新的客户端。
+func TestCheckPrivateKeyRefusesCorruptedPrivateKeyMaterial(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	_, otherPriv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatalf("GenerateKey other: %v", err)
+	}
+	builtin := base64.StdEncoding.EncodeToString(pub)
+
+	// 尾部恰好是内置公钥（旧实现 PrivateKey.Public() 检查会误判配对），但种子来自另一把私钥。
+	mismatchedSeed := append(append([]byte(nil), otherPriv[:ed25519.SeedSize]...), pub...)
+	// 尾部恰好是内置公钥，但原种子被翻转 1 位。
+	corruptedSeed := append(ed25519.PrivateKey(nil), priv...)
+	corruptedSeed[0] ^= 0x01
+	// 尾部附带公钥本身被损坏。
+	corruptedTail := append(ed25519.PrivateKey(nil), priv...)
+	corruptedTail[ed25519.SeedSize] ^= 0x01
+
+	for _, tc := range []struct {
+		name    string
+		priv    ed25519.PrivateKey
+		builtin string
+	}{
+		{"seed_from_other_key_with_matching_public_tail", mismatchedSeed, builtin},
+		{"corrupted_seed_byte", corruptedSeed, builtin},
+		{"corrupted_attached_public_half", corruptedTail, base64.StdEncoding.EncodeToString(pub)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text := base64.StdEncoding.EncodeToString(tc.priv)
+			_, err := checkPrivateKey(text, tc.builtin)
+			if err == nil {
+				t.Fatalf("内部不一致或损坏的私钥材料必须被拒绝")
+			}
+			if strings.Contains(err.Error(), text) {
+				t.Fatalf("错误文案泄漏了私钥")
 			}
 		})
 	}

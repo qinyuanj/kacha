@@ -19,12 +19,12 @@ import (
 	"time"
 
 	"github.com/qinyuanj/kacha/desktop/internal/updateservice"
+	"github.com/qinyuanj/kacha/internal/releaseasset"
 )
 
 const (
 	privateKeyEnv     = "MYGO_UPDATER_PRIVATE_KEY"
 	publisherKeyFile  = "desktop/internal/updateservice/publisher_key.txt"
-	checksumsFile     = "SHA256SUMS"
 	maxChecksumsBytes = 64 << 10
 	maxSigFileBytes   = 64 << 10
 	maxChangelogBytes = 4 << 20
@@ -151,8 +151,8 @@ func verifyReleaseDir(keyText, dir, expectedVersion, changelogPath string) error
 	}
 	version := m.Version
 	archiveName := updateservice.ArchiveName(version)
-	installerName := "kacha-setup-" + version + "-amd64.exe"
-	sigName := installerName + ".sig"
+	installerName := releaseasset.InstallerName(version)
+	sigName := releaseasset.InstallerSigName(version)
 
 	if err := validateManifestNotes(m.Notes, version, changelogPath); err != nil {
 		return err
@@ -171,7 +171,7 @@ func verifyReleaseDir(keyText, dir, expectedVersion, changelogPath string) error
 	if err != nil {
 		return err
 	}
-	sumsBytes, err := readBoundedNonEmptyFile(filepath.Join(dir, checksumsFile), checksumsFile, maxChecksumsBytes)
+	sumsBytes, err := readBoundedNonEmptyFile(filepath.Join(dir, releaseasset.ChecksumsName), releaseasset.ChecksumsName, maxChecksumsBytes)
 	if err != nil {
 		return err
 	}
@@ -291,8 +291,8 @@ func validateManifestMetadata(m manifest, archiveName string) error {
 	if m.Size <= 0 || m.Size > updateservice.MaxPackageBytes {
 		return fmt.Errorf("更新描述 size（%d）不合法", m.Size)
 	}
-	if strings.TrimSpace(m.Signature2) == "" {
-		return fmt.Errorf("更新描述缺少 signature2：不能用哈希或旧签名替代")
+	if _, ok := canonicalSignature(m.Signature2); !ok {
+		return fmt.Errorf("更新描述缺少有效的 signature2（必须是 canonical base64 编码的 %d 字节 Ed25519 签名，无首尾空白或换行）：不能用哈希、短串或旧签名替代", ed25519.SignatureSize)
 	}
 	return nil
 }
@@ -387,31 +387,31 @@ func verifyChecksumsStrict(text string, hashes map[string][]byte) error {
 	normalized := strings.ReplaceAll(text, "\r\n", "\n")
 	normalized = strings.TrimSuffix(normalized, "\n")
 	if normalized == "" {
-		return fmt.Errorf("%s 为空", checksumsFile)
+		return fmt.Errorf("%s 为空", releaseasset.ChecksumsName)
 	}
 	seen := make(map[string]string, len(hashes))
 	for i, line := range strings.Split(normalized, "\n") {
 		parts := strings.SplitN(line, "  ", 2)
 		if len(parts) != 2 || !sha256HexPattern.MatchString(parts[0]) || strings.TrimSpace(parts[1]) == "" || strings.ContainsAny(parts[1], " \t") {
-			return fmt.Errorf("%s 第 %d 行格式非法：%q（期望「64位小写hex  文件名」）", checksumsFile, i+1, line)
+			return fmt.Errorf("%s 第 %d 行格式非法：%q（期望「64位小写hex  文件名」）", releaseasset.ChecksumsName, i+1, line)
 		}
 		name := parts[1]
 		if _, dup := seen[name]; dup {
-			return fmt.Errorf("%s 存在重复条目：%s", checksumsFile, name)
+			return fmt.Errorf("%s 存在重复条目：%s", releaseasset.ChecksumsName, name)
 		}
 		if _, expected := hashes[name]; !expected {
-			return fmt.Errorf("%s 包含多余条目：%s", checksumsFile, name)
+			return fmt.Errorf("%s 包含多余条目：%s", releaseasset.ChecksumsName, name)
 		}
 		seen[name] = parts[0]
 	}
 	for name, digest := range hashes {
 		want, ok := seen[name]
 		if !ok {
-			return fmt.Errorf("%s 缺少条目：%s", checksumsFile, name)
+			return fmt.Errorf("%s 缺少条目：%s", releaseasset.ChecksumsName, name)
 		}
 		got := hex.EncodeToString(digest)
 		if got != want {
-			return fmt.Errorf("%s 校验失败：%s 实际为 %s，清单记录为 %s", checksumsFile, name, got, want)
+			return fmt.Errorf("%s 校验失败：%s 实际为 %s，清单记录为 %s", releaseasset.ChecksumsName, name, got, want)
 		}
 	}
 	return nil
@@ -471,7 +471,10 @@ func checkPrivateKey(privateKeyText, builtinKeyText string) (string, error) {
 	if len(raw) != ed25519.PrivateKeySize {
 		return "", fmt.Errorf("%s 解出 %d 字节，期望 %d 字节（mygo keygen 的 mygo-update.key）。下一步：重新生成密钥对，或改用正确的 mygo-update.key 内容", privateKeyEnv, len(raw), ed25519.PrivateKeySize)
 	}
-	publicText := base64.StdEncoding.EncodeToString(ed25519.PrivateKey(raw).Public().(ed25519.PublicKey))
+	// Go 的 PrivateKey.Public() 只切出尾部 32 字节而不校验种子，必须从 32 字节种子重新推导真实密钥材料。
+	seedDerived := ed25519.NewKeyFromSeed(raw[:ed25519.SeedSize])
+	seedPublic := seedDerived[ed25519.SeedSize:]
+	publicText := base64.StdEncoding.EncodeToString(seedPublic)
 	builtin := strings.TrimSpace(builtinKeyText)
 	if builtin == "" {
 		return publicText, fmt.Errorf("这次构建没有内置发布者公钥（%s 只有注释），更新入口因此关闭。下一步：把公钥 %s 写进 %s 的第一行，再重建客户端；是否采用这一对密钥由发布负责人决定", publisherKeyFile, publicText, publisherKeyFile)
@@ -480,8 +483,14 @@ func checkPrivateKey(privateKeyText, builtinKeyText string) (string, error) {
 	if err != nil {
 		return publicText, fmt.Errorf("内置发布者公钥不可用（%s 里不是 base64 的 %d 字节 Ed25519 公钥）：%w。下一步：把公钥 %s 写进该文件的第一行，再重建客户端", publisherKeyFile, ed25519.PublicKeySize, err, publicText)
 	}
-	if !bytes.Equal(key, ed25519.PrivateKey(raw).Public().(ed25519.PublicKey)) {
+	if !bytes.Equal(key, seedPublic) {
 		return publicText, fmt.Errorf("私钥与内置公钥不配对：私钥推导出的公钥是 %s，内置的是 %s。下一步：先确认要发的是哪一对——沿用内置公钥就换回与它配对的私钥；改用这对新密钥就把 %s 写进 %s 并重建客户端。改好后重跑本命令，通过再开始构建", publicText, builtin, publicText, publisherKeyFile)
+	}
+	// 种子匹配后再校验 64 字节材料内部一致（附带公钥尾部未被篡改）并用原样私钥试签、以内置公钥验签，
+	// 证明该私钥材料确实能产出内置公钥可验证的签名，而不只是头部字段看起来配对。
+	probe := []byte("kacha-mygo-updater-private-key-precheck-v1")
+	if !bytes.Equal(raw, seedDerived) || !ed25519.Verify(key, probe, ed25519.Sign(ed25519.PrivateKey(raw), probe)) {
+		return publicText, fmt.Errorf("%s 私钥材料内部不一致或已损坏（附带公钥与种子推导结果不符，试签未通过内置公钥验签）。下一步：重新从完整 mygo-update.key 导出 base64 私钥，不要手工拼接或改写其中字节", privateKeyEnv)
 	}
 	return publicText, nil
 }

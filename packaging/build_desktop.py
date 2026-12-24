@@ -16,6 +16,7 @@ import sys
 
 from release_gate import (
     DESCRIPTOR,
+    VERIFY_RELEASE_TOOL,
     archive_name,
     desktop_version,
     installer_name,
@@ -29,16 +30,13 @@ MYGO_VERSION = "1.0.0-beta.15"
 PLATFORM = "windows/amd64"
 """本切片的构建目标；macOS 与 Linux 不在第一竖切内。"""
 
-TARGET = "windows-amd64"
-"""MyGo 产物文件名中的目标标识（归档与更新描述共用）。"""
-
 OUT = Path("build") / "windows-amd64"
 """MyGo 的产物目录，相对仓库根（mygo.config.ts 的 out 是 build）。"""
 
-PRIVATE_KEY_PRECHECK = ("go", "run", "./desktop/cmd/verifyrelease", "-check-private-key")
+PRIVATE_KEY_PRECHECK = (*VERIFY_RELEASE_TOOL, "-check-private-key")
 """构建前私钥配对预检命令（只读，不落盘不打印私钥）。"""
 
-VERIFY_DESCRIPTOR = ("go", "run", "./desktop/cmd/verifyrelease", "-check-descriptor")
+VERIFY_DESCRIPTOR = (*VERIFY_RELEASE_TOOL, "-check-descriptor")
 """构建后更新描述格式检查命令（复用 verifyrelease 同源描述校验函数）。"""
 
 WEBVIEW2_KEY = r"HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"

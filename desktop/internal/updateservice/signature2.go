@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/qinyuanj/kacha/internal/releaseasset"
 )
 
 // signature2 声明字段与 MyGo internal/update.File.Statement 同形（mygo-update-file-2）。
@@ -14,7 +16,7 @@ import (
 const (
 	statementApp    = "app.kacha.desktop"
 	statementKind   = "archive"
-	statementTarget = "windows-amd64"
+	statementTarget = releaseasset.Target
 )
 
 func archiveStatement(version string, digest []byte) []byte {
