@@ -251,6 +251,25 @@ class FiveAssetPreflightGateTest(RepoFixture):
                 result = str(error)
             return result, out.getvalue()
 
+    def test_rejects_non_formal_version_before_paths_tags_or_remote_calls(self):
+        for bad_version in ("1.5.0-rc1", "v1.5.0", "1.5", "../1.5.0"):
+            with self.subTest(bad_version=bad_version):
+                self.gitea = FakeGitea()
+                with (
+                    mock.patch.object(publish_release, "desktop_version", return_value=bad_version),
+                    mock.patch.object(release_gate, "verify_release_signatures") as verifier,
+                ):
+                    code, _ = self.run_publish()
+                self.assertNotEqual(code, 0)
+                self.assertEqual(self.gitea.calls, [], f"非正式版本 {bad_version} 零远端调用")
+                verifier.assert_not_called()
+
+                # 直接调用 publish 也必须在任何 api 方法调用前拒绝。
+                fake_api = FakeGitea()
+                with self.assertRaises(SystemExit):
+                    publish_release.publish(fake_api, bad_version, "body", {})
+                self.assertEqual(fake_api.calls, [])
+
     def test_requires_token_before_any_remote_write(self):
         self.write_five_assets()
         code, _ = self.run_publish(token=None)
@@ -625,8 +644,132 @@ class GiteaClientTransportAndTagTest(unittest.TestCase):
         with self.assertRaises(publish_release.GiteaError):
             client.tag_exists("v5.0.0")
 
+    def test_release_for_tag_and_tag_exists_reject_non_200_2xx_and_malformed_bodies(self):
+        # 仅允许 HTTP 200（合法 JSON 对象且标识一致）或明确 HTTP 404；
+        # 204/201 等其他 2xx、空体、非 JSON、非 dict、缺字段或名称不匹配均必须抛 GiteaError。
+        responses: dict[str, tuple[int, bytes]] = {
+            f"/api/v1/repos/{REPO}/releases/tags/v2.0.4": (204, b""),
+            f"/api/v1/repos/{REPO}/releases/tags/v2.0.1": (
+                201,
+                json.dumps({"id": 1, "tag_name": "v2.0.1", "draft": True}).encode("utf-8"),
+            ),
+            f"/api/v1/repos/{REPO}/releases/tags/v2.1.0": (200, b""),
+            f"/api/v1/repos/{REPO}/releases/tags/v2.1.1": (200, b"<html>login</html>"),
+            f"/api/v1/repos/{REPO}/releases/tags/v2.1.2": (200, b"[]"),
+            f"/api/v1/repos/{REPO}/releases/tags/v2.1.3": (200, b"{}"),
+            f"/api/v1/repos/{REPO}/releases/tags/v2.1.4": (
+                200,
+                json.dumps({"id": 1, "tag_name": "v9.9.9", "draft": True}).encode("utf-8"),
+            ),
+            f"/api/v1/repos/{REPO}/releases/tags/v2.1.5": (
+                200,
+                json.dumps({"id": 1, "tag_name": "v2.1.5"}).encode("utf-8"),
+            ),
+            f"/api/v1/repos/{REPO}/releases/tags/v2.1.6": (
+                200,
+                json.dumps({"tag_name": "v2.1.6", "draft": True}).encode("utf-8"),
+            ),
+            f"/api/v1/repos/{REPO}/releases/tags/v2.1.7": (
+                200,
+                json.dumps({"id": 0, "tag_name": "v2.1.7", "draft": True}).encode("utf-8"),
+            ),
+            f"/api/v1/repos/{REPO}/tags/v2.0.4": (204, b""),
+            f"/api/v1/repos/{REPO}/tags/v2.0.1": (201, json.dumps({"name": "v2.0.1"}).encode("utf-8")),
+            f"/api/v1/repos/{REPO}/tags/v2.1.0": (200, b""),
+            f"/api/v1/repos/{REPO}/tags/v2.1.1": (200, b"<html>login</html>"),
+            f"/api/v1/repos/{REPO}/tags/v2.1.2": (200, b"[]"),
+            f"/api/v1/repos/{REPO}/tags/v2.1.3": (200, b"{}"),
+            f"/api/v1/repos/{REPO}/tags/v2.1.4": (200, json.dumps({"name": "v9.9.9"}).encode("utf-8")),
+        }
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_GET(self):  # noqa: N802
+                path = urlsplit(self.path).path
+                status, body = responses[path]
+                self.send_response(status)
+                if body:
+                    self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                if body:
+                    self.wfile.write(body)
+
+        _, base = self.start_server(Handler)
+        client = publish_release.GiteaClient(base, self.SYNTHETIC_TOKEN, REPO)
+
+        for tag in ("v2.0.4", "v2.0.1", "v2.1.0", "v2.1.1", "v2.1.2", "v2.1.3", "v2.1.4", "v2.1.5", "v2.1.6", "v2.1.7"):
+            with self.subTest(method="release_for_tag", tag=tag), self.assertRaises(publish_release.GiteaError):
+                client.release_for_tag(tag)
+
+        for tag in ("v2.0.4", "v2.0.1", "v2.1.0", "v2.1.1", "v2.1.2", "v2.1.3", "v2.1.4"):
+            with self.subTest(method="tag_exists", tag=tag), self.assertRaises(publish_release.GiteaError):
+                client.tag_exists(tag)
+
+    def test_main_aborts_with_zero_writes_when_gitea_tag_or_release_returns_204(self):
+        # 端到端回归：release_for_tag 或 tag_exists 遇 204 绝不能被误判后发起 create_release。
+        for mode in ("release_204", "tag_204"):
+            with self.subTest(mode=mode):
+                methods_seen: list[tuple[str, str]] = []
+
+                class Handler(http.server.BaseHTTPRequestHandler):
+                    def log_message(self, format, *args):  # noqa: A002
+                        pass
+
+                    def do_GET(self):  # noqa: N802
+                        path = urlsplit(self.path).path
+                        methods_seen.append(("GET", path))
+                        if path == f"/api/v1/repos/{REPO}/releases/tags/{TAG}":
+                            self.send_response(204 if mode == "release_204" else 404)
+                            self.end_headers()
+                            return
+                        if path == f"/api/v1/repos/{REPO}/tags/{TAG}":
+                            self.send_response(204)
+                            self.end_headers()
+                            return
+                        self.send_response(500)
+                        self.end_headers()
+
+                    def do_POST(self):  # noqa: N802
+                        methods_seen.append(("POST", urlsplit(self.path).path))
+                        self.send_response(500)
+                        self.end_headers()
+
+                _, base = self.start_server(Handler)
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    release_dir = root / "release"
+                    release_dir.mkdir()
+                    (root / "mygo.config.ts").write_text(
+                        'export default {\n  version: "1.5.0",\n};\n', encoding="utf-8"
+                    )
+                    changelog = root / "docs" / "release"
+                    changelog.mkdir(parents=True)
+                    (changelog / "changelog.md").write_text("# 1.5.0\n\n## 改进\n\n- 一条。\n", encoding="utf-8")
+                    files = four_assets()
+                    for name, data in files.items():
+                        (release_dir / name).write_bytes(data)
+                    (release_dir / CHECKSUMS).write_bytes(format_checksums(files))
+
+                    env = dict(os.environ)
+                    env["GITEA_TOKEN"] = self.SYNTHETIC_TOKEN
+                    with (
+                        mock.patch.dict(os.environ, env, clear=True),
+                        mock.patch.object(release_gate, "verify_release_signatures", lambda *a, **k: None),
+                        contextlib.redirect_stdout(io.StringIO()),
+                    ):
+                        with self.assertRaises(SystemExit) as caught:
+                            publish_release.main(
+                                ["--release-dir", str(release_dir), "--base-url", base, "--repo", REPO],
+                                repo_root=root,
+                            )
+                self.assertIn("204", str(caught.exception))
+                self.assertEqual([m for m in methods_seen if m[0] != "GET"], [], f"{mode} 绝不能发起任何写请求")
+
     def test_api_requests_refuse_same_origin_and_cross_origin_redirects(self):
         hits_b: list[str] = []
+        paths_a: list[str] = []
 
         class ServerB(http.server.BaseHTTPRequestHandler):
             def log_message(self, format, *args):  # noqa: A002
@@ -645,6 +788,7 @@ class GiteaClientTransportAndTagTest(unittest.TestCase):
                 pass
 
             def do_GET(self):  # noqa: N802
+                paths_a.append(urlsplit(self.path).path)
                 if self.path.endswith("/tags/v1.5.0"):
                     # tag_exists 跳到跨源 B
                     target = f"{base_b}/stolen"
@@ -662,6 +806,11 @@ class GiteaClientTransportAndTagTest(unittest.TestCase):
         with self.assertRaises(publish_release.GiteaError):
             client.tag_exists(TAG)
         self.assertEqual(hits_b, [], "跨源重定向绝不能把 API 请求或凭据带过去")
+        self.assertNotIn(
+            f"/api/v1/repos/{REPO}/other-release",
+            paths_a,
+            "同源 API 跳转目标也绝不能收到请求",
+        )
 
     def test_download_asset_sends_token_only_initially_and_never_on_redirect(self):
         seen: dict[str, str | None] = {}
@@ -746,8 +895,9 @@ class GiteaClientTransportAndTagTest(unittest.TestCase):
             "NO_PROXY": "",
             "no_proxy": "",
         }
-        client = publish_release.GiteaClient(origin_base, self.SYNTHETIC_TOKEN, REPO)
+        # 在构造 opener / GiteaClient 之前就设置代理环境变量，确保 opener 构建时即不采纳环境代理。
         with mock.patch.dict(os.environ, env, clear=False):
+            client = publish_release.GiteaClient(origin_base, self.SYNTHETIC_TOKEN, REPO)
             found = client.release_for_tag(TAG)
         self.assertIsNotNone(found)
         self.assertEqual(found["id"], 7)
@@ -756,7 +906,149 @@ class GiteaClientTransportAndTagTest(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("go"), "需要 Go 工具链才能跑真实双验签")
 class BuiltInKeyGateTest(RepoFixture):
-    """AC3 / AC4 端到端：真实调用 Go verifyrelease 用仓库内置公钥验证五件套，错配签名在零远端写操作前被拒绝。"""
+    """AC3 / AC4 端到端：真实调用 Go verifyrelease 验证五件套，独立篡改任一签名均在零远端调用前拒绝。"""
+
+    @staticmethod
+    def _generate_test_signatures_and_overlay_binary(tmp_dir: Path) -> tuple[Path, dict[str, str]]:
+        """用纯临时 Go 程序生成随机 Ed25519 测试密钥对并签发合法/独立篡改签名，
+        再用 `go build -overlay` 仅替换测试进程内的 publisher_key.txt 编译临时 verifyrelease 可执行文件。
+        全程不触碰真实私钥、不改动工作区任何文件、无网络请求。
+        """
+        gen_src = tmp_dir / "gen_sigs.go"
+        gen_src.write_text(
+            "\n".join([
+                "package main",
+                "",
+                "import (",
+                '\t"crypto/ed25519"',
+                '\t"crypto/rand"',
+                '\t"crypto/sha256"',
+                '\t"encoding/base64"',
+                '\t"encoding/json"',
+                '\t"fmt"',
+                '\t"os"',
+                ")",
+                "",
+                "func main() {",
+                "\tpub, priv, err := ed25519.GenerateKey(rand.Reader)",
+                "\tif err != nil { panic(err) }",
+                "\t_, otherPriv, err := ed25519.GenerateKey(rand.Reader)",
+                "\tif err != nil { panic(err) }",
+                "\tarchive := []byte(os.Args[1])",
+                "\tinstaller := []byte(os.Args[2])",
+                "\tversion := os.Args[3]",
+                "\tarchSum := sha256.Sum256(archive)",
+                "\tinstSum := sha256.Sum256(installer)",
+                '\tstmt := fmt.Sprintf("mygo-update-file-2\\napp app.kacha.desktop\\nkind archive\\ntarget windows-amd64\\nversion %s\\nfrom \\nsha256 %x\\n", version, archSum[:])',
+                "\tout := map[string]string{",
+                '\t\t"publicKey":       base64.StdEncoding.EncodeToString(pub),',
+                '\t\t"installerSig":    base64.StdEncoding.EncodeToString(ed25519.Sign(priv, instSum[:])),',
+                '\t\t"badInstallerSig": base64.StdEncoding.EncodeToString(ed25519.Sign(otherPriv, instSum[:])),',
+                '\t\t"signature":       base64.StdEncoding.EncodeToString(ed25519.Sign(priv, archSum[:])),',
+                '\t\t"signature2":      base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(stmt))),',
+                '\t\t"badSignature2":   base64.StdEncoding.EncodeToString(ed25519.Sign(otherPriv, []byte(stmt))),',
+                "\t}",
+                "\t_ = json.NewEncoder(os.Stdout).Encode(out)",
+                "}",
+            ])
+            + "\n",
+            encoding="utf-8",
+        )
+        gen = subprocess.run(
+            ["go", "run", str(gen_src), ARCHIVE_BYTES.decode("ascii"), INSTALLER_BYTES.decode("ascii"), VERSION],
+            cwd=tmp_dir,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        sigs = json.loads(gen.stdout)
+
+        pub_file = tmp_dir / "test_publisher_key.txt"
+        pub_file.write_text(sigs["publicKey"] + "\n", encoding="utf-8")
+        overlay_file = tmp_dir / "overlay.json"
+        overlay_file.write_text(
+            json.dumps({
+                "Replace": {
+                    str(publish_release.REPO_ROOT / "desktop" / "internal" / "updateservice" / "publisher_key.txt"): str(
+                        pub_file
+                    ),
+                }
+            }),
+            encoding="utf-8",
+        )
+        exe_name = "verifyrelease.exe" if os.name == "nt" else "verifyrelease"
+        verify_bin = tmp_dir / exe_name
+        subprocess.run(
+            ["go", "build", "-overlay", str(overlay_file), "-o", str(verify_bin), "./desktop/cmd/verifyrelease"],
+            cwd=publish_release.REPO_ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        return verify_bin, sigs
+
+    def test_real_main_accepts_valid_signed_bundle_and_rejects_isolated_signature2_or_installer_sig_tampering(self):
+        with tempfile.TemporaryDirectory() as tool_tmp:
+            verify_bin, sigs = self._generate_test_signatures_and_overlay_binary(Path(tool_tmp))
+
+            def run_main_with_real_binary(
+                *,
+                signature2_value: str,
+                installer_sig_value: str,
+            ) -> tuple[object, FakeGitea]:
+                for child in self.release_dir.iterdir():
+                    child.unlink()
+                desc = descriptor(signature=sigs["signature"], signature2=signature2_value)
+                self.write_five_assets(four_assets(desc, installer_sig=installer_sig_value))
+                gitea = FakeGitea()
+                env = dict(os.environ)
+                env["GITEA_TOKEN"] = "synthetic-e2e-token"
+                with (
+                    mock.patch.dict(os.environ, env, clear=True),
+                    mock.patch.object(release_gate, "VERIFY_RELEASE_TOOL", (str(verify_bin),)),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    try:
+                        res: object = publish_release.main(
+                            ["--release-dir", str(self.release_dir), "--base-url", BASE_URL, "--repo", REPO],
+                            repo_root=self.root,
+                            client_factory=gitea.factory,
+                        )
+                    except SystemExit as err:
+                        res = str(err)
+                return res, gitea
+
+            # 1. 基线正例：两路真实签名均有效，完整通过真实 publish_release.main + verifyrelease 并完成原子发布。
+            ok_code, ok_gitea = run_main_with_real_binary(
+                signature2_value=sigs["signature2"],
+                installer_sig_value=sigs["installerSig"],
+            )
+            self.assertEqual(ok_code, 0, f"有效五件套应通过真实 verifyrelease 发布，实际失败：{ok_code}")
+            self.assertFalse(ok_gitea.releases[TAG]["draft"])
+
+            # 2. 独立篡改 signature2（.exe.sig 完好有效，SHA256SUMS 已重算一致）：
+            #    必须零远端请求退出，且错误明确指向 signature2，不得误报安装器签名错误。
+            sig2_err, sig2_gitea = run_main_with_real_binary(
+                signature2_value=sigs["badSignature2"],
+                installer_sig_value=sigs["installerSig"],
+            )
+            self.assertNotEqual(sig2_err, 0)
+            self.assertEqual(sig2_gitea.calls, [], "仅篡改 signature2 时不得发起任何远端调用")
+            self.assertIn("signature2", str(sig2_err))
+            self.assertNotIn(INSTALLER_SIG, str(sig2_err), "安装器 .exe.sig 完好时不得误报安装器签名错误")
+
+            # 3. 对照：独立篡改 .exe.sig（signature2 完好有效，SHA256SUMS 已重算一致）：
+            #    必须零远端请求退出，且错误明确指向 .exe.sig，不得误报 signature2 错误。
+            inst_err, inst_gitea = run_main_with_real_binary(
+                signature2_value=sigs["signature2"],
+                installer_sig_value=sigs["badInstallerSig"],
+            )
+            self.assertNotEqual(inst_err, 0)
+            self.assertEqual(inst_gitea.calls, [], "仅篡改 .exe.sig 时不得发起任何远端调用")
+            self.assertIn(INSTALLER_SIG, str(inst_err))
+            self.assertNotIn("signature2", str(inst_err), "signature2 完好时不得误报 signature2 错误")
 
     def test_real_verifyrelease_rejects_untrusted_signatures_before_any_remote_call(self):
         self.write_five_assets()

@@ -14,7 +14,14 @@ import shutil
 import subprocess
 import sys
 
-from release_gate import desktop_version, prepare_updater_changelog, updater_config_problems
+from release_gate import (
+    DESCRIPTOR,
+    archive_name,
+    desktop_version,
+    installer_name,
+    prepare_updater_changelog,
+    updater_config_problems,
+)
 
 MYGO_VERSION = "1.0.0-beta.15"
 """固定的 MyGo 版本：go.mod 的 tool 指令也钉在同一版本，升级要单独验证（ADR 0023）。"""
@@ -102,39 +109,20 @@ def check_private_key(root: Path) -> None:
 
 
 def require_signed_updater_outputs(out_dir: Path, version: str) -> None:
-    """--require-signing 构建后强制断言框架归档与 MyGo 格式更新描述均存在且非空。"""
-    archive = out_dir / f"kacha-{version}-{TARGET}.tar.gz"
+    """--require-signing 构建后只断言该阶段必要产物（框架归档与更新描述）存在且非空。
+
+    文件名复用 release_gate 的唯一定义；完整验签与字段核验统一交给 verifyrelease，不在构建阶段另立规则。
+    """
+    archive = out_dir / archive_name(version)
     if not archive.is_file() or archive.stat().st_size <= 0:
         raise SystemExit(
             f"正式签名构建没有产出非空更新归档 {archive.name}：请确认 MYGO_UPDATER_PRIVATE_KEY 已配置且 MyGo 完成签名"
         )
-    descriptor = out_dir / f"update-{TARGET}.json"
+    descriptor = out_dir / DESCRIPTOR
     if not descriptor.is_file() or descriptor.stat().st_size <= 0:
         raise SystemExit(
             f"正式签名构建没有产出非空更新描述 {descriptor.name}：请确认 MYGO_UPDATER_PRIVATE_KEY 已配置且 MyGo 完成签名"
         )
-    try:
-        manifest = json.loads(descriptor.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        raise SystemExit(f"更新描述 {descriptor.name} 不是有效 JSON：{error}") from error
-    if not isinstance(manifest, dict):
-        raise SystemExit(f"更新描述 {descriptor.name} 不是 JSON 对象")
-    if manifest.get("version") != version:
-        raise SystemExit(
-            f"更新描述 {descriptor.name} 的 version（{manifest.get('version')!r}）与构建版本 {version} 不一致"
-        )
-    url = manifest.get("url")
-    if not isinstance(url, str) or not url.strip():
-        raise SystemExit(f"更新描述 {descriptor.name} 缺少归档 url 字段（非 MyGo 格式）")
-    size = manifest.get("size")
-    actual_size = archive.stat().st_size
-    if type(size) is not int or size != actual_size:
-        raise SystemExit(
-            f"更新描述 {descriptor.name} 的 size（{size!r}）与归档 {archive.name} 字节数（{actual_size}）不一致"
-        )
-    sig2 = manifest.get("signature2")
-    if not isinstance(sig2, str) or not sig2.strip():
-        raise SystemExit(f"更新描述 {descriptor.name} 缺少 MyGo signature2 字段")
 
 
 def main() -> int:
@@ -181,7 +169,7 @@ def main() -> int:
     exe = root / output / "Kacha.exe"
     if not exe.exists():
         raise SystemExit(f"构建没有产出 {exe}")
-    installer = root / output / f"kacha-setup-{version}-amd64.exe"
+    installer = root / output / installer_name(version)
     if not args.debug and not installer.exists():
         raise SystemExit(f"正式构建没有产出当前用户安装器 {installer}")
     if args.require_signing:

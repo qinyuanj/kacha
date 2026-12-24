@@ -12,7 +12,14 @@ TARGET = "windows-amd64"
 DESCRIPTOR = f"update-{TARGET}.json"
 CHECKSUMS = "SHA256SUMS"
 VERIFY_RELEASE_TOOL = ("go", "run", "./desktop/cmd/verifyrelease")
-_FORMAL_VERSION_RE = re.compile(r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$")
+FORMAL_VERSION_RE = re.compile(r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$")
+
+
+def ensure_formal_version(version: str) -> str:
+    """在组装任何资产路径或请求 tag 前校验正式版本号 X.Y.Z。"""
+    if not isinstance(version, str) or not FORMAL_VERSION_RE.fullmatch(version):
+        raise SystemExit(f"正式版本号必须是 X.Y.Z 格式（无 v 前缀与预发布后缀），当前是 {version!r}")
+    return version
 
 CHANGELOG = Path("docs") / "release" / "changelog.md"
 CHANGELOG_GROUPS = ("新增", "改进", "修复")
@@ -434,6 +441,7 @@ def verify_release_bundle(
     返回字典的顺序即上传顺序（update-windows-amd64.json 严格最后）。调用方上传与读回核对只能用这份快照，
     不得再重读磁盘文件（防预检后替换文件的 TOCTOU）。所有哈希、签名、JSON 与说明校验由 Go verifyrelease 完成。
     """
+    version = ensure_formal_version(version)
     names = five_release_asset_names(version)
     limits = {
         archive_name(version): MAX_PACKAGE_BYTES,

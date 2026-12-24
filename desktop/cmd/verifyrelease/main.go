@@ -28,12 +28,10 @@ const (
 	maxChecksumsBytes = 64 << 10
 	maxSigFileBytes   = 64 << 10
 	maxChangelogBytes = 4 << 20
-	maxReleaseHistory = 20 // MyGo internal/update/changelog.go 的 maxReleaseHistory
 )
 
 var (
 	formalVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
-	historyVerPattern    = regexp.MustCompile(`^\S+$`)
 	sha256HexPattern     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	h1LinePattern        = regexp.MustCompile(`(?m)^#\s+\S`)
 )
@@ -201,11 +199,12 @@ func verifyReleaseDir(keyText, dir, expectedVersion, changelogPath string) error
 	var sigErrs []error
 
 	// 验签 1：NSIS 安装器 .exe.sig（Ed25519 对安装器 SHA-256 摘要签名）。
-	// signrelease 写出的文件末尾带一个换行符，去掉行尾换行后必须是 canonical base64（无任何空白）。
-	installerSigText := strings.TrimSuffix(string(sigBytes), "\n")
-	installerSigText = strings.TrimSuffix(installerSigText, "\r")
-	if sig, ok := canonicalSignature(installerSigText); !ok || !ed25519.Verify(key, installerDigest[:], sig) {
-		sigErrs = append(sigErrs, fmt.Errorf("安装器签名 %s 不是这份安装器的发布者签名（或非 canonical base64）", sigName))
+	// 严格约定与 signrelease 写出的字节格式一致：恰好 <canonical base64>\n（单一 LF 行尾，无 CRLF/多空行/缺换行）。
+	rawSig := string(sigBytes)
+	if !strings.HasSuffix(rawSig, "\n") {
+		sigErrs = append(sigErrs, fmt.Errorf("安装器签名 %s 行尾不符合约定（必须为单一 LF 换行）", sigName))
+	} else if sig, ok := canonicalSignature(rawSig[:len(rawSig)-1]); !ok || !ed25519.Verify(key, installerDigest[:], sig) {
+		sigErrs = append(sigErrs, fmt.Errorf("安装器签名 %s 不是这份安装器的发布者签名（或内容/行尾非 canonical base64+LF）", sigName))
 	}
 
 	// 验签 2：更新描述 signature2（原样字段、不 TrimSpace，canonical base64 + mygo-update-file-2 声明）。
@@ -242,17 +241,17 @@ func validateManifestShape(m manifest) error {
 	if len(m.Deltas) > 0 {
 		return errors.New("更新描述格式不合法：deltas 非空；Kacha 发布只允许经 signature2 验证的全量归档（kind=archive, from 为空）")
 	}
-	if len(m.Changelog) > maxReleaseHistory {
-		return fmt.Errorf("更新描述格式不合法：changelog 历史条数 %d 超过 MyGo 上限 %d", len(m.Changelog), maxReleaseHistory)
-	}
-	for i, item := range m.Changelog {
-		if item.Version == "" || !historyVerPattern.MatchString(item.Version) || strings.TrimSpace(item.Notes) == "" {
-			return fmt.Errorf("更新描述格式不合法：changelog 第 %d 项缺少合法 version 或非空 notes", i)
-		}
+	// Kacha 构建前从 changelog.md 派生仅含当前版本一节的 updater-changelog.md，
+	// 按钉版 MyGo update.ReleaseNotes 计算出的 history 必为空，故原生 MyGo 清单不会带非空 changelog 历史。
+	if len(m.Changelog) != 0 {
+		return errors.New("更新描述格式不合法：changelog 历史必须为空或缺省（派生说明只含当前版本一节）")
 	}
 	if m.Date != "" {
-		if _, err := time.Parse(time.RFC3339, m.Date); err != nil {
-			return fmt.Errorf("更新描述格式不合法：date 不是 RFC3339 时间：%w", err)
+		t, err := time.Parse(time.RFC3339, m.Date)
+		// MyGo 写出的 Date 固定是 time.Now().UTC().Format(time.RFC3339)（如 2026-12-24T14:35:00Z）：
+		// 校验解析后的规范表示与原串逐字节一致，拒绝 +08:00、+00:00、小数秒或非 UTC 偏移形态。
+		if err != nil || t.UTC().Format(time.RFC3339) != m.Date {
+			return fmt.Errorf("更新描述格式不合法：date %q 不是 MyGo 规范的 UTC RFC3339 时间（YYYY-MM-DDTHH:MM:SSZ）", m.Date)
 		}
 	}
 	return nil
@@ -291,34 +290,74 @@ func validateManifestNotes(notes, version, changelogPath string) error {
 	if !ok {
 		return fmt.Errorf("派生更新说明 %s 缺少「## %s」标题或非空正文节", changelogPath, version)
 	}
-	if strings.ReplaceAll(notes, "\r\n", "\n") != sectionBody {
-		return fmt.Errorf("更新描述 notes 与派生说明 %s 的「## %s」节正文不一致（MyGo 原生 notes 不含标题行）", changelogPath, version)
+	if notes != sectionBody {
+		return fmt.Errorf("更新描述 notes 与派生说明 %s 的「## %s」节正文（LF 行尾）不一致（MyGo 原生 notes 不含标题行）", changelogPath, version)
 	}
 	return nil
 }
 
+// extractH2Section 按钉版 MyGo internal/update/changelog.go 的 ReleaseNotes 解析规则提取
+// 「## <version>」节正文：识别 ``` / ~~~ 代码围栏（围栏内的 ## 标题不算）、支持 ## [1.2.0] 或带后缀标题，
+// 输出统一使用 LF 行尾（strings.ReplaceAll(changelog, "\\r\\n", "\\n")）。
 func extractH2Section(changelog, version string) (string, bool) {
 	text := strings.ReplaceAll(changelog, "\r\n", "\n")
-	lines := strings.Split(text, "\n")
-	start := -1
-	for i, line := range lines {
-		if !strings.HasPrefix(line, "## ") {
-			continue
+	version = strings.TrimPrefix(version, "v")
+	notes := ""
+	start, pos := 0, 0
+	found := false
+	section := ""
+	save := func(end int) {
+		if section == "" {
+			return
 		}
-		if start >= 0 {
-			body := strings.TrimSpace(strings.Join(lines[start:i], "\n"))
-			return body, body != ""
-		}
-		fields := strings.Fields(strings.TrimSpace(line[3:]))
-		if len(fields) > 0 && strings.TrimPrefix(fields[0], "v") == version {
-			start = i + 1
+		body := strings.TrimSpace(text[start:end])
+		if section == version && !found {
+			notes, found = body, true
 		}
 	}
-	if start < 0 {
-		return "", false
+	var fence byte
+	var width int
+	for line := range strings.Lines(text) {
+		mark, count, tail := changelogFence(line)
+		switch {
+		case width > 0:
+			if mark == fence && count >= width && strings.TrimSpace(tail) == "" {
+				width = 0
+			}
+		case count >= 3 && (mark != '`' || !strings.Contains(tail, "`")):
+			fence, width = mark, count
+		case strings.HasPrefix(line, "## "):
+			save(pos)
+			section = ""
+			if fields := strings.Fields(line[3:]); len(fields) != 0 {
+				section = strings.TrimPrefix(headingVersion(fields[0]), "v")
+			}
+			start = pos + len(line)
+		}
+		pos += len(line)
 	}
-	body := strings.TrimSpace(strings.Join(lines[start:], "\n"))
-	return body, body != ""
+	save(pos)
+	return notes, found && notes != ""
+}
+
+// changelogFence 与 MyGo internal/update/changelog.go 的同名函数逻辑一致（最多 3 个前导空格的 ``` 或 ~~~ 围栏）。
+func changelogFence(line string) (mark byte, width int, tail string) {
+	rest := strings.TrimLeft(line, " ")
+	if len(line)-len(rest) > 3 || len(rest) == 0 || (rest[0] != '`' && rest[0] != '~') {
+		return 0, 0, ""
+	}
+	mark = rest[0]
+	for width < len(rest) && rest[width] == mark {
+		width++
+	}
+	return mark, width, rest[width:]
+}
+
+func headingVersion(s string) string {
+	if rest, ok := strings.CutPrefix(s, "["); ok {
+		s, _, _ = strings.Cut(rest, "]")
+	}
+	return s
 }
 
 func verifyChecksumsStrict(text string, hashes map[string][]byte) error {

@@ -294,18 +294,29 @@ func TestVerifyReleaseDirRejectsInstallerAndSignature2Tampering(t *testing.T) {
 		})
 	}
 
-	t.Run("installer_sig_with_trailing_space_rejected", func(t *testing.T) {
-		fb := newValidFixture(t, "1.9.7")
-		sum := sha256.Sum256(fb.installerData)
-		good := base64.StdEncoding.EncodeToString(ed25519.Sign(fb.priv, sum[:]))
-		_ = os.WriteFile(filepath.Join(fb.dir, fb.sigName), []byte(good+" \n"), 0o644)
-		writeChecksums(t, fb.dir, []string{fb.archiveName, fb.descName, fb.installerName, fb.sigName})
-		if err := verifyReleaseDir(fb.keyText, fb.dir, fb.version, fb.changelogPath); err == nil {
-			t.Fatalf(".exe.sig 带多余空白时必须拒绝")
-		} else if !strings.Contains(err.Error(), ".sig") {
-			t.Fatalf("应指向 .exe.sig 错误：%v", err)
-		}
-	})
+	for _, tc := range []struct {
+		name string
+		raw  func(good string) string
+	}{
+		{"trailing_space", func(good string) string { return good + " \n" }},
+		{"crlf_line_ending", func(good string) string { return good + "\r\n" }},
+		{"bare_cr_line_ending", func(good string) string { return good + "\r" }},
+		{"double_lf_line_ending", func(good string) string { return good + "\n\n" }},
+		{"missing_trailing_lf", func(good string) string { return good }},
+	} {
+		t.Run("installer_sig_"+tc.name+"_rejected", func(t *testing.T) {
+			fb := newValidFixture(t, "1.9.7")
+			sum := sha256.Sum256(fb.installerData)
+			good := base64.StdEncoding.EncodeToString(ed25519.Sign(fb.priv, sum[:]))
+			_ = os.WriteFile(filepath.Join(fb.dir, fb.sigName), []byte(tc.raw(good)), 0o644)
+			writeChecksums(t, fb.dir, []string{fb.archiveName, fb.descName, fb.installerName, fb.sigName})
+			if err := verifyReleaseDir(fb.keyText, fb.dir, fb.version, fb.changelogPath); err == nil {
+				t.Fatalf(".exe.sig 非约定行尾（%s）时必须拒绝", tc.name)
+			} else if !strings.Contains(err.Error(), ".sig") {
+				t.Fatalf("应指向 .exe.sig 错误：%v", err)
+			}
+		})
+	}
 }
 
 func writeRawManifestAndSums(t *testing.T, fb fixtureBundle, raw string) {
@@ -359,6 +370,24 @@ func TestVerifyReleaseDirUsesStrictJSONAlignedWithNativeUpdater(t *testing.T) {
 		},
 		"appImage_non_null": func(compact string) string {
 			return `{"appImage":{"url":"https://updates.kacha.invalid/a","size":1,"signature":"x"},` + compact[1:]
+		},
+		"changelog_non_empty_history": func(compact string) string {
+			return `{"changelog":[{"version":"1.4.0","notes":"- 旧版本说明"}],` + compact[1:]
+		},
+		"date_offset_non_utc": func(compact string) string {
+			return `{"date":"2026-12-24T14:35:00+08:00",` + compact[1:]
+		},
+		"date_plus_zero_offset": func(compact string) string {
+			return `{"date":"2026-12-24T14:35:00+00:00",` + compact[1:]
+		},
+		"date_fractional_seconds": func(compact string) string {
+			return `{"date":"2026-12-24T14:35:00.123Z",` + compact[1:]
+		},
+		"date_space_separator": func(compact string) string {
+			return `{"date":"2026-12-24 14:35:00Z",` + compact[1:]
+		},
+		"date_invalid_text": func(compact string) string {
+			return `{"date":"not-a-date",` + compact[1:]
 		},
 	}
 	for name, makeRaw := range cases {
@@ -511,6 +540,88 @@ func TestVerifyReleaseDirChecksExpectedVersionSizeAndURL(t *testing.T) {
 			t.Fatalf("描述 url 未指向当前版本归档必须拒绝")
 		}
 	})
+}
+
+func TestVerifyReleaseDirAcceptsMyGoCanonicalUTCDate(t *testing.T) {
+	fb := newValidFixture(t, "1.9.7")
+	archSum := sha256.Sum256(fb.archiveData)
+	fb.writeManifestAndSums(t, map[string]any{
+		"version":    fb.version,
+		"date":       "2026-12-24T14:35:00Z",
+		"url":        "https://updates.kacha.invalid/updates/" + fb.archiveName,
+		"size":       len(fb.archiveData),
+		"signature2": signArchiveStatement(fb.priv, "app.kacha.desktop", "archive", "windows-amd64", fb.version, "", archSum[:]),
+		"notes":      "### 新增\n\n- 支持五件套双验签。",
+	})
+	if err := verifyReleaseDir(fb.keyText, fb.dir, fb.version, fb.changelogPath); err != nil {
+		t.Fatalf("MyGo time.Now().UTC().Format(time.RFC3339) 输出必须验过：%v", err)
+	}
+}
+
+func TestVerifyReleaseDirStrictSHA256SUMSEntries(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mod  func(sums string, names []string) string
+	}{
+		{"duplicate_entry", func(sums string, names []string) string {
+			line := ""
+			for _, l := range strings.Split(sums, "\n") {
+				if strings.HasSuffix(l, "  "+names[0]) {
+					line = l
+				}
+			}
+			return sums + line + "\n"
+		}},
+		{"missing_entry", func(sums string, names []string) string {
+			lines := []string{}
+			for _, l := range strings.Split(sums, "\n") {
+				if l != "" && !strings.HasSuffix(l, "  "+names[1]) {
+					lines = append(lines, l)
+				}
+			}
+			return strings.Join(lines, "\n") + "\n"
+		}},
+		{"uppercase_hex", func(sums string, names []string) string {
+			lines := strings.Split(sums, "\n")
+			for i, l := range lines {
+				if strings.HasSuffix(l, "  "+names[0]) {
+					lines[i] = strings.ToUpper(l[:64]) + l[64:]
+				}
+			}
+			return strings.Join(lines, "\n")
+		}},
+		{"binary_star_separator", func(sums string, names []string) string {
+			return strings.Replace(sums, "  "+names[0], " *"+names[0], 1)
+		}},
+		{"single_space_separator", func(sums string, names []string) string {
+			return strings.Replace(sums, "  "+names[0], " "+names[0], 1)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fb := newValidFixture(t, "1.9.7")
+			p := filepath.Join(fb.dir, "SHA256SUMS")
+			raw, _ := os.ReadFile(p)
+			names := []string{fb.archiveName, fb.descName, fb.installerName, fb.sigName}
+			_ = os.WriteFile(p, []byte(tc.mod(string(raw), names)), 0o644)
+			if err := verifyReleaseDir(fb.keyText, fb.dir, fb.version, fb.changelogPath); err == nil {
+				t.Fatalf("SHA256SUMS %s 必须拒绝", tc.name)
+			} else if !strings.Contains(err.Error(), "SHA256SUMS") {
+				t.Fatalf("错误应明确指向 SHA256SUMS：%v", err)
+			}
+		})
+	}
+}
+
+func TestExtractH2SectionFollowsMyGoHeadingAndFenceSemantics(t *testing.T) {
+	text := "前置说明\n\n```markdown\n## 9.9.9\n\n- 代码围栏里的标题不是版本节\n```\n\n## [1.9.7] (2026-12-24)\n\n### 新增\n\n- 带方括号与日期的标题。\n\n## 1.9.6\n\n### 修复\n\n- 上一版。\n"
+	body, ok := extractH2Section(text, "1.9.7")
+	if !ok {
+		t.Fatal("MyGo 支持 ## [1.9.7] 带方括号/后缀的标题")
+	}
+	want := "### 新增\n\n- 带方括号与日期的标题。"
+	if body != want {
+		t.Fatalf("sectionBody = %q, want %q", body, want)
+	}
 }
 
 // 内置公钥为空：拒绝，并且文案要给出下一步——把私钥推导出的公钥写进内置公钥文件。

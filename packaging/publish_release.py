@@ -33,6 +33,7 @@ from release_gate import (  # noqa: E402
     DESCRIPTOR,
     VERIFY_RELEASE_TOOL,
     desktop_version,
+    ensure_formal_version,
     release_notes_section,
     verify_release_bundle,
 )
@@ -138,29 +139,58 @@ class GiteaClient:
         except urllib.error.URLError as error:
             raise GiteaError(f"无法连接 Gitea（{self._api}{path}）：{error.reason}") from error
 
+    @staticmethod
+    def _parse_json_object(raw: bytes, context: str) -> dict:
+        if not raw.strip():
+            raise GiteaError(f"Gitea 返回的{context}响应为空，状态不明")
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise GiteaError(f"Gitea 返回的{context}不是有效 JSON，状态不明：{error}") from error
+        if not isinstance(parsed, dict):
+            raise GiteaError(f"Gitea 返回的{context}不是 JSON 对象，状态不明")
+        return parsed
+
     def _json(self, method: str, path: str, **kwargs: object) -> tuple[int, object]:
         status, body = self._request(method, path, **kwargs)  # type: ignore[arg-type]
-        return status, json.loads(body) if body else {}
+        if not body:
+            return status, {}
+        try:
+            return status, json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise GiteaError(f"Gitea 响应不是有效 JSON（{method} {path}）：{error}") from error
 
     def release_for_tag(self, tag: str) -> dict | None:
         """按 tag 查询发行（含草稿）。
 
         Gitea 28.4.0 对持有 release 写权限 token 的凭据支持通过 GET /releases/tags/{tag} 直接查到 draft；
-        明确 404 才视为不存在，其他 API 异常直接报错（状态不明时绝不猜测草稿列表）。
+        仅允许 HTTP 200（合法 JSON 对象且 tag_name/id/draft 完整）或明确 HTTP 404，
+        其他任何 2xx（如 201/204）或响应格式异常一律抛 GiteaError。
         """
-        status, body = self._json("GET", f"/releases/tags/{tag}", allow_404=True)
+        status, raw = self._request("GET", f"/releases/tags/{tag}", allow_404=True)
         if status == 404:
             return None
-        if not isinstance(body, dict):
-            raise GiteaError(f"Gitea 返回的发行 {tag} 数据格式异常，状态不明")
-        if body.get("tag_name") not in (None, tag):
+        if status != 200:
+            raise GiteaError(f"查询发行 {tag} 返回非预期状态码 HTTP {status}，状态不明")
+        body = self._parse_json_object(raw, f"发行 {tag}")
+        if body.get("tag_name") != tag:
             raise GiteaError(f"Gitea 返回的发行 tag（{body.get('tag_name')!r}）与请求 {tag} 不一致，状态不明")
+        release_id = body.get("id")
+        if type(release_id) is not int or release_id <= 0 or type(body.get("draft")) is not bool:
+            raise GiteaError(f"Gitea 返回的发行 {tag} 缺少正整数 id 或布尔 draft 字段，状态不明")
         return body
 
     def tag_exists(self, tag: str) -> bool:
-        """查询远端仓库 tag 是否存在：200 为 True、明确 404 为 False，其余任何异常均抛 GiteaError。"""
-        status, _ = self._request("GET", f"/tags/{tag}", allow_404=True)
-        return status == 200
+        """查询远端仓库 tag 是否存在：仅允许 HTTP 200（有效 tag JSON）或明确 404，其余一律抛 GiteaError。"""
+        status, raw = self._request("GET", f"/tags/{tag}", allow_404=True)
+        if status == 404:
+            return False
+        if status != 200:
+            raise GiteaError(f"查询 tag {tag} 返回非预期状态码 HTTP {status}，状态不明")
+        body = self._parse_json_object(raw, f"tag {tag}")
+        if body.get("name") != tag:
+            raise GiteaError(f"Gitea 返回的 tag 名称（{body.get('name')!r}）与请求 {tag} 不一致，状态不明")
+        return True
 
     def create_release(
         self, tag: str, name: str, body: str, *, draft: bool = True, prerelease: bool = False
@@ -297,6 +327,7 @@ def verify_remote_assets(api: ReleaseApi, release_id: int, expected: Mapping[str
 
 
 def publish(api: ReleaseApi, version: str, body: str, snapshot: Mapping[str, bytes]) -> None:
+    version = ensure_formal_version(version)
     tag = f"v{version}"
     existing = api.release_for_tag(tag)
     if existing is not None and existing.get("draft") is not True:
@@ -307,12 +338,15 @@ def publish(api: ReleaseApi, version: str, body: str, snapshot: Mapping[str, byt
         )
 
     # draft=true 不能证明从未公开：以远端 tag 存在性区分「从未公开的草稿」与「曾公开后转回 draft 的版本」。
-    # 只有明确 404（tag_exists 返回 False）才可继续；已存在 tag 或查询异常一律在任何远端写操作前拒绝。
-    if api.tag_exists(tag):
+    # 只有明确 404（tag_exists 返回 False）才可继续；已存在 tag 或查询异常/状态不明一律在任何远端写操作前拒绝。
+    tag_present = api.tag_exists(tag)
+    if tag_present is True:
         raise SystemExit(
             f"发行标签 {tag} 在远端仓库已存在：无论是既有 tag 无 release，还是曾公开后撤回为草稿，"
             f"均禁止在 {tag} 上修改附件或静默创建发布；请以新版本号重新发版"
         )
+    if tag_present is not False:
+        raise SystemExit(f"发行标签 {tag} 状态不明（返回 {tag_present!r}）；拒绝发起任何远端写操作")
 
     if existing is None:
         release = api.create_release(tag, version, body, draft=True, prerelease=False)
@@ -365,7 +399,7 @@ def main(
     token = os.environ.get("GITEA_TOKEN", "").strip()
     if not token:
         raise SystemExit("缺少环境变量 GITEA_TOKEN：发布脚本只从环境变量读取 token")
-    version = desktop_version(repo_root)
+    version = ensure_formal_version(desktop_version(repo_root))
     release_dir = Path(args.release_dir)
     snapshot = collect_assets(release_dir, version, repo_root=repo_root)
     body = release_body(repo_root, version)

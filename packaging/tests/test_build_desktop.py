@@ -513,7 +513,6 @@ class RequireSigningTest(unittest.TestCase):
             ("empty", "ok", "kacha-0.1.0-windows-amd64.tar.gz"),
             ("ok", "missing", "update-windows-amd64.json"),
             ("ok", "empty", "update-windows-amd64.json"),
-            ("ok", "legacy", "signature2"),
         ):
             with self.subTest(archive=archive, manifest=manifest), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
