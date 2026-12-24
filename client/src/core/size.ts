@@ -30,15 +30,25 @@ export function ratiosForSizeTier(rule: SizeRule, tier: string): string[] {
   return Object.keys(rule.tiers[tier] ?? {});
 }
 
+const isPositiveInt = (n: number): boolean => Number.isInteger(n) && n > 0;
+
+function withinEdgeRange(range: PixelRange, width: number, height: number): boolean {
+  const minEdge = range.min_edge ?? 0;
+  const maxEdge = range.max_edge ?? Infinity;
+  return width >= minEdge && height >= minEdge && width <= maxEdge && height <= maxEdge;
+}
+
+function withinAspectRange(range: PixelRange, ratio: number): boolean {
+  return (range.min_aspect_ratio === null || ratio >= range.min_aspect_ratio) && (range.max_aspect_ratio === null || ratio <= range.max_aspect_ratio);
+}
+
 export function withinPixelRange(range: PixelRange, width: number, height: number): boolean {
-  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) return false;
+  if (!isPositiveInt(width) || !isPositiveInt(height) || !withinEdgeRange(range, width, height)) return false;
   const total = width * height;
-  const ratio = width / height;
   return (
     (range.min_total_pixels === null || total >= range.min_total_pixels) &&
     (range.max_total_pixels === null || total <= range.max_total_pixels) &&
-    (range.min_aspect_ratio === null || ratio >= range.min_aspect_ratio) &&
-    (range.max_aspect_ratio === null || ratio <= range.max_aspect_ratio)
+    withinAspectRange(range, width / height)
   );
 }
 
@@ -98,20 +108,36 @@ const trimmed = (n: number) => String(Number(n.toFixed(2)));
 /** 宽 / 高 →「N:1」或「1:N」，保留两位小数。 */
 const unitRatio = (value: number) => (value >= 1 ? `${trimmed(value)}:1` : `1:${trimmed(1 / value)}`);
 
+/** 无参考图时的自动比例：优先当前档可解析的 1:1，当前档不支持时回落该档首个预设（无预设再退回 1:1）。 */
+function fallbackAutoRatio(rule: SizeRule, tier: string): { ratio: string; limited: boolean } {
+  if (resolveSize(rule, { tier, ratio: "1:1", width: null, height: null }) !== null) return { ratio: "1:1", limited: false };
+  return { ratio: ratiosForSizeTier(rule, tier)[0] ?? "1:1", limited: false };
+}
+
+/** 按 custom 宽高比上下限钳制原始比例，并返回是否发生钳制。 */
+function clampRatioToCustom(rule: SizeRule, raw: number): { value: number; limited: boolean } {
+  const value = Math.min(Math.max(raw, rule.custom?.min_aspect_ratio ?? 0), rule.custom?.max_aspect_ratio ?? Infinity);
+  return { value, limited: value !== raw };
+}
+
+const presetDistance = (value: number, preset: string): number => Math.abs(value / (ratioValue(preset) ?? Infinity) - 1);
+
+/** 在候选预设中找相对距离最接近 value 的一项（列表为空时为 null）。 */
+function nearestPreset(presets: string[], value: number): string | null {
+  return presets.reduce<string | null>((best, p) => (best === null || presetDistance(value, p) < presetDistance(value, best) ? p : best), null);
+}
+
 /**
  * 由跟随图片的像素宽高推测宽高比：先钳制到模型的 custom 宽高比上下限，再在 ±3% 内吸附到预设，否则保留原始 W:H。
- * source = null（没有参考图）为 1:1。
+ * source = null（没有参考图）优先为 1:1；当前分辨率档解析不出 1:1 时回落到该档首个预设，保证尺寸可解析。
  */
 export function inferRatio(rule: SizeRule, tier: string, source: [number, number] | null): { ratio: string; limited: boolean } {
-  if (!source || !(source[0] > 0) || !(source[1] > 0)) return { ratio: "1:1", limited: false };
-  const raw = source[0] / source[1];
-  const value = Math.min(Math.max(raw, rule.custom?.min_aspect_ratio ?? 0), rule.custom?.max_aspect_ratio ?? Infinity);
-  const limited = value !== raw;
-  const distance = (preset: string) => Math.abs(value / (ratioValue(preset) ?? Infinity) - 1);
+  if (!source || !(source[0] > 0) || !(source[1] > 0)) return fallbackAutoRatio(rule, tier);
+  const { value, limited } = clampRatioToCustom(rule, source[0] / source[1]);
   // 没有 custom 范围的模型发不了非预设像素，只能落在当前分辨率档的预设上。
   const presets = rule.custom === null ? ratiosForSizeTier(rule, tier) : presetRatios(rule, tier);
-  const nearest = presets.reduce<string | null>((best, p) => (best === null || distance(p) < distance(best) ? p : best), null);
-  if (nearest !== null && (distance(nearest) <= RATIO_SNAP_TOLERANCE + 1e-9 || rule.custom === null)) return { ratio: nearest, limited };
+  const nearest = nearestPreset(presets, value);
+  if (nearest !== null && (presetDistance(value, nearest) <= RATIO_SNAP_TOLERANCE + 1e-9 || rule.custom === null)) return { ratio: nearest, limited };
   if (limited) return { ratio: unitRatio(value), limited };
   const [w, h] = source.map(Math.round);
   const g = gcd(w, h) || 1;
@@ -130,9 +156,9 @@ export function manualSizeSpec(spec: SizeSpec, ratio: string | null = spec.ratio
   return { ...rest, ratio };
 }
 
-/** 换分辨率档：自动宽高比只换档（随画板变更当场按新档重算）；手动的宽高比在新档下能换算则保留，否则取新档的第一个预设。 */
+/** 换分辨率档：自动宽高比立即按新档重算（保证新档可解析）；手动的宽高比在新档下能换算则保留，否则取新档的第一个预设。 */
 export function withSizeTier(rule: SizeRule, spec: SizeSpec, tier: string): SizeSpec {
-  if (isAutoRatio(spec)) return { ...spec, tier };
+  if (isAutoRatio(spec)) return autoSizeSpec(rule, tier, spec.auto_ratio?.image ?? null, spec.auto_ratio?.source ?? null, spec);
   const next = { ...spec, tier, width: null, height: null };
   return resolveSize(rule, next) !== null ? next : { ...next, ratio: ratiosForSizeTier(rule, tier)[0] ?? null };
 }
@@ -176,24 +202,45 @@ export function ratioRangeText(rule: SizeRule): string | null {
   return `${min === null ? "不限" : unitRatio(min)}–${max === null ? "不限" : unitRatio(max)}`;
 }
 
+/** 目标比例 value 下贴近档基准面积与 custom 边长/总像素边界的候选基准面积（去重）。 */
+function candidateAreas(custom: PixelRange, baseArea: number, value: number): number[] {
+  const areas = new Set<number>([baseArea]);
+  if (custom.max_edge != null) areas.add((custom.max_edge * custom.max_edge) / value).add(custom.max_edge * custom.max_edge * value);
+  if (custom.min_edge != null) areas.add((custom.min_edge * custom.min_edge) / value).add(custom.min_edge * custom.min_edge * value);
+  if (custom.min_total_pixels !== null) areas.add(custom.min_total_pixels);
+  if (custom.max_total_pixels !== null) areas.add(custom.max_total_pixels);
+  return [...areas];
+}
+
+const stepOffsets = (ideal: number): number[] =>
+  [-3, -2, -1, 0, 1, 2, 3].map((d) => (Math.round(ideal / PIXEL_STEP) + d) * PIXEL_STEP).filter((n) => n > 0);
+
+/** 在贴近 value 的比例下权衡贴近目标档基准面积 area 的程度（值越小越优）。 */
+function pixelCandidateCost(width: number, height: number, value: number, area: number): number {
+  return 10 * Math.abs(Math.log(width / height / value)) + Math.abs(Math.log((width * height) / area));
+}
+
 /**
  * 非预设宽高比换算成像素：目标面积取该分辨率档 1:1 的面积（没有 1:1 取第一个宽高比的），宽高取整到 16 的倍数，
  * 且落在 custom 的总像素与宽高比范围内；在理想值附近的候选里优先贴近宽高比，其次贴近面积。
+ * 除档基准面积外，也按 custom 边长与总像素上下限推导候选基准面积，避免极端比例下所有 16 倍数候选都越界。
  */
 function pixelsForRatio(rule: SizeRule, tier: string, value: number): { width: number; height: number } | null {
   const base = rule.tiers[tier]?.["1:1"] ?? Object.values(rule.tiers[tier] ?? {})[0];
   if (!base || rule.custom === null) return null;
+  const custom = rule.custom;
   const area = base[0] * base[1];
-  const steps = (ideal: number) => [-3, -2, -1, 0, 1, 2, 3].map((d) => (Math.round(ideal / PIXEL_STEP) + d) * PIXEL_STEP).filter((n) => n > 0);
   let best: { width: number; height: number; cost: number } | null = null;
-  for (const width of steps(Math.sqrt(area * value))) {
-    for (const height of steps(Math.sqrt(area / value))) {
-      if (!withinPixelRange(rule.custom, width, height)) continue;
-      const cost = 10 * Math.abs(Math.log(width / height / value)) + Math.abs(Math.log((width * height) / area));
-      if (best === null || cost < best.cost) best = { width, height, cost };
+  for (const candidateArea of candidateAreas(custom, area, value)) {
+    for (const width of stepOffsets(Math.sqrt(candidateArea * value))) {
+      for (const height of stepOffsets(Math.sqrt(candidateArea / value))) {
+        if (!withinPixelRange(custom, width, height)) continue;
+        const cost = pixelCandidateCost(width, height, value, area);
+        if (best === null || cost < best.cost) best = { width, height, cost };
+      }
     }
   }
-  return best && { width: best.width, height: best.height };
+  return best ? { width: best.width, height: best.height } : null;
 }
 
 /** 宽高比的显示文本：预设与「N:1」原样，其余显示为「≈1.43:1」。 */
@@ -203,7 +250,7 @@ export function ratioText(rule: SizeRule, ratio: string): string {
   return `≈${unitRatio(value)}`;
 }
 
-/** 宽高比下拉里「自动」项的文本：自动（16:9 · 图1，已限制）；没有参考图为 自动（1:1）。 */
+/** 宽高比下拉里「自动」项的文本：自动（16:9 · 图1，已限制）；没有参考图为 自动（当前回落比例）。 */
 export function autoRatioLabel(rule: SizeRule, spec: SizeSpec): string {
   const auto = spec.auto_ratio;
   const ratio = ratioText(rule, spec.ratio ?? "1:1");

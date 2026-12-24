@@ -2,7 +2,7 @@
 // 路径、载荷与出图解析全部来自 contracts/fixtures 实测夹具；生成请求只发一次，不重发、不用幂等键、不查任务。
 // HTTP 由调用方注入（壳里是浏览器原生 fetch，测试里是夹具回放）。
 // 发什么由发送计划（sendPlan.ts）决定；这里只把发送文本与原生负向放进请求体。
-import { withinPixelRange } from "./size";
+import { PIXEL_STEP, withinPixelRange } from "./size";
 import { inputImageRuleOf, isSupported, layerMaxImagesRuleOf, maxReferencesOf, textRecognitionSupported, transparentRuleOf, workflowFor, type ModelCapability } from "./capabilities";
 import { errorText } from "./errors";
 import { imageRuleViolations } from "./imageRule";
@@ -473,10 +473,15 @@ function assertMossTextOnly(input: GenerationInput): void {
 }
 
 function mossSizeText(model: ModelCapability, size: { width: number; height: number }): string | null {
-  for (const ratios of Object.values(model.workflows.text_to_image.size_rule.tiers)) {
+  const rule = model.workflows.text_to_image.size_rule;
+  for (const ratios of Object.values(rule.tiers)) {
     for (const [w, h] of Object.values(ratios)) {
       if (w === size.width && h === size.height) return `${w}x${h}`;
     }
+  }
+  // custom 非空时接受满足官方边界（16 倍数、边长与总像素范围）的非预设尺寸，与 size.ts resolveSize 口径一致
+  if (rule.custom !== null && size.width % PIXEL_STEP === 0 && size.height % PIXEL_STEP === 0 && withinPixelRange(rule.custom, size.width, size.height)) {
+    return `${size.width}x${size.height}`;
   }
   return null;
 }
@@ -484,7 +489,7 @@ function mossSizeText(model: ModelCapability, size: { width: number; height: num
 const buildMossImagesGenerations: RequestShape["build"] = (input) => {
   assertMossTextOnly(input);
   const size = mossSizeText(input.model, input.size);
-  if (size === null) throw new GatewayError("config", "MOSS 生成尺寸不在模型尺寸表内");
+  if (size === null) throw new GatewayError("config", "MOSS 生成尺寸不在模型允许尺寸范围内");
   return {
     path: TEXT_TO_IMAGE_PATH,
     body: {

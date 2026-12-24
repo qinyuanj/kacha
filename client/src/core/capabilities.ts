@@ -69,6 +69,10 @@ export interface PixelRange {
   max_total_pixels: number | null;
   min_aspect_ratio: number | null;
   max_aspect_ratio: number | null;
+  /** 可选单边边长下限（正整数）；缺省 / null 表示不限制单边。 */
+  min_edge?: number | null;
+  /** 可选单边边长上限（正整数）；缺省 / null 表示不限制单边。 */
+  max_edge?: number | null;
 }
 
 export interface SizeRule {
@@ -317,6 +321,12 @@ function checkPixelRange(value: unknown, path: string, errors: string[]): void {
   if (!isObject(value)) return void errors.push(`${path} 必须是对象`);
   for (const key of ["min_total_pixels", "max_total_pixels", "min_aspect_ratio", "max_aspect_ratio"]) {
     checkNullableNumber(value[key] ?? null, `${path}.${key}`, errors);
+  }
+  for (const key of ["min_edge", "max_edge"]) {
+    if (value[key] !== undefined && value[key] !== null) checkPositiveInt(value[key], `${path}.${key}`, errors);
+  }
+  if (isInt(value.min_edge) && isInt(value.max_edge) && value.min_edge > value.max_edge) {
+    errors.push(`${path}.min_edge 不能大于 max_edge`);
   }
 }
 

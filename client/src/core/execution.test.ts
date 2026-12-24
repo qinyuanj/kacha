@@ -631,7 +631,7 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     };
   };
 
-  it("MOSS 请求构造与 4 组真实脱敏夹具逐字段一致，且拒绝未证实字段与未实测尺寸（#300）", async () => {
+  it("MOSS 请求构造与 4 组真实脱敏夹具逐字段一致，拒绝未证实字段与越界/非 16 倍数尺寸，并接受官方边界内 custom 像素（#300、#325）", async () => {
     for (const c of MOSS_CASES) {
       const model = findModel(BUILTIN_TABLE, c.modelId)!;
       const fx = loadMossFixture(c.file);
@@ -664,14 +664,21 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
       { layerDecomposition: true },
       { transparentBackground: true },
       { nativeNegativePrompt: "low quality" },
-      { size: { width: 999, height: 999 } },
-      { size: { width: 1024, height: 512 } }, // 宽度命中预设、高度不命中
-      { size: { width: 1280, height: 720 } }, // 官方文档理论区间内但未经本轮夹具证实，内置能力表未开放
+      { size: { width: 999, height: 999 } }, // 非 16 倍数
+      { size: { width: 1024, height: 500 } }, // 非 16 倍数
+      { size: { width: 1280, height: 240 } }, // 单边低于 256
+      { size: { width: 2064, height: 512 } }, // 单边高于 2048
+      { size: { width: 2048, height: 2048 } }, // 总像素超过 2,097,152
+      { size: { width: 128, height: 1024 } }, // 单边低于 256（宽高比 8:1 本身未越界）
     ];
     for (const extra of rejectedExtras) {
       await expect(generate(cfg, { ...baseInput, ...extra })).rejects.toMatchObject({ name: "GatewayError", category: "config" });
     }
     expect(fetchSpy).not.toHaveBeenCalled();
+
+    // custom 允许且符合官方边界（16 倍数、边长 256–2048、总像素 ≤ 2,097,152）的非预设像素可进入请求体（不冒充网关实测夹具）
+    expect(buildGenerationRequest({ ...baseInput, size: { width: 2048, height: 256 } }).body).toMatchObject({ size: "2048x256" });
+    expect(buildGenerationRequest({ ...baseInput, size: { width: 1280, height: 720 } }).body).toMatchObject({ size: "1280x720" });
   });
 
   it("MOSS 4 组真实脱敏夹具回放端到端：提交文生图、取单 URL、免 Bearer 下载并落盘 result.png，临时 URL 不入任务记录", async () => {
@@ -884,8 +891,13 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     expect(missingView.model.state).toBe("notFromGateway");
     expect(missingView.reasons.some((r) => r.kind === "modelNotFromGateway")).toBe(true);
 
-    // 未实测宽高比不在 size_rule 预设内：尺寸原因标红
-    const badRatioBoard: Board = { ...okBoard, nodes: okBoard.nodes.map((n) => (n.id === "t1" && n.type === "task" ? { ...n, size_spec: { tier: "1K", ratio: "16:9", width: null, height: null } } : n)) };
+    // 官方支持的 16:9（预设）与 custom 范围内非预设比例不再误报尺寸原因
+    for (const ratio of ["16:9", "5:4"]) {
+      const okRatioBoard: Board = { ...okBoard, nodes: okBoard.nodes.map((n) => (n.id === "t1" && n.type === "task" ? { ...n, size_spec: { tier: "1K", ratio, width: null, height: null } } : n)) };
+      expect(taskView(okRatioBoard, BUILTIN_TABLE, "t1", facts)!.reasons.some((r) => r.kind === "sizeUnsupported")).toBe(false);
+    }
+    // 超出 custom 宽高比上下限的比例仍解析不出像素：尺寸原因标红
+    const badRatioBoard: Board = { ...okBoard, nodes: okBoard.nodes.map((n) => (n.id === "t1" && n.type === "task" ? { ...n, size_spec: { tier: "1K", ratio: "99:1", width: null, height: null } } : n)) };
     expect(taskView(badRatioBoard, BUILTIN_TABLE, "t1", facts)!.reasons.some((r) => r.kind === "sizeUnsupported")).toBe(true);
     expect(submissionBlockers(badRatioBoard, BUILTIN_TABLE, "t1").some((r) => r.kind === "sizeUnsupported")).toBe(true);
 
