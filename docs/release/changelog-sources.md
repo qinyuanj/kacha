@@ -2,7 +2,9 @@
 
 `docs/release/changelog.md` 是当前与历史更新说明的唯一展示源；产品版本仍只由仓库根 `mygo.config.ts` 声明。本文件只记录恢复来源与核对结果，不参与构建取版本，也不另设产品版本线。
 
-历史条目保留发布当时的语境；旧说明中关于网页版、旧桌面壳、归档、整理、自动更新和生成能力的描述，不构成当前 MyGo / Go 桌面已经交付这些能力的证据。当前能力看 `changelog.md` 的 1.8.0–1.9.7 节和桌面端口测试（2026-12-24 更正）。
+历史条目保留发布当时的语境；旧说明中关于网页版、旧桌面壳、归档、整理、自动更新和生成能力的描述，不构成当前 MyGo / Go 桌面已经交付这些能力的证据。当前能力看 `changelog.md` 的 1.8.0–1.9.8 节和桌面端口测试（2026-12-25 更正）。
+
+2026-12-25：升版至 `1.9.8`；修复自动宽高比在无参考图且当前档位不支持 1:1 时硬编码回落 1:1 导致尺寸不可解析的问题（无参考图时回落当前档首个可用预设），并按 MOSS 官方支持边界补齐 1K/2K 各 9 个常用尺寸预设及 256–2048 自定义边长区间（GitHub #325 / PR #328，来源 Gitea kacha-feedback#19）。
 
 2026-12-24：升版至 `1.9.7`；收口 Rust 时代残留误导注释，补齐桌面存储 Go 与前端共享画板策略常量对齐测试及版本库卫生守卫（GitHub #314 / PR #322）；本版为内部工程质量改进，无业务功能变更。
 
@@ -36,6 +38,7 @@
 
 | 版本 | 恢复来源 | 核对结果 |
 | --- | --- | --- |
+| 1.9.8 | GitHub qinyuanj/kacha #325（PR #328，MOSS 自动宽高比回落修复与官方尺寸预设开放，来源 Gitea kacha-feedback#19） | 尺寸解析与自动回落契约测试、MOSS 尺寸请求构造与任务视图断言经 PR #328 本地 verify.py 及云端 PR Verify 通过后合入；本次 Release Prep PR 路径门禁与 release_gate 审查通过，云端 PR Verify（含 Playwright E2E）通过后合入并签名发布。 |
 | 1.9.7 | GitHub qinyuanj/kacha #314（PR #322，共享画板策略契约对齐与跟踪树卫生守卫） | 内部代码清理、契约对齐测试与仓库卫生负向用例经 PR #322 云端 PR Verify 及本地 packaging/verify.py 验证合入；本次 Release Prep PR 路径门禁与 release_gate 审查通过，云端 PR Verify（含 Playwright E2E）通过后合入并签名发布。 |
 | 1.9.6 | GitHub qinyuanj/kacha #300（PR #310，Gitea kacha-feedback#18 添加模型）与 #296（PR #299，链接脱敏误伤修复）；owner 2026-12-23 指令立即批量发版 | MOSS 接入已通过真实网关实测与 PR #310 云端 PR Verify，链接脱敏修复经 TS/Go parity 契约测试与 PR #299 验证合入；本次 Release Prep PR 路径门禁、release_gate 审查与 changelog.test.ts 通过，云端 PR Verify（含 Playwright E2E）通过后合入并签名发布。 |
 | 1.9.5 | owner 要求反馈提交不再匿名，改为读取本机 Gitea token 解析用户 ID 与自定义名称展示到反馈里，计入下一版本并走 PR 合入 | 桌面用 token 调 `/api/v1/user` 取 `id` 与 `full_name`（空则回退 `login`），OAuth scope 补 `read:user`；解析不到身份不建单、旧 token 缺 scope 引导重新授权，预览与 issue 均展示名称与 ID。新增 Go 与前端契约测试，`python packaging\verify.py` 通过，PR CI 通过后合入。 |
