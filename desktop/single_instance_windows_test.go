@@ -1158,18 +1158,18 @@ func TestMyGoGenerateFreshAppDataDoesNotCreateAppDirOrReadCWD(t *testing.T) {
 		t.Fatalf("全新 APPDATA 下 MYGO_GENERATE 失败: %v\nstderr:\n%s", err, stderr.String())
 	}
 
-	// 1. 生成出的绑定名称与类型必须与仓库提交的 client/src/mygo.ts 完全一致。
+	// 1. 生成出的绑定必须完整包含全部 10 个已注册服务（含使用 statePath 的 Storage，证明 statePath="" 未丢服务）。
+	//    client/src/mygo.ts 是 .gitignore 忽略的构建产物，不能在 CI 的 go test 阶段当作基准文件读取。
 	gotBindings, err := os.ReadFile(genOut)
 	if err != nil {
 		t.Fatalf("读取生成的绑定文件失败: %v", err)
 	}
-	wantBindings, err := os.ReadFile(filepath.Join("..", "client", "src", "mygo.ts"))
-	if err != nil {
-		t.Fatalf("读取基准 client/src/mygo.ts 失败: %v", err)
-	}
-	norm := func(b []byte) string { return strings.ReplaceAll(string(b), "\r\n", "\n") }
-	if norm(gotBindings) != norm(wantBindings) {
-		t.Fatalf("MYGO_GENERATE 生成的绑定与 client/src/mygo.ts 不一致（got %d bytes, want %d bytes）", len(gotBindings), len(wantBindings))
+	text := string(gotBindings)
+	for _, service := range []string{"Shell", "Feedback", "Local", "Usage", "Clipboard", "Pack", "Gateway", "Update", "Diagnostics", "Storage"} {
+		want := "export const " + service + " = {"
+		if !strings.Contains(text, want) {
+			t.Fatalf("MYGO_GENERATE 生成的绑定缺少服务 %s（%s）：got %d bytes", service, want, len(gotBindings))
+		}
 	}
 
 	// 2. 全新 APPDATA 必须仍为空：不得由 statePath()/PathUserData 触发 MkdirAll 创建应用子目录。
