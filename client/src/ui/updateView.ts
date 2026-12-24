@@ -3,7 +3,6 @@ import { canCheck, canInstall, progressText, updateText, type UpdatePhase, type 
 
 const VISIBLE_PHASES: ReadonlySet<UpdatePhase> = new Set(["available", "downloading", "ready", "installing"]);
 const UPDATE_PHASES: ReadonlySet<UpdatePhase> = new Set(["available", "downloading", "ready", "installing"]);
-const VISIBLE_STATUS_PHASES: ReadonlySet<UpdatePhase> = new Set(["downloading", "ready", "installing"]);
 const TONE: Record<UpdatePhase, UpdateButtonTone> = {
   disabled: "neutral", idle: "neutral", checking: "neutral", up_to_date: "neutral",
   available: "action", downloading: "action", ready: "action", installing: "action", error: "neutral",
@@ -54,7 +53,6 @@ export const manualDownloadUrl = (snapshot: UpdateSnapshot, installError: string
 export interface UpdateToolbarViewModel {
   showInstall: boolean;
   canInstall: boolean;
-  statusText: string;
   reason: string;
   manualUrl: string;
 }
@@ -71,7 +69,6 @@ export const updateToolbarView = (input: {
   return {
     showInstall: updateEnabled && UPDATE_PHASES.has(snapshot.phase),
     canInstall: section.canInstall,
-    statusText: updateEnabled && VISIBLE_STATUS_PHASES.has(snapshot.phase) ? section.status : "",
     reason: prepareError || installError || snapshot.error,
     manualUrl: updateEnabled ? manualDownloadUrl(snapshot, installError, preparing) : "",
   };

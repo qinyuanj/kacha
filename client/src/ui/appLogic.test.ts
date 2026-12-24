@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, type ComponentProps } from "react";
+import { act, createElement, useState, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { newBoard } from "../core/board";
@@ -214,5 +214,86 @@ describe("工作台动作、回调、视图、外壳与上下文", () => {
     await act(async () => root.render(createElement(ShellProvider, { port, children: createElement(BoardContext.Provider, { value: {} as never, children: createElement(ContextProbe) }) })));
     await act(async () => { await packApi!.prepareExport("k1"); });
     await act(async () => { await packApi!.importPack(); });
+  });
+
+  it("更新横幅 8 秒自动关闭并走手动关闭回调，提前关闭/隐藏/卸载均清理定时器", async () => {
+    vi.useFakeTimers();
+    try {
+      const port = createFakePort();
+      const s = okSession();
+      const baseProps: ComponentProps<typeof AppShell> = {
+        view: { ...appView({ sessions: [s], activeKey: "k1", userRoot: "/root" }), openState: "none", active: undefined, activeArchived: false, boardNotice: null, failures: [] },
+        sessions: [s], activeKey: "k1", userRoot: "/root", ready: true, version: "1.9.8", updateNotice: "1.9.8",
+        packMenu: null, boardListOpen: false, manageBoards: false, settingsLoaded: true,
+        runIndicator: { active: [], activity: { busy: false, pending: 0, reading: 0, waiting: 0, running: 0, backoff: 0, boards: [] }, titleOf: () => "", onJump: vi.fn(), onCancelCopy: vi.fn(), onCancelWaiting: vi.fn() },
+        updateStatus: updateStatusView({ snapshot: emptySnapshot(), auto: IDLE_AUTO_VIEW }),
+        update: { snapshot: emptySnapshot(), state: { preparing: false, prepareError: "", installError: "" }, check: vi.fn(), install: vi.fn(async () => ({ ok: true as const })) },
+        theme: { choice: "light", effective: "light", choose: vi.fn() },
+        onDeferUpdate: vi.fn(), tableError: null, settingsFileProblem: null, settingsOpen: false,
+        usageNotice: null, canvasProps: { board: s.board } as never,
+        onActivate: vi.fn(), onCloseTab: vi.fn(), onRename: vi.fn(), onCreate: vi.fn(), onOpenList: vi.fn(),
+        onExportPack: vi.fn(), onOpenChangelog: vi.fn(), onOpenFeedback: vi.fn(), onCloseUpdateNotice: vi.fn(),
+        onOpenListItem: vi.fn(), onCloseBoardList: vi.fn(), onDeleteBoard: vi.fn(), onArchiveBoard: vi.fn(),
+        onUnarchiveBoard: vi.fn(), onCopyBoard: vi.fn(), onExportBoard: vi.fn(), onTogglePackMenu: vi.fn(),
+        onPackMenuPick: vi.fn(), onPackMenuClose: vi.fn(), onDismissTableError: vi.fn(), onOpenSettings: vi.fn(),
+        onManageBoards: vi.fn(), onDismissUsage: vi.fn(), onUnarchive: vi.fn(), onCopyArchived: vi.fn(),
+        onDismissBoardNotice: vi.fn(), onReload: vi.fn(), onRetrySave: vi.fn(), onExportFailure: vi.fn(),
+        onCloseMissing: vi.fn(), onImportPack: vi.fn(), onToolbarSlot: vi.fn(),
+      };
+      const closeSpy = vi.fn();
+      const renderShell = (updateNotice: string | null, key?: string) =>
+        createElement(ShellProvider, { key, port, children: createElement(AppShell, {
+          ...baseProps, updateNotice,
+          onCloseUpdateNotice: () => { closeSpy(); setNotice(null); },
+        }) });
+      let setNotice: (v: string | null) => void = () => undefined;
+      function NoticeHost({ initial }: { initial: string | null }) {
+        const [notice, setN] = useState<string | null>(initial);
+        setNotice = setN;
+        return renderShell(notice);
+      }
+
+      // 1. 未手动操作达到 8 秒后自动消失并触发一次关闭回调
+      await act(async () => root.render(createElement(NoticeHost, { initial: "1.9.8" })));
+      expect(container.querySelector(".update-notice")?.textContent).toContain("已更新到 1.9.8");
+      await act(async () => { vi.advanceTimersByTime(7999); });
+      expect(container.querySelector(".update-notice")).not.toBeNull();
+      expect(closeSpy).not.toHaveBeenCalled();
+      await act(async () => { vi.advanceTimersByTime(1); });
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+      expect(container.querySelector(".update-notice")).toBeNull();
+      await act(async () => { vi.advanceTimersByTime(20000); });
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+
+      // 2. 手动提前点击「关闭」立即消失且推进时间不再二次回调
+      closeSpy.mockClear();
+      await act(async () => root.render(createElement(NoticeHost, { key: "manual", initial: "1.9.8" })));
+      await act(async () => { vi.advanceTimersByTime(3000); });
+      expect(container.querySelector(".update-notice")).not.toBeNull();
+      await act(async () => (container.querySelector('button[aria-label="关闭更新提示"]') as HTMLButtonElement).click());
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+      expect(container.querySelector(".update-notice")).toBeNull();
+      await act(async () => { vi.advanceTimersByTime(20000); });
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+
+      // 3. 横幅因外部原因隐藏（未经 onClose）时定时器被清理
+      closeSpy.mockClear();
+      await act(async () => root.render(renderShell("1.9.8", "external")));
+      await act(async () => { vi.advanceTimersByTime(3000); });
+      await act(async () => root.render(renderShell(null, "external")));
+      await act(async () => { vi.advanceTimersByTime(20000); });
+      expect(closeSpy).not.toHaveBeenCalled();
+
+      // 4. 组件卸载时定时器被清理
+      closeSpy.mockClear();
+      await act(async () => root.render(createElement(NoticeHost, { key: "unmount", initial: "1.9.8" })));
+      await act(async () => { vi.advanceTimersByTime(3000); });
+      await act(async () => root.unmount());
+      await act(async () => { vi.advanceTimersByTime(20000); });
+      expect(closeSpy).not.toHaveBeenCalled();
+      root = createRoot(container);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

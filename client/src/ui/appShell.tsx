@@ -13,6 +13,7 @@ import { TabBar } from "./TabBar";
 import { ThemeSwitch } from "./ThemeSwitch";
 import { UpdateToolbarControl } from "./UpdateToolbarControl";
 import type { UpdateStatusView } from "./updateView";
+import { useUpdateNoticeTimer } from "./useAppState";
 import type { Session } from "./useBoardSessions";
 import type { ThemeControl } from "./useTheme";
 import type { UpdateControl } from "./useUpdate";
@@ -23,6 +24,7 @@ function AppTopBar(props: {
   onCreate(): void; onExportPack(key: string): void;
   updateNotice: string | null; onOpenChangelog(): void; onCloseUpdateNotice(): void;
 }) {
+  useUpdateNoticeTimer(props.updateNotice, props.onCloseUpdateNotice);
   return (
     <>
       <div className="topbar">
