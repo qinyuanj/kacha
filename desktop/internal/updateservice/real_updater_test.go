@@ -20,6 +20,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/qinyuanj/kacha/desktop/internal/dataroot"
 )
 
 // 本文件驱动真实 mygo.Updater（Check + SetSource + up.Install(ctx, nil) + RolledBack()）：
@@ -30,6 +32,7 @@ var (
 	realProbeOnce    sync.Once
 	realProbeDir     string
 	realProbeExe     string
+	realProbeV2Exe   string
 	realProbeErr     error
 	realProbePubB64  string
 	realProbePrivB64 string
@@ -38,14 +41,6 @@ var (
 func ensureRealProbeBuilt(t *testing.T) {
 	t.Helper()
 	realProbeOnce.Do(func() {
-		pub, priv, err := ed25519.GenerateKey(rand.Reader)
-		if err != nil {
-			realProbeErr = err
-			return
-		}
-		realProbePubB64 = base64.StdEncoding.EncodeToString(pub)
-		realProbePrivB64 = base64.StdEncoding.EncodeToString(priv)
-
 		dir, err := os.MkdirTemp("", "kacha-real-updater-probe-")
 		if err != nil {
 			realProbeErr = err
@@ -53,27 +48,76 @@ func ensureRealProbeBuilt(t *testing.T) {
 		}
 		realProbeDir = dir
 		realProbeExe = filepath.Join(dir, "probe-bin.exe")
+		realProbeV2Exe = filepath.Join(dir, "probe-bin-v2.exe")
 
 		repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
 		if err != nil {
 			realProbeErr = err
 			return
 		}
-		ldflags := strings.Join([]string{
-			"-X github.com/egoist/mygo.packageUpdateFeed=https://updates.kacha.invalid/updates/update-windows-amd64.json",
-			"-X github.com/egoist/mygo.packageUpdateKey=" + realProbePubB64,
-			"-X github.com/egoist/mygo.packageUpdateTarget=windows-amd64",
-			"-X github.com/egoist/mygo.packageIdentifier=" + statementApp,
-			"-X github.com/egoist/mygo.packageVersion=1.5.0",
-		}, " ")
+
+		// AC5：通过已钉版 CLI `go tool mygo keygen` 在隔离临时目录生成临时密钥对，不触碰生产密钥、不回显私钥。
+		keysDir := filepath.Join(dir, "keygen")
+		kgCtx, kgCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer kgCancel()
+		kgCmd := exec.CommandContext(kgCtx, "go", "tool", "mygo", "keygen", "-o", keysDir)
+		kgCmd.Dir = repoRoot
+		kgCmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+		if kgOut, err := kgCmd.CombinedOutput(); err != nil {
+			realProbeErr = fmt.Errorf("调用已钉版 mygo keygen 生成临时密钥对失败：%w\n%s", err, kgOut)
+			return
+		}
+		pubRaw, err := os.ReadFile(filepath.Join(keysDir, "mygo-update.pub"))
+		if err != nil {
+			realProbeErr = fmt.Errorf("读取临时 mygo-update.pub 失败：%w", err)
+			return
+		}
+		privRaw, err := os.ReadFile(filepath.Join(keysDir, "mygo-update.key"))
+		if err != nil {
+			realProbeErr = fmt.Errorf("读取临时 mygo-update.key 失败：%w", err)
+			return
+		}
+		pubText := strings.TrimSpace(string(pubRaw))
+		privText := strings.TrimSpace(string(privRaw))
+		pubBytes, err := base64.StdEncoding.DecodeString(pubText)
+		if err != nil || len(pubBytes) != ed25519.PublicKeySize {
+			realProbeErr = fmt.Errorf("mygo keygen 生成的公钥长度异常：len=%d err=%v", len(pubBytes), err)
+			return
+		}
+		privBytes, err := base64.StdEncoding.DecodeString(privText)
+		if err != nil || len(privBytes) != ed25519.PrivateKeySize {
+			realProbeErr = fmt.Errorf("mygo keygen 生成的私钥长度异常：len=%d err=%v", len(privBytes), err)
+			return
+		}
+		realProbePubB64 = pubText
+		realProbePrivB64 = privText
+
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "go", "build", "-tags", "mygo_updates", "-o", realProbeExe, "-ldflags", ldflags, "./desktop/internal/updateservice/testdata/updaterprobe")
-		cmd.Dir = repoRoot
-		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			realProbeErr = fmt.Errorf("编译真实 mygo.Updater 探针失败：%w\n%s", err, out)
+		buildProbe := func(outExe, ver string) error {
+			ldflags := strings.Join([]string{
+				"-X github.com/egoist/mygo.packageUpdateFeed=https://updates.kacha.invalid/updates/update-windows-amd64.json",
+				"-X github.com/egoist/mygo.packageUpdateKey=" + realProbePubB64,
+				"-X github.com/egoist/mygo.packageUpdateTarget=windows-amd64",
+				"-X github.com/egoist/mygo.packageIdentifier=" + statementApp,
+				"-X github.com/egoist/mygo.packageVersion=" + ver,
+			}, " ")
+			cmd := exec.CommandContext(ctx, "go", "build", "-tags", "mygo_updates", "-o", outExe, "-ldflags", ldflags, "./desktop/internal/updateservice/testdata/updaterprobe")
+			cmd.Dir = repoRoot
+			cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				return fmt.Errorf("编译真实 mygo.Updater 探针（%s）失败：%w\n%s", ver, err, out)
+			}
+			return nil
+		}
+		if err := buildProbe(realProbeExe, "1.5.0"); err != nil {
+			realProbeErr = err
+			return
+		}
+		if err := buildProbe(realProbeV2Exe, "1.6.0"); err != nil {
+			realProbeErr = err
+			return
 		}
 	})
 	if realProbeErr != nil {
@@ -633,6 +677,10 @@ func TestRealMyGoUpdaterNegativeChainRefusesReadyAndNeverReplaces(t *testing.T) 
 			fx.sig2 = realProbeSignStatement(fx.t, "app.kacha.desktop", "archive", "darwin-arm64", "1.6.0", "", goodArchive)
 			return ""
 		}},
+		"space_padded_signature2": {setup: func(fx *giteaFixture) string {
+			fx.sig2 = " " + fx.sig2 + " "
+			return ""
+		}},
 	}
 
 	for name, tc := range cases {
@@ -772,10 +820,12 @@ func TestRealMyGoUpdaterRolledBackMarkerAndSkipBadVersion(t *testing.T) {
 	}
 
 	// 脱敏诊断日志落盘且不含路径。
-	logData, err := os.ReadFile(filepath.Join(p.dataRoot, "diagnostics.log.jsonl"))
-	if err != nil || !strings.Contains(string(logData), "1.6.0") || !strings.Contains(strings.ToLower(string(logData)), "rollback") {
-		t.Fatalf("回滚诊断日志缺失：err=%v data=%s", err, string(logData))
-	}
+	var logData []byte
+	waitForProbe(t, 5*time.Second, "回滚诊断日志异步落盘", func() bool {
+		var readErr error
+		logData, readErr = os.ReadFile(filepath.Join(p.dataRoot, "diagnostics.log.jsonl"))
+		return readErr == nil && strings.Contains(string(logData), "1.6.0") && strings.Contains(strings.ToLower(string(logData)), "rollback")
+	})
 	home, _ := os.UserHomeDir()
 	if home != "" && strings.Contains(string(logData), home) {
 		t.Fatalf("诊断日志包含用户主目录路径：%s", string(logData))
@@ -835,4 +885,308 @@ func TestRealMyGoUpdaterLongTempStillInstallsAndRelaunches(t *testing.T) {
 		t.Fatal("长 TEMP 下替换或 Relaunch 回调未生效")
 	}
 	_ = errors.New("")
+}
+
+// TestRealMyGoUpdaterFirstStartCrashRollsBackWithoutLockConflict 端到端实证 AC7 真实多进程回滚交接：
+// 新版探针（含完整 mygo.App.Run() + WhenReady 拿 MyGo 单实例锁、Windows named mutex、数据根写锁）
+// 在首窗显示前硬崩溃 -> 再次启动进入 judgeUpdatedStart() 时零锁持有，自动恢复旧版 1.5.0、拉起恢复进程并 os.Exit(0)
+// -> 恢复出的旧版 1.5.0 进程无锁冲突拿到全部三把锁，消费 RolledBack()、异步落盘脱敏诊断日志、跳过坏版并放行更高修复版。
+func TestRealMyGoUpdaterFirstStartCrashRollsBackWithoutLockConflict(t *testing.T) {
+	ensureRealProbeBuilt(t)
+	v2ExeBytes, err := os.ReadFile(realProbeV2Exe)
+	if err != nil {
+		t.Fatalf("读取新版探针二进制失败：%v", err)
+	}
+	archiveV2 := makeTarGz(t, map[string][]byte{
+		"Kacha.exe": v2ExeBytes,
+		"app.txt":   []byte("installed-1.6.0-crashing"),
+	})
+	sigV2 := signWithRealProbeKey(t, archiveV2, "1.6.0")
+
+	for _, tc := range []struct {
+		name     string
+		longTemp bool
+	}{
+		{name: "short_temp", longTemp: false},
+		{name: "long_temp_no_8dot3", longTemp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newGiteaFixture(t, "1.6.0", archiveV2, sigV2)
+			work := t.TempDir()
+			installDir := filepath.Join(work, "install")
+			dataRoot := filepath.Join(work, "data")
+			userData := filepath.Join(work, "userdata")
+			for _, d := range []string{installDir, dataRoot, userData} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			installExe := filepath.Join(installDir, "Kacha.exe")
+			if err := copyFileBytes(realProbeExe, installExe); err != nil {
+				t.Fatalf("布置旧版 Kacha.exe 失败：%v", err)
+			}
+			if err := os.WriteFile(filepath.Join(installDir, "app.txt"), []byte("installed-1.5.0"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(installDir, ".mygo-files"), []byte("Kacha.exe\napp.txt\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			urlFile := filepath.Join(work, "probe-url.json")
+			crashMarker := filepath.Join(work, "crash-marker.json")
+			uniqueID := fmt.Sprintf("kacha-rb-%s-%d", tc.name, time.Now().UnixNano())
+			appName := "KachaProbe-" + uniqueID
+			mutexName := `Local\` + uniqueID
+
+			baseEnv := filterEnv(os.Environ(), "MYGO_ENV", "MYGO_DEV", "MYGO_GENERATE", "TEMP", "TMP", "TMPDIR")
+			baseEnv = append(baseEnv,
+				"MYGO_ENV=production",
+				"PROBE_APP_RUN=1",
+				"PROBE_APP_NAME="+appName,
+				"PROBE_MUTEX_NAME="+mutexName,
+				"PROBE_USERDATA="+userData,
+				"PROBE_DATA_ROOT="+dataRoot,
+				"PROBE_BASE_URL="+fx.base(),
+				"PROBE_PUBKEY="+realProbePubB64,
+				"PROBE_URL_FILE="+urlFile,
+				"PROBE_CRASH_ON_VERSION=1.6.0",
+				"PROBE_CRASH_MARKER="+crashMarker,
+			)
+			if tc.longTemp {
+				segs := []string{work, "longtmp123"}
+				for _, s := range []string{"a1111111", "b2222222", "c3333333", "d4444444", "e5555555", "f6666666", "g7777777", "h8888888", "i9999999", "j0000000", "k1111111", "l2222222"} {
+					segs = append(segs, s)
+				}
+				lt := filepath.Join(segs...)
+				if err := os.MkdirAll(lt, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				baseEnv = append(baseEnv, "TEMP="+lt, "TMP="+lt, "TMPDIR="+lt)
+			} else {
+				shortTmp := filepath.Join(work, "tmp")
+				if err := os.MkdirAll(shortTmp, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				baseEnv = append(baseEnv, "TEMP="+shortTmp, "TMP="+shortTmp, "TMPDIR="+shortTmp)
+			}
+
+			httpClient := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: nil}}
+			type probeURLInfo struct {
+				URL     string `json:"url"`
+				Version string `json:"version"`
+				PID     int    `json:"pid"`
+			}
+			readURLFile := func() (probeURLInfo, bool) {
+				b, err := os.ReadFile(urlFile)
+				if err != nil {
+					return probeURLInfo{}, false
+				}
+				var info probeURLInfo
+				if err := json.Unmarshal(b, &info); err != nil || info.URL == "" {
+					return probeURLInfo{}, false
+				}
+				return info, true
+			}
+			shutdownURL := func(info probeURLInfo) {
+				if info.URL != "" {
+					req, _ := http.NewRequest(http.MethodPost, info.URL+"/shutdown", nil)
+					if resp, err := httpClient.Do(req); err == nil {
+						_ = resp.Body.Close()
+					}
+				}
+				if info.PID > 0 {
+					if proc, err := os.FindProcess(info.PID); err == nil {
+						time.Sleep(150 * time.Millisecond)
+						_ = proc.Kill()
+					}
+				}
+			}
+
+			// 阶段 1：启动旧版 1.5.0（App.Run + WhenReady 拿三把锁），预下载并安装真实 1.6.0 崩溃探针。
+			cmdV1 := exec.Command(installExe)
+			cmdV1.Dir = installDir
+			cmdV1.Env = baseEnv
+			stderrV1 := &lockedStringBuffer{}
+			cmdV1.Stderr = stderrV1
+			if err := cmdV1.Start(); err != nil {
+				t.Fatalf("启动旧版 1.5.0 失败：%v", err)
+			}
+			var v1WaitErr error
+			v1Exited := make(chan struct{})
+			go func() {
+				v1WaitErr = cmdV1.Wait()
+				close(v1Exited)
+			}()
+			t.Cleanup(func() {
+				select {
+				case <-v1Exited:
+				default:
+					_ = cmdV1.Process.Kill()
+					select {
+					case <-v1Exited:
+					case <-time.After(5 * time.Second):
+					}
+				}
+			})
+
+			var v1Info probeURLInfo
+			waitForProbe(t, 20*time.Second, "旧版 1.5.0 启动并发布控制端口", func() bool {
+				var ok bool
+				v1Info, ok = readURLFile()
+				return ok
+			})
+			if v1Info.Version != "1.5.0" {
+				t.Fatalf("阶段 1 版本 = %q, want 1.5.0 (stderr=%s)", v1Info.Version, stderrV1.String())
+			}
+			v1Client := &probeInstance{t: t, baseURL: v1Info.URL, client: httpClient, installDir: installDir, dataRoot: dataRoot, userData: userData, stderr: stderrV1}
+			v1Client.check(t)
+			if snap := v1Client.waitReadyOrError(t); snap.Phase != PhaseReady || snap.Version != "1.6.0" {
+				t.Fatalf("旧版 1.5.0 预下载 1.6.0 失败：%+v stderr=%s", snap, stderrV1.String())
+			}
+			if ok, errText := v1Client.install(t); !ok {
+				t.Fatalf("安装 1.6.0 失败：%s stderr=%s", errText, stderrV1.String())
+			}
+			if got := readInstallFile(t, installDir, "app.txt"); got != "installed-1.6.0-crashing" {
+				t.Fatalf("安装后 app.txt 未切到 1.6.0：%q", got)
+			}
+			if got := readInstallFile(t, installDir, ".mygo-previous/app.txt"); got != "installed-1.5.0" {
+				t.Fatalf("安装后未保留 1.5.0 备份：%q", got)
+			}
+			v1Client.postRaw("/shutdown", nil)
+			select {
+			case <-v1Exited:
+				if v1WaitErr != nil {
+					t.Fatalf("旧版 1.5.0 退出异常：%v stderr=%s", v1WaitErr, stderrV1.String())
+				}
+			case <-time.After(15 * time.Second):
+				t.Fatalf("等待旧版 1.5.0 退出超时，stderr=%s", stderrV1.String())
+			}
+
+			// 阶段 2：启动已替换的新版 1.6.0 -> judgeUpdatedStart 标记 started -> WhenReady 首窗前硬崩溃(exit 42)。
+			_ = os.Remove(urlFile)
+			_ = os.Remove(crashMarker)
+			cmdCrash := exec.Command(installExe)
+			cmdCrash.Dir = installDir
+			cmdCrash.Env = baseEnv
+			stderrCrash := &lockedStringBuffer{}
+			cmdCrash.Stderr = stderrCrash
+			crashErr := cmdCrash.Run()
+			var exitErr *exec.ExitError
+			if !errors.As(crashErr, &exitErr) || exitErr.ExitCode() != 42 {
+				t.Fatalf("新版 1.6.0 首启应以模拟崩溃退出码 42 结束，实际 err=%v stderr=%s", crashErr, stderrCrash.String())
+			}
+			if _, err := os.Stat(crashMarker); err != nil {
+				t.Fatalf("新版 1.6.0 未按预期进入 WhenReady 崩溃点：%v stderr=%s", err, stderrCrash.String())
+			}
+			markBeforeRestore := readInstallFile(t, installDir, ".mygo-previous/update")
+			if !strings.Contains(markBeforeRestore, "1.6.0") || !strings.Contains(markBeforeRestore, "started") {
+				t.Fatalf("首启崩溃后 .mygo-previous/mark 应记录 started，实际：%q", markBeforeRestore)
+			}
+
+			// 阶段 3：崩后再次启动 Kacha.exe（仍是坏版 1.6.0）-> judgeUpdatedStart() 在零锁持有时恢复 1.5.0、拉起恢复进程并 os.Exit(0)。
+			_ = os.Remove(urlFile)
+			var restoredInfo probeURLInfo
+			t.Cleanup(func() {
+				if restoredInfo.URL == "" {
+					if info, ok := readURLFile(); ok {
+						restoredInfo = info
+					}
+				}
+				shutdownURL(restoredInfo)
+			})
+
+			cmdRecover := exec.Command(installExe)
+			cmdRecover.Dir = installDir
+			cmdRecover.Env = baseEnv
+			stderrRecover := &lockedStringBuffer{}
+			cmdRecover.Stderr = stderrRecover
+			if err := cmdRecover.Run(); err != nil {
+				t.Fatalf("坏版二次启动触发回滚应返回退出码 0，实际 err=%v stderr=%s", err, stderrRecover.String())
+			}
+
+			// 恢复出的旧版 1.5.0 进程必须零锁冲突通过 RequestSingleInstanceLock + named mutex + AcquireRootGuard 并发布控制口。
+			waitForProbe(t, 20*time.Second, "恢复出来的旧版 1.5.0 进程无锁冲突就绪", func() bool {
+				var ok bool
+				restoredInfo, ok = readURLFile()
+				return ok
+			})
+			if restoredInfo.Version != "1.5.0" {
+				t.Fatalf("恢复进程版本 = %q, want 1.5.0 (stderrRecover=%s)", restoredInfo.Version, stderrRecover.String())
+			}
+			if got := readInstallFile(t, installDir, "app.txt"); got != "installed-1.5.0" {
+				t.Fatalf("恢复后安装目录 app.txt = %q, want installed-1.5.0", got)
+			}
+			if _, err := os.Stat(filepath.Join(installDir, ".mygo-previous")); !os.IsNotExist(err) {
+				t.Fatalf("恢复完成后 .mygo-previous 应已移除：%v", err)
+			}
+
+			// 确认框架 mygo-rolled-back 已被消费改写为 "<ver>\ntold"。
+			markerBytes, err := os.ReadFile(filepath.Join(userData, "mygo-rolled-back"))
+			if err != nil || strings.TrimSpace(string(markerBytes)) != "1.6.0\ntold" {
+				t.Fatalf("恢复进程未消费 mygo-rolled-back 标记：%q err=%v", string(markerBytes), err)
+			}
+
+			restoredClient := &probeInstance{t: t, baseURL: restoredInfo.URL, client: httpClient, installDir: installDir, dataRoot: dataRoot, userData: userData, stderr: stderrRecover}
+			snap := restoredClient.status(t)
+			if snap.Phase != PhaseError || !strings.Contains(snap.Error, "已自动恢复") || !strings.Contains(snap.Error, "1.6.0") || snap.PageURL == "" {
+				t.Fatalf("恢复进程 Status 未立即提示回滚或缺少手动下载页：%+v", snap)
+			}
+
+			// 异步脱敏诊断日志落盘且不含用户主目录路径。
+			var logData []byte
+			waitForProbe(t, 5*time.Second, "恢复进程异步写入脱敏诊断日志", func() bool {
+				var readErr error
+				logData, readErr = os.ReadFile(filepath.Join(dataRoot, "diagnostics.log.jsonl"))
+				return readErr == nil && strings.Contains(string(logData), "1.6.0") && strings.Contains(string(logData), "update_rollback")
+			})
+			home, _ := os.UserHomeDir()
+			if home != "" && strings.Contains(string(logData), home) {
+				t.Fatalf("诊断日志包含用户主目录路径：%s", string(logData))
+			}
+
+			// 服务器仍挂坏版 1.6.0：不得再下载、不得进入 ready、不得安装。
+			_, hitsBefore := fx.counts()
+			restoredClient.check(t)
+			waitForProbe(t, 10*time.Second, "恢复进程检查坏版结束", func() bool {
+				s := restoredClient.status(t)
+				return s.Phase != PhaseChecking && s.Phase != PhaseDownloading
+			})
+			_, hitsAfter := fx.counts()
+			if hitsAfter != hitsBefore {
+				t.Fatalf("坏版 1.6.0 不得重新下载，archiveHits 增加 %d", hitsAfter-hitsBefore)
+			}
+			if s := restoredClient.status(t); s.Phase == PhaseReady || s.Installable {
+				t.Fatalf("坏版 1.6.0 不得进入可安装状态：%+v", s)
+			}
+			if ok, _ := restoredClient.install(t); ok {
+				t.Fatal("坏版 1.6.0 Install 不得成功")
+			}
+
+			// 发布更高修复版 1.7.0：恢复进程正常下载到 ready。
+			archiveFixed := makeTarGz(t, map[string][]byte{"app.txt": []byte("fixed-1.7.0")})
+			fx.mu.Lock()
+			fx.version = "1.7.0"
+			fx.archiveBody = archiveFixed
+			fx.size = int64(len(archiveFixed))
+			fx.sig2 = signWithRealProbeKey(t, archiveFixed, "1.7.0")
+			fx.mu.Unlock()
+			restoredClient.check(t)
+			s2 := restoredClient.waitReadyOrError(t)
+			if s2.Phase != PhaseReady || s2.Version != "1.7.0" || !s2.Installable {
+				t.Fatalf("更高修复版 1.7.0 应正常进入 ready：%+v", s2)
+			}
+
+			// 干净关闭恢复进程并确认锁已释放（同一数据根可再次拿到写锁）。
+			restoredClient.postRaw("/shutdown", nil)
+			waitForProbe(t, 10*time.Second, "恢复进程退出并释放数据根写锁", func() bool {
+				g, err := dataroot.AcquireRootGuard(dataRoot)
+				if err != nil {
+					return false
+				}
+				_ = g.Release()
+				return true
+			})
+			restoredInfo = probeURLInfo{} // 已正常退出，Cleanup 无需再杀。
+		})
+	}
 }

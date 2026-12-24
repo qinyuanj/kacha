@@ -5,11 +5,13 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/egoist/mygo"
 
 	"github.com/qinyuanj/kacha/desktop/internal/dataroot"
 	"github.com/qinyuanj/kacha/desktop/internal/shellapp"
+	"github.com/qinyuanj/kacha/desktop/internal/updateservice"
 )
 
 const devVersion = "dev"
@@ -17,17 +19,28 @@ const devVersion = "dev"
 func main() {
 	identifier, instanceName := resolveAppIdentity()
 
-	instanceGuard, acquired, guardErr := acquireSingleInstanceGuard(identifier, instanceName)
-	if guardErr != nil {
-		log.Fatalf("kacha: 单实例互斥保护不可用，拒绝无保护启动: %v", guardErr)
+	// App.Run 之前只注册协议与服务绑定，不拿任何单实例锁/数据根锁、不写盘：
+	// 这样 MyGo judgeUpdatedStart() 在更新首启崩溃后能无锁冲突恢复上一版本、启动旧版进程并立即退出，
+	// 同时 MYGO_GENERATE 仍完整输出全部绑定且不触碰 APPDATA。
+	roots := dataroot.NewRoots("")
+	var (
+		statePathMu sync.RWMutex
+		statePath   string
+	)
+	getStatePath := func() string {
+		statePathMu.RLock()
+		defer statePathMu.RUnlock()
+		return statePath
 	}
-	if !acquired {
-		return
+	updates, err := bindDesktopServicesDynamic(roots, getStatePath)
+	if err != nil {
+		log.Fatalf("kacha: 初始化桌面协议与服务失败: %v", err)
 	}
-	defer func() {
-		_ = instanceGuard.Release()
-	}()
-	var win *mygo.Window
+
+	var (
+		win           *mygo.Window
+		instanceGuard *singleInstanceGuard
+	)
 	mygo.App.OnSecondInstance(func([]string, string) {
 		if win == nil {
 			return
@@ -39,23 +52,39 @@ func main() {
 		win.Focus()
 	})
 
-	root, statePath, rootGuard, err := acquireStartupDataRoot()
-	if err != nil {
-		log.Fatalf("kacha: 数据根不可用或已被其他实例占用，拒绝并发写入: %v", err)
-	}
-	roots := dataroot.NewRoots(root)
-	roots.AttachGuard(rootGuard)
-	mygo.App.OnQuit(func() {
-		_ = roots.ReleaseGuard()
-	})
 	defer func() {
 		_ = roots.ReleaseGuard()
+		_ = instanceGuard.Release()
 	}()
-	if err := bindDesktopServices(root, statePath, roots); err != nil {
-		log.Fatalf("kacha: 初始化桌面协议与服务失败: %v", err)
-	}
 
 	mygo.App.WhenReady(func() {
+		guard, acquired, guardErr := acquireSingleInstanceGuard(identifier, instanceName)
+		if guardErr != nil {
+			log.Fatalf("kacha: 单实例互斥保护不可用，拒绝无保护启动: %v", guardErr)
+		}
+		if !acquired {
+			// 二次实例未取得锁且非新版本首启（started.lock 已被持有或已确认），安全退出不碰数据根与首窗。
+			mygo.App.Quit()
+			return
+		}
+		instanceGuard = guard
+
+		root, resolvedStatePath, rootGuard, rootErr := acquireStartupDataRoot()
+		if rootErr != nil {
+			_ = instanceGuard.Release()
+			log.Fatalf("kacha: 数据根不可用或已被其他实例占用，拒绝并发写入: %v", rootErr)
+		}
+		statePathMu.Lock()
+		statePath = resolvedStatePath
+		statePathMu.Unlock()
+		roots.SwitchGuarded(root, rootGuard)
+		mygo.App.OnQuit(func() {
+			_ = roots.ReleaseGuard()
+		})
+
+		mygo.Theme.SetSource(startupTheme(root))
+		updateservice.ObserveRolledBack(updates)
+
 		win = mygo.NewWindow(mygo.WindowOptions{
 			URL:             "/",
 			Title:           "Kacha",
@@ -120,14 +149,16 @@ func acquireStartupDataRoot() (root, statePath string, rootGuard *dataroot.RootG
 
 // bindDesktopServices 注册媒体协议并绑定全部壳服务（正常启动与 MYGO_GENERATE 绑定生成共用同一路径）。
 // 生成模式传入空 root/statePath，不读取 CWD 主题设置，也不触发 MyGo Path(PathUserData) 建目录。
-func bindDesktopServices(root, statePath string, roots *dataroot.Roots) error {
+func bindDesktopServices(_ string, statePath string, roots *dataroot.Roots) error {
+	_, err := bindDesktopServicesDynamic(roots, func() string { return statePath })
+	return err
+}
+
+func bindDesktopServicesDynamic(roots *dataroot.Roots, statePath func() string) (*updateservice.Service, error) {
 	if err := registerAssetProtocol(roots); err != nil {
-		return fmt.Errorf("注册本机文件协议失败: %w", err)
+		return nil, fmt.Errorf("注册本机文件协议失败: %w", err)
 	}
 	shell := shellapp.NewFollowing(version(), roots)
-	if os.Getenv("MYGO_GENERATE") == "" {
-		mygo.Theme.SetSource(startupTheme(root))
-	}
-	bindServices(shell, roots, statePath)
-	return nil
+	updates := bindServicesWithState(shell, roots, statePath)
+	return updates, nil
 }

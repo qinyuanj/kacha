@@ -173,6 +173,9 @@ class ReleaseAssetGateTest(unittest.TestCase):
 
 
 class ConfigVersionParsingTest(unittest.TestCase):
+    def test_block_comment_is_not_the_product_version(self):
+        self.assertEqual(parse_config_version('export default {\n/*\nversion: "9.9.9",\n*/\nversion: "1.5.0",\n};'), "1.5.0")
+
     """桌面配置的版本解析：配置是普通对象，版本只在那一处定义。"""
 
     def test_reads_the_version(self):

@@ -28,8 +28,8 @@ type Status struct {
 }
 
 type Service struct {
-	roots     *dataroot.Roots
-	statePath string
+	roots       *dataroot.Roots
+	statePathFn func() string
 
 	mu    sync.Mutex
 	done  int
@@ -38,7 +38,12 @@ type Service struct {
 }
 
 func NewWithBusy(roots *dataroot.Roots, statePath string, busy func() string) *Service {
-	return &Service{roots: roots, statePath: statePath, busy: busy}
+	return NewWithBusyState(roots, func() string { return statePath }, busy)
+}
+
+// NewWithBusyState 允许在 App.Run 之前先绑定服务，待启动完成取得数据根后再由回调返回最新 shell-state.json 路径。
+func NewWithBusyState(roots *dataroot.Roots, statePath func() string, busy func() string) *Service {
+	return &Service{roots: roots, statePathFn: statePath, busy: busy}
 }
 
 func (s *Service) Pick() (string, error) {
@@ -60,8 +65,8 @@ func (s *Service) Status() Status {
 }
 
 func (s *Service) Move(target string) Outcome {
-	if !s.roots.BeginMove() {
-		return Outcome{Kind: "busy", Message: "已有迁移在进行，请等它结束"}
+	if reason := s.roots.BeginMoveOrBusy(); reason != "" {
+		return Outcome{Kind: "busy", Message: reason}
 	}
 	defer func() {
 		s.mu.Lock()
@@ -85,7 +90,11 @@ func (s *Service) Move(target string) Outcome {
 			_ = targetGuard.Release()
 		}
 	}()
-	report, err := moveroot.Migrate(source, target, s.statePath, &moveroot.Options{
+	statePath := ""
+	if s.statePathFn != nil {
+		statePath = s.statePathFn()
+	}
+	report, err := moveroot.Migrate(source, target, statePath, &moveroot.Options{
 		Progress: func(p moveroot.Progress) {
 			s.mu.Lock()
 			s.done, s.total = p.Done, p.Total

@@ -6,10 +6,11 @@ import (
 )
 
 type Roots struct {
-	mu     sync.RWMutex
-	root   string
-	moving bool
-	guard  *RootGuard
+	mu        sync.RWMutex
+	root      string
+	moving    bool
+	useReason string
+	guard     *RootGuard
 }
 
 func NewRoots(root string) *Roots {
@@ -59,13 +60,37 @@ func (r *Roots) Join(parts ...string) string {
 }
 
 func (r *Roots) BeginMove() bool {
+	return r.BeginMoveOrBusy() == ""
+}
+
+// BeginMoveOrBusy claims exclusive use for migration, or explains why it cannot.
+func (r *Roots) BeginMoveOrBusy() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.moving {
-		return false
+		return "已有迁移在进行，请等它结束"
+	}
+	if r.useReason != "" {
+		return r.useReason
 	}
 	r.moving = true
-	return true
+	return ""
+}
+
+// TryUse claims the current root against Move, returning the root and a release function.
+// A nil release means no claim was taken. The caller must hold the claim through all I/O.
+func (r *Roots) TryUse(reason string) (string, func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.moving || r.useReason != "" || reason == "" {
+		return "", nil
+	}
+	r.useReason = reason
+	return r.root, sync.OnceFunc(func() {
+		r.mu.Lock()
+		r.useReason = ""
+		r.mu.Unlock()
+	})
 }
 
 func (r *Roots) EndMove() {

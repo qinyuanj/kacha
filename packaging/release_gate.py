@@ -30,8 +30,11 @@ DERIVED_CHANGELOG = Path("build") / "derived" / "updater-changelog.md"
 """框架 updates.changelog 读取的构建派生说明路径（位于 .gitignore 忽略的 build/ 下）。"""
 def parse_config_version(text: str) -> str | None:
     """从普通对象配置里取唯一的 version 声明。"""
-    match = re.search(r"""^\s*version:\s*["']([^"']+)["']""", text, re.MULTILINE)
-    return match.group(1) if match else None
+    try:
+        value = _literal_config(text).get("version")
+    except ValueError:
+        return None
+    return value if isinstance(value, str) and value else None
 
 
 def desktop_version(root: Path) -> str:
@@ -118,87 +121,76 @@ def check_release_notes(root: Path, version: str) -> None:
         raise SystemExit(f"{where} 中 {version} 一节未通过审查：" + "；".join(problems))
 
 
-def _strip_ts_comments(text: str) -> str:
-    """去掉 TS 配置里的 // 与 /* */ 注释，保留引号字符串原样（不把 https:// 里的 // 当注释）。"""
-    out: list[str] = []
-    i, n = 0, len(text)
-    quote = ""
-    while i < n:
-        ch = text[i]
-        if quote:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(text[i + 1])
-                i += 2
-                continue
-            if ch == quote:
-                quote = ""
-            i += 1
-            continue
-        if ch in ("'", '"', "`"):
-            quote = ch
-            out.append(ch)
-            i += 1
-            continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "/":
-            while i < n and text[i] not in "\r\n":
-                i += 1
-            continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "*":
-            end = text.find("*/", i + 2)
-            i = n if end < 0 else end + 2
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
+_CONFIG_TOKEN = re.compile(r'''\s+|//[^\r\n\u2028\u2029]*|/\*[\s\S]*?\*/|"[^"\\\r\n]*"|'[^'\\\r\n]*'|[A-Za-z_][A-Za-z_0-9]*|-?(?:0|[1-9][0-9]*)|[{}\[\]:,;]''')
 
 
-def _object_body(clean: str, start: int) -> str | None:
-    """start 指向 '{'，返回配对括号内的文本（忽略字符串里的括号）。"""
-    depth = 0
-    i = start
-    quote = ""
-    while i < len(clean):
-        ch = clean[i]
-        if quote:
-            if ch == "\\":
-                i += 2
-                continue
-            if ch == quote:
-                quote = ""
-        elif ch in ("'", '"', "`"):
-            quote = ch
-        elif ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return clean[start + 1:i]
-        i += 1
-    return None
+def _literal_config(text: str) -> dict[str, object]:
+    """只接受 export default 字面对象；表达式、转义和重复属性一律拒绝。"""
+    tokens: list[str] = []
+    pos = 0
+    while pos < len(text):
+        match = _CONFIG_TOKEN.match(text, pos)
+        if not match:
+            raise ValueError("配置只支持普通字面对象")
+        token = match[0]
+        if not token.isspace() and not token.startswith(("//", "/*")):
+            tokens.append(token)
+        pos = match.end()
+    stream = iter(tokens)
+    head = next(stream, None)
 
+    def take() -> str:
+        nonlocal head
+        if head is None:
+            raise ValueError("配置不完整")
+        token, head = head, next(stream, None)
+        return token
 
-def parse_updates_section(text: str) -> dict[str, object] | None:
-    """读取 mygo.config.ts 的扁平 updates 段字段；没有 updates 段时返回 None。"""
-    clean = _strip_ts_comments(text)
-    m = re.search(r"\bupdates\s*:\s*\{", clean)
-    if m is None:
-        return None
-    body = _object_body(clean, m.end() - 1)
-    if body is None:
-        return None
+    def expect(token: str) -> None:
+        if take() != token:
+            raise ValueError(f"配置预期 {token}")
 
-    def string_field(name: str) -> str | None:
-        fm = re.search(rf"\b{re.escape(name)}\s*:\s*([\"'])(.*?)\1", body)
-        return fm.group(2) if fm else None
+    def value(depth: int) -> object:
+        token = take()
+        if depth > 16:
+            raise ValueError("配置嵌套过深")
+        if token in ("{", "["):
+            close = "}" if token == "{" else "]"
+            fields: dict[str, object] = {}
+            items: list[object] = []
+            while head != close:
+                if token == "{":
+                    key = take()
+                    if key.startswith(('"', "'")):
+                        key = key[1:-1]
+                    elif not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", key):
+                        raise ValueError("配置属性名必须为字面量")
+                    if key == "__proto__" or key in fields:
+                        raise ValueError(f"配置属性重复或不支持：{key}")
+                    expect(":")
+                    fields[key] = value(depth + 1)
+                else:
+                    items.append(value(depth + 1))
+                if head != close:
+                    expect(",")
+            expect(close)
+            return fields if token == "{" else items
+        if token.startswith(('"', "'")):
+            return token[1:-1]
+        if token[0] in "-0123456789":
+            return int(token)
+        if token in ("true", "false", "null"):
+            return {"true": True, "false": False, "null": None}[token]
+        raise ValueError("配置属性值必须为字面量")
 
-    dm = re.search(r"\bdeltas\s*:\s*(-?\d+)\b", body)
-    return {
-        "url": string_field("url"),
-        "publicKey": string_field("publicKey"),
-        "changelog": string_field("changelog"),
-        "deltas": int(dm.group(1)) if dm else None,
-    }
+    expect("export")
+    expect("default")
+    parsed = value(0)
+    if head == ";":
+        take()
+    if head is not None or not isinstance(parsed, dict):
+        raise ValueError("配置必须只导出一个普通字面对象")
+    return parsed
 
 
 def publisher_public_key(root: Path) -> str:
@@ -221,15 +213,18 @@ def updater_config_problems(root: Path) -> list[str]:
     if not config.is_file():
         return [f"缺少 {DESKTOP_CONFIG.as_posix()}"]
     try:
-        block = parse_updates_section(config.read_text(encoding="utf-8"))
-    except OSError as error:
+        block = _literal_config(config.read_text(encoding="utf-8")).get("updates")
+    except (OSError, ValueError) as error:
         return [f"读取 {DESKTOP_CONFIG.as_posix()} 失败：{error}"]
-    if block is None:
+    if not isinstance(block, dict):
         return [f"{DESKTOP_CONFIG.as_posix()} 缺少 updates 段"]
 
     problems: list[str] = []
     url = block.get("url")
-    parsed_url = urlsplit(url) if isinstance(url, str) else None
+    try:
+        parsed_url = urlsplit(url) if isinstance(url, str) else None
+    except ValueError:
+        parsed_url = None
     if (
         parsed_url is None
         or parsed_url.scheme != "https"
@@ -260,7 +255,7 @@ def updater_config_problems(root: Path) -> list[str]:
                     f"mygo.config.ts updates.publicKey（{raw_key}）与 publisher_key.txt 内置公钥（{builtin}）不逐字一致"
                 )
 
-    if block.get("deltas") != 0:
+    if type(block.get("deltas")) is not int or block["deltas"] != 0:
         problems.append("mygo.config.ts updates.deltas 必须为 0（首发不做增量包）")
     if block.get("changelog") != DERIVED_CHANGELOG.as_posix():
         problems.append(

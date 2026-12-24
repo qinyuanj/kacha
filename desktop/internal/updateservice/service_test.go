@@ -140,6 +140,7 @@ func TestCheckStreamsPartWithLiveProgressMergesChecksAndLandsAtomically(t *testi
 		"kacha-setup-1.5.0-amd64.exe.sig",
 		"kacha-1.4.0-windows-amd64.tar.gz",
 		"kacha-1.5.5-windows-amd64.tar.gz.part",
+		"user-unrelated-note.txt",
 	)
 	// 安装目录哨兵：预下载到 ready 全程不得触碰安装目录。
 	installDir := t.TempDir()
@@ -194,8 +195,8 @@ func TestCheckStreamsPartWithLiveProgressMergesChecksAndLandsAtomically(t *testi
 	}
 
 	names := dirFileNames(t, cacheDir)
-	if len(names) != 1 || names[0] != "kacha-1.6.0-windows-amd64.tar.gz" {
-		t.Fatalf("验签完成后应只剩当前版本缓存归档，历史缓存已清理；实际 = %v", names)
+	if len(names) != 2 || names[0] != "kacha-1.6.0-windows-amd64.tar.gz" || names[1] != "user-unrelated-note.txt" {
+		t.Fatalf("验签完成后应只清理已知历史更新产物并保留无关用户文件；实际 = %v", names)
 	}
 	gotBytes, err := os.ReadFile(filepath.Join(cacheDir, "kacha-1.6.0-windows-amd64.tar.gz"))
 	if err != nil || string(gotBytes) != string(archive) {
@@ -237,6 +238,9 @@ func TestCheckRejectsTamperTruncationWrongFieldsAndNeverInstalls(t *testing.T) {
 		}, retry: true},
 		"missing_signature2": {apply: func(fx *giteaFixture, _, _ *testKey, _ *Options) {
 			fx.omitSig2 = true
+		}, retry: true},
+		"space_padded_signature2": {apply: func(fx *giteaFixture, _, _ *testKey, _ *Options) {
+			fx.sig2 = " " + fx.sig2 + " "
 		}, retry: true},
 		"wrong_app_declaration": {apply: func(fx *giteaFixture, key, _ *testKey, _ *Options) {
 			fx.sig2 = key.signLiteral("other.app", "archive", "windows-amd64", "1.6.0", "", goodSumHex)
@@ -314,6 +318,24 @@ func TestCheckRejectsTamperTruncationWrongFieldsAndNeverInstalls(t *testing.T) {
 				if retrySnap.Phase != PhaseReady {
 					t.Fatalf("修复源数据后重试应进入 ready：%+v", retrySnap)
 				}
+			}
+		})
+	}
+}
+
+func TestCheckRejectsMalformedVersionBeforeCacheOrArchiveRequest(t *testing.T) {
+	for _, version := range []string{"2.0", "2.0.0-beta.1", "2.00.0", " 2.0.0"} {
+		t.Run(version, func(t *testing.T) {
+			key := newTestKey(t)
+			archive := makeTarGz(t, map[string][]byte{"app.txt": []byte("test release")})
+			fx := newGiteaFixture(t, version, archive, key.signArchive(archive, version))
+			root := t.TempDir()
+			svc := New(Options{Current: "1.5.0", Root: root, BaseURL: fx.base(), PublicKey: key.keyText(), Backend: newTestBackend("1.5.0", key.pub)})
+			svc.Check()
+			snap := waitPhase(t, svc, PhaseError, PhaseReady, PhaseUpToDate)
+			_, hits := fx.counts()
+			if snap.Phase != PhaseError || snap.Version != "" || hits != 0 || len(dirFileNames(t, root)) != 0 {
+				t.Fatalf("malformed release must be rejected before use: %+v archive hits=%d", snap, hits)
 			}
 		})
 	}
@@ -454,10 +476,12 @@ func TestRollbackAtStartupLogsRedactedShowsPromptAndSkipsBadVersion(t *testing.T
 
 	// 1. 脱敏诊断日志写入数据根日志文件。
 	logPath := filepath.Join(root, "diagnostics.log.jsonl")
-	logBytes, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatalf("回滚诊断日志未落盘 %s：%v", logPath, err)
-	}
+	var logBytes []byte
+	waitFor(t, 3*time.Second, "异步回滚诊断日志落盘", func() bool {
+		var err error
+		logBytes, err = os.ReadFile(logPath)
+		return err == nil && strings.Contains(string(logBytes), "1.6.0")
+	})
 	if !strings.Contains(string(logBytes), "1.6.0") || !strings.Contains(strings.ToLower(string(logBytes)), "rollback") {
 		t.Fatalf("诊断日志应记录回滚与坏版本号：%s", string(logBytes))
 	}
@@ -497,6 +521,48 @@ func TestRollbackAtStartupLogsRedactedShowsPromptAndSkipsBadVersion(t *testing.T
 	s2 := waitPhase(t, svc, PhaseReady)
 	if s2.Version != "1.6.1" || !s2.Installable {
 		t.Fatalf("更高的新版本 1.6.1 应能正常下载到 ready：%+v", s2)
+	}
+}
+
+func TestObserveRolledBackUpdatesStatusWithoutBlockingOnDiagnosticLog(t *testing.T) {
+	key := newTestKey(t)
+	logStarted := make(chan struct{})
+	releaseLog := make(chan struct{})
+	t.Cleanup(func() { close(releaseLog) })
+
+	svc := New(Options{
+		Current:       "1.5.0",
+		Root:          t.TempDir(),
+		PublicKey:     key.keyText(),
+		Backend:       newTestBackend("1.5.0", key.pub),
+		DeferRollback: true,
+		RolledBack:    func() string { return "1.6.0" },
+		Log: func(_ string, _ map[string]string) {
+			close(logStarted)
+			<-releaseLog
+		},
+	})
+	if snap := svc.Status(); snap.Phase != PhaseIdle {
+		t.Fatalf("DeferRollback=true 构造阶段不应消费回滚标记：%+v", snap)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		ObserveRolledBack(svc)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ObserveRolledBack 同步等待了诊断落盘日志，阻塞了首窗关键路径")
+	}
+	if snap := svc.Status(); snap.Phase != PhaseError || !strings.Contains(snap.Error, "1.6.0") {
+		t.Fatalf("ObserveRolledBack 返回后 Status 应立即显示回滚提示：%+v", snap)
+	}
+	select {
+	case <-logStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("异步诊断日志未触发")
 	}
 }
 

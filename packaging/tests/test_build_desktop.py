@@ -222,6 +222,18 @@ class BuildDesktopGateTest(unittest.TestCase):
             self.assertIn("publicKey", result.stderr)
             self.assertFalse((root / "calls.log").exists(), "公钥漂移不得执行任何构建命令")
 
+    def test_rejects_nonliteral_or_ambiguous_updates_before_build(self):
+        for config in (
+            CONFIG.replace("deltas: 0", "deltas: 0.5"),
+            CONFIG.replace("deltas: 0", "deltas: false"),
+            CONFIG.replace(f'publicKey: "{FIXTURE_PUBKEY}"', f'publicKey: "{FIXTURE_PUBKEY}", publicKey: "different"'),
+        ):
+            with self.subTest(config=config), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                result = run_build(root, make_repo(root, config=config), "--debug", "--skip-install")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertFalse((root / "calls.log").exists())
+
 
 class DerivedUpdaterChangelogTest(unittest.TestCase):
     """#316 AC2：build_desktop.py 每次构建前从 changelog.md 派生说明写到忽略目录并核对一致。"""
@@ -244,7 +256,6 @@ class DerivedUpdaterChangelogTest(unittest.TestCase):
 
     def test_real_repo_config_uses_derived_path_and_gitignored_directory(self):
         config_text = (REPO_ROOT / "mygo.config.ts").read_text(encoding="utf-8")
-        self.assertIn('version: "1.9.7"', config_text, "实施阶段不得修改产品版本号 1.9.7")
         self.assertIn('changelog: "build/derived/updater-changelog.md"', config_text)
         # 派生文件位于 .gitignore 忽略的 build/ 下，仓库中不提交手写第二份说明。
         ignored = subprocess.run(

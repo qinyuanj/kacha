@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -59,7 +60,7 @@ func TestWiringThemeAndSecrets(t *testing.T) {
 		t.Fatalf("collectDiagnosticSecrets missing sk-wire-test")
 	}
 
-	if reason := storageBusyReason(nil, gw, nil); reason != "" {
+	if reason := storageBusyReason(nil, gw); reason != "" {
 		t.Fatalf("idle storageBusyReason = %q, want empty", reason)
 	}
 
@@ -94,7 +95,7 @@ func TestWiringThemeAndSecrets(t *testing.T) {
 	}()
 	<-started
 	storageSvc := storage.NewWithBusy(roots, filepath.Join(t.TempDir(), "state.json"), func() string {
-		return storageBusyReason(nil, gw, nil)
+		return storageBusyReason(nil, gw)
 	})
 	moveOut := storageSvc.Move(t.TempDir())
 	gw.CancelDownload("wire-dl-1")
@@ -379,7 +380,7 @@ func TestWiringUpdaterBusyBlocksMigrationAndAllowsReadyInstall(t *testing.T) {
 	relaunchCount := 0
 	updates := updateservice.New(updateservice.Options{
 		Current:   "1.5.0",
-		RootFunc:  roots.Current,
+		Roots:     roots,
 		BaseURL:   srv.URL,
 		PublicKey: base64.StdEncoding.EncodeToString(pub),
 		Backend:   backend,
@@ -401,12 +402,45 @@ func TestWiringUpdaterBusyBlocksMigrationAndAllowsReadyInstall(t *testing.T) {
 	backend.mu.Unlock()
 
 	storageSvc := storage.NewWithBusy(roots, statePath, func() string {
-		return storageBusyReason(nil, nil, updates)
+		return storageBusyReason(nil, nil)
 	})
+
+	// Pause a real Move after it has claimed the root, before copying starts.
+	pauseMove := func() func() {
+		entered, resume := make(chan struct{}), make(chan struct{})
+		paused := storage.NewWithBusy(roots, statePath, func() string {
+			close(entered)
+			<-resume
+			return "test stops migration before copying"
+		})
+		done := make(chan storage.Outcome, 1)
+		go func() { done <- paused.Move(newRoot) }()
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Move did not acquire the root")
+		}
+		finish := sync.OnceFunc(func() { close(resume); <-done })
+		t.Cleanup(finish)
+		return finish
+	}
+	resumeMove := pauseMove()
+	updates.Check()
+	deadline := time.Now().Add(5 * time.Second)
+	for updates.Status().Phase == updateservice.PhaseChecking && time.Now().Before(deadline) {
+		runtime.Gosched()
+	}
+	if snap := updates.Status(); snap.Phase != updateservice.PhaseError || !strings.Contains(snap.Error, "迁移") {
+		t.Fatalf("migration owns the root; Check must not download: %+v", snap)
+	}
+	if _, err := os.Stat(filepath.Join(oldRoot, "更新")); !os.IsNotExist(err) {
+		t.Fatalf("blocked Check touched update cache: %v", err)
+	}
+	resumeMove()
 
 	updates.Check()
 	<-firstChunk
-	deadline := time.Now().Add(5 * time.Second)
+	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) && updates.Status().Phase != updateservice.PhaseDownloading {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -428,6 +462,14 @@ func TestWiringUpdaterBusyBlocksMigrationAndAllowsReadyInstall(t *testing.T) {
 	if updates.Status().Phase != updateservice.PhaseReady {
 		t.Fatalf("期望进入 ready，实际 %+v", updates.Status())
 	}
+	resumeMove = pauseMove()
+	if err := updates.Install(); err == nil || !strings.Contains(err.Error(), "迁移") {
+		t.Fatalf("migration owns the root; Install must refuse: %v", err)
+	}
+	if snap := updates.Status(); snap.Phase != updateservice.PhaseReady || !snap.Installable {
+		t.Fatalf("blocked Install must retain retryable cache: %+v", snap)
+	}
+	resumeMove()
 
 	// ready 阶段允许迁移数据根。
 	moveOut := storageSvc.Move(newRoot)
@@ -455,9 +497,9 @@ func TestWiringUpdaterBusyBlocksMigrationAndAllowsReadyInstall(t *testing.T) {
 	installErrCh := make(chan error, 1)
 	go func() { installErrCh <- updates.Install() }()
 	<-inInstall
-	if reason := storageBusyReason(nil, nil, updates); !strings.Contains(reason, "安装应用更新") {
+	if out := storageSvc.Move(filepath.Join(baseDir, "third")); out.OK || out.Kind != "busy" || !strings.Contains(out.Message, "安装应用更新") {
 		close(finishInstall)
-		t.Fatalf("installing 阶段 storageBusyReason = %q，期望提示正在安装应用更新", reason)
+		t.Fatalf("installing 阶段必须拒绝迁移：%+v", out)
 	}
 	close(finishInstall)
 
@@ -466,5 +508,20 @@ func TestWiringUpdaterBusyBlocksMigrationAndAllowsReadyInstall(t *testing.T) {
 	}
 	if !bytes.Equal(installedBytes, archive) || relaunchCount != 1 {
 		t.Fatalf("Install 读取字节或 Relaunch 次数异常：same=%v relaunch=%d", bytes.Equal(installedBytes, archive), relaunchCount)
+	}
+
+	// Check 或 Install 失败退出后均必须释放根占用，不能泄漏锁导致后续迁移永远被拒。
+	failedDir := filepath.Join(baseDir, "after-error")
+	srv.Close()
+	updates.Check()
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && updates.Status().Phase != updateservice.PhaseError {
+		runtime.Gosched()
+	}
+	if snap := updates.Status(); snap.Phase != updateservice.PhaseError {
+		t.Fatalf("关闭服务器后 Check 应进入 error：%+v", snap)
+	}
+	if out := storageSvc.Move(failedDir); !out.OK {
+		t.Fatalf("Check 失败退出后必须释放占用，后续迁移应成功：%+v", out)
 	}
 }

@@ -8,9 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
-	"path"
 	"regexp"
 	"strings"
 	"sync"
@@ -30,7 +28,7 @@ func ReleaseURL(base, ownerRepo, version string) string {
 	return strings.TrimRight(base, "/") + "/" + ownerRepo + "/releases/tag/v" + version
 }
 
-var archiveFileNameRe = regexp.MustCompile(`^kacha-([0-9A-Za-z.-]+)-windows-amd64\.tar\.gz$`)
+var releaseVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
 // ArchiveName 是版本 version 的应用归档文件名（kacha-<版本>-windows-amd64.tar.gz）。
 func ArchiveName(version string) string {
@@ -106,8 +104,11 @@ func (s *giteaSource) Manifest(ctx context.Context, prereleases bool) (io.ReadCl
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, fmt.Errorf("解析更新清单失败：%w", err)
 	}
-	if strings.TrimSpace(m.Version) == "" || strings.TrimSpace(m.URL) == "" {
-		return nil, errors.New("更新清单缺少版本或归档地址")
+	if !releaseVersionPattern.MatchString(m.Version) {
+		return nil, errors.New("更新清单版本不是正式的 X.Y.Z 版本")
+	}
+	if strings.TrimSpace(m.URL) == "" {
+		return nil, errors.New("更新清单缺少归档地址")
 	}
 
 	s.mu.Lock()
@@ -117,7 +118,7 @@ func (s *giteaSource) Manifest(ctx context.Context, prereleases bool) (io.ReadCl
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
-func (s *giteaSource) Open(ctx context.Context, rawURL string) (io.ReadCloser, error) {
+func (s *giteaSource) Open(ctx context.Context, _ string) (io.ReadCloser, error) {
 	s.mu.Lock()
 	local := s.localArchive
 	version := s.version
@@ -131,9 +132,6 @@ func (s *giteaSource) Open(ctx context.Context, rawURL string) (io.ReadCloser, e
 		return f, nil
 	}
 
-	if version == "" {
-		version = archiveVersionFromURL(rawURL)
-	}
 	if version == "" {
 		return nil, errors.New("无法确定更新归档的目标版本")
 	}
@@ -151,18 +149,6 @@ func (s *giteaSource) Open(ctx context.Context, rawURL string) (io.ReadCloser, e
 		return nil, fmt.Errorf("下载更新归档失败：HTTP %d", resp.StatusCode)
 	}
 	return resp.Body, nil
-}
-
-func archiveVersionFromURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return ""
-	}
-	m := archiveFileNameRe.FindStringSubmatch(path.Base(u.Path))
-	if len(m) != 2 {
-		return ""
-	}
-	return m[1]
 }
 
 func (s *giteaSource) setLocalArchive(path string) {

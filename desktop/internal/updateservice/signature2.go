@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 )
 
 // signature2 声明字段与 MyGo internal/update.File.Statement 同形（mygo-update-file-2）。
@@ -29,7 +28,7 @@ func verifySignature2(key ed25519.PublicKey, version string, digest []byte, sign
 	if len(key) != ed25519.PublicKeySize || len(digest) != sha256.Size || version == "" {
 		return ErrBadSignature
 	}
-	sig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(signature2))
+	sig, err := base64.StdEncoding.DecodeString(signature2)
 	if err != nil || len(sig) != ed25519.SignatureSize {
 		return ErrBadSignature
 	}

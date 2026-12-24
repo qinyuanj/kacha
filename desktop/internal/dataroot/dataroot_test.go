@@ -35,6 +35,27 @@ func TestResolveRememberAndRoots(t *testing.T) {
 		t.Fatalf("Roots state mismatch")
 	}
 	roots.EndMove()
+
+	// TryUse 与 BeginMoveOrBusy 双向原子互斥，释放幂等。
+	gotRoot, release := roots.TryUse("正在更新")
+	if gotRoot != alt || release == nil {
+		t.Fatalf("TryUse = (%q, nil=%v), want (%q, non-nil)", gotRoot, release == nil, alt)
+	}
+	if reason := roots.BeginMoveOrBusy(); reason != "正在更新" {
+		t.Fatalf("BeginMoveOrBusy while in use = %q, want 正在更新", reason)
+	}
+	if _, second := roots.TryUse("并发占用"); second != nil {
+		t.Fatal("并发二次 TryUse 必须拒绝")
+	}
+	release()
+	release() // 幂等
+	if reason := roots.BeginMoveOrBusy(); reason != "" {
+		t.Fatalf("释放后 BeginMoveOrBusy = %q, want empty", reason)
+	}
+	if _, duringMove := roots.TryUse("迁移期间占用"); duringMove != nil {
+		t.Fatal("迁移期间 TryUse 必须拒绝")
+	}
+	roots.EndMove()
 }
 
 func TestPlanIsReadOnlyAndPreservesFallbackSemantics(t *testing.T) {

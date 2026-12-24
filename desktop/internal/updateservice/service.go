@@ -13,12 +13,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
 
+	"github.com/qinyuanj/kacha/desktop/internal/dataroot"
 	"github.com/qinyuanj/kacha/desktop/internal/httpclient"
 )
 
@@ -28,6 +30,13 @@ const (
 	MaxPackageBytes        = 512 << 20
 	MaxDescriptorBytes     = 1 << 20
 	metadataRequestTimeout = 30 * time.Second
+	archiveDownloadTimeout = 10 * time.Minute
+)
+
+// knownUpdateArtifactRe 限定历史缓存清理仅删除本应用更新产物（含旧版 NSIS 安装器及签名），
+// 不误删用户放进 <数据根>/更新/ 的其他无关文件。
+var knownUpdateArtifactRe = regexp.MustCompile(
+	`^(?:kacha-[0-9A-Za-z._-]+-windows-amd64\.tar\.gz(?:\.part)?|kacha-setup-[0-9A-Za-z._-]+-amd64\.exe(?:\.sig|\.part)?)$`,
 )
 
 // Options 是更新服务的构造参数；默认值全部走真实 mygo.Updater 与桌面 httpclient，
@@ -36,6 +45,7 @@ type Options struct {
 	Current    string
 	Root       string
 	RootFunc   func() string
+	Roots      *dataroot.Roots
 	BaseURL    string
 	Client     *http.Client
 	PublicKey  string
@@ -44,6 +54,8 @@ type Options struct {
 	Relaunch   func()
 	RolledBack func() string
 	Log        func(kind string, fields map[string]string)
+	// DeferRollback 为 true 时不在 New 内读取回滚标记，交由启动完成后的 ObserveRolledBack 显式触发。
+	DeferRollback bool
 }
 
 // Service 是对外暴露给页面（BindAs "Update"）与 wiring 的更新服务。
@@ -51,6 +63,7 @@ type Service struct {
 	current      string
 	root         string
 	rootFunc     func() string
+	roots        *dataroot.Roots
 	base         string
 	client       *http.Client
 	key          ed25519.PublicKey
@@ -59,6 +72,7 @@ type Service struct {
 	backend      UpdaterBackend
 	relaunchFn   func()
 	rolledBackFn func() string
+	customRB     bool
 	logFn        func(kind string, fields map[string]string)
 
 	mu                sync.Mutex
@@ -73,6 +87,7 @@ type Service struct {
 	pkgSig2           string
 	rolledBackVersion string
 	rollbackNotice    string
+	rollbackObserved  bool
 }
 
 func New(opts Options) *Service {
@@ -95,12 +110,14 @@ func New(opts Options) *Service {
 		current:      opts.Current,
 		root:         opts.Root,
 		rootFunc:     opts.RootFunc,
+		roots:        opts.Roots,
 		base:         base,
 		client:       client,
 		backend:      backend,
 		enabledFn:    opts.Enabled,
 		relaunchFn:   opts.Relaunch,
 		rolledBackFn: opts.RolledBack,
+		customRB:     opts.RolledBack != nil,
 		logFn:        opts.Log,
 	}
 	if s.enabledFn == nil {
@@ -136,16 +153,36 @@ func New(opts Options) *Service {
 		s.snap.Error = s.disabledReason()
 	}
 
-	// 启动时读取框架回滚标记（只读一个小标记文件，不推迟原生窗口创建时机）。
-	// 仅在正式启用更新或显式注入 RolledBack 回调时读取，避免 MYGO_GENERATE/开发/单测触碰 APPDATA。
-	if opts.RolledBack != nil || s.Enabled() {
-		if rb := s.rolledBackFn(); rb != "" {
-			s.noteRollback(rb)
-		}
+	if !opts.DeferRollback {
+		ObserveRolledBack(s)
 	}
 	return s
 }
 
+// ObserveRolledBack 在正式启动进入就绪态后读取一次框架回滚标记：
+// 同步更新内存状态与坏版本跳过规则，并将诊断落盘放到异步协程以免阻塞首窗创建。
+// 采用包级函数而非 *Service 导出方法，保持前端 BindAs("Update") 绑定面不变。
+func ObserveRolledBack(s *Service) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.rollbackObserved {
+		s.mu.Unlock()
+		return
+	}
+	if !s.customRB && !s.Enabled() {
+		s.mu.Unlock()
+		return
+	}
+	s.rollbackObserved = true
+	fn := s.rolledBackFn
+	s.mu.Unlock()
+
+	if rb := fn(); rb != "" {
+		s.noteRollback(rb)
+	}
+}
 func (s *Service) dataRoot() string {
 	if s.rootFunc != nil {
 		if r := strings.TrimSpace(s.rootFunc()); r != "" {
@@ -155,8 +192,11 @@ func (s *Service) dataRoot() string {
 	return s.root
 }
 
-func (s *Service) cacheDir() string {
-	return filepath.Join(s.dataRoot(), cacheDirName)
+func (s *Service) claimRoot(reason string) (string, func()) {
+	if s.roots != nil {
+		return s.roots.TryUse(reason)
+	}
+	return s.dataRoot(), func() {}
 }
 
 func (s *Service) disabledReason() string {
@@ -176,6 +216,10 @@ func (s *Service) Enabled() bool {
 func (s *Service) Status() Snapshot {
 	s.mu.Lock()
 	snap := s.snap
+	if s.checking && snap.Phase != PhaseDownloading {
+		snap.Phase = PhaseChecking
+		snap.Verified, snap.Installable = false, false
+	}
 	s.mu.Unlock()
 	if !s.Enabled() {
 		snap.Phase = PhaseDisabled
@@ -203,6 +247,17 @@ func (s *Service) Check() {
 		s.mu.Unlock()
 		return
 	}
+	root, release := s.claimRoot("正在检查或下载应用更新，请等它结束再迁移数据位置")
+	if release == nil {
+		// A previously verified cache remains usable after the move completes.
+		if s.snap.Phase != PhaseReady {
+			s.snap.Phase = PhaseError
+		}
+		s.snap.Error = "正在迁移数据位置，请等它结束再检查更新"
+		s.ensurePageURLLocked()
+		s.mu.Unlock()
+		return
+	}
 	s.checking = true
 	s.generation++
 	gen := s.generation
@@ -211,15 +266,16 @@ func (s *Service) Check() {
 	s.snap.Verified = false
 	s.snap.Installable = false
 	s.mu.Unlock()
-	go s.runCheck(gen)
+	go s.runCheck(gen, root, release)
 }
 
-func (s *Service) runCheck(gen int64) {
+func (s *Service) runCheck(gen int64, root string, release func()) {
 	defer func() {
 		if r := recover(); r != nil {
 			s.fail(gen, fmt.Sprintf("检查更新发生异常：%v", r))
 		}
 		s.mu.Lock()
+		release()
 		if s.generation == gen {
 			s.checking = false
 			s.snap.CheckedAt = time.Now()
@@ -247,7 +303,7 @@ func (s *Service) runCheck(gen int64) {
 		return
 	}
 	if cand == nil {
-		s.cleanHistoricalCache("", "检查已是最新")
+		s.cleanHistoricalCache(root, "", "检查已是最新")
 		s.mu.Lock()
 		if s.generation == gen {
 			s.clearCandidateLocked()
@@ -274,7 +330,7 @@ func (s *Service) runCheck(gen int64) {
 	skipBad := s.rolledBackVersion != "" && mygo.CompareUpdateVersions(version, s.rolledBackVersion) <= 0
 	s.mu.Unlock()
 	if skipBad {
-		s.cleanHistoricalCache("", "跳过坏版本")
+		s.cleanHistoricalCache(root, "", "跳过坏版本")
 		s.mu.Lock()
 		if s.generation == gen {
 			s.clearCandidateLocked()
@@ -327,12 +383,16 @@ func (s *Service) runCheck(gen int64) {
 	s.snap.Error = ""
 	s.mu.Unlock()
 
-	s.predownload(gen, src, m, version)
+	s.predownload(gen, root, src, m, version)
 }
 
 // predownload 流式写入 .part、核对大小、用内置公钥预验 signature2，全部通过才原子改名进 ready。
-func (s *Service) predownload(gen int64, src *giteaSource, m mygoManifest, version string) {
-	dir := s.cacheDir()
+func (s *Service) predownload(gen int64, root string, src *giteaSource, m mygoManifest, version string) {
+	if root == "" {
+		s.fail(gen, "数据位置不可用，无法缓存更新")
+		return
+	}
+	dir := filepath.Join(root, cacheDirName)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		s.fail(gen, "创建更新缓存目录失败："+err.Error())
 		return
@@ -342,7 +402,9 @@ func (s *Service) predownload(gen int64, src *giteaSource, m mygoManifest, versi
 	finalPath := filepath.Join(dir, name)
 	_ = os.Remove(partPath)
 
-	rc, err := src.Open(context.Background(), m.URL)
+	dlCtx, cancel := context.WithTimeout(context.Background(), archiveDownloadTimeout)
+	defer cancel()
+	rc, err := src.Open(dlCtx, m.URL)
 	if err != nil {
 		_ = os.Remove(partPath)
 		s.fail(gen, "下载更新失败："+err.Error())
@@ -398,7 +460,7 @@ func (s *Service) predownload(gen int64, src *giteaSource, m mygoManifest, versi
 		return
 	}
 	// 新版本缓存验签完成后清理不属于当前待装版本的历史缓存（旧安装器、.sig、旧 .tar.gz、.part 等）。
-	s.cleanHistoricalCache(name, "新版本验签完成")
+	s.cleanHistoricalCache(root, name, "新版本验签完成")
 
 	s.mu.Lock()
 	if s.generation == gen {
@@ -439,7 +501,12 @@ func (s *Service) Install() error {
 		s.mu.Unlock()
 		return errors.New("更新尚未下载并验签完成，不能安装")
 	}
-	dir := s.cacheDir()
+	root, release := s.claimRoot("正在安装应用更新，请等它结束再迁移数据位置")
+	if release == nil {
+		s.mu.Unlock()
+		return errors.New("正在迁移数据位置，请等它结束再安装更新")
+	}
+	dir := filepath.Join(root, cacheDirName)
 	cand := s.candidate
 	src := s.source
 	version := s.targetVersion
@@ -454,6 +521,7 @@ func (s *Service) Install() error {
 
 	defer func() {
 		s.mu.Lock()
+		release()
 		s.installing = false
 		s.mu.Unlock()
 	}()
@@ -482,7 +550,7 @@ func (s *Service) Install() error {
 	}
 
 	// 3. 替换成功：清理该缓存文件与历史残留，再触发框架 Relaunch。
-	s.cleanHistoricalCache("", "安装成功")
+	s.cleanHistoricalCache(root, "", "安装成功")
 	s.mu.Lock()
 	s.clearCandidateLocked()
 	s.snap.Phase = PhaseInstalling
@@ -496,10 +564,15 @@ func (s *Service) Install() error {
 }
 
 func (s *Service) handleInstallFailure(localPath string, size int64, version string, sig2 string, installErr error) {
+	// 复核本地缓存可能涉及大文件哈希，必须在持有状态锁之外执行，避免阻塞 Status() 轮询。
+	cacheIntact := verifyArchiveFile(localPath, size, version, s.key, sig2) == nil
+	if !cacheIntact {
+		_ = os.Remove(localPath)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ensurePageURLLocked()
-	if err := verifyArchiveFile(localPath, size, version, s.key, sig2); err == nil && s.candidate != nil {
+	if cacheIntact && s.candidate != nil {
 		// 本地缓存仍完好：回到可重试 ready 态，前端解除提交守护后可重试或手动下载。
 		s.snap.Phase = PhaseReady
 		s.snap.Verified = true
@@ -507,7 +580,6 @@ func (s *Service) handleInstallFailure(localPath string, size int64, version str
 		s.snap.Error = "安装更新失败，已保持当前版本不变，可重试或手动下载：" + installErr.Error()
 		return
 	}
-	_ = os.Remove(localPath)
 	s.clearCandidateLocked()
 	s.snap.Phase = PhaseError
 	s.snap.Verified = false
@@ -555,24 +627,27 @@ func (s *Service) noteRollback(badVersion string) {
 	s.ensurePageURLLocked()
 	s.mu.Unlock()
 
-	// 只写版本号等脱敏字段；由 diagnostics.Log 再做凭据与敏感字段脱敏后落盘。
-	s.logFn("update_rollback", map[string]string{
+	// 诊断落盘涉及凭据扫描与写文件，放到后台执行以免阻塞首窗显示；只写脱敏字段。
+	logFn := s.logFn
+	current := s.current
+	go logFn("update_rollback", map[string]string{
 		"version": badVersion,
-		"current": s.current,
+		"current": current,
 		"message": "框架检测到新版本首窗显示前异常，已自动回滚到上一版本并跳过该版本",
 	})
 }
 
-func (s *Service) cleanHistoricalCache(keepName, reason string) {
-	if dir := s.cacheDir(); dir != "" && s.dataRoot() != "" {
+func (s *Service) cleanHistoricalCache(root, keepName, reason string) {
+	if root != "" {
+		dir := filepath.Join(root, cacheDirName)
 		if err := cleanCacheDir(dir, keepName); err != nil {
 			s.logFn("update_cache_cleanup", map[string]string{"reason": reason, "result": err.Error()})
 		}
 	}
 }
 
-// cleanCacheDir 删除 dir 下除 keepName（非空时）以外的普通文件（含旧 .exe、.sig、旧 .tar.gz、残留 .part）。
-// 不递归删除目录，避免误伤数据根里的其他内容。
+// cleanCacheDir 仅删除 dir 下除 keepName（非空时）以外的本应用已知更新产物（含旧 .exe、.sig、旧 .tar.gz、残留 .part）。
+// 不删除无关用户文件，也不递归删除目录，避免误伤数据根里的其他内容。
 func cleanCacheDir(dir, keepName string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -583,10 +658,11 @@ func cleanCacheDir(dir, keepName string) error {
 	}
 	var firstErr error
 	for _, entry := range entries {
-		if entry.IsDir() || (keepName != "" && entry.Name() == keepName) {
+		name := entry.Name()
+		if entry.IsDir() || (keepName != "" && name == keepName) || !knownUpdateArtifactRe.MatchString(name) {
 			continue
 		}
-		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !os.IsNotExist(err) && firstErr == nil {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) && firstErr == nil {
 			firstErr = err
 		}
 	}

@@ -26,6 +26,10 @@ import (
 )
 
 func bindServices(shell *shellapp.Shell, roots *dataroot.Roots, statePath string) {
+	_ = bindServicesWithState(shell, roots, func() string { return statePath })
+}
+
+func bindServicesWithState(shell *shellapp.Shell, roots *dataroot.Roots, statePath func() string) *updateservice.Service {
 	store := localstore.NewFollowing(roots)
 	mygo.BindAs("Shell", shellService{shell: shell})
 	feedbackAuth := feedbackauth.New(feedbackauth.Config{RootFunc: roots.Current})
@@ -42,10 +46,11 @@ func bindServices(shell *shellapp.Shell, roots *dataroot.Roots, statePath string
 	})
 	mygo.BindAs("Diagnostics", diag)
 	updateOpts := updateservice.Options{
-		Current:  shell.Version(),
-		RootFunc: roots.Current,
-		Log:      diag.Log,
-		Relaunch: func() { mygo.App.Relaunch() },
+		Current:       shell.Version(),
+		Roots:         roots,
+		Log:           diag.Log,
+		Relaunch:      func() { mygo.App.Relaunch() },
+		DeferRollback: true,
 	}
 	if os.Getenv("MYGO_GENERATE") != "" {
 		// MYGO_GENERATE 仅生成 TS 绑定，绝不触发 MyGo Path(PathUserData) 建目录或消费回滚标记。
@@ -55,13 +60,14 @@ func bindServices(shell *shellapp.Shell, roots *dataroot.Roots, statePath string
 	updates := updateservice.New(updateOpts)
 	shell.WithUpdateEnabled(updates.Enabled)
 	mygo.BindAs("Update", updates)
-	storageSvc := storage.NewWithBusy(roots, statePath, func() string {
-		return storageBusyReason(pack, gw, updates)
+	storageSvc := storage.NewWithBusyState(roots, statePath, func() string {
+		return storageBusyReason(pack, gw)
 	})
 	mygo.BindAs("Storage", storageSvc)
+	return updates
 }
 
-func storageBusyReason(pack *packservice.Service, gw *gateway.Service, updates *updateservice.Service) string {
+func storageBusyReason(pack *packservice.Service, gw *gateway.Service) string {
 	if pack != nil {
 		if pack.Snapshot().Running {
 			return "正在导入画板包，请等它结束再迁移数据位置"
@@ -72,14 +78,6 @@ func storageBusyReason(pack *packservice.Service, gw *gateway.Service, updates *
 	}
 	if gw != nil && gw.Downloading() {
 		return "正在下载生成结果，请等它结束再迁移数据位置"
-	}
-	if updates != nil {
-		switch updates.Status().Phase {
-		case updateservice.PhaseDownloading:
-			return "正在下载应用更新，请等它结束再迁移数据位置"
-		case updateservice.PhaseInstalling:
-			return "正在安装应用更新，请等它结束再迁移数据位置"
-		}
 	}
 	return ""
 }
