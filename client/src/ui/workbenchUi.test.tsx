@@ -8,6 +8,7 @@ import type { BoardChange } from "../core/edit";
 import { emptyHistory } from "../core/history";
 import { DEFAULT_PROMPT_OPTIONS } from "../core/sendPlan";
 import { emptySnapshot, type UpdatePhase } from "../core/update";
+import { IDLE_AUTO_VIEW } from "../core/updateAutoInstall";
 import type { BoardListing } from "../shell/port";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
 import { BoardListDialog } from "./BoardListDialog";
@@ -20,6 +21,8 @@ import { TabBar } from "./TabBar";
 import { CollapsiblePayloadPreview, RequestPayloadPreview, TaskDebugDetails, TaskPromptAssembly, TaskRequestParams } from "./TaskSendDetails";
 import { ThemeSwitch } from "./ThemeSwitch";
 import { UpdateToolbarControl } from "./UpdateToolbarControl";
+import { AppNotices } from "./appNotices";
+import { updateStatusView } from "./updateView";
 import type { Session } from "./useBoardSessions";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -143,6 +146,40 @@ describe("工作台列表、标签栏、工具栏、主题与更新入口", () =
     }));
     expect(container.querySelector(".topbar-update-install")).toBeNull();
     expect(container.textContent).toContain("net");
+  });
+
+  it("UpdateToolbarControl 在下载/就绪/安装阶段精简文案并保留高亮版本、手动按钮与状态无障碍标签", async () => {
+    const port = createFakePort();
+    const state = { preparing: false, prepareError: "", installError: "" };
+    const cases = [
+      { snap: { ...emptySnapshot(), phase: "downloading" as const, version: "2.0.0", downloaded: 50, total: 200 }, label: "下载并安装", disabled: true, bannerText: "正在下载 2.0.0（25%）" },
+      { snap: { ...emptySnapshot(), phase: "ready" as const, version: "2.0.0", verified: true, installable: true }, label: "下载并安装", disabled: false, bannerText: "新版本 2.0.0 已下载并验签，可安装" },
+      { snap: { ...emptySnapshot(), phase: "installing" as const, version: "2.0.0" }, label: "安装中…", disabled: true, bannerText: "正在安装，安装完成后请重新启动" },
+    ];
+    for (const c of cases) {
+      const status = updateStatusView({ snapshot: c.snap, auto: IDLE_AUTO_VIEW });
+      await renderIn(port, <>
+        <UpdateToolbarControl snapshot={c.snap} state={state} check={vi.fn()} install={vi.fn()} version="1.9.8" onOpenChangelog={vi.fn()} />
+        <AppNotices
+          failures={[]} tableError={null} settingsFileProblem={null} settingsOpen={false} usageNotice={null} activeArchived={false} boardNotice={null}
+          updateStatus={status} onDeferUpdate={vi.fn()} onDismissTableError={vi.fn()} onOpenSettings={vi.fn()} onManageBoards={vi.fn()}
+          onDismissUsage={vi.fn()} onUnarchive={vi.fn()} onCopyArchived={vi.fn()} onDismissBoardNotice={vi.fn()} onReload={vi.fn()}
+          onRetrySave={vi.fn()} onExportPack={vi.fn()} onCloseMissing={vi.fn()}
+        />
+      </>);
+      const toolbar = container.querySelector(".topbar-update")!;
+      expect(toolbar.querySelector(".topbar-update-status")).toBeNull();
+      expect(toolbar.textContent).not.toContain(c.bannerText);
+      const versionBtn = toolbar.querySelector(".topbar-update-btn") as HTMLButtonElement;
+      expect(versionBtn.dataset.updateTone).toBe("action");
+      expect(versionBtn.getAttribute("aria-label")).toContain(c.bannerText);
+      const installBtn = toolbar.querySelector(".topbar-update-install") as HTMLButtonElement;
+      expect(installBtn.textContent).toBe(c.label);
+      expect(installBtn.disabled).toBe(c.disabled);
+      const banner = container.querySelector(".update-status") as HTMLElement;
+      expect(banner).not.toBeNull();
+      expect(banner.textContent).toBe(c.bannerText);
+    }
   });
 
   it("TaskSendDetails 参数面板、提示词补充、纯文本预览与调试详情契约", async () => {
