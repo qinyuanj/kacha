@@ -614,6 +614,12 @@ func TestVerifyReleaseDirStrictSHA256SUMSEntries(t *testing.T) {
 
 func TestExtractH2SectionFollowsMyGoHeadingAndFenceSemantics(t *testing.T) {
 	text := "前置说明\n\n```markdown\n## 9.9.9\n\n- 代码围栏里的标题不是版本节\n```\n\n## [1.9.7] (2026-12-24)\n\n### 新增\n\n- 带方括号与日期的标题。\n\n## 1.9.6\n\n### 修复\n\n- 上一版。\n"
+	if fenced, ok := extractH2Section(text, "9.9.9"); ok || fenced != "" {
+		t.Fatalf("代码围栏内的 ## 9.9.9 绝不能被当作版本节提取：ok=%v body=%q", ok, fenced)
+	}
+	if prev, ok := extractH2Section(text, "1.9.6"); !ok || prev != "### 修复\n\n- 上一版。" {
+		t.Fatalf("围栏关闭后应继续解析到后续版本节 1.9.6：ok=%v body=%q", ok, prev)
+	}
 	body, ok := extractH2Section(text, "1.9.7")
 	if !ok {
 		t.Fatal("MyGo 支持 ## [1.9.7] 带方括号/后缀的标题")
@@ -621,6 +627,51 @@ func TestExtractH2SectionFollowsMyGoHeadingAndFenceSemantics(t *testing.T) {
 	want := "### 新增\n\n- 带方括号与日期的标题。"
 	if body != want {
 		t.Fatalf("sectionBody = %q, want %q", body, want)
+	}
+}
+
+func TestVerifyDescriptorFileChecksMyGoFormatWithoutOtherAssets(t *testing.T) {
+	valid := `{"version":"0.1.0","notes":"### 新增\n\n- 一条。","url":"https://updates.kacha.invalid/updates/kacha-0.1.0-windows-amd64.tar.gz","size":7,"signature2":"c2ln"}` + "\n"
+	legacy := `{"version":"0.1.0","platform":"windows-amd64","url":"http://lzxsvn:3000/qinyuanj/kacha-cd/releases/download/v0.1.0/kacha-setup-0.1.0-amd64.exe","size":7,"signature":"old"}`
+	writeDesc := func(t *testing.T, content string) string {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "update-windows-amd64.json"), []byte(content), 0o644); err != nil {
+			t.Fatalf("WriteFile descriptor: %v", err)
+		}
+		return dir
+	}
+
+	t.Run("valid_descriptor_alone_passes", func(t *testing.T) {
+		dir := writeDesc(t, valid)
+		m, _, err := verifyDescriptorFile(dir, "0.1.0")
+		if err != nil {
+			t.Fatalf("仅含合法 MyGo 描述（无其余四件套资产）应通过构建后描述检查：%v", err)
+		}
+		if m.Version != "0.1.0" || m.Signature2 != "c2ln" {
+			t.Fatalf("返回的描述内容不符：%+v", m)
+		}
+	})
+
+	for _, tc := range []struct {
+		name    string
+		content string
+		version string
+		want    string
+	}{
+		{"legacy_four_asset_descriptor", legacy, "0.1.0", "更新描述"},
+		{"invalid_json", `{"version":`, "0.1.0", "JSON"},
+		{"missing_signature2", `{"version":"0.1.0","url":"https://updates.kacha.invalid/kacha-0.1.0-windows-amd64.tar.gz","size":7}`, "0.1.0", "signature2"},
+		{"wrong_version", valid, "0.2.0", "不一致"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeDesc(t, tc.content)
+			if _, _, err := verifyDescriptorFile(dir, tc.version); err == nil {
+				t.Fatalf("非法或非预期描述必须拒绝：%s", tc.name)
+			} else if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("错误应包含 %q，实际：%v", tc.want, err)
+			}
+		})
 	}
 }
 

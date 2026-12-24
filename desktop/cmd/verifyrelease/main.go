@@ -91,10 +91,12 @@ type appImageEntry struct {
 
 func main() {
 	dir := flag.String("dir", "", "五件套发布产物目录（-check-private-key 之外必填）")
-	version := flag.String("version", "", "期望版本号 X.Y.Z（可选；提供时必须与更新描述 version 一致）")
+	version := flag.String("version", "", "期望版本号 X.Y.Z（完整验签可选；提供时必须与更新描述 version 一致；-check-descriptor 必填）")
 	changelog := flag.String("changelog", "", "派生更新说明路径（发布验签必填，如 build/derived/updater-changelog.md；核对 ## <版本> 节正文）")
 	checkPrivateKeyOnly := flag.Bool("check-private-key", false,
 		"只核对 "+privateKeyEnv+" 的私钥与内置发布者公钥是否配对（构建前先跑，无需 -changelog）")
+	checkDescriptorOnly := flag.Bool("check-descriptor", false,
+		"只校验 -dir 下 update-windows-amd64.json 的 MyGo 描述格式与必填字段（构建后使用，需 -version，无需 -changelog 或五件套其余文件）")
 	flag.Parse()
 	if *checkPrivateKeyOnly {
 		publicText, err := checkPrivateKey(os.Getenv(privateKeyEnv), updateservice.PublisherKey())
@@ -103,6 +105,18 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println("私钥预检通过：私钥与内置发布者公钥配对（公钥 " + publicText + "），可以开始构建")
+		return
+	}
+	if *checkDescriptorOnly {
+		if strings.TrimSpace(*dir) == "" || strings.TrimSpace(*version) == "" {
+			fmt.Fprintln(os.Stderr, "更新描述检查失败：-check-descriptor 必须同时提供 -dir 与 -version")
+			os.Exit(1)
+		}
+		if _, _, err := verifyDescriptorFile(*dir, *version); err != nil {
+			fmt.Fprintln(os.Stderr, "更新描述检查失败："+err.Error())
+			os.Exit(1)
+		}
+		fmt.Println("更新描述检查通过：符合 MyGo 格式，版本、归档地址、size 与 signature2 字段完整")
 		return
 	}
 	if strings.TrimSpace(*changelog) == "" {
@@ -131,34 +145,15 @@ func verifyReleaseDir(keyText, dir, expectedVersion, changelogPath string) error
 		return fmt.Errorf("内置发布者公钥不可用：%w", err)
 	}
 
-	// 读取前先限长（与客户端 MaxDescriptorBytes = 1 MiB 一致），绝不把超限清单整体读入内存。
-	descPath := filepath.Join(dir, updateservice.ManifestName)
-	descBytes, err := readBoundedNonEmptyFile(descPath, updateservice.ManifestName, updateservice.MaxDescriptorBytes)
+	m, descBytes, err := verifyDescriptorFile(dir, expectedVersion)
 	if err != nil {
 		return err
 	}
-	var m manifest
-	if err := json.Unmarshal(descBytes, &m, json.RejectUnknownMembers(true)); err != nil {
-		return fmt.Errorf("更新描述格式不合法（严格 JSON 校验：区分大小写、禁重复键、禁未知键）：%w", err)
-	}
-	if err := validateManifestShape(m); err != nil {
-		return err
-	}
-	if !formalVersionPattern.MatchString(m.Version) {
-		return fmt.Errorf("更新描述格式不合法：版本 %q 不是 X.Y.Z 形式的正式版本", m.Version)
-	}
-	if expectedVersion != "" && m.Version != expectedVersion {
-		return fmt.Errorf("更新描述版本（%s）与期望版本（%s）不一致", m.Version, expectedVersion)
-	}
 	version := m.Version
-
 	archiveName := updateservice.ArchiveName(version)
 	installerName := "kacha-setup-" + version + "-amd64.exe"
 	sigName := installerName + ".sig"
 
-	if err := validateManifestMetadata(m, archiveName); err != nil {
-		return err
-	}
 	if err := validateManifestNotes(m.Notes, version, changelogPath); err != nil {
 		return err
 	}
@@ -217,6 +212,34 @@ func verifyReleaseDir(keyText, dir, expectedVersion, changelogPath string) error
 		}
 	}
 	return errors.Join(sigErrs...)
+}
+
+// verifyDescriptorFile 是更新描述本身的唯一校验路径：完整五件套验签与构建后 -check-descriptor 共用。
+// 只做限长读取、与客户端一致的严格 JSON 解析、形状/版本/url/size/signature2 元数据检查，不读取其余四件套文件。
+func verifyDescriptorFile(dir, expectedVersion string) (manifest, []byte, error) {
+	var m manifest
+	// 读取前先限长（与客户端 MaxDescriptorBytes = 1 MiB 一致），绝不把超限清单整体读入内存。
+	descPath := filepath.Join(dir, updateservice.ManifestName)
+	descBytes, err := readBoundedNonEmptyFile(descPath, updateservice.ManifestName, updateservice.MaxDescriptorBytes)
+	if err != nil {
+		return m, nil, err
+	}
+	if err := json.Unmarshal(descBytes, &m, json.RejectUnknownMembers(true)); err != nil {
+		return m, nil, fmt.Errorf("更新描述格式不合法（严格 JSON 校验：区分大小写、禁重复键、禁未知键）：%w", err)
+	}
+	if err := validateManifestShape(m); err != nil {
+		return m, nil, err
+	}
+	if !formalVersionPattern.MatchString(m.Version) {
+		return m, nil, fmt.Errorf("更新描述格式不合法：版本 %q 不是 X.Y.Z 形式的正式版本", m.Version)
+	}
+	if expectedVersion != "" && m.Version != expectedVersion {
+		return m, nil, fmt.Errorf("更新描述版本（%s）与期望版本（%s）不一致", m.Version, expectedVersion)
+	}
+	if err := validateManifestMetadata(m, updateservice.ArchiveName(m.Version)); err != nil {
+		return m, nil, err
+	}
+	return m, descBytes, nil
 }
 
 func digestBytes(d [sha256.Size]byte) []byte { return d[:] }

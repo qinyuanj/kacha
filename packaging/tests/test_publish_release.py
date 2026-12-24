@@ -255,19 +255,22 @@ class FiveAssetPreflightGateTest(RepoFixture):
         for bad_version in ("1.5.0-rc1", "v1.5.0", "1.5", "../1.5.0"):
             with self.subTest(bad_version=bad_version):
                 self.gitea = FakeGitea()
+                self.write_five_assets()
                 with (
                     mock.patch.object(publish_release, "desktop_version", return_value=bad_version),
                     mock.patch.object(release_gate, "verify_release_signatures") as verifier,
                 ):
                     code, _ = self.run_publish()
                 self.assertNotEqual(code, 0)
+                self.assertIn("正式版本号必须", str(code))
                 self.assertEqual(self.gitea.calls, [], f"非正式版本 {bad_version} 零远端调用")
                 verifier.assert_not_called()
 
                 # 直接调用 publish 也必须在任何 api 方法调用前拒绝。
                 fake_api = FakeGitea()
-                with self.assertRaises(SystemExit):
+                with self.assertRaises(SystemExit) as caught:
                     publish_release.publish(fake_api, bad_version, "body", {})
+                self.assertIn("正式版本号必须", str(caught.exception))
                 self.assertEqual(fake_api.calls, [])
 
     def test_requires_token_before_any_remote_write(self):
@@ -788,13 +791,20 @@ class GiteaClientTransportAndTagTest(unittest.TestCase):
                 pass
 
             def do_GET(self):  # noqa: N802
-                paths_a.append(urlsplit(self.path).path)
-                if self.path.endswith("/tags/v1.5.0"):
-                    # tag_exists 跳到跨源 B
+                path = urlsplit(self.path).path
+                paths_a.append(path)
+                if path == f"/api/v1/repos/{REPO}/tags/{TAG}":
+                    # tag_exists（精确路径 .../tags/v1.5.0）跳到跨源 B
                     target = f"{base_b}/stolen"
-                else:
-                    # release_for_tag 跳到同源 /other-release
+                elif path == f"/api/v1/repos/{REPO}/releases/tags/{TAG}":
+                    # release_for_tag（精确路径 .../releases/tags/v1.5.0）跳到同源 /other-release
                     target = f"/api/v1/repos/{REPO}/other-release"
+                else:
+                    # 跳转目标若被错误跟随会拿到 200 而非 302/404，由下方路径记录断言直接抓出。
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"{}")
+                    return
                 self.send_response(302)
                 self.send_header("Location", target)
                 self.end_headers()
@@ -805,6 +815,8 @@ class GiteaClientTransportAndTagTest(unittest.TestCase):
             client.release_for_tag(TAG)
         with self.assertRaises(publish_release.GiteaError):
             client.tag_exists(TAG)
+        self.assertIn(f"/api/v1/repos/{REPO}/releases/tags/{TAG}", paths_a, "必须实际走到 release_for_tag 的同源跳转分支")
+        self.assertIn(f"/api/v1/repos/{REPO}/tags/{TAG}", paths_a, "必须实际走到 tag_exists 的跨源跳转分支")
         self.assertEqual(hits_b, [], "跨源重定向绝不能把 API 请求或凭据带过去")
         self.assertNotIn(
             f"/api/v1/repos/{REPO}/other-release",

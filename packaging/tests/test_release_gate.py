@@ -215,15 +215,16 @@ class ReleaseBundleSnapshotGateTest(unittest.TestCase):
         verifier.assert_not_called()
 
     def test_non_formal_version_rejected_before_assembling_asset_paths(self):
-        with mock.patch.object(release_gate, "verify_release_signatures") as verifier:
-            with self.assertRaises(SystemExit) as caught:
-                release_gate.verify_release_bundle(
-                    self.release_dir / "nonexistent-base",
-                    "1.5.0-rc1",
-                    repo_root=self.changelog_root,
-                )
-        self.assertIn("版本", str(caught.exception))
-        verifier.assert_not_called()
+        for bad_version in ("1.5.0-rc1", "v1.5.0", "1.5", "../1.5.0"):
+            with self.subTest(bad_version=bad_version), mock.patch.object(release_gate, "verify_release_signatures") as verifier:
+                with self.assertRaises(SystemExit) as caught:
+                    release_gate.verify_release_bundle(
+                        self.release_dir,
+                        bad_version,
+                        repo_root=self.changelog_root,
+                    )
+            self.assertIn("正式版本号必须", str(caught.exception))
+            verifier.assert_not_called()
 
     def test_go_verification_failure_aborts_gate(self):
         with (

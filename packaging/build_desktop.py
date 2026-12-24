@@ -38,6 +38,9 @@ OUT = Path("build") / "windows-amd64"
 PRIVATE_KEY_PRECHECK = ("go", "run", "./desktop/cmd/verifyrelease", "-check-private-key")
 """构建前私钥配对预检命令（只读，不落盘不打印私钥）。"""
 
+VERIFY_DESCRIPTOR = ("go", "run", "./desktop/cmd/verifyrelease", "-check-descriptor")
+"""构建后更新描述格式检查命令（复用 verifyrelease 同源描述校验函数）。"""
+
 WEBVIEW2_KEY = r"HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 """WebView2 Runtime 的注册表位置；MyGo 也从这些渠道找运行时。"""
 
@@ -108,10 +111,11 @@ def check_private_key(root: Path) -> None:
         raise SystemExit(detail or "私钥配对预检失败：请先配置与内置公钥配对的 MYGO_UPDATER_PRIVATE_KEY")
 
 
-def require_signed_updater_outputs(out_dir: Path, version: str) -> None:
-    """--require-signing 构建后只断言该阶段必要产物（框架归档与更新描述）存在且非空。
+def require_signed_updater_outputs(repo_root: Path, out_dir: Path, version: str) -> None:
+    """--require-signing 构建后断言框架归档非空，且更新描述通过同源 MyGo 格式检查。
 
-    文件名复用 release_gate 的唯一定义；完整验签与字段核验统一交给 verifyrelease，不在构建阶段另立规则。
+    文件名复用 release_gate 的唯一定义；描述格式复用 verifyrelease -check-descriptor（与发布验签同一函数），
+    不在 Python 另写一套 JSON 规则；双签名与 SHA256SUMS 的完整验签仍由发布门禁统一执行。
     """
     archive = out_dir / archive_name(version)
     if not archive.is_file() or archive.stat().st_size <= 0:
@@ -123,6 +127,27 @@ def require_signed_updater_outputs(out_dir: Path, version: str) -> None:
         raise SystemExit(
             f"正式签名构建没有产出非空更新描述 {descriptor.name}：请确认 MYGO_UPDATER_PRIVATE_KEY 已配置且 MyGo 完成签名"
         )
+    command = [
+        *VERIFY_DESCRIPTOR,
+        "-dir",
+        str(out_dir),
+        "-version",
+        version,
+    ]
+    executable = shutil.which(command[0])
+    if executable is None:
+        raise SystemExit(f"找不到命令：{command[0]}，无法校验更新描述 MyGo 格式")
+    done = subprocess.run(
+        [executable, *command[1:]],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if done.returncode != 0:
+        detail = (done.stderr or done.stdout).strip()
+        raise SystemExit("正式签名构建的更新描述未通过同源 MyGo 格式检查：" + (detail or "verifyrelease -check-descriptor 失败"))
 
 
 def main() -> int:
@@ -132,7 +157,7 @@ def main() -> int:
     parser.add_argument(
         "--require-signing",
         action="store_true",
-        help="正式签名发行模式：构建前预检私钥配对，构建后断言框架归档与 MyGo 更新描述非空",
+        help="正式签名发行模式：构建前预检私钥配对，构建后断言框架归档非空且更新描述符合 MyGo 格式",
     )
     args = parser.parse_args()
     if args.debug and args.require_signing:
@@ -173,7 +198,7 @@ def main() -> int:
     if not args.debug and not installer.exists():
         raise SystemExit(f"正式构建没有产出当前用户安装器 {installer}")
     if args.require_signing:
-        require_signed_updater_outputs(root / output, version)
+        require_signed_updater_outputs(root, root / output, version)
 
     info = {
         "app": "Kacha",
