@@ -22,6 +22,11 @@ func archiveStatement(version string, digest []byte) []byte {
 		statementApp, statementKind, statementTarget, version, "", digest)
 }
 
+// VerifySignature2 用发布者公钥核对归档摘要的 mygo-update-file-2 签名（客户端与发布验签共用同一实现）。
+func VerifySignature2(key ed25519.PublicKey, version string, digest []byte, signature2 string) error {
+	return verifySignature2(key, version, digest, signature2)
+}
+
 // verifySignature2 用内置发布者公钥对 mygo-update-file-2 声明字节做 Ed25519 验签。
 // 注意：MyGo SignFile 直接对声明文本字节 ed25519.Sign，而不是再取一次 sha256。
 func verifySignature2(key ed25519.PublicKey, version string, digest []byte, signature2 string) error {

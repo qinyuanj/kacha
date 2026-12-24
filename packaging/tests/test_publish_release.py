@@ -1,72 +1,98 @@
-"""Gitea 发布编排：本地资产门禁、幂等替换与更新描述最后可见。"""
+"""Gitea 发布编排（#317）：五件套双验签门禁、draft 原子翻正、草稿失败重试与禁静默换包。"""
 
 import base64
 import contextlib
 import hashlib
+import http.server
 import io
 import json
 import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
 import sys
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import publish_release  # noqa: E402
+import release_gate  # noqa: E402
 
 
 VERSION = "1.5.0"
 TAG = "v" + VERSION
 BASE_URL = "http://gitea.test"
 REPO = "qinyuanj/kacha-cd"
+ARCHIVE = f"kacha-{VERSION}-windows-amd64.tar.gz"
 INSTALLER = f"kacha-setup-{VERSION}-amd64.exe"
-PACKAGE_URL = f"{BASE_URL}/{REPO}/releases/download/{TAG}/{INSTALLER}"
-# 64 字节的签名（Ed25519 的长度）；真正的验签在 Go 侧，这里的值只要形状对。
+INSTALLER_SIG = INSTALLER + ".sig"
+DESCRIPTOR = "update-windows-amd64.json"
+CHECKSUMS = "SHA256SUMS"
+ARCHIVE_BYTES = b"mygo-archive-bytes"
+INSTALLER_BYTES = b"nsis-installer-bytes"
+ARCHIVE_URL = f"https://updates.kacha.invalid/updates/{ARCHIVE}"
+# 64 字节签名形状；真实 Ed25519 双验签由 Go verifyrelease（BuiltInKeyGateTest）负责。
 SIGNATURE = base64.b64encode(bytes(range(64))).decode()
-NOTES = "# 1.5.0\n\n## 改进\n\n- 一条。\n"
+SIGNATURE2 = base64.b64encode(bytes(reversed(range(64)))).decode()
+NOTES_BODY = "### 改进\n\n- 一条。"
 
 
 def descriptor(**overrides: object) -> dict[str, object]:
-    """真安装器签名工具生成的更新描述（字段与客户端 updateservice.Manifest 一致）。"""
+    """MyGo `mygo build` 写出的 update-windows-amd64.json 形状。"""
     data: dict[str, object] = {
         "version": VERSION,
-        "platform": "windows-amd64",
-        "url": PACKAGE_URL,
-        "size": len(b"installer"),
+        "url": ARCHIVE_URL,
+        "size": len(ARCHIVE_BYTES),
         "signature": SIGNATURE,
-        "notes": NOTES,
+        "signature2": SIGNATURE2,
+        "notes": NOTES_BODY,
     }
     data.update(overrides)
     return data
 
 
-def assets(desc: dict[str, object] | None = None, *, omit_signature: bool = False) -> dict[str, bytes]:
+def four_assets(
+    desc: dict[str, object] | None = None,
+    *,
+    omit: set[str] | None = None,
+    archive_bytes: bytes = ARCHIVE_BYTES,
+    installer_bytes: bytes = INSTALLER_BYTES,
+    installer_sig: str = SIGNATURE,
+) -> dict[str, bytes]:
+    manifest = descriptor() if desc is None else desc
     files = {
-        INSTALLER: b"installer",
-        INSTALLER + ".sig": (str((desc or descriptor())["signature"]) + "\n").encode(),
-        "update-windows-amd64.json": (json.dumps(desc or descriptor(), ensure_ascii=False, indent=2) + "\n").encode(),
+        ARCHIVE: archive_bytes,
+        INSTALLER: installer_bytes,
+        INSTALLER_SIG: (installer_sig + "\n").encode("utf-8"),
+        DESCRIPTOR: (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
     }
-    if omit_signature:
-        del files[INSTALLER + ".sig"]
+    for name in omit or ():
+        files.pop(name, None)
     return files
 
 
-ASSETS = assets()
-
+def format_checksums(files: dict[str, bytes]) -> bytes:
+    lines = [f"{hashlib.sha256(files[name]).hexdigest()}  {name}\n" for name in sorted(files)]
+    return "".join(lines).encode("utf-8")
 
 
 class FakeGitea:
+    """内存 ReleaseApi 替身：记录每一次远端读/写操作及 draft/prerelease 状态。"""
+
     def __init__(self):
-        self.releases = {}
-        self.assets = {}
-        self.blobs = {}
-        self.calls = []
+        self.releases: dict[str, dict] = {}
+        self.assets: dict[int, dict[int, dict]] = {}
+        self.blobs: dict[str, bytes] = {}
+        self.calls: list[tuple] = []
         self._release_id = 1
         self._asset_id = 1
+        self.fail_upload_filename: str | None = None
+        self.corrupt_download_filename: str | None = None
 
     def factory(self, base_url, token, owner_repo):
         self.calls.append(("factory", base_url, token, owner_repo))
@@ -74,41 +100,65 @@ class FakeGitea:
 
     def release_for_tag(self, tag):
         self.calls.append(("release_for_tag", tag))
-        return self.releases.get(tag)
+        rel = self.releases.get(tag)
+        return dict(rel) if rel is not None else None
 
-    def create_release(self, tag, name, body):
-        self.calls.append(("create_release", tag))
-        release = {"id": self._release_id, "tag_name": tag, "name": name, "body": body}
+    def create_release(self, tag, name, body, *, draft=True, prerelease=False):
+        self.calls.append(("create_release", tag, draft, prerelease))
+        release = {
+            "id": self._release_id,
+            "tag_name": tag,
+            "name": name,
+            "body": body,
+            "draft": draft,
+            "prerelease": prerelease,
+        }
         self._release_id += 1
         self.releases[tag] = release
         self.assets[release["id"]] = {}
-        return release
+        return dict(release)
 
-    def update_release(self, release_id, name, body):
-        self.calls.append(("update_release", release_id))
-        self.releases_by_id()[release_id]["body"] = body
+    def update_release(self, release_id, name, body, *, draft=None, prerelease=None):
+        self.calls.append(("update_release", release_id, draft, prerelease))
+        rel = self.releases_by_id()[release_id]
+        rel["name"] = name
+        rel["body"] = body
+        if draft is not None:
+            rel["draft"] = draft
+        if prerelease is not None:
+            rel["prerelease"] = prerelease
 
     def releases_by_id(self):
         return {r["id"]: r for r in self.releases.values()}
 
     def list_assets(self, release_id):
+        self.calls.append(("list_assets", release_id))
         return [dict(a) for a in self.assets[release_id].values()]
 
-    def download_url(self, url):
-        return self.blobs[url]
+    def download_asset(self, url):
+        self.calls.append(("download_asset", url))
+        data = self.blobs[url]
+        if self.corrupt_download_filename is not None:
+            for assets_by_id in self.assets.values():
+                for asset in assets_by_id.values():
+                    if asset["browser_download_url"] == url and asset["name"] == self.corrupt_download_filename:
+                        return data + b"corrupted"
+        return data
 
     def delete_asset(self, release_id, asset_id):
-        self.calls.append(("delete_asset", release_id, asset_id))
         asset = self.assets[release_id].pop(asset_id)
+        self.calls.append(("delete_asset", release_id, asset["name"]))
         self.blobs.pop(asset["browser_download_url"], None)
 
     def upload_asset(self, release_id, filename, data):
         self.calls.append(("upload_asset", filename))
-        if filename == "fail.me":
-            raise publish_release.GiteaError("upload failed")
-        url = f"https://gitea.test/assets/{self._asset_id}"
+        if self.fail_upload_filename == filename:
+            raise publish_release.GiteaError(f"upload failed: {filename}")
+        url = f"http://gitea.test/assets/{self._asset_id}/{filename}"
         self.assets[release_id][self._asset_id] = {
-            "id": self._asset_id, "name": filename, "browser_download_url": url,
+            "id": self._asset_id,
+            "name": filename,
+            "browser_download_url": url,
         }
         self.blobs[url] = data
         self._asset_id += 1
@@ -122,9 +172,12 @@ class FakeGitea:
                 return self.blobs[asset["browser_download_url"]]
         raise KeyError(name)
 
+    def write_calls(self):
+        return [c for c in self.calls if c[0] in ("create_release", "update_release", "delete_asset", "upload_asset")]
+
 
 class RepoFixture(unittest.TestCase):
-    """最小仓库：唯一版本清单 + 唯一更新说明；发布目录里放真实生成的那套资产。"""
+    """最小仓库：唯一版本清单 + 唯一更新说明；发布目录里放五件套资产。"""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -136,64 +189,34 @@ class RepoFixture(unittest.TestCase):
         changelog = self.root / "docs" / "release"
         changelog.mkdir(parents=True)
         (changelog / "changelog.md").write_text(
-            "# 1.5.0\n\n## 改进\n\n- 一条。\n\n# 1.4.0\n\n## 修复\n\n- 旧的一条。\n", encoding="utf-8")
-        self.signature_ok = mock.patch.object(publish_release, "verify_release_signature", lambda *a, **k: None)
-
-    def write_assets(self, files: dict[str, bytes] | None = None):
-        files = ASSETS if files is None else files
-        for name, data in files.items():
-            (self.release_dir / name).write_bytes(data)
-        checksums = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in files.items())
-        (self.release_dir / "SHA256SUMS").write_text(checksums, encoding="utf-8")
-
-
-class ReleaseAssetGateTest(RepoFixture):
-    """发布资产门禁：只有真实生成的更新描述能过，写死的清单与假签名不行。"""
-
-    def setUp(self):
-        super().setUp()
-        # 验签本身在 Go 侧跑（与客户端同一条路径），这里只验编排：真验签在 SignatureCheckTest 与 Go 测试里。
-        self.signature_ok.start()
-        self.addCleanup(self.signature_ok.stop)
-
-    def collect(self) -> list[Path]:
-        return publish_release.collect_assets(self.release_dir, VERSION, BASE_URL, REPO)
-
-    def assert_rejected(self, files: dict[str, bytes] | None = None, *, words: str) -> str:
-        self.write_assets(files)
-        with self.assertRaises(SystemExit) as caught:
-            self.collect()
-        message = str(caught.exception)
-        self.assertIn(words, message)
-        return message
-
-    def test_accepts_the_real_descriptor_with_the_signature_asset(self):
-        self.write_assets()
-        paths = self.collect()
-        self.assertEqual([p.name for p in paths], [INSTALLER, INSTALLER + ".sig", "update-windows-amd64.json", "SHA256SUMS"])
-
-    def test_rejects_a_package_url_on_another_host(self):
-        self.assert_rejected(
-            assets(descriptor(url=f"https://elsewhere.example/{REPO}/releases/download/{TAG}/{INSTALLER}")),
-            words="包地址",
+            "# 1.5.0\n\n## 改进\n\n- 一条。\n\n# 1.4.0\n\n## 修复\n\n- 旧的一条。\n",
+            encoding="utf-8",
         )
+        self.signature_ok = mock.patch.object(release_gate, "verify_release_signatures", lambda *a, **k: None)
 
-    def test_rejects_a_signature_that_does_not_match_the_signature_asset(self):
-        files = assets()
-        files[INSTALLER + ".sig"] = (base64.b64encode(b"other" * 12).decode() + "\n").encode()
-        # 描述与 .sig 对不上：这是半套资产，哈希齐了也不能发。
-        self.assert_rejected(files, words="签名")
+    def write_five_assets(
+        self,
+        files: dict[str, bytes] | None = None,
+        *,
+        target_dir: Path | None = None,
+        checksums_override: bytes | None = None,
+        omit_checksums: bool = False,
+    ) -> dict[str, bytes]:
+        dest = self.release_dir if target_dir is None else target_dir
+        dest.mkdir(parents=True, exist_ok=True)
+        files = four_assets() if files is None else files
+        for name, data in files.items():
+            (dest / name).write_bytes(data)
+        if not omit_checksums:
+            sums = format_checksums(files) if checksums_override is None else checksums_override
+            (dest / CHECKSUMS).write_bytes(sums)
+            return {**files, CHECKSUMS: sums}
+        return dict(files)
 
-    def test_rejects_a_missing_signature_asset(self):
-        files = assets(omit_signature=True)
-        self.write_assets(files)
-        with self.assertRaises(SystemExit) as caught:
-            self.collect()
-        message = str(caught.exception)
-        self.assertIn(".sig", message)
 
+class FiveAssetPreflightGateTest(RepoFixture):
+    """AC4 前半段：五件套本地门禁不通过时零远端写操作。"""
 
-class PublishCoordinatorTest(RepoFixture):
     def setUp(self):
         super().setUp()
         self.signature_ok.start()
@@ -218,63 +241,192 @@ class PublishCoordinatorTest(RepoFixture):
             return result, out.getvalue()
 
     def test_requires_token_before_any_remote_write(self):
-        self.write_assets()
+        self.write_five_assets()
         code, _ = self.run_publish(token=None)
         self.assertIn("GITEA_TOKEN", str(code))
         self.assertEqual(self.gitea.calls, [])
 
-    def test_requires_every_asset_and_matching_checksum_before_remote_write(self):
-        self.write_assets()
-        (self.release_dir / "update-windows-amd64.json").unlink()
-        code, _ = self.run_publish()
-        self.assertIn("update-windows-amd64.json", str(code))
-        self.assertEqual(self.gitea.calls, [])
-
-    def test_publishes_descriptor_last_and_republishes_idempotently(self):
-        self.write_assets()
-        self.assertEqual(self.run_publish()[0], 0)
-        release = self.gitea.releases[TAG]
-        self.assertEqual(self.gitea.names(release["id"]), sorted([*ASSETS, "SHA256SUMS"]))
-        self.assertEqual(self.gitea.data(release["id"], "update-windows-amd64.json"), ASSETS["update-windows-amd64.json"])
-        uploads = [c[1] for c in self.gitea.calls if c[0] == "upload_asset"]
-        self.assertEqual(uploads[-1], "update-windows-amd64.json")
-        self.assertEqual(self.run_publish()[0], 0)
-        self.assertEqual(len(self.gitea.releases), 1)
-        self.assertIn(("delete_asset", release["id"], mock.ANY), self.gitea.calls)
-        self.assertEqual(self.gitea.names(release["id"]), sorted([*ASSETS, "SHA256SUMS"]))
-
-    def test_retry_after_failure_keeps_old_tag_and_completes_assets(self):
-        self.write_assets()
-        self.gitea.releases[TAG] = {"id": 7, "tag_name": TAG, "name": "old"}
-        self.gitea.assets[7] = {}
-        self.gitea.calls.append(("create_release", "historical"))
-        self.assertEqual(self.gitea.names(7), [])
-        self.assertEqual(self.run_publish()[0], 0)
-        self.assertEqual(self.gitea.names(7), sorted([*ASSETS, "SHA256SUMS"]))
-        # 名字承诺「保留旧 tag」：重试复用已有的 id=7 这一条，绝不新建第二个发布条目。
-        self.assertEqual(len(self.gitea.releases), 1)
-        self.assertNotIn(("create_release", TAG), self.gitea.calls)
-
     def test_forwards_repo_root_into_signature_verification(self):
-        self.write_assets()
+        self.write_five_assets()
         self.signature_ok.stop()
         with mock.patch.object(
-            publish_release.subprocess,
+            release_gate.subprocess,
             "run",
-            return_value=subprocess.CompletedProcess(list(publish_release.RELEASE_TOOL), 0, stdout="", stderr=""),
+            return_value=subprocess.CompletedProcess(list(release_gate.VERIFY_RELEASE_TOOL), 0, stdout="", stderr=""),
         ) as run_mock:
             code, _ = self.run_publish()
         self.assertEqual(code, 0)
         run_mock.assert_called_once()
         self.assertEqual(run_mock.call_args.kwargs.get("cwd"), self.root)
 
+    def test_rejects_any_missing_five_asset_before_remote_calls(self):
+        for missing in (ARCHIVE, INSTALLER, INSTALLER_SIG, DESCRIPTOR, CHECKSUMS):
+            with self.subTest(missing=missing):
+                self.gitea = FakeGitea()
+                for child in self.release_dir.iterdir():
+                    child.unlink()
+                self.write_five_assets()
+                (self.release_dir / missing).unlink()
+                code, _ = self.run_publish()
+                self.assertNotEqual(code, 0)
+                self.assertIn(missing, str(code))
+                self.assertEqual(self.gitea.calls, [], "任一资产缺失时不得发起任何远端调用")
+
+    def test_rejects_checksum_mismatch_before_remote_calls(self):
+        self.write_five_assets()
+        (self.release_dir / ARCHIVE).write_bytes(b"tampered-archive!!")
+        code, _ = self.run_publish()
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.gitea.calls, [])
+
+    def test_rejects_signature_failure_before_remote_calls(self):
+        self.write_five_assets()
+        self.signature_ok.stop()
+        with mock.patch.object(
+            release_gate,
+            "verify_release_signatures",
+            side_effect=SystemExit("发布签名验证失败：signature2 验签失败"),
+        ):
+            code, _ = self.run_publish()
+        self.assertIn("signature2", str(code))
+        self.assertEqual(self.gitea.calls, [])
+
+    def test_rejects_tampered_manifest_fields_before_remote_calls(self):
+        for label, bad_desc in (
+            ("missing_signature2", descriptor(signature2="")),
+            ("wrong_version", descriptor(version="1.4.0")),
+            ("wrong_archive_size", descriptor(size=len(ARCHIVE_BYTES) + 1)),
+            ("legacy_h1_notes", descriptor(notes="# 1.5.0\n\n## 改进\n\n- 一条。")),
+            ("wrong_archive_url", descriptor(url=f"https://updates.kacha.invalid/updates/{INSTALLER}")),
+        ):
+            with self.subTest(label=label):
+                self.gitea = FakeGitea()
+                for child in self.release_dir.iterdir():
+                    child.unlink()
+                self.write_five_assets(four_assets(bad_desc))
+                code, _ = self.run_publish()
+                self.assertNotEqual(code, 0)
+                self.assertEqual(self.gitea.calls, [], f"{label} 必须在零远端调用前失败退出")
+
+
+class AtomicDraftPublishAndRecoveryTest(RepoFixture):
+    """AC4 / AC5：draft 原子翻正、中途失败重试、禁止已转正静默换包。"""
+
+    def setUp(self):
+        super().setUp()
+        self.signature_ok.start()
+        self.addCleanup(self.signature_ok.stop)
+        self.gitea = FakeGitea()
+
+    def run_publish(self, token="token"):
+        env = dict(os.environ)
+        env.pop("GITEA_TOKEN", None)
+        if token is not None:
+            env["GITEA_TOKEN"] = token
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out):
+            try:
+                result = publish_release.main(
+                    ["--release-dir", str(self.release_dir), "--base-url", BASE_URL, "--repo", REPO],
+                    repo_root=self.root,
+                    client_factory=self.gitea.factory,
+                )
+            except SystemExit as error:
+                result = str(error)
+            return result, out.getvalue()
+
+    def test_fresh_publish_creates_draft_uploads_descriptor_last_verifies_then_single_patch(self):
+        expected = self.write_five_assets()
+        code, _ = self.run_publish()
+        self.assertEqual(code, 0)
+
+        release = self.gitea.releases[TAG]
+        self.assertFalse(release["draft"])
+        self.assertFalse(release["prerelease"])
+        self.assertEqual(self.gitea.names(release["id"]), sorted(expected))
+        for name, content in expected.items():
+            self.assertEqual(self.gitea.data(release["id"], name), content)
+
+        # 严格检查远端调用序列：draft=True 建版 → 4 资产 → 最后传 update-windows-amd64.json → 读回核对 → 单次 PATCH 翻正。
+        self.assertEqual(self.gitea.calls[1], ("release_for_tag", TAG))
+        self.assertEqual(self.gitea.calls[2], ("create_release", TAG, True, False))
+
+        uploads = [c[1] for c in self.gitea.calls if c[0] == "upload_asset"]
+        self.assertEqual(uploads, [ARCHIVE, INSTALLER, INSTALLER_SIG, CHECKSUMS, DESCRIPTOR])
+
+        downloads = [c for c in self.gitea.calls if c[0] == "download_asset"]
+        self.assertEqual(len(downloads), 5, "翻正前必须读回核对全部 5 份远端资产")
+
+        patches = [c for c in self.gitea.calls if c[0] == "update_release"]
+        self.assertEqual(patches, [("update_release", release["id"], False, False)])
+
+        last_upload_idx = max(i for i, c in enumerate(self.gitea.calls) if c[0] == "upload_asset")
+        first_download_idx = min(i for i, c in enumerate(self.gitea.calls) if c[0] == "download_asset")
+        patch_idx = self.gitea.calls.index(("update_release", release["id"], False, False))
+        self.assertLess(last_upload_idx, first_download_idx)
+        self.assertLess(first_download_idx, patch_idx)
+
+    def test_corrupted_remote_readback_refuses_to_publish_and_keeps_draft(self):
+        self.write_five_assets()
+        self.gitea.corrupt_download_filename = ARCHIVE
+        code, _ = self.run_publish()
+        self.assertNotEqual(code, 0)
+        self.assertIn(ARCHIVE, str(code))
+        release = self.gitea.releases[TAG]
+        self.assertTrue(release["draft"], "远端读回校验失败时必须留在 draft，绝不翻正")
+        self.assertEqual([c for c in self.gitea.calls if c[0] == "update_release"], [])
+
+    def test_retry_after_mid_upload_failure_removes_old_descriptor_first_and_finishes_atomically(self):
+        expected = self.write_five_assets()
+        # 第一次上传在 SHA256SUMS 处失败：远端留下 draft=True 与部分已传资产。
+        self.gitea.fail_upload_filename = CHECKSUMS
+        first_code, _ = self.run_publish()
+        self.assertNotEqual(first_code, 0)
+        release = self.gitea.releases[TAG]
+        self.assertTrue(release["draft"], "中途失败必须停留在 draft")
+        # 即使草稿上已有旧 update-windows-amd64.json，重试也必须先撤下它再替换其余资产。
+        self.gitea.upload_asset(release["id"], DESCRIPTOR, b'{"stale":true}')
+
+        self.gitea.fail_upload_filename = None
+        self.gitea.calls.clear()
+        second_code, _ = self.run_publish()
+        self.assertEqual(second_code, 0)
+
+        self.assertEqual(len(self.gitea.releases), 1, "重试必须复用原草稿，绝不新建第二个 Release")
+        self.assertNotIn(("create_release", TAG, mock.ANY, mock.ANY), self.gitea.calls)
+        self.assertFalse(self.gitea.releases[TAG]["draft"])
+        self.assertFalse(self.gitea.releases[TAG]["prerelease"])
+        self.assertEqual(self.gitea.names(release["id"]), sorted(expected))
+        for name, content in expected.items():
+            self.assertEqual(self.gitea.data(release["id"], name), content)
+
+        # 确认第一个写操作是删除旧 update-windows-amd64.json，最后一次上传是新 update-windows-amd64.json，最后单次 PATCH 翻正。
+        writes = self.gitea.write_calls()
+        self.assertEqual(writes[0], ("delete_asset", release["id"], DESCRIPTOR))
+        uploads = [c[1] for c in writes if c[0] == "upload_asset"]
+        self.assertEqual(uploads, [ARCHIVE, INSTALLER, INSTALLER_SIG, CHECKSUMS, DESCRIPTOR])
+        self.assertEqual(writes[-1], ("update_release", release["id"], False, False))
+
+    def test_refuses_to_silently_repack_already_published_release(self):
+        self.write_five_assets()
+        self.gitea.releases[TAG] = {
+            "id": 9,
+            "tag_name": TAG,
+            "name": VERSION,
+            "body": "published",
+            "draft": False,
+            "prerelease": False,
+        }
+        self.gitea.assets[9] = {}
+        code, _ = self.run_publish()
+        self.assertNotEqual(code, 0)
+        self.assertIn("prerelease", str(code))
+        self.assertIn("draft", str(code))
+        self.assertEqual(self.gitea.write_calls(), [], "已转正的正式发行绝不能静默换包或删除附件")
+
 
 class DefaultReleaseDirTest(RepoFixture):
-    """#246：--release-dir 的默认值就是正式构建的输出目录，仓库根的 release/ 不再参与发布。
-
-    照文档直接跑 `python packaging/publish_release.py` 时不会带这个参数；旧默认 <repo>/release
-    会捡到上一次发布的残余资产，或在资产不齐时白跑一次构建与签名（收集阶段才失败）。
-    """
+    """#246：--release-dir 的默认值就是正式构建的输出目录 build/windows-amd64。"""
 
     def setUp(self):
         super().setUp()
@@ -282,16 +434,8 @@ class DefaultReleaseDirTest(RepoFixture):
         self.addCleanup(self.signature_ok.stop)
         self.gitea = FakeGitea()
         self.build_dir = self.root / "build" / "windows-amd64"
-        self.build_dir.mkdir(parents=True)
-
-    def write_build_assets(self):
-        for name, data in ASSETS.items():
-            (self.build_dir / name).write_bytes(data)
-        checksums = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in ASSETS.items())
-        (self.build_dir / "SHA256SUMS").write_text(checksums, encoding="utf-8")
 
     def run_default_publish(self):
-        """不带 --release-dir：走 argparse 的默认值，和文档里的命令一致。"""
         env = dict(os.environ)
         env["GITEA_TOKEN"] = "token"
         out = io.StringIO()
@@ -306,41 +450,123 @@ class DefaultReleaseDirTest(RepoFixture):
                 return str(error)
 
     def test_default_release_dir_is_the_build_output(self):
-        # 手写期望值（不引用 build_desktop.OUT）：构建输出目录与发布默认值任一侧漂移都会在这里失败。
         self.assertEqual(publish_release.RELEASE_BUILD_DIR, Path("build") / "windows-amd64")
         self.assertNotEqual(publish_release.RELEASE_BUILD_DIR, Path("release"))
         self.assertNotEqual(publish_release.RELEASE_BUILD_DIR, Path("build") / "debug" / "windows-amd64")
 
     def test_publishes_from_build_output_despite_a_stale_release_dir(self):
-        self.write_build_assets()
-        # 仓库根的 release/ 残留上一次发布的半套资产：旧默认会在这里判「资产不齐」而失败。
+        expected = self.write_five_assets(target_dir=self.build_dir)
         (self.release_dir / "kacha-setup-1.4.0-amd64.exe").write_bytes(b"stale installer")
-
         self.assertEqual(self.run_default_publish(), 0)
         release = self.gitea.releases[TAG]
-        self.assertEqual(self.gitea.names(release["id"]), sorted([*ASSETS, "SHA256SUMS"]))
-        self.assertEqual(self.gitea.data(release["id"], "update-windows-amd64.json"),
-                         ASSETS["update-windows-amd64.json"])
+        self.assertEqual(self.gitea.names(release["id"]), sorted(expected))
 
 
-@unittest.skipUnless(shutil.which("go"), "需要 Go 工具链才能跑发布验签")
-class BuiltInKeyGateTest(unittest.TestCase):
-    """签名私钥与内置发布者公钥不是一对时，发布必须拒绝：客户端装不上不是发布者签的包。
+class GiteaClientDraftLookupTest(unittest.TestCase):
+    """本地 HTTP 桩验证 GiteaClient：/releases/tags/{tag} 返回 404 时回落查询 draft=true 列表。"""
 
-    仓库现在内置了真实发布者公钥，所以「完全没有内置公钥」这种状态在装配层不再出现；
-    那一种拒绝由 Go 侧的 TestWithoutPublisherKeyUpdatesAreUnavailable 与 verifyrelease
-    的空公钥预检用例覆盖，这里只守内置了公钥之后仍必须挡住错配签名。
-    """
+    def test_release_for_tag_falls_back_to_draft_listing_and_download_keeps_auth_same_origin(self):
+        seen_paths: list[str] = []
+        seen_auth: dict[str, str | None] = {}
 
-    def test_publishing_is_refused_when_the_signature_is_not_from_the_built_in_publisher(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            installer = Path(tmp) / INSTALLER
-            desc = Path(tmp) / "update-windows-amd64.json"
-            installer.write_bytes(b"installer")
-            desc.write_text(json.dumps(descriptor()), encoding="utf-8")
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_GET(self):  # noqa: N802
+                parsed = urlsplit(self.path)
+                seen_paths.append(self.path)
+                seen_auth[parsed.path] = self.headers.get("Authorization")
+                if parsed.path == f"/api/v1/repos/{REPO}/releases/tags/{TAG}":
+                    self.send_response(404)
+                    self.end_headers()
+                    self.wfile.write(b'{"message":"release does not exist"}')
+                    return
+                if parsed.path == f"/api/v1/repos/{REPO}/releases":
+                    qs = parse_qs(parsed.query)
+                    page = int(qs.get("page", ["1"])[0])
+                    if qs.get("draft") == ["true"] and page == 1:
+                        body = json.dumps([
+                            {"id": 41, "tag_name": "v1.4.0", "draft": True},
+                            {"id": 42, "tag_name": TAG, "draft": True},
+                        ]).encode("utf-8")
+                    else:
+                        body = b"[]"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if parsed.path == "/attachments/blob-1":
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"draft-blob-bytes")
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        # addCleanup 按 LIFO 逆序执行：先 shutdown → 等待线程退出 → 最后关闭监听套接字。
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.shutdown)
+
+        base = f"http://127.0.0.1:{server.server_port}"
+        client = publish_release.GiteaClient(base, "secret-token", REPO)
+        found = client.release_for_tag(TAG)
+        self.assertIsNotNone(found)
+        self.assertEqual(found["id"], 42)
+        self.assertTrue(found["draft"])
+        self.assertIn(f"/api/v1/repos/{REPO}/releases/tags/{TAG}", seen_paths)
+
+        blob = client.download_asset(f"{base}/attachments/blob-1")
+        self.assertEqual(blob, b"draft-blob-bytes")
+        self.assertEqual(seen_auth["/attachments/blob-1"], "token secret-token")
+
+        # 跨源下载绝不携带 GITEA_TOKEN。
+        other_client = publish_release.GiteaClient("http://other.local:3000", "secret-token", REPO)
+        seen_auth.clear()
+        blob2 = other_client.download_asset(f"{base}/attachments/blob-1")
+        self.assertEqual(blob2, b"draft-blob-bytes")
+        self.assertIsNone(seen_auth["/attachments/blob-1"])
+
+
+@unittest.skipUnless(shutil.which("go"), "需要 Go 工具链才能跑真实双验签")
+class BuiltInKeyGateTest(RepoFixture):
+    """AC3 / AC4 端到端：真实调用 Go verifyrelease 用仓库内置公钥验证五件套，错配签名在零远端写操作前被拒绝。"""
+
+    def test_real_verifyrelease_rejects_untrusted_signatures_before_any_remote_call(self):
+        self.write_five_assets()
+        gitea = FakeGitea()
+        env = dict(os.environ)
+        env["GITEA_TOKEN"] = "token"
+        out = io.StringIO()
+        # 经真实 publish_release.main 入口验证：将 Go 验签工作目录指向真实仓库根，内存 FakeGitea 断言零远端调用。
+        real_verify = release_gate.verify_release_signatures
+
+        def run_real_verify(release_dir, version, *, repo_root, changelog_path=None):
+            return real_verify(
+                release_dir,
+                version,
+                repo_root=publish_release.REPO_ROOT,
+                changelog_path=changelog_path,
+            )
+
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(release_gate, "verify_release_signatures", side_effect=run_real_verify),
+            contextlib.redirect_stdout(out),
+        ):
             with self.assertRaises(SystemExit) as caught:
-                publish_release.verify_release_signature(installer, desc)
-            self.assertIn("发布者签名", str(caught.exception))
+                publish_release.main(
+                    ["--release-dir", str(self.release_dir), "--base-url", BASE_URL, "--repo", REPO],
+                    repo_root=self.root,
+                    client_factory=gitea.factory,
+                )
+        self.assertIn("发布者签名", str(caught.exception))
+        self.assertEqual(gitea.calls, [], "真实双验签失败时不得发起任何远端写操作")
 
 
 if __name__ == "__main__":

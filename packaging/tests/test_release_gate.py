@@ -128,21 +128,22 @@ class DesktopVersionGateTest(unittest.TestCase):
 
 
 class ReleaseAssetGateTest(unittest.TestCase):
-    """发布资产门禁：版本、平台、包 URL、签名与描述必须来自同一版本且完整。"""
+    """发布资产门禁（#317 五件套）：版本、归档 URL、大小、signature2 与派生说明必须一致。"""
 
     @staticmethod
     def manifest(**overrides: object) -> dict[str, object]:
         data: dict[str, object] = {
             "version": "1.5.0",
-            "platform": "windows-amd64",
-            "url": "https://gitea.example/qinyuanj/kacha/releases/download/v1.5.0/kacha-setup-1.5.0-amd64.exe",
-            "signature": "signature-for-v1.5.0",
-            "notes": "# 1.5.0\n\n## 新增\n\n- 一条。\n",
+            "url": "https://updates.kacha.invalid/updates/kacha-1.5.0-windows-amd64.tar.gz",
+            "size": 1024,
+            "signature2": "signature2-for-v1.5.0",
+            "notes": "### 新增\n\n- 一条。",
         }
         data.update(overrides)
         return data
 
     def test_accepts_a_complete_matching_manifest(self):
+        validate_release_assets(self.manifest(), "1.5.0", expected_notes="### 新增\n\n- 一条。")
         validate_release_assets(self.manifest(), "1.5.0")
 
     def test_rejects_version_not_from_the_only_manifest(self):
@@ -150,26 +151,58 @@ class ReleaseAssetGateTest(unittest.TestCase):
             validate_release_assets(self.manifest(version="1.4.0"), "1.5.0")
         self.assertIn("版本", str(caught.exception))
 
-    def test_rejects_wrong_platform(self):
-        with self.assertRaises(SystemExit) as caught:
-            validate_release_assets(self.manifest(platform="linux-amd64"), "1.5.0")
-        self.assertIn("平台", str(caught.exception))
-        self.assertIn("windows-amd64", str(caught.exception))
+    def test_rejects_archive_url_not_pointing_to_expected_archive_name(self):
+        for bad_url in (
+            "https://updates.kacha.invalid/updates/kacha-1.4.0-windows-amd64.tar.gz",
+            "https://updates.kacha.invalid/updates/kacha-setup-1.5.0-amd64.exe",
+            "not-a-url",
+        ):
+            with self.subTest(bad_url=bad_url), self.assertRaises(SystemExit) as caught:
+                validate_release_assets(self.manifest(url=bad_url), "1.5.0")
+            self.assertIn("URL", str(caught.exception))
 
-    def test_rejects_package_url_without_the_product_tag(self):
-        with self.assertRaises(SystemExit) as caught:
-            validate_release_assets(self.manifest(url="https://gitea.example/kacha/latest/setup.exe"), "1.5.0")
-        self.assertIn("URL", str(caught.exception))
+    def test_rejects_non_positive_or_non_int_size(self):
+        for bad_size in (0, -1, "1024", True, None):
+            with self.subTest(bad_size=bad_size), self.assertRaises(SystemExit):
+                validate_release_assets(self.manifest(size=bad_size), "1.5.0")
 
-    def test_hash_cannot_replace_signature(self):
+    def test_hash_or_legacy_signature_cannot_replace_signature2(self):
         with self.assertRaises(SystemExit) as caught:
-            validate_release_assets(self.manifest(signature=""), "1.5.0")
-        self.assertIn("签名", str(caught.exception))
+            validate_release_assets(self.manifest(signature2="", signature="legacy-only"), "1.5.0")
+        self.assertIn("signature2", str(caught.exception))
 
-    def test_rejects_notes_from_another_version(self):
+    def test_rejects_legacy_h1_or_mismatched_notes(self):
+        for bad_notes in (
+            "",
+            "# 1.5.0\n\n## 新增\n\n- 旧一级标题。",
+            "## 1.4.0\n\n### 新增\n\n- 错版本。",
+            "## 1.5.0",
+            "纯文本没有分组标题",
+        ):
+            with self.subTest(bad_notes=bad_notes), self.assertRaises(SystemExit) as caught:
+                validate_release_assets(self.manifest(notes=bad_notes), "1.5.0")
+            self.assertIn("说明", str(caught.exception))
+
         with self.assertRaises(SystemExit) as caught:
-            validate_release_assets(self.manifest(notes="# 1.4.0\n\n## 新增\n\n- old\n"), "1.5.0")
-        self.assertIn("描述", str(caught.exception))
+            validate_release_assets(self.manifest(notes="### 新增\n\n- 另一条。"), "1.5.0", expected_notes="### 新增\n\n- 一条。")
+        self.assertIn("说明", str(caught.exception))
+
+    def test_parse_checksums_strict_rejects_missing_extra_duplicate_and_malformed(self):
+        h1 = "a" * 64
+        h2 = "b" * 64
+        parsed = release_gate.parse_checksums_strict(f"{h1}  a.bin\n{h2}  b.bin\n", ("a.bin", "b.bin"))
+        self.assertEqual(parsed, {"a.bin": h1, "b.bin": h2})
+
+        for bad in (
+            "",
+            f"{h1}  a.bin\n",  # 缺 b.bin
+            f"{h1}  a.bin\n{h2}  b.bin\n{h1}  c.bin\n",  # 多 c.bin
+            f"{h1}  a.bin\n{h1}  a.bin\n{h2}  b.bin\n",  # 重复
+            f"{h1} *a.bin\n{h2}  b.bin\n",  # 非严格双空格格式
+            f"{'A' * 64}  a.bin\n{h2}  b.bin\n",  # 非小写 hex
+        ):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                release_gate.parse_checksums_strict(bad, ("a.bin", "b.bin"))
 
 
 class ConfigVersionParsingTest(unittest.TestCase):
