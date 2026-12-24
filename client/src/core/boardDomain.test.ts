@@ -4,7 +4,7 @@ import { syncAutoRatios } from "./autoRatio";
 import { base64Of, base64ToBytes } from "./base64";
 import { BOARD_EXTENSION, newBoard, openBoard, parseBoard, runCopies, serializeBoard, uniqueBoardFileName, type Board, type PromptNode } from "./board";
 import { bySizeDescending, sizeTier } from "./boardSize";
-import { BUILTIN_TABLE, effectiveTable, findModel, isRetiredModel, mediaTypeOf, modelsByMediaAndTier, modelsByTier, parseCapabilityTable, RETIRED_LITE_MODEL, type ModelCapability } from "./capabilities";
+import { BUILTIN_TABLE, effectiveTable, findModel, isRetiredModel, mediaTypeOf, modelsByMediaAndTier, modelsByTier, parseCapabilityTable, RETIRED_LITE_MODEL, type ModelCapability, type PixelRange, type SizeRule } from "./capabilities";
 import { cardDropConnection, dragCreateItems } from "./dragCreate";
 import { changeClass, continueEditingChange, editBoard, type BoardChange } from "./edit";
 import { errorText } from "./errors";
@@ -22,11 +22,25 @@ import { applySelection, duplicateNodes, isTrackpadPan, nudgeDelta, nudgeNodes, 
 import { sha256Hex } from "./sha256";
 import { effectiveRegionRender } from "./region";
 import { availableModels } from "./settings";
-import { autoSizeSpec, commitRatioInput, defaultSizeSpec, inferRatio, resolveSize } from "./size";
+import { autoRatioLabel, autoSizeSpec, commitRatioInput, defaultSizeSpec, inferRatio, manualSizeSpec, resolveSize, ratioText, withSizeTier, withinPixelRange, type SizeSpec } from "./size";
 import { parseUiState, serializeUiState } from "./uiState";
 
 const MODEL = "qwen-image-3.0-pro";
 const DISCOVERY = { source: "live" as const, ids: [MODEL], fetchedAt: "2026-01-01T00:00:00Z" };
+// 来自 MOSS 官方接口文档（每边 256–2048、16 倍数、总像素 ≤ 2,097,152；1K 档 ≤ 1,048,576 px）的独立期望表
+const MOSS_SIZE_RULE: SizeRule = {
+  tiers: {
+    "1K": {
+      "1:1": [1024, 1024], "4:3": [1152, 864], "3:4": [864, 1152], "16:9": [1360, 768], "9:16": [768, 1360],
+      "3:2": [1248, 832], "2:3": [832, 1248], "2:1": [1408, 704], "1:2": [704, 1408],
+    },
+    "2K": {
+      "1:1": [1440, 1440], "4:3": [1664, 1248], "3:4": [1248, 1664], "16:9": [1920, 1088], "9:16": [1088, 1920],
+      "3:2": [1728, 1152], "2:3": [1152, 1728], "2:1": [2048, 1024], "1:2": [1024, 2048],
+    },
+  },
+  custom: { min_total_pixels: 65536, max_total_pixels: 2097152, min_edge: 256, max_edge: 2048, min_aspect_ratio: 0.125, max_aspect_ratio: 8 },
+};
 
 describe("画板模型、编辑、连线、历史与基础工具契约", () => {
   it("board 序列化/解析/版本兼容/唯一文件名/份数钳制", () => {
@@ -304,7 +318,7 @@ describe("画板模型、编辑、连线、历史与基础工具契约", () => {
     expect(portDragClassName(drag, "t1", "positive")).toBe("port-invalid");
   });
 
-  it("MOSS 双档文生图能力表上架、实测尺寸预设与参考图工作流边界（#300）", () => {
+  it("MOSS 双档文生图能力表上架、尺寸预设与参考图工作流边界（#300、#325）", () => {
     const mossBaseId = "moss-image-base-1.0";
     const mossSftId = "moss-image-sft-1.0";
     const base = findModel(BUILTIN_TABLE, mossBaseId);
@@ -322,10 +336,8 @@ describe("画板模型、编辑、连线、历史与基础工具契约", () => {
       expect(m.workflows.image_edit).toMatchObject({
         min_references: 0, max_references: 0, layer_decomposition: "unsupported", supports_negative_prompt: "untested",
       });
-      expect(m.workflows.text_to_image.size_rule).toEqual({
-        tiers: { "1K": { "1:1": [1024, 1024] }, "2K": { "2:1": [2048, 1024] } },
-        custom: null,
-      });
+      expect(m.workflows.text_to_image.size_rule).toEqual(MOSS_SIZE_RULE);
+      expect(m.workflows.image_edit.size_rule).toEqual(MOSS_SIZE_RULE);
       expect(resolveSize(m.workflows.text_to_image.size_rule, defaultSizeSpec(m.workflows.text_to_image.size_rule))).toEqual({ width: 1024, height: 1024 });
       expect(m.transparent_background).toBe("unsupported");
       expect(m.native_mask).toBe("unsupported");
@@ -395,5 +407,263 @@ describe("画板模型、编辑、连线、历史与基础工具契约", () => {
         expect(findModel(BUILTIN_TABLE, ceTask.model)?.workflows.image_edit.max_references).toBeGreaterThan(0);
       }
     }
+  });
+});
+
+describe("自动宽高比回落与单边像素边界契约（#325）", () => {
+  const taskSpecOf = (board: Board, id: string): SizeSpec => {
+    const node = board.nodes.find((n) => n.id === id);
+    if (!node || node.type !== "task") throw new Error(`未找到任务节点 ${id}`);
+    return node.size_spec;
+  };
+
+  it("无参考图且当前档不支持 1:1 时，inferRatio / autoSizeSpec / withSizeTier / syncAutoRatios / editBoard 均落到可解析预设", () => {
+    const rule: SizeRule = {
+      tiers: { "1K": { "1:1": [1024, 1024] }, "2K": { "2:1": [2048, 1024] } },
+      custom: null,
+    };
+    expect(inferRatio(rule, "1K", null)).toEqual({ ratio: "1:1", limited: false });
+    expect(inferRatio(rule, "2K", null)).toEqual({ ratio: "2:1", limited: false });
+    expect(inferRatio(rule, "2K", [0, 800])).toEqual({ ratio: "2:1", limited: false });
+
+    const auto2k = autoSizeSpec(rule, "2K", null, null);
+    expect(auto2k).toMatchObject({ tier: "2K", ratio: "2:1", auto_ratio: { ratio: "2:1", image: null, source: null } });
+    expect(resolveSize(rule, auto2k)).toEqual({ width: 2048, height: 1024 });
+    const default2k = defaultSizeSpec(rule, "2K");
+    expect(default2k).toMatchObject({ tier: "2K", ratio: "2:1" });
+    expect(resolveSize(rule, default2k)).toEqual({ width: 2048, height: 1024 });
+
+    const switched = withSizeTier(rule, defaultSizeSpec(rule), "2K");
+    expect(switched).toMatchObject({ tier: "2K", ratio: "2:1", auto_ratio: { ratio: "2:1" } });
+    expect(resolveSize(rule, switched)).toEqual({ width: 2048, height: 1024 });
+
+    // 有参考图时仍按跟随规则（吸附当前/全部预设），不被无参考图回落覆盖
+    expect(inferRatio(rule, "1K", [1000, 1000]).ratio).toBe("1:1");
+    expect(inferRatio(rule, "2K", [2000, 1000]).ratio).toBe("2:1");
+
+    const table = {
+      ...BUILTIN_TABLE,
+      models: BUILTIN_TABLE.models.map((m) =>
+        m.model_id === MODEL
+          ? { ...m, workflows: { ...m.workflows, text_to_image: { ...m.workflows.text_to_image, size_rule: rule } } }
+          : m,
+      ),
+    };
+    const boardWith = (sizeSpec: SizeSpec): Board => ({
+      ...newBoard("合成尺寸"),
+      nodes: [
+        {
+          id: "t1", type: "task", pos: [0, 0], size: [200, 200], extra: {}, model: MODEL,
+          size_spec: sizeSpec, image_ports: 0, layer_decomposition: false, transparent_background: false, last_submitted: null,
+        },
+      ],
+    });
+    // 旧客户端留下的 2K · 1:1 自动状态：syncAutoRatios 当场纠正为可解析尺寸
+    const stale = boardWith({ tier: "2K", ratio: "1:1", width: null, height: null, auto_ratio: { ratio: "1:1", image: null, source: null } });
+    const synced = syncAutoRatios(stale, table, () => undefined);
+    expect(taskSpecOf(synced, "t1")).toMatchObject({ tier: "2K", ratio: "2:1", auto_ratio: { ratio: "2:1" } });
+    expect(resolveSize(rule, taskSpecOf(synced, "t1"))).toEqual({ width: 2048, height: 1024 });
+
+    // editBoard setTier：换档动作直接产出新档可解析的自动 size_spec
+    let seq = 0;
+    const env = {
+      table, discovery: DISCOVERY, locked: new Set<string>(),
+      imageSize: () => undefined, newId: () => `n${++seq}`,
+    };
+    const edited = editBoard(boardWith(defaultSizeSpec(rule)), { kind: "setTier", taskId: "t1", tier: "2K" }, env).board;
+    expect(taskSpecOf(edited, "t1")).toMatchObject({ tier: "2K", ratio: "2:1", auto_ratio: { ratio: "2:1" } });
+    expect(resolveSize(rule, taskSpecOf(edited, "t1"))).toEqual({ width: 2048, height: 1024 });
+  });
+
+  it("PixelRange 支持可选 min_edge / max_edge：schema 校验正整数与大小关系，withinPixelRange 检查两边且不干扰旧范围", () => {
+    const parsedWithCustom = (custom: Record<string, unknown>) => {
+      const raw = JSON.parse(JSON.stringify(findModel(BUILTIN_TABLE, MODEL)!)) as ModelCapability;
+      raw.workflows.text_to_image.size_rule.custom = custom as unknown as PixelRange;
+      return parseCapabilityTable({ format_version: 1, models: [raw] });
+    };
+    const baseCustom = {
+      min_total_pixels: 65536, max_total_pixels: 2097152, min_aspect_ratio: 0.125, max_aspect_ratio: 8,
+      min_edge: 256, max_edge: 2048,
+    };
+    expect(parsedWithCustom(baseCustom).ok).toBe(true);
+    expect(parsedWithCustom({ ...baseCustom, min_edge: null, max_edge: null }).ok).toBe(true);
+    expect(parsedWithCustom({ min_total_pixels: 65536, max_total_pixels: 2097152, min_aspect_ratio: 0.125, max_aspect_ratio: 8 }).ok).toBe(true);
+    expect(parsedWithCustom({ ...baseCustom, min_edge: 0 }).ok).toBe(false);
+    expect(parsedWithCustom({ ...baseCustom, min_edge: 256.5 }).ok).toBe(false);
+    expect(parsedWithCustom({ ...baseCustom, max_edge: 0 }).ok).toBe(false);
+    expect(parsedWithCustom({ ...baseCustom, max_edge: 2048.5 }).ok).toBe(false);
+    expect(parsedWithCustom({ ...baseCustom, min_edge: 2048, max_edge: 256 }).ok).toBe(false);
+
+    const edgeRange: PixelRange = {
+      min_total_pixels: 1, max_total_pixels: 100_000_000, min_aspect_ratio: 0.1, max_aspect_ratio: 10,
+      min_edge: 256, max_edge: 2048,
+    };
+    expect(withinPixelRange(edgeRange, 256, 256)).toBe(true);
+    expect(withinPixelRange(edgeRange, 2048, 1024)).toBe(true);
+    expect(withinPixelRange(edgeRange, 240, 1024)).toBe(false);
+    expect(withinPixelRange(edgeRange, 1024, 240)).toBe(false);
+    expect(withinPixelRange(edgeRange, 2064, 512)).toBe(false);
+    expect(withinPixelRange(edgeRange, 512, 2064)).toBe(false);
+    expect(withinPixelRange({ ...edgeRange, max_total_pixels: 2_097_152 }, 2048, 2048)).toBe(false);
+
+    const legacy: PixelRange = { min_total_pixels: null, max_total_pixels: 2_097_152, min_aspect_ratio: 0.125, max_aspect_ratio: 8 };
+    expect(withinPixelRange(legacy, 16, 16)).toBe(true);
+    expect(withinPixelRange(legacy, 4096, 512)).toBe(true);
+    expect(withinPixelRange(legacy, 2048, 1024)).toBe(true);
+    expect(withinPixelRange({ ...legacy, min_edge: null, max_edge: null }, 4096, 512)).toBe(true);
+    expect(withinPixelRange(legacy, 2048, 0)).toBe(false);
+    expect(withinPixelRange(legacy, 20.5, 20)).toBe(false);
+
+    // 未声明 min_edge/max_edge 的既有 custom 模型（Qwen）手填非预设比例行为不变：仍按总像素范围换算
+    const qwenRule = findModel(BUILTIN_TABLE, MODEL)!.workflows.text_to_image.size_rule;
+    const qwenCustom = resolveSize(qwenRule, { tier: "1K", ratio: "5:4", width: null, height: null });
+    expect(qwenCustom).not.toBeNull();
+    expect(qwenCustom!.width * qwenCustom!.height).toBeGreaterThanOrEqual(qwenRule.custom!.min_total_pixels!);
+    expect(qwenCustom!.width * qwenCustom!.height).toBeLessThanOrEqual(qwenRule.custom!.max_total_pixels!);
+  });
+
+  it("MOSS 两个模型按官方支持预设分档：默认 1K·1:1=1024×1024，切 2K 自动解析 1440×1440，手动 2:1 两档均可解析且像素满足计费档与边长约束", () => {
+    for (const id of ["moss-image-base-1.0", "moss-image-sft-1.0"]) {
+      const model = findModel(BUILTIN_TABLE, id)!;
+      const rule = model.workflows.text_to_image.size_rule;
+      expect(model.workflows.image_edit.size_rule).toEqual(rule);
+      expect(Object.keys(rule.tiers["1K"])[0]).toBe("1:1");
+      expect(Object.keys(rule.tiers["2K"])[0]).toBe("1:1");
+
+      const def = defaultSizeSpec(rule);
+      expect(def).toMatchObject({ tier: "1K", ratio: "1:1" });
+      expect(resolveSize(rule, def)).toEqual({ width: 1024, height: 1024 });
+
+      const to2kAuto = withSizeTier(rule, def, "2K");
+      expect(to2kAuto.ratio).toBe("1:1");
+      expect(to2kAuto.auto_ratio?.ratio).toBe("1:1");
+      expect(resolveSize(rule, to2kAuto)).toEqual({ width: 1440, height: 1440 });
+      const directAuto2k = autoSizeSpec(rule, "2K", null, null);
+      expect(resolveSize(rule, directAuto2k)).toEqual({ width: 1440, height: 1440 });
+
+      const manual21 = manualSizeSpec(def, "2:1");
+      expect(resolveSize(rule, manual21)).toEqual({ width: 1408, height: 704 });
+      const manual21In2k = withSizeTier(rule, manual21, "2K");
+      expect(manual21In2k.ratio).toBe("2:1");
+      expect(manual21In2k.auto_ratio).toBeUndefined();
+      expect(resolveSize(rule, manual21In2k)).toEqual({ width: 2048, height: 1024 });
+
+      for (const [w, h] of Object.values(rule.tiers["1K"])) {
+        expect(w % 16).toBe(0);
+        expect(h % 16).toBe(0);
+        expect(w).toBeGreaterThanOrEqual(256);
+        expect(h).toBeGreaterThanOrEqual(256);
+        expect(w).toBeLessThanOrEqual(2048);
+        expect(h).toBeLessThanOrEqual(2048);
+        expect(w * h).toBeLessThanOrEqual(1_048_576);
+      }
+      for (const [w, h] of Object.values(rule.tiers["2K"])) {
+        expect(w % 16).toBe(0);
+        expect(h % 16).toBe(0);
+        expect(w).toBeGreaterThanOrEqual(256);
+        expect(h).toBeGreaterThanOrEqual(256);
+        expect(w).toBeLessThanOrEqual(2048);
+        expect(h).toBeLessThanOrEqual(2048);
+        expect(w * h).toBeGreaterThan(1_048_576);
+        expect(w * h).toBeLessThanOrEqual(2_097_152);
+      }
+    }
+  });
+
+  it("MOSS custom 手填比例与极端比例钳制后均解析出 16 倍数、256–2048 边长、≤2,097,152 总像素，且 editBoard 换档与 taskView 一致", () => {
+    const rule = findModel(BUILTIN_TABLE, "moss-image-base-1.0")!.workflows.text_to_image.size_rule;
+    const expectLegalMoss = (px: { width: number; height: number } | null) => {
+      expect(px).not.toBeNull();
+      const { width, height } = px!;
+      expect(width % 16).toBe(0);
+      expect(height % 16).toBe(0);
+      expect(width).toBeGreaterThanOrEqual(256);
+      expect(height).toBeGreaterThanOrEqual(256);
+      expect(width).toBeLessThanOrEqual(2048);
+      expect(height).toBeLessThanOrEqual(2048);
+      expect(width * height).toBeGreaterThanOrEqual(65536);
+      expect(width * height).toBeLessThanOrEqual(2_097_152);
+    };
+
+    for (const text of ["16:9", "9:16", "2:1", "4:3", "5:4", "7:5", "7:3", "3:1", "1:3"]) {
+      const committed = commitRatioInput(rule, text);
+      expect(committed).toEqual({ ratio: text, clamped: false });
+      for (const tier of ["1K", "2K"]) {
+        expectLegalMoss(resolveSize(rule, { tier, ratio: committed!.ratio, width: null, height: null }));
+      }
+    }
+
+    expect(commitRatioInput(rule, "20:1")).toEqual({ ratio: "8:1", clamped: true });
+    expect(commitRatioInput(rule, "1:20")).toEqual({ ratio: "1:8", clamped: true });
+    for (const tier of ["1K", "2K"]) {
+      expect(resolveSize(rule, { tier, ratio: "8:1", width: null, height: null })).toEqual({ width: 2048, height: 256 });
+      expect(resolveSize(rule, { tier, ratio: "1:8", width: null, height: null })).toEqual({ width: 256, height: 2048 });
+    }
+    // 越界 custom 比例或越界旧画板像素仍返回 null
+    expect(resolveSize(rule, { tier: "1K", ratio: "9:1", width: null, height: null })).toBeNull();
+    expect(resolveSize(rule, { tier: null, ratio: null, width: 128, height: 1024 })).toBeNull();
+    expect(resolveSize(rule, { tier: null, ratio: null, width: 2048, height: 512 })).toEqual({ width: 2048, height: 512 });
+
+    // editBoard 换档端到端：MOSS 无参考图自动档切到 2K 立即可解析，提交视图不报尺寸原因
+    const mossId = "moss-image-base-1.0";
+    let seq = 0;
+    const env = {
+      table: BUILTIN_TABLE,
+      discovery: { source: "live" as const, ids: [mossId], fetchedAt: "2026-12-24T00:00:00Z" },
+      locked: new Set<string>(),
+      imageSize: () => undefined,
+      newId: () => `m${++seq}`,
+    };
+    const b0: Board = {
+      ...newBoard("MOSS 换档"),
+      nodes: [
+        {
+          id: "t1", type: "task", pos: [0, 0], size: [200, 200], extra: {}, model: mossId,
+          size_spec: defaultSizeSpec(rule), image_ports: 0, layer_decomposition: false, transparent_background: false, last_submitted: null,
+        },
+      ],
+    };
+    const b1 = editBoard(b0, { kind: "setTier", taskId: "t1", tier: "2K" }, env).board;
+    expect(taskSpecOf(b1, "t1")).toMatchObject({ tier: "2K", ratio: "1:1" });
+    expect(resolveSize(rule, taskSpecOf(b1, "t1"))).toEqual({ width: 1440, height: 1440 });
+  });
+
+  it("支持参考图的模型有参考图时自动宽高比仍跟随参考图（不触发无参考图回落）", () => {
+    const rule = findModel(BUILTIN_TABLE, MODEL)!.workflows.text_to_image.size_rule;
+    const b: Board = {
+      ...newBoard("有参考图跟随"),
+      nodes: [
+        { id: "r1", type: "reference", pos: [0, 0], size: [200, 100], extra: {}, path: "ref.png", sha256: "s", display_name: "ref.png" },
+        {
+          id: "t1", type: "task", pos: [300, 0], size: [200, 200], extra: {}, model: MODEL,
+          size_spec: defaultSizeSpec(rule), image_ports: 1, layer_decomposition: false, transparent_background: false, last_submitted: null,
+        },
+      ],
+      edges: [{ from: ["r1", "out"], to: ["t1", "image:0"], source_layer: null, region: null, system: false, extra: {} }],
+    };
+    const synced = syncAutoRatios(b, BUILTIN_TABLE, () => [1600, 900]);
+    expect(taskSpecOf(synced, "t1")).toMatchObject({ ratio: "16:9", auto_ratio: { ratio: "16:9", image: 1, source: [1600, 900] } });
+  });
+
+  it("inferRatio 非吸附分支（钳制极值与非预设原比例）与自动标签文本符合契约", () => {
+    const mossRule = findModel(BUILTIN_TABLE, "moss-image-base-1.0")!.workflows.text_to_image.size_rule;
+    // 参考图比例超出 custom 8:1 上限且吸附不到预设：按钳制后极值返回并标记 limited
+    expect(inferRatio(mossRule, "1K", [8000, 800])).toEqual({ ratio: "8:1", limited: true });
+    expect(inferRatio(mossRule, "1K", [800, 8000])).toEqual({ ratio: "1:8", limited: true });
+    // 在 custom 范围内但不接近任何预设：保留约分后的 W:H，不标记 limited
+    expect(inferRatio(mossRule, "1K", [1200, 1000])).toEqual({ ratio: "6:5", limited: false });
+    // 空档位无预设可吸附：不报错地回落到约分原比例
+    const emptyTierRule: SizeRule = { tiers: {}, custom: mossRule.custom };
+    expect(inferRatio(emptyTierRule, "1K", [1200, 1000])).toEqual({ ratio: "6:5", limited: false });
+
+    // autoRatioLabel：手动 spec、无参考图自动、带图自动（含 limited 与 tier=null）文本
+    expect(autoRatioLabel(mossRule, { tier: "1K", ratio: "16:9", width: null, height: null })).toBe("自动（16:9）");
+    expect(autoRatioLabel(mossRule, autoSizeSpec(mossRule, "2K", null, null))).toBe("自动（1:1）");
+    expect(autoRatioLabel(mossRule, autoSizeSpec(mossRule, "1K", 1, [1600, 900]))).toBe("自动（16:9 · 图1）");
+    expect(autoRatioLabel(mossRule, autoSizeSpec(mossRule, "1K", 1, [8000, 800]))).toBe("自动（8:1 · 图1，已限制）");
+    expect(autoRatioLabel(mossRule, autoSizeSpec(mossRule, null, 1, [8000, 800]))).toBe("自动（1:1 · 图1）");
+    expect(ratioText(mossRule, "16:9")).toBe("16:9");
+    expect(ratioText(mossRule, "6:5")).toBe("≈1.2:1");
+    expect(ratioText(mossRule, "bad")).toBe("bad");
   });
 });
