@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+from unittest import mock
 import tempfile
 import unittest
 
@@ -12,7 +13,6 @@ from release_gate import (  # noqa: E402
     desktop_version,
     parse_config_version,
     release_notes_section,
-    validate_release_assets,
 )
 
 # 派生说明落盘的固定仓库相对路径（独立于实现常量手写）。
@@ -127,82 +127,103 @@ class DesktopVersionGateTest(unittest.TestCase):
             self.assertIn("mygo.config.ts", str(caught.exception))
 
 
-class ReleaseAssetGateTest(unittest.TestCase):
-    """发布资产门禁（#317 五件套）：版本、归档 URL、大小、signature2 与派生说明必须一致。"""
+class ReleaseBundleSnapshotGateTest(unittest.TestCase):
+    """Python 发布门禁只负责：五件套齐全非空/限长、冻结字节快照、派生说明与调用 Go verifyrelease。
 
-    @staticmethod
-    def manifest(**overrides: object) -> dict[str, object]:
-        data: dict[str, object] = {
-            "version": "1.5.0",
-            "url": "https://updates.kacha.invalid/updates/kacha-1.5.0-windows-amd64.tar.gz",
-            "size": 1024,
-            "signature2": "signature2-for-v1.5.0",
-            "notes": "### 新增\n\n- 一条。",
+    具体的 JSON 严格形态、SHA256SUMS 与双签名规则唯一 owner 在 Go desktop/cmd/verifyrelease（main_test.go），
+    这里不重复半套规则。
+    """
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.release_dir = root / "out"
+        self.release_dir.mkdir()
+        self.changelog_root = root / "repo"
+        changelog = self.changelog_root / "docs" / "release"
+        changelog.mkdir(parents=True)
+        (changelog / "changelog.md").write_text(
+            "# 1.5.0\n\n## 改进\n\n- 一条。\n\n# 1.4.0\n\n## 修复\n\n- 旧。\n",
+            encoding="utf-8",
+        )
+        self.files = {
+            "kacha-1.5.0-windows-amd64.tar.gz": b"archive-bytes",
+            "kacha-setup-1.5.0-amd64.exe": b"installer-bytes",
+            "kacha-setup-1.5.0-amd64.exe.sig": b"sig-bytes\n",
+            "SHA256SUMS": b"0" * 64 + b"  placeholder\n",
+            "update-windows-amd64.json": b'{"version":"1.5.0"}',
         }
-        data.update(overrides)
-        return data
+        for name, data in self.files.items():
+            (self.release_dir / name).write_bytes(data)
 
-    def test_accepts_a_complete_matching_manifest(self):
-        validate_release_assets(self.manifest(), "1.5.0", expected_notes="### 新增\n\n- 一条。")
-        validate_release_assets(self.manifest(), "1.5.0")
+    def test_returns_frozen_snapshot_in_upload_order_and_passes_derived_changelog(self):
+        seen: dict[str, object] = {}
 
-    def test_rejects_version_not_from_the_only_manifest(self):
-        with self.assertRaises(SystemExit) as caught:
-            validate_release_assets(self.manifest(version="1.4.0"), "1.5.0")
-        self.assertIn("版本", str(caught.exception))
+        def fake_verify(staged_dir, version, *, repo_root, changelog_path):
+            seen["staged_dir"] = Path(staged_dir)
+            seen["version"] = version
+            seen["changelog_text"] = Path(changelog_path).read_text(encoding="utf-8")
 
-    def test_rejects_archive_url_not_pointing_to_expected_archive_name(self):
-        for bad_url in (
-            "https://updates.kacha.invalid/updates/kacha-1.4.0-windows-amd64.tar.gz",
-            "https://updates.kacha.invalid/updates/kacha-setup-1.5.0-amd64.exe",
-            "not-a-url",
+        with mock.patch.object(release_gate, "verify_release_signatures", side_effect=fake_verify):
+            snapshot = release_gate.verify_release_bundle(
+                self.release_dir,
+                "1.5.0",
+                repo_root=self.changelog_root,
+            )
+
+        self.assertEqual(list(snapshot.keys()), list(self.files.keys()), "快照顺序即上传顺序，描述严格最后")
+        self.assertEqual(snapshot, self.files)
+        self.assertEqual(seen["version"], "1.5.0")
+        derived = str(seen["changelog_text"])
+        self.assertIn("## 1.5.0", derived)
+        self.assertIn("- 一条。", derived)
+        self.assertNotIn("# 1.4.0", derived)
+
+        # 验签完成后修改磁盘文件，不影响已冻结返回的字节快照。
+        (self.release_dir / "kacha-1.5.0-windows-amd64.tar.gz").write_bytes(b"evil-after-verify")
+        self.assertEqual(snapshot["kacha-1.5.0-windows-amd64.tar.gz"], b"archive-bytes")
+
+    def test_missing_or_empty_asset_fails_before_calling_go(self):
+        for name in self.files:
+            for mode in ("missing", "empty"):
+                with self.subTest(name=name, mode=mode):
+                    for n in self.files:
+                        (self.release_dir / n).write_bytes(self.files[n])
+                    if mode == "missing":
+                        (self.release_dir / name).unlink()
+                    else:
+                        (self.release_dir / name).write_bytes(b"")
+                    with (
+                        mock.patch.object(release_gate, "verify_release_signatures") as verifier,
+                        self.assertRaises(SystemExit) as caught,
+                    ):
+                        release_gate.verify_release_bundle(
+                            self.release_dir, "1.5.0", repo_root=self.changelog_root
+                        )
+                    self.assertIn(name, str(caught.exception))
+                    verifier.assert_not_called()
+
+    def test_oversized_descriptor_is_bounded_before_calling_go(self):
+        (self.release_dir / "update-windows-amd64.json").write_bytes(b"x" * ((1 << 20) + 1))
+        with (
+            mock.patch.object(release_gate, "verify_release_signatures") as verifier,
+            self.assertRaises(SystemExit) as caught,
         ):
-            with self.subTest(bad_url=bad_url), self.assertRaises(SystemExit) as caught:
-                validate_release_assets(self.manifest(url=bad_url), "1.5.0")
-            self.assertIn("URL", str(caught.exception))
+            release_gate.verify_release_bundle(self.release_dir, "1.5.0", repo_root=self.changelog_root)
+        self.assertIn("上限", str(caught.exception))
+        verifier.assert_not_called()
 
-    def test_rejects_non_positive_or_non_int_size(self):
-        for bad_size in (0, -1, "1024", True, None):
-            with self.subTest(bad_size=bad_size), self.assertRaises(SystemExit):
-                validate_release_assets(self.manifest(size=bad_size), "1.5.0")
-
-    def test_hash_or_legacy_signature_cannot_replace_signature2(self):
-        with self.assertRaises(SystemExit) as caught:
-            validate_release_assets(self.manifest(signature2="", signature="legacy-only"), "1.5.0")
-        self.assertIn("signature2", str(caught.exception))
-
-    def test_rejects_legacy_h1_or_mismatched_notes(self):
-        for bad_notes in (
-            "",
-            "# 1.5.0\n\n## 新增\n\n- 旧一级标题。",
-            "## 1.4.0\n\n### 新增\n\n- 错版本。",
-            "## 1.5.0",
-            "纯文本没有分组标题",
+    def test_go_verification_failure_aborts_gate(self):
+        with (
+            mock.patch.object(
+                release_gate,
+                "verify_release_signatures",
+                side_effect=SystemExit("发布签名验证失败：验签失败"),
+            ),
+            self.assertRaises(SystemExit),
         ):
-            with self.subTest(bad_notes=bad_notes), self.assertRaises(SystemExit) as caught:
-                validate_release_assets(self.manifest(notes=bad_notes), "1.5.0")
-            self.assertIn("说明", str(caught.exception))
-
-        with self.assertRaises(SystemExit) as caught:
-            validate_release_assets(self.manifest(notes="### 新增\n\n- 另一条。"), "1.5.0", expected_notes="### 新增\n\n- 一条。")
-        self.assertIn("说明", str(caught.exception))
-
-    def test_parse_checksums_strict_rejects_missing_extra_duplicate_and_malformed(self):
-        h1 = "a" * 64
-        h2 = "b" * 64
-        parsed = release_gate.parse_checksums_strict(f"{h1}  a.bin\n{h2}  b.bin\n", ("a.bin", "b.bin"))
-        self.assertEqual(parsed, {"a.bin": h1, "b.bin": h2})
-
-        for bad in (
-            "",
-            f"{h1}  a.bin\n",  # 缺 b.bin
-            f"{h1}  a.bin\n{h2}  b.bin\n{h1}  c.bin\n",  # 多 c.bin
-            f"{h1}  a.bin\n{h1}  a.bin\n{h2}  b.bin\n",  # 重复
-            f"{h1} *a.bin\n{h2}  b.bin\n",  # 非严格双空格格式
-            f"{'A' * 64}  a.bin\n{h2}  b.bin\n",  # 非小写 hex
-        ):
-            with self.subTest(bad=bad), self.assertRaises(SystemExit):
-                release_gate.parse_checksums_strict(bad, ("a.bin", "b.bin"))
+            release_gate.verify_release_bundle(self.release_dir, "1.5.0", repo_root=self.changelog_root)
 
 
 class ConfigVersionParsingTest(unittest.TestCase):

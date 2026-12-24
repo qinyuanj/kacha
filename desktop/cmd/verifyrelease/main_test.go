@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
@@ -12,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/qinyuanj/kacha/desktop/internal/updateservice"
 )
 
 type fixtureBundle struct {
@@ -121,9 +124,12 @@ func TestVerifyReleaseDirAcceptsValidFiveAssetBundle(t *testing.T) {
 	if err := verifyReleaseDir(fb.keyText, fb.dir, fb.version, fb.changelogPath); err != nil {
 		t.Fatalf("合法五件套必须验过：%v", err)
 	}
-	// 不传 -changelog 与 -version 时也应基于目录自检通过。
-	if err := verifyReleaseDir(fb.keyText, fb.dir, "", ""); err != nil {
-		t.Fatalf("合法五件套不带外部 changelog 时也必须验过：%v", err)
+	// -version 可省略（由描述推导并绑定版本化归档名），但发布验签必须绑定 -changelog 派生说明。
+	if err := verifyReleaseDir(fb.keyText, fb.dir, "", fb.changelogPath); err != nil {
+		t.Fatalf("合法五件套省略 -version 时必须验过：%v", err)
+	}
+	if err := verifyReleaseDir(fb.keyText, fb.dir, fb.version, ""); err == nil {
+		t.Fatalf("发布验签省略派生说明 -changelog 时必须拒绝，不能降级为只看形状")
 	}
 }
 
@@ -258,6 +264,15 @@ func TestVerifyReleaseDirRejectsInstallerAndSignature2Tampering(t *testing.T) {
 			return signArchiveStatement(otherPriv, "app.kacha.desktop", "archive", "windows-amd64", fb.version, "", d)
 		}},
 		{"empty_signature2", func(_ fixtureBundle, _ []byte) string { return "" }},
+		{"trailing_space_signature2", func(fb fixtureBundle, d []byte) string {
+			return signArchiveStatement(fb.priv, "app.kacha.desktop", "archive", "windows-amd64", fb.version, "", d) + " "
+		}},
+		{"trailing_newline_signature2", func(fb fixtureBundle, d []byte) string {
+			return signArchiveStatement(fb.priv, "app.kacha.desktop", "archive", "windows-amd64", fb.version, "", d) + "\n"
+		}},
+		{"leading_space_signature2", func(fb fixtureBundle, d []byte) string {
+			return " " + signArchiveStatement(fb.priv, "app.kacha.desktop", "archive", "windows-amd64", fb.version, "", d)
+		}},
 	}
 
 	for _, tc := range sig2Cases {
@@ -273,8 +288,128 @@ func TestVerifyReleaseDirRejectsInstallerAndSignature2Tampering(t *testing.T) {
 			})
 			if err := verifyReleaseDir(fb.keyText, fb.dir, fb.version, fb.changelogPath); err == nil {
 				t.Fatalf("signature2 异常（%s）时必须拒绝", tc.name)
+			} else if !strings.Contains(err.Error(), "signature2") {
+				t.Fatalf("signature2 负例（%s）必须真实命中 signature2 校验而非其他原因：%v", tc.name, err)
 			}
 		})
+	}
+
+	t.Run("installer_sig_with_trailing_space_rejected", func(t *testing.T) {
+		fb := newValidFixture(t, "1.9.7")
+		sum := sha256.Sum256(fb.installerData)
+		good := base64.StdEncoding.EncodeToString(ed25519.Sign(fb.priv, sum[:]))
+		_ = os.WriteFile(filepath.Join(fb.dir, fb.sigName), []byte(good+" \n"), 0o644)
+		writeChecksums(t, fb.dir, []string{fb.archiveName, fb.descName, fb.installerName, fb.sigName})
+		if err := verifyReleaseDir(fb.keyText, fb.dir, fb.version, fb.changelogPath); err == nil {
+			t.Fatalf(".exe.sig 带多余空白时必须拒绝")
+		} else if !strings.Contains(err.Error(), ".sig") {
+			t.Fatalf("应指向 .exe.sig 错误：%v", err)
+		}
+	})
+}
+
+func writeRawManifestAndSums(t *testing.T, fb fixtureBundle, raw string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(fb.dir, fb.descName), []byte(raw), 0o644); err != nil {
+		t.Fatalf("WriteFile raw manifest: %v", err)
+	}
+	writeChecksums(t, fb.dir, []string{fb.archiveName, fb.descName, fb.installerName, fb.sigName})
+}
+
+func TestVerifyReleaseDirUsesStrictJSONAlignedWithNativeUpdater(t *testing.T) {
+	cases := map[string]func(compact string) string{
+		"duplicate_version_key": func(compact string) string {
+			return strings.Replace(compact, `"version":"`, `"version":"0.0.0","version":"`, 1)
+		},
+		"case_folded_Version_only": func(compact string) string {
+			return strings.Replace(compact, `"version":`, `"Version":`, 1)
+		},
+		"case_folded_Version_extra": func(compact string) string {
+			return `{"Version":"9.9.9",` + compact[1:]
+		},
+		"case_folded_URL_key": func(compact string) string {
+			return strings.Replace(compact, `"url":`, `"URL":`, 1)
+		},
+		"unicode_folded_signature2": func(compact string) string {
+			return `{"ſignature2":"AAAA",` + compact[1:]
+		},
+		"unknown_platform_key": func(compact string) string {
+			return `{"platform":"windows-amd64",` + compact[1:]
+		},
+		"unknown_extra_key": func(compact string) string {
+			return `{"extra":1,` + compact[1:]
+		},
+		"changelog_non_array_object": func(compact string) string {
+			return `{"changelog":{"1.4.0":"x"},` + compact[1:]
+		},
+		"changelog_non_array_string": func(compact string) string {
+			return `{"changelog":"bad",` + compact[1:]
+		},
+		"changelog_item_missing_notes": func(compact string) string {
+			return `{"changelog":[{"version":"1.4.0"}],` + compact[1:]
+		},
+		"changelog_item_empty_version": func(compact string) string {
+			return `{"changelog":[{"version":"","notes":"x"}],` + compact[1:]
+		},
+		"deltas_non_empty_array": func(compact string) string {
+			return `{"deltas":[{"from":"1.9.6","url":"https://updates.kacha.invalid/a.tar.gz","size":10,"signature":"x"}],` + compact[1:]
+		},
+		"deltas_non_array_string": func(compact string) string {
+			return `{"deltas":"none",` + compact[1:]
+		},
+		"appImage_non_null": func(compact string) string {
+			return `{"appImage":{"url":"https://updates.kacha.invalid/a","size":1,"signature":"x"},` + compact[1:]
+		},
+	}
+	for name, makeRaw := range cases {
+		t.Run(name, func(t *testing.T) {
+			fb := newValidFixture(t, "1.9.7")
+			raw0, err := os.ReadFile(filepath.Join(fb.dir, fb.descName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			compactJSON := string(raw0)
+			var compactBuf bytes.Buffer
+			if err := json.Compact(&compactBuf, raw0); err != nil {
+				t.Fatal(err)
+			}
+			compactJSON = compactBuf.String()
+			writeRawManifestAndSums(t, fb, makeRaw(compactJSON))
+			err = verifyReleaseDir(fb.keyText, fb.dir, fb.version, fb.changelogPath)
+			if err == nil {
+				t.Fatalf("严格 JSON 违规形态 %s 被放行了", name)
+			}
+			if !strings.Contains(err.Error(), "更新描述格式") {
+				t.Fatalf("违规形态 %s 必须由严格 JSON/字段校验拒绝，而不是偶然因签名失败：%v", name, err)
+			}
+		})
+	}
+}
+
+func TestVerifyReleaseDirBoundsDescriptorToClientLimit(t *testing.T) {
+	limit := updateservice.MaxDescriptorBytes
+	if limit <= 0 {
+		t.Fatalf("MaxDescriptorBytes 必须为正")
+	}
+
+	fbExact := newValidFixture(t, "1.9.7")
+	p, _ := os.ReadFile(filepath.Join(fbExact.dir, fbExact.descName))
+	compact := strings.TrimSpace(string(p))
+	// 恰好 1 MiB（用合法 JSON 尾随空白填充）允许通过。
+	padded := compact + strings.Repeat(" ", limit-len(compact))
+	writeRawManifestAndSums(t, fbExact, padded)
+	if err := verifyReleaseDir(fbExact.keyText, fbExact.dir, fbExact.version, fbExact.changelogPath); err != nil {
+		t.Fatalf("恰好 %d 字节的清单应通过体积上限：%v", limit, err)
+	}
+
+	// 超过 1 MiB 一字节即拒绝。
+	fbOver := newValidFixture(t, "1.9.7")
+	over := padded + " "
+	writeRawManifestAndSums(t, fbOver, over)
+	if err := verifyReleaseDir(fbOver.keyText, fbOver.dir, fbOver.version, fbOver.changelogPath); err == nil {
+		t.Fatalf("超过 %d 字节上限的清单必须拒绝", limit)
+	} else if !strings.Contains(err.Error(), "上限") && !strings.Contains(err.Error(), "大小") {
+		t.Fatalf("超限错误应说明体积上限：%v", err)
 	}
 }
 
@@ -289,7 +424,7 @@ func TestVerifyReleaseDirValidatesNotesAndDerivedHeading(t *testing.T) {
 			"signature2": signArchiveStatement(fb.priv, "app.kacha.desktop", "archive", "windows-amd64", fb.version, "", archSum[:]),
 			"notes":      "# 1.9.7\n\n## 新增\n\n- 旧一级标题格式。",
 		})
-		if err := verifyReleaseDir(fb.keyText, fb.dir, fb.version, ""); err == nil {
+		if err := verifyReleaseDir(fb.keyText, fb.dir, fb.version, fb.changelogPath); err == nil {
 			t.Fatalf("一级标题旧格式说明必须被拒绝")
 		}
 	})
@@ -304,8 +439,23 @@ func TestVerifyReleaseDirValidatesNotesAndDerivedHeading(t *testing.T) {
 			"signature2": signArchiveStatement(fb.priv, "app.kacha.desktop", "archive", "windows-amd64", fb.version, "", archSum[:]),
 			"notes":      "## 1.9.7",
 		})
-		if err := verifyReleaseDir(fb.keyText, fb.dir, fb.version, ""); err == nil {
+		if err := verifyReleaseDir(fb.keyText, fb.dir, fb.version, fb.changelogPath); err == nil {
 			t.Fatalf("仅有 ## 版本标题无正文时必须拒绝")
+		}
+	})
+
+	t.Run("notes_with_backfilled_version_heading_rejected", func(t *testing.T) {
+		fb := newValidFixture(t, "1.9.7")
+		archSum := sha256.Sum256(fb.archiveData)
+		fb.writeManifestAndSums(t, map[string]any{
+			"version":    fb.version,
+			"url":        "https://updates.kacha.invalid/updates/" + fb.archiveName,
+			"size":       len(fb.archiveData),
+			"signature2": signArchiveStatement(fb.priv, "app.kacha.desktop", "archive", "windows-amd64", fb.version, "", archSum[:]),
+			"notes":      "## 1.9.7\n\n### 新增\n\n- 支持五件套双验签。",
+		})
+		if err := verifyReleaseDir(fb.keyText, fb.dir, fb.version, fb.changelogPath); err == nil {
+			t.Fatalf("MyGo 原生 notes 不含 ## <版本> 标题行，人工回填标题导致与派生正文不符时必须拒绝")
 		}
 	})
 
@@ -322,6 +472,43 @@ func TestVerifyReleaseDirValidatesNotesAndDerivedHeading(t *testing.T) {
 		_ = os.WriteFile(fb.changelogPath, []byte("## 1.9.7\n\n### 新增\n\n- 另一段说明。\n"), 0o644)
 		if err := verifyReleaseDir(fb.keyText, fb.dir, fb.version, fb.changelogPath); err == nil {
 			t.Fatalf("更新描述 notes 与派生说明不一致时必须拒绝")
+		}
+	})
+}
+
+func TestVerifyReleaseDirChecksExpectedVersionSizeAndURL(t *testing.T) {
+	t.Run("expected_version_mismatch", func(t *testing.T) {
+		fb := newValidFixture(t, "1.9.7")
+		if err := verifyReleaseDir(fb.keyText, fb.dir, "1.9.8", fb.changelogPath); err == nil {
+			t.Fatalf("描述版本与 -version 期望不一致必须拒绝")
+		}
+	})
+	t.Run("size_mismatch", func(t *testing.T) {
+		fb := newValidFixture(t, "1.9.7")
+		archSum := sha256.Sum256(fb.archiveData)
+		fb.writeManifestAndSums(t, map[string]any{
+			"version":    fb.version,
+			"url":        "https://updates.kacha.invalid/updates/" + fb.archiveName,
+			"size":       len(fb.archiveData) + 1,
+			"signature2": signArchiveStatement(fb.priv, "app.kacha.desktop", "archive", "windows-amd64", fb.version, "", archSum[:]),
+			"notes":      "### 新增\n\n- 支持五件套双验签。",
+		})
+		if err := verifyReleaseDir(fb.keyText, fb.dir, fb.version, fb.changelogPath); err == nil {
+			t.Fatalf("描述 size 与归档字节数不符必须拒绝")
+		}
+	})
+	t.Run("url_points_to_wrong_artifact", func(t *testing.T) {
+		fb := newValidFixture(t, "1.9.7")
+		archSum := sha256.Sum256(fb.archiveData)
+		fb.writeManifestAndSums(t, map[string]any{
+			"version":    fb.version,
+			"url":        "https://updates.kacha.invalid/updates/kacha-1.9.6-windows-amd64.tar.gz",
+			"size":       len(fb.archiveData),
+			"signature2": signArchiveStatement(fb.priv, "app.kacha.desktop", "archive", "windows-amd64", fb.version, "", archSum[:]),
+			"notes":      "### 新增\n\n- 支持五件套双验签。",
+		})
+		if err := verifyReleaseDir(fb.keyText, fb.dir, fb.version, fb.changelogPath); err == nil {
+			t.Fatalf("描述 url 未指向当前版本归档必须拒绝")
 		}
 	})
 }

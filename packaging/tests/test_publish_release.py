@@ -88,11 +88,13 @@ class FakeGitea:
         self.releases: dict[str, dict] = {}
         self.assets: dict[int, dict[int, dict]] = {}
         self.blobs: dict[str, bytes] = {}
+        self.tags: set[str] = set()
         self.calls: list[tuple] = []
         self._release_id = 1
         self._asset_id = 1
         self.fail_upload_filename: str | None = None
         self.corrupt_download_filename: str | None = None
+        self.fail_tag_query: bool = False
 
     def factory(self, base_url, token, owner_repo):
         self.calls.append(("factory", base_url, token, owner_repo))
@@ -102,6 +104,12 @@ class FakeGitea:
         self.calls.append(("release_for_tag", tag))
         rel = self.releases.get(tag)
         return dict(rel) if rel is not None else None
+
+    def tag_exists(self, tag):
+        self.calls.append(("tag_exists", tag))
+        if self.fail_tag_query:
+            raise publish_release.GiteaError("simulated Gitea HTTP 500 on GET /tags")
+        return tag in self.tags
 
     def create_release(self, tag, name, body, *, draft=True, prerelease=False):
         self.calls.append(("create_release", tag, draft, prerelease))
@@ -127,6 +135,9 @@ class FakeGitea:
             rel["draft"] = draft
         if prerelease is not None:
             rel["prerelease"] = prerelease
+        # Gitea 行为：正式发行（draft=false）公开时对应 tag 存在；draft=true 草稿不生成 tag。
+        if rel["draft"] is False:
+            self.tags.add(rel["tag_name"])
 
     def releases_by_id(self):
         return {r["id"]: r for r in self.releases.values()}
@@ -256,8 +267,30 @@ class FiveAssetPreflightGateTest(RepoFixture):
         ) as run_mock:
             code, _ = self.run_publish()
         self.assertEqual(code, 0)
-        run_mock.assert_called_once()
-        self.assertEqual(run_mock.call_args.kwargs.get("cwd"), self.root)
+        self.assertTrue(run_mock.called)
+        self.assertTrue(all(call.kwargs.get("cwd") == self.root for call in run_mock.call_args_list))
+        self.assertTrue(
+            all("-changelog" in call.args[0] for call in run_mock.call_args_list),
+            "Python 调用 verifyrelease 必须传入 -changelog 派生说明路径",
+        )
+
+    def test_uploads_only_frozen_snapshot_bytes_even_if_disk_files_change_after_preflight(self):
+        expected = self.write_five_assets()
+        real_verify = release_gate.verify_release_signatures
+
+        def verify_then_mutate_disk(*args, **kwargs):
+            real_verify(*args, **kwargs)
+            # 模拟预检完成后、远端建草稿/上传之前磁盘文件被并发替换。
+            for name in expected:
+                (self.release_dir / name).write_bytes(b"evil-swap-after-preflight")
+            return None
+
+        with mock.patch.object(release_gate, "verify_release_signatures", side_effect=verify_then_mutate_disk):
+            code, _ = self.run_publish()
+        self.assertEqual(code, 0)
+        release = self.gitea.releases[TAG]
+        for name, content in expected.items():
+            self.assertEqual(self.gitea.data(release["id"], name), content, f"{name} 必须上传预检验过的快照字节")
 
     def test_rejects_any_missing_five_asset_before_remote_calls(self):
         for missing in (ARCHIVE, INSTALLER, INSTALLER_SIG, DESCRIPTOR, CHECKSUMS):
@@ -272,12 +305,32 @@ class FiveAssetPreflightGateTest(RepoFixture):
                 self.assertIn(missing, str(code))
                 self.assertEqual(self.gitea.calls, [], "任一资产缺失时不得发起任何远端调用")
 
-    def test_rejects_checksum_mismatch_before_remote_calls(self):
+    def test_rejects_checksum_mismatch_via_real_go_verifyrelease_before_remote_calls(self):
+        # SHA256SUMS 与签名规则的唯一 owner 是 Go verifyrelease；这里用真实 Go 子进程证明不符即零远端调用。
         self.write_five_assets()
         (self.release_dir / ARCHIVE).write_bytes(b"tampered-archive!!")
-        code, _ = self.run_publish()
-        self.assertNotEqual(code, 0)
-        self.assertEqual(self.gitea.calls, [])
+        self.signature_ok.stop()
+        gitea = FakeGitea()
+        real_verify = release_gate.verify_release_signatures
+
+        def run_real_verify(release_dir, version, *, repo_root, changelog_path):
+            return real_verify(release_dir, version, repo_root=publish_release.REPO_ROOT, changelog_path=changelog_path)
+
+        env = dict(os.environ)
+        env["GITEA_TOKEN"] = "token"
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(release_gate, "verify_release_signatures", side_effect=run_real_verify),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            with self.assertRaises(SystemExit) as caught:
+                publish_release.main(
+                    ["--release-dir", str(self.release_dir), "--base-url", BASE_URL, "--repo", REPO],
+                    repo_root=self.root,
+                    client_factory=gitea.factory,
+                )
+        self.assertIn("SHA256SUMS", str(caught.exception))
+        self.assertEqual(gitea.calls, [])
 
     def test_rejects_signature_failure_before_remote_calls(self):
         self.write_five_assets()
@@ -291,22 +344,19 @@ class FiveAssetPreflightGateTest(RepoFixture):
         self.assertIn("signature2", str(code))
         self.assertEqual(self.gitea.calls, [])
 
-    def test_rejects_tampered_manifest_fields_before_remote_calls(self):
-        for label, bad_desc in (
-            ("missing_signature2", descriptor(signature2="")),
-            ("wrong_version", descriptor(version="1.4.0")),
-            ("wrong_archive_size", descriptor(size=len(ARCHIVE_BYTES) + 1)),
-            ("legacy_h1_notes", descriptor(notes="# 1.5.0\n\n## 改进\n\n- 一条。")),
-            ("wrong_archive_url", descriptor(url=f"https://updates.kacha.invalid/updates/{INSTALLER}")),
-        ):
-            with self.subTest(label=label):
-                self.gitea = FakeGitea()
-                for child in self.release_dir.iterdir():
-                    child.unlink()
-                self.write_five_assets(four_assets(bad_desc))
+    def test_rejects_when_go_gate_rejects_manifest_metadata_before_remote_calls(self):
+        self.write_five_assets()
+        self.signature_ok.stop()
+        for reason in ("缺少 signature2", "version 不一致", "notes 与派生说明不一致"):
+            self.gitea = FakeGitea()
+            with mock.patch.object(
+                release_gate,
+                "verify_release_signatures",
+                side_effect=SystemExit(f"发布签名验证失败：{reason}"),
+            ):
                 code, _ = self.run_publish()
-                self.assertNotEqual(code, 0)
-                self.assertEqual(self.gitea.calls, [], f"{label} 必须在零远端调用前失败退出")
+            self.assertIn(reason, str(code))
+            self.assertEqual(self.gitea.calls, [], "Go 门禁拒绝任何清单元数据时零远端调用")
 
 
 class AtomicDraftPublishAndRecoveryTest(RepoFixture):
@@ -347,9 +397,10 @@ class AtomicDraftPublishAndRecoveryTest(RepoFixture):
         for name, content in expected.items():
             self.assertEqual(self.gitea.data(release["id"], name), content)
 
-        # 严格检查远端调用序列：draft=True 建版 → 4 资产 → 最后传 update-windows-amd64.json → 读回核对 → 单次 PATCH 翻正。
-        self.assertEqual(self.gitea.calls[1], ("release_for_tag", TAG))
-        self.assertEqual(self.gitea.calls[2], ("create_release", TAG, True, False))
+        # 严格检查远端调用序列：tag/release 只读预查 → draft=True 建版 → 4 资产 → 最后传 update-windows-amd64.json → 读回全部 5 份核对 → 单次 PATCH 翻正。
+        create_idx = self.gitea.calls.index(("create_release", TAG, True, False))
+        self.assertLess(self.gitea.calls.index(("release_for_tag", TAG)), create_idx)
+        self.assertLess(self.gitea.calls.index(("tag_exists", TAG)), create_idx)
 
         uploads = [c[1] for c in self.gitea.calls if c[0] == "upload_asset"]
         self.assertEqual(uploads, [ARCHIVE, INSTALLER, INSTALLER_SIG, CHECKSUMS, DESCRIPTOR])
@@ -362,9 +413,22 @@ class AtomicDraftPublishAndRecoveryTest(RepoFixture):
 
         last_upload_idx = max(i for i, c in enumerate(self.gitea.calls) if c[0] == "upload_asset")
         first_download_idx = min(i for i, c in enumerate(self.gitea.calls) if c[0] == "download_asset")
+        last_download_idx = max(i for i, c in enumerate(self.gitea.calls) if c[0] == "download_asset")
         patch_idx = self.gitea.calls.index(("update_release", release["id"], False, False))
         self.assertLess(last_upload_idx, first_download_idx)
-        self.assertLess(first_download_idx, patch_idx)
+        self.assertLess(last_download_idx, patch_idx, "所有 5 件资产的读回核对都必须早于唯一翻正 PATCH")
+
+    def test_non_first_asset_readback_failure_refuses_to_flip_draft(self):
+        for bad_name in (CHECKSUMS, DESCRIPTOR):
+            with self.subTest(bad_name=bad_name):
+                self.gitea = FakeGitea()
+                self.write_five_assets()
+                self.gitea.corrupt_download_filename = bad_name
+                code, _ = self.run_publish()
+                self.assertNotEqual(code, 0)
+                release = self.gitea.releases[TAG]
+                self.assertTrue(release["draft"], "非首件资产读回失败时草稿也绝不能翻正")
+                self.assertEqual([c for c in self.gitea.calls if c[0] == "update_release"], [])
 
     def test_corrupted_remote_readback_refuses_to_publish_and_keeps_draft(self):
         self.write_five_assets()
@@ -417,12 +481,60 @@ class AtomicDraftPublishAndRecoveryTest(RepoFixture):
             "draft": False,
             "prerelease": False,
         }
+        self.gitea.tags.add(TAG)
         self.gitea.assets[9] = {}
         code, _ = self.run_publish()
         self.assertNotEqual(code, 0)
         self.assertIn("prerelease", str(code))
         self.assertIn("draft", str(code))
         self.assertEqual(self.gitea.write_calls(), [], "已转正的正式发行绝不能静默换包或删除附件")
+
+    def test_refuses_retracted_draft_with_existing_tag_zero_writes(self):
+        # 曾公开（tag 已存在）后被人工改回 draft=true：draft=true 不能证明从未发布，必须拒写。
+        self.write_five_assets()
+        self.gitea.releases[TAG] = {
+            "id": 12,
+            "tag_name": TAG,
+            "name": VERSION,
+            "body": "was published once",
+            "draft": True,
+            "prerelease": False,
+        }
+        self.gitea.tags.add(TAG)
+        self.gitea.assets[12] = {}
+        code, _ = self.run_publish()
+        self.assertNotEqual(code, 0)
+        self.assertIn(TAG, str(code))
+        self.assertEqual(self.gitea.write_calls(), [], "已存在 tag 的草稿（撤回版）零远端写操作")
+
+    def test_refuses_existing_tag_without_release_zero_writes(self):
+        # 远端已有 tag 但没有 release：不得静默在既有 tag 上创建发布。
+        self.write_five_assets()
+        self.gitea.tags.add(TAG)
+        code, _ = self.run_publish()
+        self.assertNotEqual(code, 0)
+        self.assertIn(TAG, str(code))
+        self.assertEqual(self.gitea.write_calls(), [])
+
+    def test_refuses_when_tag_existence_cannot_be_confirmed_zero_writes(self):
+        self.write_five_assets()
+        self.gitea.fail_tag_query = True
+        code, _ = self.run_publish()
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.gitea.write_calls(), [], "tag 状态查询 API 异常（非明确 404）时零远端写操作")
+
+    def test_refuses_existing_release_without_boolean_draft_true(self):
+        self.write_five_assets()
+        self.gitea.releases[TAG] = {
+            "id": 13,
+            "tag_name": TAG,
+            "name": VERSION,
+            "body": "unknown state",
+        }
+        self.gitea.assets[13] = {}
+        code, _ = self.run_publish()
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.gitea.write_calls(), [], "draft 字段缺失/非 True 时状态不明零写")
 
 
 class DefaultReleaseDirTest(RepoFixture):
@@ -462,12 +574,22 @@ class DefaultReleaseDirTest(RepoFixture):
         self.assertEqual(self.gitea.names(release["id"]), sorted(expected))
 
 
-class GiteaClientDraftLookupTest(unittest.TestCase):
-    """本地 HTTP 桩验证 GiteaClient：/releases/tags/{tag} 返回 404 时回落查询 draft=true 列表。"""
+class GiteaClientTransportAndTagTest(unittest.TestCase):
+    """纯本地 HTTP 桩验证 GiteaClient 的 Gitea 28.4.0 行为、直连、防重定向凭据泄漏策略。"""
 
-    def test_release_for_tag_falls_back_to_draft_listing_and_download_keeps_auth_same_origin(self):
+    SYNTHETIC_TOKEN = "synthetic-test-token-not-real"
+
+    def start_server(self, handler_cls):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.shutdown)
+        return server, f"http://127.0.0.1:{server.server_port}"
+
+    def test_release_for_tag_404_returns_none_without_draft_listing_fallback_and_tag_exists(self):
         seen_paths: list[str] = []
-        seen_auth: dict[str, str | None] = {}
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, format, *args):  # noqa: A002
@@ -475,62 +597,161 @@ class GiteaClientDraftLookupTest(unittest.TestCase):
 
             def do_GET(self):  # noqa: N802
                 parsed = urlsplit(self.path)
-                seen_paths.append(self.path)
-                seen_auth[parsed.path] = self.headers.get("Authorization")
+                seen_paths.append(parsed.path)
                 if parsed.path == f"/api/v1/repos/{REPO}/releases/tags/{TAG}":
                     self.send_response(404)
                     self.end_headers()
                     self.wfile.write(b'{"message":"release does not exist"}')
                     return
-                if parsed.path == f"/api/v1/repos/{REPO}/releases":
-                    qs = parse_qs(parsed.query)
-                    page = int(qs.get("page", ["1"])[0])
-                    if qs.get("draft") == ["true"] and page == 1:
-                        body = json.dumps([
-                            {"id": 41, "tag_name": "v1.4.0", "draft": True},
-                            {"id": 42, "tag_name": TAG, "draft": True},
-                        ]).encode("utf-8")
-                    else:
-                        body = b"[]"
+                if parsed.path == f"/api/v1/repos/{REPO}/tags/{TAG}":
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
                     self.end_headers()
-                    self.wfile.write(body)
+                    self.wfile.write(json.dumps({"name": TAG}).encode("utf-8"))
                     return
-                if parsed.path == "/attachments/blob-1":
-                    self.send_response(200)
+                if parsed.path == f"/api/v1/repos/{REPO}/tags/v1.9.9":
+                    self.send_response(404)
                     self.end_headers()
-                    self.wfile.write(b"draft-blob-bytes")
                     return
-                self.send_response(404)
+                self.send_response(500)
                 self.end_headers()
 
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        # addCleanup 按 LIFO 逆序执行：先 shutdown → 等待线程退出 → 最后关闭监听套接字。
-        self.addCleanup(server.server_close)
-        self.addCleanup(thread.join, 5)
-        self.addCleanup(server.shutdown)
+        server, base = self.start_server(Handler)
+        client = publish_release.GiteaClient(base, self.SYNTHETIC_TOKEN, REPO)
+        self.assertIsNone(client.release_for_tag(TAG))
+        self.assertEqual(seen_paths, [f"/api/v1/repos/{REPO}/releases/tags/{TAG}"], "404 后不得自行分页拉取草稿列表")
+        self.assertTrue(client.tag_exists(TAG))
+        self.assertFalse(client.tag_exists("v1.9.9"))
+        with self.assertRaises(publish_release.GiteaError):
+            client.tag_exists("v5.0.0")
 
-        base = f"http://127.0.0.1:{server.server_port}"
-        client = publish_release.GiteaClient(base, "secret-token", REPO)
-        found = client.release_for_tag(TAG)
+    def test_api_requests_refuse_same_origin_and_cross_origin_redirects(self):
+        hits_b: list[str] = []
+
+        class ServerB(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_GET(self):  # noqa: N802
+                hits_b.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        _, base_b = self.start_server(ServerB)
+
+        class ServerA(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_GET(self):  # noqa: N802
+                if self.path.endswith("/tags/v1.5.0"):
+                    # tag_exists 跳到跨源 B
+                    target = f"{base_b}/stolen"
+                else:
+                    # release_for_tag 跳到同源 /other-release
+                    target = f"/api/v1/repos/{REPO}/other-release"
+                self.send_response(302)
+                self.send_header("Location", target)
+                self.end_headers()
+
+        _, base_a = self.start_server(ServerA)
+        client = publish_release.GiteaClient(base_a, self.SYNTHETIC_TOKEN, REPO)
+        with self.assertRaises(publish_release.GiteaError):
+            client.release_for_tag(TAG)
+        with self.assertRaises(publish_release.GiteaError):
+            client.tag_exists(TAG)
+        self.assertEqual(hits_b, [], "跨源重定向绝不能把 API 请求或凭据带过去")
+
+    def test_download_asset_sends_token_only_initially_and_never_on_redirect(self):
+        seen: dict[str, str | None] = {}
+
+        class ServerB(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_GET(self):  # noqa: N802
+                seen["B:" + self.path] = self.headers.get("Authorization")
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"blob-bytes")
+
+        _, base_b = self.start_server(ServerB)
+
+        class ServerA(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_GET(self):  # noqa: N802
+                seen["A:" + self.path] = self.headers.get("Authorization")
+                if self.path == "/redir-blob":
+                    self.send_response(302)
+                    self.send_header("Location", f"{base_b}/object.bin")
+                    self.end_headers()
+                    return
+                if self.path == "/redir-file":
+                    self.send_response(302)
+                    self.send_header("Location", "file:///etc/passwd")
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"direct-blob")
+
+        _, base_a = self.start_server(ServerA)
+        client = publish_release.GiteaClient(base_a, self.SYNTHETIC_TOKEN, REPO)
+
+        # 同源首跳带凭据，跨源跳转后绝不携带凭据。
+        self.assertEqual(client.download_asset(f"{base_a}/redir-blob"), b"blob-bytes")
+        self.assertEqual(seen["A:/redir-blob"], f"token {self.SYNTHETIC_TOKEN}")
+        self.assertIsNone(seen["B:/object.bin"])
+
+        # 非 http/https 重定向目标拒绝跟随。
+        with self.assertRaises(publish_release.GiteaError):
+            client.download_asset(f"{base_a}/redir-file")
+
+        # 起始就是跨源地址时不发送 token。
+        self.assertEqual(client.download_asset(f"{base_b}/direct-blob"), b"blob-bytes")
+        self.assertIsNone(seen["B:/direct-blob"])
+
+    def test_gitea_client_bypasses_environment_proxy_directly(self):
+        proxy_hits: list[str] = []
+
+        class ProxyServer(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_GET(self):  # noqa: N802
+                proxy_hits.append(self.path)
+                self.send_response(502)
+                self.end_headers()
+
+        _, proxy_base = self.start_server(ProxyServer)
+
+        class Origin(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_GET(self):  # noqa: N802
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"id": 7, "tag_name": TAG, "draft": True}).encode("utf-8"))
+
+        _, origin_base = self.start_server(Origin)
+        proxy_port = proxy_base.rsplit(":", 1)[1]
+        env = {
+            "HTTP_PROXY": f"http://127.0.0.1:{proxy_port}",
+            "http_proxy": f"http://127.0.0.1:{proxy_port}",
+            "NO_PROXY": "",
+            "no_proxy": "",
+        }
+        client = publish_release.GiteaClient(origin_base, self.SYNTHETIC_TOKEN, REPO)
+        with mock.patch.dict(os.environ, env, clear=False):
+            found = client.release_for_tag(TAG)
         self.assertIsNotNone(found)
-        self.assertEqual(found["id"], 42)
-        self.assertTrue(found["draft"])
-        self.assertIn(f"/api/v1/repos/{REPO}/releases/tags/{TAG}", seen_paths)
-
-        blob = client.download_asset(f"{base}/attachments/blob-1")
-        self.assertEqual(blob, b"draft-blob-bytes")
-        self.assertEqual(seen_auth["/attachments/blob-1"], "token secret-token")
-
-        # 跨源下载绝不携带 GITEA_TOKEN。
-        other_client = publish_release.GiteaClient("http://other.local:3000", "secret-token", REPO)
-        seen_auth.clear()
-        blob2 = other_client.download_asset(f"{base}/attachments/blob-1")
-        self.assertEqual(blob2, b"draft-blob-bytes")
-        self.assertIsNone(seen_auth["/attachments/blob-1"])
+        self.assertEqual(found["id"], 7)
+        self.assertEqual(proxy_hits, [], "发布 HTTP 客户端必须直连，不走环境代理")
 
 
 @unittest.skipUnless(shutil.which("go"), "需要 Go 工具链才能跑真实双验签")

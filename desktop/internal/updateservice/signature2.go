@@ -33,8 +33,9 @@ func verifySignature2(key ed25519.PublicKey, version string, digest []byte, sign
 	if len(key) != ed25519.PublicKeySize || len(digest) != sha256.Size || version == "" {
 		return ErrBadSignature
 	}
-	sig, err := base64.StdEncoding.DecodeString(signature2)
-	if err != nil || len(sig) != ed25519.SignatureSize {
+	// 与发布门禁一致使用 canonical base64：拒绝首尾空白、内嵌换行或非零填充位。
+	sig, err := base64.StdEncoding.Strict().DecodeString(signature2)
+	if err != nil || len(sig) != ed25519.SignatureSize || base64.StdEncoding.EncodeToString(sig) != signature2 {
 		return ErrBadSignature
 	}
 	if !ed25519.Verify(key, archiveStatement(version, digest), sig) {

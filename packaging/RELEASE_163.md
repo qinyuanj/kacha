@@ -46,7 +46,9 @@ go run ./desktop/cmd/verifyrelease -check-private-key
 - 用内置发布者公钥独立验证：① NSIS 安装器 `.exe.sig`；② `update-windows-amd64.json` 中的 `signature2`（固定 `mygo-update-file-2` 声明：`app=app.kacha.desktop`、`kind=archive`、`target=windows-amd64`、`version`、`from=""`、归档 `sha256`）及源自 `## <版本>` 的更新说明；
 - 任一校验失败即在**零远端写操作前**失败退出；
 - `publish_release.py` 从 `GITEA_TOKEN` 读取令牌，新建发行时先以 `draft: true` 创建，依次上传归档、安装器、`.exe.sig`、`SHA256SUMS`，**最后上传 `update-windows-amd64.json`**，读回全部五件套核对哈希与本地一致后，再单次 `PATCH` 为 `draft: false, prerelease: false` 原子公开；
-- 若中途上传失败，同一命令重跑会查找原草稿（`/releases/tags/{tag}` 404 时自动回落查询 `draft=true` 列表），先撤下草稿上的旧 `update-windows-amd64.json` 再替换其余资产，最后重传描述并核对翻正；
+- 若中途上传失败，同一命令重跑会按 Gitea 28.4.0 带写权限 token 直查 `/releases/tags/{tag}` 找到未公开草稿（只有明确 404 视为不存在，不额外分页猜草稿列表）；在确认远端 `v<版本>` tag 不存在（从未公开）后，先撤下草稿上的旧 `update-windows-amd64.json` 再替换其余资产，最后重传描述并核对翻正。若 tag 已存在（含曾公开后撤回转回 draft、或既有 tag 无 release）或查询异常状态不明，一律在任何远端写操作前拒绝；
+- Python 门禁不在本地复写验签/哈希规则，而是在预检时冻结五件套字节快照、调用 Go `verifyrelease`（强制 `-changelog` 核对派生正文，canonical base64 严格匹配，1 MiB 清单上限，与客户端一致的 `encoding/json/v2` 严格 JSON 形态）统一核验，随后上传与读回核对全部使用内存快照；
+- 发布 HTTP 客户端直连内网 Gitea（不走系统或环境变量代理）；API 请求禁止跟随任何重定向；附件读回仅首跳同源请求携带 `GITEA_TOKEN`，发生跳转后一律以无凭据请求跟随；
 - 脚本**拒绝静默换包已转正的正式发行**（`draft: false`）。需要撤回问题版本时，统一将发行设为 `prerelease: true` 或 `draft: true`，**严禁单独删除 `update-windows-amd64.json` 附件**（否则 `latest` 仍指向残缺正式版，导致客户端检查报错且手动下载资产与清单不一致），随后以新版本号重新发版。
 
 ## 发布步骤（受限发布环境）
