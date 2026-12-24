@@ -88,3 +88,38 @@ func TestMigrateLockTargetLifecycle(t *testing.T) {
 		t.Fatalf("失败迁移后必须释放目标锁: lockCalls=%d unlocks=%d, want 2/2", lockCalls, unlocks)
 	}
 }
+
+func TestMigrateRechecksEmptyAfterLockTarget(t *testing.T) {
+	src := t.TempDir()
+	_ = os.WriteFile(filepath.Join(src, "a.txt"), []byte("payload"), 0o644)
+	stateDir := t.TempDir()
+	statePath := filepath.Join(stateDir, "shell-state.json")
+	dst := filepath.Join(t.TempDir(), "target")
+
+	unlocks := 0
+	opts := &Options{
+		LockTarget: func(gotDst string) (func() error, error) {
+			// 模拟首次 ensureEmpty 之后、取得目标锁期间被另一写入方放入文件。
+			if err := os.MkdirAll(gotDst, 0o755); err != nil {
+				return nil, err
+			}
+			if err := os.WriteFile(filepath.Join(gotDst, "raced.txt"), []byte("other writer"), 0o644); err != nil {
+				return nil, err
+			}
+			return func() error { unlocks++; return nil }, nil
+		},
+	}
+
+	if _, err := Migrate(src, dst, statePath, opts); KindOf(err) != KindNotEmpty {
+		t.Fatalf("锁后复查发现非空目标应返回 KindNotEmpty，实际 err=%v (Kind=%q)", err, KindOf(err))
+	}
+	if unlocks != 1 {
+		t.Fatalf("锁后非空失败必须释放目标锁，unlocks=%d, want 1", unlocks)
+	}
+	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
+		t.Fatalf("迁移未发生时不应写入 shell-state.json: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "a.txt")); !os.IsNotExist(err) {
+		t.Fatalf("非空目标不应被覆盖复制 a.txt: %v", err)
+	}
+}

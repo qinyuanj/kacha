@@ -13,7 +13,6 @@ var ErrRootOccupied = errors.New("数据根正被其他运行中的 Kacha 实例
 
 // RootGuard 持有某个实际数据根对应的跨进程排他写锁句柄。
 type RootGuard struct {
-	name string
 	drop func() error
 	once sync.Once
 }
@@ -46,7 +45,7 @@ func AcquireRootGuard(root string) (*RootGuard, error) {
 	if drop == nil {
 		return nil, fmt.Errorf("创建数据根写保护互斥量 %s 未返回有效句柄", name)
 	}
-	return &RootGuard{name: name, drop: drop}, nil
+	return &RootGuard{drop: drop}, nil
 }
 
 // Release 幂等释放数据根写保护句柄。

@@ -132,10 +132,24 @@ func runSingleInstanceSubprocessHelper() int {
 	}()
 
 	// 与 main 启动一致：先解析实际数据根并取得实际根跨进程写锁，再允许打开数据根。
-	_, rootGuard, rootErr := acquireStartupDataRoot()
+	root, rootGuard, rootErr := acquireStartupDataRoot()
 	if rootErr != nil {
 		log.Printf("helper data root lock failed: %v", rootErr)
 		return 6
+	}
+	// MYGO_GENERATE 下与 main 走同一协议/服务绑定路径，再调 mygo.App.Run() 实际写出 TS 绑定文件。
+	if os.Getenv("MYGO_GENERATE") != "" {
+		roots := dataroot.NewRoots(root)
+		roots.AttachGuard(rootGuard)
+		if err := bindDesktopServices(root, roots); err != nil {
+			log.Printf("helper generate bindDesktopServices failed: %v", err)
+			return 7
+		}
+		if err := mygo.App.Run(); err != nil {
+			log.Printf("helper generate App.Run failed: %v", err)
+			return 8
+		}
+		return 0
 	}
 	mygo.App.OnQuit(func() {
 		_ = rootGuard.Release()
@@ -613,7 +627,7 @@ func TestSingleInstanceLongTempBlockedByNamedMutexAndReleasedOnQuit(t *testing.T
 		testSingleInstanceExitEnv:  allowExit,
 	}), stderr1)
 	t.Cleanup(func() {
-		_ = os.WriteFile(allowExit, []byte("cleanup"), 0o644)
+		_ = writeTestMarker(allowExit, "cleanup")
 	})
 
 	waitForFile(t, ready1, 15*time.Second, done1, stderr1)
@@ -639,7 +653,7 @@ func TestSingleInstanceLongTempBlockedByNamedMutexAndReleasedOnQuit(t *testing.T
 
 	// 触发第一实例退出回调：在其 OnQuit 释放互斥量后、进程彻底结束前（模拟 Relaunch 交接窗口），
 	// 新实例已能立即取得 named mutex 并正常启动。
-	if err := os.WriteFile(triggerQuit, []byte("quit"), 0o644); err != nil {
+	if err := writeTestMarker(triggerQuit, "quit"); err != nil {
 		t.Fatal(err)
 	}
 	waitForFile(t, quitFired, 15*time.Second, done1, stderr1)
@@ -665,7 +679,7 @@ func TestSingleInstanceLongTempBlockedByNamedMutexAndReleasedOnQuit(t *testing.T
 		t.Fatalf("退出回调释放锁后新实例未正常初始化数据根: %v\nstderr:\n%s", err, stderr3.String())
 	}
 
-	if err := os.WriteFile(allowExit, []byte("go"), 0o644); err != nil {
+	if err := writeTestMarker(allowExit, "go"); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -863,5 +877,163 @@ func TestDifferentIdentitiesSharingActualRootAreMutuallyExcluded(t *testing.T) {
 	}
 	if _, err := os.Stat(data3); err != nil {
 		t.Fatalf("B ready marker missing: %v", err)
+	}
+}
+
+func TestMyGoGenerateBypassesOccupiedRootWithoutTouchingData(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shortTemp, err := os.MkdirTemp("", "kg*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(shortTemp) })
+
+	appDataA := t.TempDir()
+	appDataB := t.TempDir()
+	nonce := time.Now().UnixNano()
+	nameA := fmt.Sprintf("KachaGenA%d", nonce%1_000_000)
+	nameB := fmt.Sprintf("KachaGenB%d", nonce%1_000_000)
+	idA := fmt.Sprintf("app.kacha.test.genA.%d", nonce)
+	idB := fmt.Sprintf("app.kacha.test.genB.%d", nonce)
+
+	sharedRoot := filepath.Join(appDataA, nameA, "data")
+	if err := os.MkdirAll(sharedRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(sharedRoot, "sentinel.txt")
+	if err := writeTestMarker(sentinel, "untouched"); err != nil {
+		t.Fatal(err)
+	}
+
+	userDataB := filepath.Join(appDataB, nameB)
+	stateB := dataroot.StatePath(userDataB)
+	if err := dataroot.Remember(stateB, sharedRoot, ""); err != nil {
+		t.Fatal(err)
+	}
+	stateBefore, err := os.ReadFile(stateB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entriesBefore, err := os.ReadDir(userDataB)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 进程 A（常规运行）持有 sharedRoot 的实际根写锁。
+	coord := t.TempDir()
+	ready1 := filepath.Join(coord, "ready1")
+	data1 := filepath.Join(coord, "data1")
+	triggerQuit := filepath.Join(coord, "trigger-quit")
+	quitFired := filepath.Join(coord, "quit-fired")
+	allowExit := filepath.Join(coord, "allow-exit")
+	stderr1 := &lockedBuffer{}
+	done1 := startHelperProcess(t, exe, nil, buildIsolatedEnv(shortTemp, shortTemp, appDataA, map[string]string{
+		testSingleInstanceModeEnv:  "root-hold",
+		testSingleInstanceAppEnv:   nameA,
+		testSingleInstanceIDEnv:    idA,
+		testSingleInstanceReadyEnv: ready1,
+		testSingleInstanceDataEnv:  data1,
+		testSingleInstanceQuitEnv:  triggerQuit,
+		testSingleInstanceFiredEnv: quitFired,
+		testSingleInstanceExitEnv:  allowExit,
+	}), stderr1)
+	t.Cleanup(func() { _ = writeTestMarker(allowExit, "cleanup") })
+	waitForFile(t, ready1, 15*time.Second, done1, stderr1)
+	waitForFile(t, data1, 15*time.Second, done1, stderr1)
+
+	// 进程 B 在 MYGO_GENERATE 模式下启动（模拟 mygo dev 在停旧 Kacha Dev 前生成绑定）：
+	// 即使 A 正持有同一实际根，B 也必须顺利写完 TS 绑定退出，且不创建/改写数据根或 shell-state.json。
+	genOut := filepath.Join(coord, "generated-bindings.ts")
+	stderrGen := &lockedBuffer{}
+	if err := runHelperProcess(exe, nil, buildIsolatedEnv(shortTemp, shortTemp, appDataB, map[string]string{
+		testSingleInstanceModeEnv: "once",
+		testSingleInstanceAppEnv:  nameB,
+		testSingleInstanceIDEnv:   idB,
+		"MYGO_GENERATE":           genOut,
+	}), stderrGen); err != nil {
+		t.Fatalf("MYGO_GENERATE 进程在 A 持有同一根锁时必须成功生成绑定退出，实际失败: %v\nstderr:\n%s", err, stderrGen.String())
+	}
+	if genBytes, readErr := os.ReadFile(genOut); readErr != nil || len(genBytes) == 0 {
+		t.Fatalf("MYGO_GENERATE 应实际写出非空 TS 绑定文件 %s: size=%d err=%v", genOut, len(genBytes), readErr)
+	}
+	if got, readErr := os.ReadFile(sentinel); readErr != nil || string(got) != "untouched" {
+		t.Fatalf("generate 不应改写数据根内容: %q, %v", got, readErr)
+	}
+	sharedEntries, err := os.ReadDir(sharedRoot)
+	if err != nil || len(sharedEntries) != 1 || sharedEntries[0].Name() != "sentinel.txt" {
+		t.Fatalf("generate 不应在数据根新增文件，entries=%v err=%v", sharedEntries, err)
+	}
+	stateAfter, err := os.ReadFile(stateB)
+	if err != nil || !bytes.Equal(stateAfter, stateBefore) {
+		t.Fatalf("generate 不得改写 shell-state.json: before=%q after=%q err=%v", stateBefore, stateAfter, err)
+	}
+	entriesAfter, err := os.ReadDir(userDataB)
+	if err != nil || len(entriesAfter) != len(entriesBefore) {
+		t.Fatalf("generate 不应在 PathUserData 新增文件/目录: before=%v after=%v err=%v", entriesBefore, entriesAfter, err)
+	}
+
+	// 指向尚不存在的目标数据根时，MYGO_GENERATE 同样不得创建目标目录或改写 shell-state.json。
+	missingRoot := filepath.Join(t.TempDir(), "still-missing-root")
+	genOutMissing := filepath.Join(coord, "generated-missing.ts")
+	missingAppData := t.TempDir()
+	missingName := "KachaGenMissing"
+	missingUserData := filepath.Join(missingAppData, missingName)
+	if err := dataroot.Remember(dataroot.StatePath(missingUserData), missingRoot, ""); err != nil {
+		t.Fatal(err)
+	}
+	missingStateBefore, _ := os.ReadFile(dataroot.StatePath(missingUserData))
+	stderrGenMissing := &lockedBuffer{}
+	if err := runHelperProcess(exe, nil, buildIsolatedEnv(shortTemp, shortTemp, missingAppData, map[string]string{
+		testSingleInstanceModeEnv: "once",
+		testSingleInstanceAppEnv:  missingName,
+		testSingleInstanceIDEnv:   "app.kacha.test.genMissing",
+		"MYGO_GENERATE":           genOutMissing,
+	}), stderrGenMissing); err != nil {
+		t.Fatalf("指向不存在根的 generate 进程应成功退出: %v\nstderr:\n%s", err, stderrGenMissing.String())
+	}
+	if _, statErr := os.Stat(missingRoot); !os.IsNotExist(statErr) {
+		t.Fatalf("generate 不得创建尚不存在的数据根目录 %s: %v", missingRoot, statErr)
+	}
+	if stateAfterMissing, _ := os.ReadFile(dataroot.StatePath(missingUserData)); !bytes.Equal(stateAfterMissing, missingStateBefore) {
+		t.Fatalf("generate 不得改写指向不存在根的 shell-state.json: before=%q after=%q", missingStateBefore, stateAfterMissing)
+	}
+
+	// 对照：A 仍持根锁时，常规启动（MYGO_GENERATE == ""）B 仍必须被实际根锁拦截并非零退出、不写数据根。
+	dataNormal := filepath.Join(coord, "data-normal-b")
+	stderrNormal := &lockedBuffer{}
+	err = runHelperProcess(exe, nil, buildIsolatedEnv(shortTemp, shortTemp, appDataB, map[string]string{
+		testSingleInstanceModeEnv: "once",
+		testSingleInstanceAppEnv:  nameB,
+		testSingleInstanceIDEnv:   idB,
+		testSingleInstanceDataEnv: dataNormal,
+	}), stderrNormal)
+	if err == nil {
+		t.Fatalf("常规启动在 A 持有同一根锁时必须失败退出；stderr:\n%s", stderrNormal.String())
+	}
+	if !strings.Contains(stderrNormal.String(), "数据根正被其他运行中的 Kacha 实例占用") {
+		t.Fatalf("常规启动应因 ErrRootOccupied 被拒，实际 stderr:\n%s", stderrNormal.String())
+	}
+	if _, statErr := os.Stat(dataNormal); !os.IsNotExist(statErr) {
+		t.Fatalf("常规启动被拦截后不应打开数据根: %v", statErr)
+	}
+
+	// 放行 A 正常退出，避免泄漏根锁。
+	if err := writeTestMarker(triggerQuit, "quit"); err != nil {
+		t.Fatal(err)
+	}
+	waitForFile(t, quitFired, 15*time.Second, done1, stderr1)
+	if err := writeTestMarker(allowExit, "go"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done1.done:
+		if done1.waitErr != nil {
+			t.Fatalf("A exited with error: %v", done1.waitErr)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatalf("A did not exit in time; stderr:\n%s", stderr1.String())
 	}
 }

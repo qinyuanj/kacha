@@ -15,6 +15,7 @@ func TestStorageServiceMoveAndGuards(t *testing.T) {
 	src := t.TempDir()
 	_ = os.WriteFile(filepath.Join(src, "a.txt"), []byte("hello"), 0o644)
 	roots := dataroot.NewRoots(src)
+	t.Cleanup(func() { _ = roots.ReleaseGuard() })
 	statePath := filepath.Join(t.TempDir(), "shell-state.json")
 	busyReason := "有任务在跑"
 	svc := NewWithBusy(roots, statePath, func() string { return busyReason })

@@ -29,6 +29,9 @@ func acquirePlatformSingleInstanceMutex(name string) (release func() error, alre
 		}
 		return nil, false, err
 	}
+	if handle == 0 {
+		return nil, false, errors.New("CreateMutex 成功但返回空句柄")
+	}
 	return func() error {
 		return windows.CloseHandle(handle)
 	}, false, nil

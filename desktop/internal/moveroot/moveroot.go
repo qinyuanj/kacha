@@ -89,6 +89,10 @@ func Migrate(source, target, statePath string, opts *Options) (Report, error) {
 				_ = unlock()
 			}
 		}()
+		// 加锁后再复查一次空目录，关闭锁前 ensureEmpty → LockTarget 之间的 TOCTOU 窗口。
+		if err := ensureEmpty(dst); err != nil {
+			return Report{}, err
+		}
 	}
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return Report{}, fail(KindInvalid, "建不了目标目录 %s: %v", dst, err)

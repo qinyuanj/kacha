@@ -21,7 +21,7 @@ func canonicalRootKey(root string) (string, error) {
 	var revTail []string
 	for {
 		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
-			if long, lerr := longPathName(resolved); lerr == nil {
+			if long, lerr := longPathName(resolved); lerr == nil && long != "" {
 				resolved = long
 			}
 			parts := make([]string, 0, len(revTail)+1)
@@ -79,6 +79,9 @@ func acquirePlatformRootMutex(name string) (release func() error, alreadyExists 
 			return nil, true, nil
 		}
 		return nil, false, err
+	}
+	if handle == 0 {
+		return nil, false, errors.New("CreateMutex 成功但返回空句柄")
 	}
 	return func() error {
 		return windows.CloseHandle(handle)

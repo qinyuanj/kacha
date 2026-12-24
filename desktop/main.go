@@ -1,7 +1,9 @@
 package main
 
 import (
+	"fmt"
 	"log"
+	"os"
 
 	"github.com/egoist/mygo"
 
@@ -49,14 +51,9 @@ func main() {
 	defer func() {
 		_ = roots.ReleaseGuard()
 	}()
-	if err := registerAssetProtocol(roots); err != nil {
-		log.Fatalf("kacha: 注册本机文件协议失败: %v", err)
+	if err := bindDesktopServices(root, roots); err != nil {
+		log.Fatalf("kacha: 初始化桌面协议与服务失败: %v", err)
 	}
-	shell := shellapp.NewFollowing(version(), roots).WithPublisherKey(updateservice.PublisherKey() != "")
-
-	mygo.Theme.SetSource(startupTheme(root))
-
-	bindServices(shell, roots)
 
 	mygo.App.WhenReady(func() {
 		win = mygo.NewWindow(mygo.WindowOptions{
@@ -94,6 +91,12 @@ func userDataRoot() (string, error) {
 // acquireStartupDataRoot 解析当前身份的有效数据根并取得实际根跨进程写保护锁；
 // 与打包身份无关，同一实际根只允许一个进程持有写锁，失败时绝不返回可用根。
 func acquireStartupDataRoot() (string, *dataroot.RootGuard, error) {
+	// MYGO_GENERATE（mygo dev 启动前/热重载停旧实例前、mygo build、mygo generate）只写 TS 绑定：
+	// MyGo App.Run 见此变量只执行 writeClient 即返回，不启动事件循环。
+	// 跳过实际根互斥锁，且绝不解析或创建数据根、绝不改写 shell-state.json。
+	if os.Getenv("MYGO_GENERATE") != "" {
+		return "", &dataroot.RootGuard{}, nil
+	}
 	root, err := userDataRoot()
 	if err != nil {
 		return "", nil, err
@@ -103,4 +106,15 @@ func acquireStartupDataRoot() (string, *dataroot.RootGuard, error) {
 		return "", nil, err
 	}
 	return root, rootGuard, nil
+}
+
+// bindDesktopServices 注册媒体协议并绑定全部壳服务（正常启动与 MYGO_GENERATE 绑定生成共用同一路径）。
+func bindDesktopServices(root string, roots *dataroot.Roots) error {
+	if err := registerAssetProtocol(roots); err != nil {
+		return fmt.Errorf("注册本机文件协议失败: %w", err)
+	}
+	shell := shellapp.NewFollowing(version(), roots).WithPublisherKey(updateservice.PublisherKey() != "")
+	mygo.Theme.SetSource(startupTheme(root))
+	bindServices(shell, roots)
+	return nil
 }
