@@ -1,8 +1,9 @@
-"""安装器钩子：自动更新的静默安装装完要自己把 Kacha 重新打开。
+"""安装器钩子：NSIS 静默安装只有在显式传入 --relaunch 时才自动拉起 Kacha。
 
-真正的动作由 NSIS 在装完那一该执行，Go 测试看不到；这里锁住三件事，
-让改动不会只落在某一侧：配置链上了钩子、钩子启动的是安装目录里的应用本体、
-Go 传的参数名与钩子读的参数名是同一个。
+应用内自动更新已迁到 MyGo 原生 mygo.Updater + mygo.App.Relaunch()（#316），
+但 NSIS 安装器仍保留 --relaunch 钩子供批量部署/静默安装按需启动应用；
+这里锁住三件事：配置链上了钩子、钩子启动的是安装目录里的应用本体、
+静默拉起受 --relaunch 与 IfSilent 守卫保护（普通 /S 静默安装不会意外弹出应用）。
 """
 
 import re
@@ -13,7 +14,6 @@ ROOT = Path(__file__).resolve().parents[2]
 
 CONFIG = ROOT / "mygo.config.ts"
 HOOK = ROOT / "installer" / "installer.nsh"
-SERVICE = ROOT / "desktop" / "internal" / "updateservice" / "service.go"
 
 
 def read(path: Path) -> str:
@@ -38,14 +38,10 @@ class InstallerIncludeTest(unittest.TestCase):
             "装完要启动安装目录里的应用本体",
         )
 
-    def test_both_sides_use_the_same_flag(self) -> None:
-        flag = re.search(r'relaunchFlag\s*=\s*"([^"]+)"', read(SERVICE))
-        self.assertIsNotNone(flag, "service.go 里没有 relaunchFlag")
-        self.assertIn(
-            f'"{flag.group(1)}"',
-            read(HOOK),
-            f"安装器钩子没读 {flag.group(1)}",
-        )
+    def test_hook_guards_silent_relaunch_behind_explicit_flag(self) -> None:
+        hook = read(HOOK)
+        self.assertIn('"--relaunch"', hook, "安装器钩子必须读取 --relaunch 参数")
+        self.assertIn("IfSilent", hook, "安装器钩子必须仅在静默安装时执行自动拉起")
 
 
 if __name__ == "__main__":

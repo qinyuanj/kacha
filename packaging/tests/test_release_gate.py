@@ -5,6 +5,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import release_gate  # noqa: E402
 from release_gate import (  # noqa: E402
     MAX_CHANGELOG_ITEM_LENGTH,
     check_release_notes,
@@ -13,6 +14,9 @@ from release_gate import (  # noqa: E402
     release_notes_section,
     validate_release_assets,
 )
+
+# 派生说明落盘的固定仓库相对路径（独立于实现常量手写）。
+DERIVED_RELATIVE = "build/derived/updater-changelog.md"
 
 
 def write_repo(root: Path, *, desktop: str | None = "1.5.0", notes: str = "") -> Path:
@@ -179,6 +183,52 @@ class ConfigVersionParsingTest(unittest.TestCase):
 
     def test_missing_version_is_none(self):
         self.assertIsNone(parse_config_version('export default {\n  name: "Kacha",\n};\n'))
+
+
+class UpdaterChangelogDerivationTest(unittest.TestCase):
+    """#316 AC2：派生说明从唯一 changelog.md 当前版本节派生，去注释、标题降一级、格式逐字固定。"""
+
+    def test_derives_version_and_groups_one_level_down_without_comments_or_history(self):
+        raw = (
+            "<!--\n# 9.9.9\n## 新增\n- 注释里的版本绝不能进来\n-->\n"
+            "感谢反馈：张三\n\n"
+            "# 1.5.0\n\n## 新增\n\n- 新功能甲。\n<!-- 行内说明 # 忽略 -->\n\n## 改进\n\n- 改进乙。\n\n## 修复\n\n- 修复丙。\n\n"
+            "# 1.4.0\n\n## 新增\n\n- 旧版本条目。\n"
+        )
+        expected = (
+            "## 1.5.0\n\n"
+            "### 新增\n\n"
+            "- 新功能甲。\n\n"
+            "### 改进\n\n"
+            "- 改进乙。\n\n"
+            "### 修复\n\n"
+            "- 修复丙。\n"
+        )
+        self.assertEqual(release_gate.derive_updater_changelog(raw, "1.5.0"), expected)
+
+    def test_missing_version_section_raises_system_exit(self):
+        with self.assertRaises(SystemExit):
+            release_gate.derive_updater_changelog("# 1.4.0\n\n## 新增\n\n- 旧。\n", "1.5.0")
+        # 注释里的当前版本标题不算真实源节。
+        with self.assertRaises(SystemExit):
+            release_gate.derive_updater_changelog("<!--\n# 1.5.0\n\n## 新增\n\n- 未定稿。\n-->\n", "1.5.0")
+
+    def test_verify_derived_changelog_catches_on_disk_drift_and_crlf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / DERIVED_RELATIVE
+            target.parent.mkdir(parents=True)
+            expected = "## 1.5.0\n\n### 新增\n\n- 一条。\n"
+            target.write_bytes(expected.encode("utf-8"))
+            # 与给定派生期望一致时通过。
+            release_gate.verify_derived_changelog(root, expected)
+            # 篡改磁盘内容（哪怕只是换行变成 CRLF）必须被字节级核对拒绝。
+            target.write_bytes(expected.replace("\n", "\r\n").encode("utf-8"))
+            with self.assertRaises(SystemExit):
+                release_gate.verify_derived_changelog(root, expected)
+            target.unlink()
+            with self.assertRaises(SystemExit):
+                release_gate.verify_derived_changelog(root, expected)
 
 
 if __name__ == "__main__":

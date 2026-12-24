@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import sys
 
-from release_gate import check_release_notes, desktop_version
+from release_gate import desktop_version, prepare_updater_changelog, updater_config_problems
 
 MYGO_VERSION = "1.0.0-beta.15"
 """固定的 MyGo 版本：go.mod 的 tool 指令也钉在同一版本，升级要单独验证（ADR 0023）。"""
@@ -85,7 +85,11 @@ def main() -> int:
     root = Path(__file__).resolve().parent.parent
     # 产品版本只来自桌面配置；门禁失败时不运行构建。
     version = desktop_version(root)
-    check_release_notes(root, version)
+    config_problems = updater_config_problems(root)
+    if config_problems:
+        raise SystemExit("自动更新配置门禁失败：\n  " + "\n  ".join(config_problems))
+    # 从唯一 docs/release/changelog.md 派生 updates.changelog 并回读核对，缺源节或审查不过即退出。
+    prepare_updater_changelog(root, version)
 
     # 构建前先核对实际 CLI 版本：解析失败或与钉版不一致直接退出，绝不先跑构建再发现。
     mygo = parse_mygo_version(capture(["go", "tool", "mygo", "version"], root))

@@ -380,6 +380,7 @@ def documentation_problems(root: Path) -> list[str]:
         version = release_gate.desktop_version(root)
     except (OSError, SystemExit) as error:
         return [f"mygo.config.ts 无法读取唯一版本：{error}"]
+    problems += release_gate.updater_config_problems(root)
 
     changelog = root / release_gate.CHANGELOG
     text = ""

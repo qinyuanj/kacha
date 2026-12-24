@@ -5,23 +5,14 @@
 
 首日整体验收（#165）记录见 [ACCEPTANCE-165.md](../docs/release/ACCEPTANCE-165.md)：隔离测试发行的选版、验签与拒篡改已有可复核证据；正式发布、真机升级与 SmartScreen 观察在 2026-11-17 写下时仍阻塞，owner 2026-11-21 已确认结清。
 
-## 已实现并已验证
+## 已实现并已验证（#316 已迁至 MyGo 原生 Updater 客户端链路）
 
-- **选版**：只认 `X.Y.Z` 形式的正式版本，跳过草稿、预发布、不高于当前版本的发行；
-  并且要求该发行同时带齐三样资产：安装器、`.sig` 签名、`update-windows-amd64.json`
-  更新描述。描述里的版本、平台（`windows-amd64`）、包地址、签名与 `# <版本>` 标题
-  必须与这份发行对得上，否则按「资产不完整」跳过——不提示半套资产。
-- **检查时机**：启动后约 3 秒检查一次；每次检查**结束**后约 6 小时再检查；
-  设置里随时可以手动检查，手动检查不受排程限制。
-- **下载与验签**：下载到 `<数据根>/更新/`，边下边算 SHA-256，再用内置的发布者公钥
-  做 Ed25519 验签。**下载完成不等于已验签**：只有验签通过才进入可安装状态。
-  哈希只用来发现损坏，不能代替签名。
-- **安装**：只有用户点「下载并安装」才会启动安装器（`/S` 静默），随后退出本应用
-  让安装器替换正在运行的可执行文件。启动安装器失败时回到可安装状态并给出原因，
-  旧版本照常可用。
-- **安装前的保护**：有未结束的生成任务时拒绝安装并提示「任务结束后可更新」；
-  否则拒绝新提交、等在途操作结束、严格保存全部打开的画板与界面状态；任一保存失败
-  就解除保护、恢复正常创作。
+- **可用性对齐**：`desktop/internal/updateservice` 封装 MyGo 原生 `mygo.Updater`，`Enabled()` 与 `mygo.Updater.Enabled()` 对齐并要求内置发布者公钥有效（开发模式、`--debug` 或安装目录不可写时自动关闭）；桌面壳 `Info().Features.Update` 直接读取 `updates.Enabled()`。
+- **自定义静态源与选版**：通过 `mygo.Updater.SetSource` 接入内网 Gitea 静态源（默认 `http://lzxsvn:3000/qinyuanj/kacha-cd`，局域网直连绕过系统代理），从 `latest/update-windows-amd64.json` 读取 MyGo 清单，按 `mygo.CompareUpdateVersions` 选版并要求携带 `signature2`，归档下载地址锁定到不可变版本标签 `v<版本>/kacha-<版本>-windows-amd64.tar.gz`。
+- **两阶段本地缓存与预验签**：后台预下载先流式写入 `<数据根>/更新/kacha-<版本>-windows-amd64.tar.gz.part` 并实时上报进度，核对字节数与内置发布者公钥的 Ed25519 `signature2` 声明后才原子改名落盘并进入 `ready`（同时清理历史更新缓存）；预下载阶段不触碰安装目录。
+- **原子替换、重启与首启回滚**：只有用户确认安装时才在 `Install()` 中复核本地缓存完整性，并通过 `SetSource.Open` 把本地缓存交给 `(*mygo.Update).Install(ctx, nil)` 完成原子替换（保留 `.mygo-previous` 回滚数据），成功后清理缓存并调用 `mygo.App.Relaunch()`。替换失败时原地回退不重启，缓存完好则保持可重试并给出错误原因与手动下载页。启动时读取 `mygo.Updater.RolledBack()`，若发生首启崩溃自动回滚则写脱敏诊断日志、明确提示已恢复到上一版本并跳过坏版本。
+- **数据根迁移协同**：`downloading` 与 `installing` 阶段通过 `storageBusyReason` 阻止数据根迁移；`ready` 阶段允许迁移，迁移后 `Install()` 自动从新数据根读取并复核已验签缓存。
+- **检查时机与安装前保护**：启动后约 3 秒检查一次，每次检查结束后约 6 小时再检查，设置里随时可手动检查。有未结束的生成任务时拒绝安装并提示「任务结束后可更新」；否则拒绝新提交、等在途操作结束、严格保存全部打开的画板与界面状态；任一保存失败就解除保护、恢复正常创作。
 
 ## 发布环境边界
 
@@ -52,14 +43,6 @@ python packaging\publish_release.py
 签名工具与发布脚本都从那里取说明，不另写 `release-notes-<版本>.md`：
 两份说明迟早对不上，而用户只该看到一份。
 
-`mygo.config.ts` 刻意**不配** `updates` 段：MyGo 的 `updates` 签的是
-`<slug>-<版本>-windows-amd64.tar.gz` 应用归档，并写出同名的
-`update-windows-amd64.json`，与本项目的 NSIS 安装器资产语义冲突。安装器的签名由
-`tools/signrelease` 完成，描述字段与客户端 `updateservice.Manifest` 一致。
+`mygo.config.ts` 已配置 `updates` 段（#316）：`publicKey` 与 `desktop/internal/updateservice/publisher_key.txt` 逐字一致，`url` 为 HTTPS 目录占位地址、`deltas: 0`、`changelog` 指向 `build/derived/updater-changelog.md`（由 `build_desktop.py` 从唯一事实源 `docs/release/changelog.md` 派生，无 `MYGO_UPDATER_PRIVATE_KEY` 时 MyGo 构建仅告警并继续产出普通安装器）。发行侧五件套切换、发布工具改写与 ADR 0032 归属后续工单 #317；当前仓库中的 `tools/signrelease` 与 `publish_release.py` 仍保持现有接口直至 #317 落地。
 
-客户端自己拉取发行列表与描述，因此发布时 `update-windows-amd64.json`、安装器与
-`.sig` 三者必须一起上传（`publish_release.py` 已经按这个顺序保证：先撤下旧描述，
-再传资产，最后传描述）。
-
-`desktop/internal/updateservice/release_tool_test.go` 会真跑 `tools/signrelease`，
-再用客户端的验签规则核对——发布端与客户端不会各说各话。
+`desktop/internal/updateservice/release_tool_test.go` 仍保留对现有 `tools/signrelease` 签名校验的回归覆盖，直到 #317 切换发行工具链。

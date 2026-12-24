@@ -37,22 +37,31 @@ func bindServices(shell *shellapp.Shell, roots *dataroot.Roots, statePath string
 	mygo.BindAs("Pack", pack)
 	gw := gateway.NewFollowing(roots)
 	mygo.BindAs("Gateway", gw)
-	updates := updateservice.New(updateservice.Options{
+	diag := diagnostics.NewFollowing(shell.Version(), roots, func() []string {
+		return collectDiagnosticSecrets(gw, feedbackAuth)
+	})
+	mygo.BindAs("Diagnostics", diag)
+	updateOpts := updateservice.Options{
 		Current:  shell.Version(),
 		RootFunc: roots.Current,
-		Quit:     mygo.App.Quit,
-	})
+		Log:      diag.Log,
+		Relaunch: func() { mygo.App.Relaunch() },
+	}
+	if os.Getenv("MYGO_GENERATE") != "" {
+		// MYGO_GENERATE 仅生成 TS 绑定，绝不触发 MyGo Path(PathUserData) 建目录或消费回滚标记。
+		updateOpts.Enabled = func() bool { return false }
+		updateOpts.RolledBack = func() string { return "" }
+	}
+	updates := updateservice.New(updateOpts)
+	shell.WithUpdateEnabled(updates.Enabled)
 	mygo.BindAs("Update", updates)
-	mygo.BindAs("Diagnostics", diagnostics.NewFollowing(shell.Version(), roots, func() []string {
-		return collectDiagnosticSecrets(gw, feedbackAuth)
-	}))
 	storageSvc := storage.NewWithBusy(roots, statePath, func() string {
-		return storageBusyReason(pack, gw)
+		return storageBusyReason(pack, gw, updates)
 	})
 	mygo.BindAs("Storage", storageSvc)
 }
 
-func storageBusyReason(pack *packservice.Service, gw *gateway.Service) string {
+func storageBusyReason(pack *packservice.Service, gw *gateway.Service, updates *updateservice.Service) string {
 	if pack != nil {
 		if pack.Snapshot().Running {
 			return "正在导入画板包，请等它结束再迁移数据位置"
@@ -63,6 +72,14 @@ func storageBusyReason(pack *packservice.Service, gw *gateway.Service) string {
 	}
 	if gw != nil && gw.Downloading() {
 		return "正在下载生成结果，请等它结束再迁移数据位置"
+	}
+	if updates != nil {
+		switch updates.Status().Phase {
+		case updateservice.PhaseDownloading:
+			return "正在下载应用更新，请等它结束再迁移数据位置"
+		case updateservice.PhaseInstalling:
+			return "正在安装应用更新，请等它结束再迁移数据位置"
+		}
 	}
 	return ""
 }

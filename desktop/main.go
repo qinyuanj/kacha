@@ -10,7 +10,6 @@ import (
 
 	"github.com/qinyuanj/kacha/desktop/internal/dataroot"
 	"github.com/qinyuanj/kacha/desktop/internal/shellapp"
-	"github.com/qinyuanj/kacha/desktop/internal/updateservice"
 )
 
 const devVersion = "dev"
@@ -125,7 +124,7 @@ func bindDesktopServices(root, statePath string, roots *dataroot.Roots) error {
 	if err := registerAssetProtocol(roots); err != nil {
 		return fmt.Errorf("注册本机文件协议失败: %w", err)
 	}
-	shell := shellapp.NewFollowing(version(), roots).WithPublisherKey(updateservice.PublisherKey() != "")
+	shell := shellapp.NewFollowing(version(), roots)
 	if os.Getenv("MYGO_GENERATE") == "" {
 		mygo.Theme.SetSource(startupTheme(root))
 	}

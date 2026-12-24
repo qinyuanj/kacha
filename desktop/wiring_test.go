@@ -1,20 +1,34 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/qinyuanj/kacha/desktop/internal/dataroot"
 	"github.com/qinyuanj/kacha/desktop/internal/feedbackauth"
 	"github.com/qinyuanj/kacha/desktop/internal/gateway"
+	"github.com/qinyuanj/kacha/desktop/internal/shellapp"
 	"github.com/qinyuanj/kacha/desktop/internal/storage"
+	"github.com/qinyuanj/kacha/desktop/internal/updateservice"
 )
 
 func TestWiringThemeAndSecrets(t *testing.T) {
@@ -45,7 +59,7 @@ func TestWiringThemeAndSecrets(t *testing.T) {
 		t.Fatalf("collectDiagnosticSecrets missing sk-wire-test")
 	}
 
-	if reason := storageBusyReason(nil, gw); reason != "" {
+	if reason := storageBusyReason(nil, gw, nil); reason != "" {
 		t.Fatalf("idle storageBusyReason = %q, want empty", reason)
 	}
 
@@ -80,7 +94,7 @@ func TestWiringThemeAndSecrets(t *testing.T) {
 	}()
 	<-started
 	storageSvc := storage.NewWithBusy(roots, filepath.Join(t.TempDir(), "state.json"), func() string {
-		return storageBusyReason(nil, gw)
+		return storageBusyReason(nil, gw, nil)
 	})
 	moveOut := storageSvc.Move(t.TempDir())
 	gw.CancelDownload("wire-dl-1")
@@ -214,5 +228,243 @@ func TestAssetProtocolVideoRange(t *testing.T) {
 	handler.ServeHTTP(oldRec, httptest.NewRequest(http.MethodGet, urlPath, nil))
 	if oldRec.Code != http.StatusNotFound {
 		t.Fatalf("old root path after switch status = %d, want 404", oldRec.Code)
+	}
+}
+
+type wiringUpdateBackend struct {
+	mu          sync.Mutex
+	enabled     bool
+	src         mygo.UpdateSource
+	installHook func(ctx context.Context, data []byte) error
+}
+
+func (b *wiringUpdateBackend) Enabled() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.enabled
+}
+
+func (b *wiringUpdateBackend) SetSource(src mygo.UpdateSource) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.src = src
+}
+
+func (b *wiringUpdateBackend) Check(ctx context.Context) (updateservice.UpdateCandidate, error) {
+	b.mu.Lock()
+	src := b.src
+	b.mu.Unlock()
+	rc, err := src.Manifest(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := io.ReadAll(rc)
+	_ = rc.Close()
+	if err != nil {
+		return nil, err
+	}
+	var m struct {
+		Version string `json:"version"`
+		URL     string `json:"url"`
+		Notes   string `json:"notes"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, err
+	}
+	return &wiringUpdateCandidate{version: m.Version, notes: m.Notes, url: m.URL, backend: b}, nil
+}
+
+func (b *wiringUpdateBackend) RolledBack() string { return "" }
+
+type wiringUpdateCandidate struct {
+	version string
+	notes   string
+	url     string
+	backend *wiringUpdateBackend
+}
+
+func (c *wiringUpdateCandidate) Version() string { return c.version }
+func (c *wiringUpdateCandidate) Notes() string   { return c.notes }
+func (c *wiringUpdateCandidate) Install(ctx context.Context) error {
+	c.backend.mu.Lock()
+	src := c.backend.src
+	hook := c.backend.installHook
+	c.backend.mu.Unlock()
+	rc, err := src.Open(ctx, c.url)
+	if err != nil {
+		return err
+	}
+	data, err := io.ReadAll(rc)
+	_ = rc.Close()
+	if err != nil {
+		return err
+	}
+	if hook != nil {
+		return hook(ctx, data)
+	}
+	return nil
+}
+
+func makeWiringTarGz(t *testing.T, name string, data []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestWiringUpdaterBusyBlocksMigrationAndAllowsReadyInstall(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := makeWiringTarGz(t, "app.txt", bytes.Repeat([]byte("update-v2-"), 512))
+	sum := sha256.Sum256(archive)
+	stmt := fmt.Sprintf("mygo-update-file-2\napp app.kacha.desktop\nkind archive\ntarget windows-amd64\nversion 1.6.0\nfrom \nsha256 %x\n", sum[:])
+	sig2 := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(stmt)))
+
+	firstChunk := make(chan struct{})
+	allowRest := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/qinyuanj/kacha-cd/releases/download/latest/update-windows-amd64.json":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"version":    "1.6.0",
+				"url":        "https://updates.kacha.invalid/updates/kacha-1.6.0-windows-amd64.tar.gz",
+				"size":       len(archive),
+				"notes":      "### 改进\n\n- 更新测试",
+				"signature2": sig2,
+			})
+		case "/qinyuanj/kacha-cd/releases/download/v1.6.0/kacha-1.6.0-windows-amd64.tar.gz":
+			half := len(archive) / 2
+			_, _ = w.Write(archive[:half])
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			close(firstChunk)
+			select {
+			case <-allowRest:
+			case <-time.After(10 * time.Second):
+			}
+			_, _ = w.Write(archive[half:])
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	baseDir := t.TempDir()
+	oldRoot := filepath.Join(baseDir, "old")
+	newRoot := filepath.Join(baseDir, "new")
+	statePath := filepath.Join(baseDir, "shell-state.json")
+	if err := os.MkdirAll(oldRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	roots := dataroot.NewRoots(oldRoot)
+
+	backend := &wiringUpdateBackend{enabled: true}
+	relaunchCount := 0
+	updates := updateservice.New(updateservice.Options{
+		Current:   "1.5.0",
+		RootFunc:  roots.Current,
+		BaseURL:   srv.URL,
+		PublicKey: base64.StdEncoding.EncodeToString(pub),
+		Backend:   backend,
+		Relaunch:  func() { relaunchCount++ },
+	})
+	shell := shellapp.NewFollowing("1.5.0", roots).WithUpdateEnabled(updates.Enabled)
+	info, err := shell.Info()
+	if err != nil || !info.Features.Update {
+		t.Fatalf("updates.Enabled()==true 时 shell.Info().Features.Update 应为 true：info=%+v err=%v", info, err)
+	}
+	backend.mu.Lock()
+	backend.enabled = false
+	backend.mu.Unlock()
+	if infoOff, err := shell.Info(); err != nil || infoOff.Features.Update {
+		t.Fatalf("updates.Enabled()==false 时 shell.Info().Features.Update 必须随之变 false：info=%+v err=%v", infoOff, err)
+	}
+	backend.mu.Lock()
+	backend.enabled = true
+	backend.mu.Unlock()
+
+	storageSvc := storage.NewWithBusy(roots, statePath, func() string {
+		return storageBusyReason(nil, nil, updates)
+	})
+
+	updates.Check()
+	<-firstChunk
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && updates.Status().Phase != updateservice.PhaseDownloading {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if updates.Status().Phase != updateservice.PhaseDownloading {
+		t.Fatalf("期望进入 downloading，实际 %+v", updates.Status())
+	}
+
+	// downloading 阶段必须阻止数据根迁移。
+	busyOut := storageSvc.Move(newRoot)
+	if busyOut.OK || busyOut.Kind != "busy" || !strings.Contains(busyOut.Message, "下载应用更新") {
+		t.Fatalf("更新下载中迁移必须被拦截：%#v", busyOut)
+	}
+	close(allowRest)
+
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && updates.Status().Phase != updateservice.PhaseReady {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if updates.Status().Phase != updateservice.PhaseReady {
+		t.Fatalf("期望进入 ready，实际 %+v", updates.Status())
+	}
+
+	// ready 阶段允许迁移数据根。
+	moveOut := storageSvc.Move(newRoot)
+	if !moveOut.OK {
+		t.Fatalf("ready 阶段迁移数据根必须成功：%#v", moveOut)
+	}
+	// 破坏旧数据根的缓存，证明 Install 走的是迁移后的新数据根。
+	if err := os.WriteFile(filepath.Join(oldRoot, "更新", "kacha-1.6.0-windows-amd64.tar.gz"), []byte("corrupted-old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// installing 阶段必须阻止数据根迁移。
+	inInstall := make(chan struct{})
+	finishInstall := make(chan struct{})
+	var installedBytes []byte
+	backend.mu.Lock()
+	backend.installHook = func(_ context.Context, data []byte) error {
+		installedBytes = data
+		close(inInstall)
+		<-finishInstall
+		return nil
+	}
+	backend.mu.Unlock()
+
+	installErrCh := make(chan error, 1)
+	go func() { installErrCh <- updates.Install() }()
+	<-inInstall
+	if reason := storageBusyReason(nil, nil, updates); !strings.Contains(reason, "安装应用更新") {
+		close(finishInstall)
+		t.Fatalf("installing 阶段 storageBusyReason = %q，期望提示正在安装应用更新", reason)
+	}
+	close(finishInstall)
+
+	if err := <-installErrCh; err != nil {
+		t.Fatalf("迁移后在新根继续 Install 应成功：%v", err)
+	}
+	if !bytes.Equal(installedBytes, archive) || relaunchCount != 1 {
+		t.Fatalf("Install 读取字节或 Relaunch 次数异常：same=%v relaunch=%d", bytes.Equal(installedBytes, archive), relaunchCount)
 	}
 }

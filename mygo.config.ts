@@ -1,6 +1,6 @@
 // MyGo 桌面壳配置（#127）：Go 应用在 desktop/，前端仍是现有 client/，构建产物在 build/。
 // 这里导出普通对象而不是 defineConfig({...})：CLI 用 Node 求值本文件，不引入额外依赖就能读。
-// 版本、名称与标识符只在本文件定义；packaging/release_gate.py 从这里读取产品版本号。
+  // 版本、名称与标识符只在本文件定义；packaging/release_gate.py 从这里读取产品版本号。
 export default {
   name: "Kacha",
   slug: "kacha",
@@ -20,8 +20,15 @@ export default {
   // resources/ 顶层会被整体复制到可执行文件旁边当运行时资源；图标是构建期读的
   // （winres 从 resources/icon.png 生成 exe 资源），不必随程序分发，排掉省 1.2 MB。
   resourcesExclude: ["icon.png", "icon.ico"],
-  // 刻意不配 updates 段（#164）：MyGo 的 updates 签的是 <slug>-<版本>-windows-amd64.tar.gz
-  // 应用归档，并写出同名的 update-windows-amd64.json；本项目的发布资产是 NSIS 安装器，
-  // 描述文件名与语义必须只有一份（见 packaging/release_gate.py 与 RELEASE_164.md）。
-  // 安装器的签名由 tools/signrelease 在发布环境用发布者私钥完成。
+  // mygo.Updater 配置（#316）：url 是满足构建期 HTTPS 校验的保留域名目录占位地址，
+  // 运行时由 SetSource 映射到内网 Gitea（latest 清单 + v<版本> 不可变归档）。
+  // publicKey 必须与 desktop/internal/updateservice/publisher_key.txt 逐字一致（verify.py 门禁）。
+  // changelog 指向构建前从 docs/release/changelog.md 唯一源派生的忽略目录文件；deltas: 0 不做增量包。
+  // 未注入私钥时 MyGo 只构建程序与 NSIS 安装器、不写更新归档；签名发行五件套由 #317 承接。
+  updates: {
+    url: "https://updates.kacha.invalid/updates",
+    publicKey: "6su3Jn5oKFmNjgKR0ww1yTBvMJCT1W70XyLsyD/KSGk=",
+    changelog: "build/derived/updater-changelog.md",
+    deltas: 0,
+  },
 };

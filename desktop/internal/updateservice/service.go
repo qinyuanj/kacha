@@ -1,21 +1,23 @@
+// Package updateservice 通过 mygo.Updater（SetSource）与 <数据根>/更新/ 两阶段本地缓存
+// 提供应用内更新服务：后台流式预下载并预验 signature2 后才进入 ready，安装时经 SetSource.Open
+// 把本地已验签缓存交给框架原子替换，成功后清理缓存并 Relaunch。
 package updateservice
 
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/sha256"
-	_ "embed"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/egoist/mygo"
 
 	"github.com/qinyuanj/kacha/desktop/internal/httpclient"
 )
@@ -26,57 +28,51 @@ const (
 	MaxPackageBytes        = 512 << 20
 	MaxDescriptorBytes     = 1 << 20
 	metadataRequestTimeout = 30 * time.Second
-	relaunchFlag           = "--relaunch"
 )
 
-//go:embed publisher_key.txt
-var publisherKeyFile string
-
-func PublisherKey() string {
-	for _, line := range strings.Split(publisherKeyFile, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		return line
-	}
-	return ""
-}
-
+// Options 是更新服务的构造参数；默认值全部走真实 mygo.Updater 与桌面 httpclient，
+// 选项注入点供单元测试、MYGO_GENERATE 绑定生成与集成探针隔离外部环境。
 type Options struct {
-	Current   string
-	Root      string
-	RootFunc  func() string
-	BaseURL   string
-	PublicKey string
-	Client    *http.Client
-	Launch    func(path string, args []string) error
-	Quit      func()
+	Current    string
+	Root       string
+	RootFunc   func() string
+	BaseURL    string
+	Client     *http.Client
+	PublicKey  string
+	Enabled    func() bool
+	Backend    UpdaterBackend
+	Relaunch   func()
+	RolledBack func() string
+	Log        func(kind string, fields map[string]string)
 }
 
-func (s *Service) dataRoot() string {
-	if s.rootFunc != nil {
-		return s.rootFunc()
-	}
-	return s.root
-}
-
+// Service 是对外暴露给页面（BindAs "Update"）与 wiring 的更新服务。
 type Service struct {
-	current  string
-	root     string
-	rootFunc func() string
-	base     string
-	key      ed25519.PublicKey
-	client   *http.Client
-	launch   func(string, []string) error
-	quit     func()
+	current      string
+	root         string
+	rootFunc     func() string
+	base         string
+	client       *http.Client
+	key          ed25519.PublicKey
+	keyErrText   string
+	enabledFn    func() bool
+	backend      UpdaterBackend
+	relaunchFn   func()
+	rolledBackFn func() string
+	logFn        func(kind string, fields map[string]string)
 
-	mu         sync.Mutex
-	snap       Snapshot
-	cand       *Candidate
-	pkgPath    string
-	checking   bool
-	generation int64
+	mu                sync.Mutex
+	snap              Snapshot
+	checking          bool
+	installing        bool
+	generation        int64
+	candidate         UpdateCandidate
+	source            *giteaSource
+	targetVersion     string
+	pkgSize           int64
+	pkgSig2           string
+	rolledBackVersion string
+	rollbackNotice    string
 }
 
 func New(opts Options) *Service {
@@ -87,50 +83,123 @@ func New(opts Options) *Service {
 	if base == "" {
 		base = DefaultBaseURL
 	}
+	client := opts.Client
+	if client == nil {
+		client = httpclient.NewClient(0)
+	}
+	backend := opts.Backend
+	if backend == nil {
+		backend = mygoUpdaterBackend{}
+	}
+	s := &Service{
+		current:      opts.Current,
+		root:         opts.Root,
+		rootFunc:     opts.RootFunc,
+		base:         base,
+		client:       client,
+		backend:      backend,
+		enabledFn:    opts.Enabled,
+		relaunchFn:   opts.Relaunch,
+		rolledBackFn: opts.RolledBack,
+		logFn:        opts.Log,
+	}
+	if s.enabledFn == nil {
+		s.enabledFn = func() bool { return s.backend.Enabled() }
+	}
+	if s.relaunchFn == nil {
+		s.relaunchFn = func() { mygo.App.Relaunch() }
+	}
+	if s.rolledBackFn == nil {
+		s.rolledBackFn = func() string { return s.backend.RolledBack() }
+	}
+	if s.logFn == nil {
+		s.logFn = func(kind string, fields map[string]string) {
+			log.Printf("kacha: %s %v", kind, fields)
+		}
+	}
+
 	keyText := strings.TrimSpace(opts.PublicKey)
 	if keyText == "" {
 		keyText = PublisherKey()
 	}
-	client := opts.Client
-	if client == nil {
-		client = httpclient.NewClient(5 * time.Minute)
-	}
-	launch := opts.Launch
-	if launch == nil {
-		launch = launchInstaller
-	}
-	quit := opts.Quit
-	if quit == nil {
-		quit = func() {}
-	}
-	s := &Service{current: opts.Current, root: opts.Root, rootFunc: opts.RootFunc, base: base, client: client, launch: launch, quit: quit}
-	s.snap = Snapshot{Phase: PhaseIdle, Current: opts.Current}
 	if keyText == "" {
-		s.snap.Phase = PhaseDisabled
-		s.snap.Error = "这次构建没有内置发布者公钥，自动更新尚不可用"
-		return s
+		s.keyErrText = "这次构建没有内置发布者公钥，自动更新尚不可用"
+	} else if key, err := ParsePublicKey(keyText); err != nil {
+		s.keyErrText = "内置的发布者公钥不可用，自动更新尚不可用"
+	} else {
+		s.key = key
 	}
-	key, err := ParsePublicKey(keyText)
-	if err != nil {
+
+	s.snap = Snapshot{Phase: PhaseIdle, Current: s.current}
+	if !s.Enabled() {
 		s.snap.Phase = PhaseDisabled
-		s.snap.Error = "内置的发布者公钥不可用，自动更新尚不可用"
-		return s
+		s.snap.Error = s.disabledReason()
 	}
-	s.key = key
+
+	// 启动时读取框架回滚标记（只读一个小标记文件，不推迟原生窗口创建时机）。
+	// 仅在正式启用更新或显式注入 RolledBack 回调时读取，避免 MYGO_GENERATE/开发/单测触碰 APPDATA。
+	if opts.RolledBack != nil || s.Enabled() {
+		if rb := s.rolledBackFn(); rb != "" {
+			s.noteRollback(rb)
+		}
+	}
 	return s
 }
 
-func (s *Service) Enabled() bool { return s.key != nil }
+func (s *Service) dataRoot() string {
+	if s.rootFunc != nil {
+		if r := strings.TrimSpace(s.rootFunc()); r != "" {
+			return r
+		}
+	}
+	return s.root
+}
+
+func (s *Service) cacheDir() string {
+	return filepath.Join(s.dataRoot(), cacheDirName)
+}
+
+func (s *Service) disabledReason() string {
+	if s.key == nil && s.keyErrText != "" {
+		return s.keyErrText
+	}
+	return "当前环境不支持自动更新（开发模式、调试参数或安装目录不可写时更新不可用）"
+}
+
+func (s *Service) Enabled() bool {
+	if s.key == nil || s.enabledFn == nil {
+		return false
+	}
+	return s.enabledFn()
+}
 
 func (s *Service) Status() Snapshot {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.snap
+	snap := s.snap
+	s.mu.Unlock()
+	if !s.Enabled() {
+		snap.Phase = PhaseDisabled
+		snap.Installable = false
+		snap.Verified = false
+		if snap.Error == "" {
+			snap.Error = s.disabledReason()
+		}
+	}
+	return snap
 }
 
 func (s *Service) Check() {
 	s.mu.Lock()
-	if !s.Enabled() || s.checking || s.snap.Phase == PhaseInstalling {
+	if !s.Enabled() {
+		s.snap.Phase = PhaseDisabled
+		s.snap.Installable = false
+		if s.snap.Error == "" {
+			s.snap.Error = s.disabledReason()
+		}
+		s.mu.Unlock()
+		return
+	}
+	if s.checking || s.installing {
 		s.mu.Unlock()
 		return
 	}
@@ -139,12 +208,17 @@ func (s *Service) Check() {
 	gen := s.generation
 	s.snap.Phase = PhaseChecking
 	s.snap.Error = ""
+	s.snap.Verified = false
+	s.snap.Installable = false
 	s.mu.Unlock()
 	go s.runCheck(gen)
 }
 
 func (s *Service) runCheck(gen int64) {
 	defer func() {
+		if r := recover(); r != nil {
+			s.fail(gen, fmt.Sprintf("检查更新发生异常：%v", r))
+		}
 		s.mu.Lock()
 		if s.generation == gen {
 			s.checking = false
@@ -152,305 +226,369 @@ func (s *Service) runCheck(gen int64) {
 		}
 		s.mu.Unlock()
 	}()
-	releases, err := s.fetchReleases()
+
+	ctx := context.Background()
+	src := newGiteaSource(s.base, s.client)
+	s.backend.SetSource(src)
+	cand, err := s.backend.Check(ctx)
 	if err != nil {
+		if errors.Is(err, mygo.ErrUpdatesDisabled) {
+			s.mu.Lock()
+			if s.generation == gen {
+				s.snap.Phase = PhaseDisabled
+				s.snap.Verified = false
+				s.snap.Installable = false
+				s.snap.Error = err.Error()
+			}
+			s.mu.Unlock()
+			return
+		}
 		s.fail(gen, "检查更新失败："+err.Error())
 		return
 	}
-	cand, err := s.selectCandidate(releases)
-	if errors.Is(err, ErrNoUpdate) {
-		s.markUpToDate(gen)
-		return
-	}
-	if err != nil {
-		s.fail(gen, "检查更新失败："+err.Error())
-		return
-	}
-	s.mu.Lock()
-	if s.generation != gen {
+	if cand == nil {
+		s.cleanHistoricalCache("", "检查已是最新")
+		s.mu.Lock()
+		if s.generation == gen {
+			s.clearCandidateLocked()
+			s.snap.Version = ""
+			s.snap.Notes = ""
+			s.snap.Downloaded = 0
+			s.snap.Total = 0
+			s.snap.Verified = false
+			s.snap.Installable = false
+			if s.rollbackNotice != "" {
+				s.snap.Phase = PhaseError
+				s.snap.Error = s.rollbackNotice
+			} else {
+				s.snap.Phase = PhaseUpToDate
+				s.snap.Error = ""
+			}
+		}
 		s.mu.Unlock()
 		return
 	}
-	s.cand = cand
-	s.pkgPath = ""
-	s.snap.Phase = PhaseAvailable
-	s.snap.Version = cand.Version
-	s.snap.Notes = cand.Notes
-	s.snap.PageURL = ReleaseURL(s.base, OwnerRepo, cand.Version)
-	s.snap.Verified = false
-	s.snap.Installable = false
-	s.snap.Downloaded = 0
-	s.snap.Total = cand.Size
+
+	version := cand.Version()
+	s.mu.Lock()
+	skipBad := s.rolledBackVersion != "" && mygo.CompareUpdateVersions(version, s.rolledBackVersion) <= 0
 	s.mu.Unlock()
-	s.download(gen, cand)
-}
-
-func (s *Service) markUpToDate(gen int64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.generation != gen {
+	if skipBad {
+		s.cleanHistoricalCache("", "跳过坏版本")
+		s.mu.Lock()
+		if s.generation == gen {
+			s.clearCandidateLocked()
+			s.snap.Verified = false
+			s.snap.Installable = false
+			if s.rollbackNotice != "" {
+				s.snap.Phase = PhaseError
+				s.snap.Error = s.rollbackNotice
+			} else {
+				s.snap.Phase = PhaseUpToDate
+			}
+		}
+		s.mu.Unlock()
 		return
 	}
-	s.cand = nil
-	s.pkgPath = ""
-	s.snap.Phase = PhaseUpToDate
-	s.snap.Version = ""
-	s.snap.Notes = ""
-	s.snap.PageURL = ""
-	s.snap.Verified = false
-	s.snap.Installable = false
-	s.snap.Downloaded = 0
-	s.snap.Total = 0
-}
 
-func (s *Service) fail(gen int64, message string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.generation != gen {
+	m := src.snapshotManifest()
+	if m.Version != version {
+		s.fail(gen, fmt.Sprintf("更新清单版本（%s）与框架返回版本（%s）不一致", m.Version, version))
 		return
 	}
-	s.pkgPath = ""
-	s.snap.Phase = PhaseError
-	s.snap.Error = message
-	s.snap.Verified = false
-	s.snap.Installable = false
-}
+	if m.Size <= 0 || m.Size > MaxPackageBytes {
+		s.fail(gen, fmt.Sprintf("更新清单声明的归档大小不合法：%d", m.Size))
+		return
+	}
+	if strings.TrimSpace(m.Signature2) == "" {
+		s.fail(gen, "更新清单缺少 signature2 发布者签名，拒绝下载安装")
+		return
+	}
 
-func (s *Service) download(gen int64, cand *Candidate) {
 	s.mu.Lock()
 	if s.generation != gen {
 		s.mu.Unlock()
 		return
 	}
+	s.candidate = cand
+	s.source = src
+	s.targetVersion = version
+	s.pkgSize = m.Size
+	s.pkgSig2 = m.Signature2
+	s.rollbackNotice = ""
 	s.snap.Phase = PhaseDownloading
-	dir := filepath.Join(s.dataRoot(), "更新")
+	s.snap.Version = version
+	s.snap.Notes = cand.Notes()
+	s.snap.PageURL = ReleaseURL(s.base, OwnerRepo, version)
+	s.snap.Downloaded = 0
+	s.snap.Total = m.Size
+	s.snap.Verified = false
+	s.snap.Installable = false
+	s.snap.Error = ""
 	s.mu.Unlock()
+
+	s.predownload(gen, src, m, version)
+}
+
+// predownload 流式写入 .part、核对大小、用内置公钥预验 signature2，全部通过才原子改名进 ready。
+func (s *Service) predownload(gen int64, src *giteaSource, m mygoManifest, version string) {
+	dir := s.cacheDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		s.fail(gen, "下载更新失败：建下载目录失败："+err.Error())
+		s.fail(gen, "创建更新缓存目录失败："+err.Error())
 		return
 	}
-	target := filepath.Join(dir, InstallerName(cand.Version))
-	tmp := target + ".part"
-	digest, written, err := s.fetchPackage(gen, cand.PackageURL, tmp, cand.Size)
+	name := ArchiveName(version)
+	partPath := filepath.Join(dir, name+".part")
+	finalPath := filepath.Join(dir, name)
+	_ = os.Remove(partPath)
+
+	rc, err := src.Open(context.Background(), m.URL)
 	if err != nil {
-		_ = os.Remove(tmp)
+		_ = os.Remove(partPath)
 		s.fail(gen, "下载更新失败："+err.Error())
 		return
 	}
-	sig, err := s.fetchSignature(cand.SignatureURL)
+	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 	if err != nil {
-		_ = os.Remove(tmp)
-		s.fail(gen, "下载更新签名失败："+err.Error())
+		_ = rc.Close()
+		_ = os.Remove(partPath)
+		s.fail(gen, "写入更新缓存临时文件失败："+err.Error())
 		return
 	}
-	if err := sameSignature(cand.Descriptor.Signature, sig); err != nil {
-		_ = os.Remove(tmp)
-		s.fail(gen, "更新签名不可用："+err.Error())
+
+	pw := &progressWriter{
+		w: f,
+		onBytes: func(n int64) {
+			s.mu.Lock()
+			if s.generation == gen {
+				s.snap.Downloaded = n
+			}
+			s.mu.Unlock()
+		},
+	}
+	n, copyErr := io.Copy(pw, io.LimitReader(rc, m.Size+1))
+	closeFileErr := f.Close()
+	_ = rc.Close()
+
+	if copyErr != nil || closeFileErr != nil {
+		_ = os.Remove(partPath)
+		if copyErr != nil {
+			s.fail(gen, "下载更新失败："+copyErr.Error())
+		} else {
+			s.fail(gen, "写入更新缓存失败："+closeFileErr.Error())
+		}
 		return
 	}
-	if err := Verify(s.key, digest, sig); err != nil {
-		_ = os.Remove(tmp)
-		s.fail(gen, "更新包验签失败，已拒绝安装："+err.Error())
+	if n != m.Size || n > MaxPackageBytes {
+		_ = os.Remove(partPath)
+		s.fail(gen, fmt.Sprintf("更新包大小不符：期望 %d 字节，实际下载 %d 字节", m.Size, n))
 		return
 	}
-	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
-		s.fail(gen, "下载更新失败："+err.Error())
+	if err := verifyArchiveFile(partPath, m.Size, version, s.key, m.Signature2); err != nil {
+		_ = os.Remove(partPath)
+		s.fail(gen, "更新包 signature2 预验失败："+err.Error())
 		return
 	}
+
+	// Windows 上 os.Rename 不覆盖已存在的目标，先移除同名旧缓存再原子落盘。
+	_ = os.Remove(finalPath)
+	if err := os.Rename(partPath, finalPath); err != nil {
+		_ = os.Remove(partPath)
+		s.fail(gen, "更新缓存原子落盘失败："+err.Error())
+		return
+	}
+	// 新版本缓存验签完成后清理不属于当前待装版本的历史缓存（旧安装器、.sig、旧 .tar.gz、.part 等）。
+	s.cleanHistoricalCache(name, "新版本验签完成")
+
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.generation != gen {
-		return
+	if s.generation == gen {
+		s.snap.Phase = PhaseReady
+		s.snap.Verified = true
+		s.snap.Installable = true
+		s.snap.Downloaded = n
+		s.snap.Total = m.Size
+		s.snap.Error = ""
 	}
-	s.pkgPath = target
-	s.snap.Verified = true
-	s.snap.Installable = true
-	s.snap.Phase = PhaseReady
-	s.snap.Downloaded = written
-}
-
-func (s *Service) fetchReleases() ([]Release, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), metadataRequestTimeout)
-	defer cancel()
-	url := s.base + "/api/v1/repos/" + OwnerRepo + "/releases?limit=50"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("列出发行返回 %d", resp.StatusCode)
-	}
-	var releases []Release
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&releases); err != nil {
-		return nil, err
-	}
-	return releases, nil
-}
-
-func (s *Service) selectCandidate(releases []Release) (*Candidate, error) {
-	picks := candidates(releases, s.current)
-	for _, pick := range picks {
-		desc, err := s.fetchDescriptor(pick.Release)
-		if err != nil {
-			continue
-		}
-		if err := validateDescriptor(desc, pick.Version, pick.Release); err != nil {
-			continue
-		}
-		pkg, _ := findAsset(pick.Release, InstallerName(pick.Version))
-		_, _, sigName := assetNames(pick.Version)
-		sigAsset, _ := findAsset(pick.Release, sigName)
-		return &Candidate{
-			Version:      pick.Version,
-			Notes:        desc.Notes,
-			PackageURL:   pkg.URL,
-			SignatureURL: sigAsset.URL,
-			Size:         desc.Size,
-			Descriptor:   desc,
-		}, nil
-	}
-	return nil, ErrNoUpdate
-}
-
-func (s *Service) fetchDescriptor(r Release) (Manifest, error) {
-	asset, ok := findAsset(r, ManifestName)
-	if !ok {
-		return Manifest{}, fmt.Errorf("发行缺少 %s", ManifestName)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), metadataRequestTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, asset.URL, nil)
-	if err != nil {
-		return Manifest{}, err
-	}
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return Manifest{}, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return Manifest{}, fmt.Errorf("读取描述返回 %d", resp.StatusCode)
-	}
-	var m Manifest
-	if err := json.NewDecoder(io.LimitReader(resp.Body, MaxDescriptorBytes)).Decode(&m); err != nil {
-		return Manifest{}, err
-	}
-	return m, nil
+	s.mu.Unlock()
 }
 
 type progressWriter struct {
-	svc   *Service
-	gen   int64
-	total int64
+	w       io.Writer
+	written int64
+	onBytes func(int64)
 }
 
-func (pw *progressWriter) Write(p []byte) (int, error) {
-	n := len(p)
-	pw.total += int64(n)
-	pw.svc.mu.Lock()
-	if pw.svc.generation == pw.gen {
-		pw.svc.snap.Downloaded = pw.total
-	}
-	pw.svc.mu.Unlock()
-	return n, nil
-}
-
-func (s *Service) fetchPackage(gen int64, url, tmp string, expectedSize int64) ([]byte, int64, error) {
-	if expectedSize > MaxPackageBytes {
-		return nil, 0, errors.New("安装器超过字节上限")
-	}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
-	if err != nil {
-		return nil, 0, err
-	}
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, 0, fmt.Errorf("下载安装器返回 %d", resp.StatusCode)
-	}
-	f, err := os.Create(tmp)
-	if err != nil {
-		return nil, 0, err
-	}
-	hasher := sha256.New()
-	progress := &progressWriter{svc: s, gen: gen}
-	written, copyErr := io.Copy(io.MultiWriter(f, hasher, progress), io.LimitReader(resp.Body, MaxPackageBytes+1))
-	closeErr := f.Close()
-	if copyErr != nil {
-		_ = os.Remove(tmp)
-		return nil, 0, copyErr
-	}
-	if closeErr != nil {
-		_ = os.Remove(tmp)
-		return nil, 0, closeErr
-	}
-	if written > MaxPackageBytes {
-		_ = os.Remove(tmp)
-		return nil, 0, errors.New("安装器超过字节上限")
-	}
-	if expectedSize > 0 && written != expectedSize {
-		_ = os.Remove(tmp)
-		return nil, 0, fmt.Errorf("安装器字节数与描述不一致：收到 %d，预期 %d", written, expectedSize)
-	}
-	return hasher.Sum(nil), written, nil
-}
-
-func (s *Service) fetchSignature(url string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), metadataRequestTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return "", err
-	}
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("下载签名返回 %d", resp.StatusCode)
-	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(b)), nil
+func (p *progressWriter) Write(b []byte) (int, error) {
+	n, err := p.w.Write(b)
+	p.written += int64(n)
+	p.onBytes(p.written)
+	return n, err
 }
 
 func (s *Service) Install() error {
-	s.mu.Lock()
-	if s.snap.Phase != PhaseReady || !s.snap.Verified || !s.snap.Installable || s.pkgPath == "" {
-		s.mu.Unlock()
-		return errors.New("更新尚未验签通过，不能安装")
+	if !s.Enabled() {
+		return errors.New("自动更新当前不可用，不能安装")
 	}
-	path := s.pkgPath
+
+	s.mu.Lock()
+	if s.installing || s.snap.Phase == PhaseInstalling {
+		s.mu.Unlock()
+		return errors.New("更新正在安装中，请勿重复提交")
+	}
+	if s.checking || s.snap.Phase != PhaseReady || !s.snap.Verified || !s.snap.Installable || s.candidate == nil || s.source == nil || s.targetVersion == "" {
+		s.mu.Unlock()
+		return errors.New("更新尚未下载并验签完成，不能安装")
+	}
+	dir := s.cacheDir()
+	cand := s.candidate
+	src := s.source
+	version := s.targetVersion
+	size := s.pkgSize
+	sig2 := s.pkgSig2
+	localPath := filepath.Join(dir, ArchiveName(version))
+	s.installing = true
 	s.snap.Phase = PhaseInstalling
 	s.snap.Installable = false
+	s.snap.Error = ""
 	s.mu.Unlock()
-	if err := s.launch(path, []string{"/S", relaunchFlag}); err != nil {
+
+	defer func() {
 		s.mu.Lock()
-		s.snap.Phase = PhaseReady
-		s.snap.Installable = true
-		s.snap.Error = "启动安装器失败：" + err.Error()
+		s.installing = false
 		s.mu.Unlock()
-		return err
+	}()
+
+	// 1. 替换前复核本地缓存完整性（大小 + SHA-256 + signature2），不过绝不启动替换。
+	if err := verifyArchiveFile(localPath, size, version, s.key, sig2); err != nil {
+		_ = os.Remove(localPath)
+		msg := "本地更新缓存完整性复核未通过，已拒绝替换，请重新检查更新：" + err.Error()
+		s.mu.Lock()
+		s.snap.Phase = PhaseError
+		s.snap.Verified = false
+		s.snap.Installable = false
+		s.snap.Error = msg
+		s.clearCandidateLocked()
+		s.mu.Unlock()
+		return errors.New(msg)
 	}
-	s.quit()
+
+	// 2. 通过 SetSource.Open 直接读本地已验签缓存，交给框架原子替换。
+	src.setLocalArchive(localPath)
+	s.backend.SetSource(src)
+	err := cand.Install(context.Background())
+	if err != nil {
+		s.handleInstallFailure(localPath, size, version, sig2, err)
+		return fmt.Errorf("安装更新失败：%w", err)
+	}
+
+	// 3. 替换成功：清理该缓存文件与历史残留，再触发框架 Relaunch。
+	s.cleanHistoricalCache("", "安装成功")
+	s.mu.Lock()
+	s.clearCandidateLocked()
+	s.snap.Phase = PhaseInstalling
+	s.snap.Verified = true
+	s.snap.Installable = false
+	s.snap.Error = ""
+	s.mu.Unlock()
+
+	s.relaunchFn()
 	return nil
 }
 
-func launchInstaller(path string, args []string) error {
-	cmd := exec.Command(path, args...)
-	cmd.Dir = filepath.Dir(path)
-	return cmd.Start()
+func (s *Service) handleInstallFailure(localPath string, size int64, version string, sig2 string, installErr error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensurePageURLLocked()
+	if err := verifyArchiveFile(localPath, size, version, s.key, sig2); err == nil && s.candidate != nil {
+		// 本地缓存仍完好：回到可重试 ready 态，前端解除提交守护后可重试或手动下载。
+		s.snap.Phase = PhaseReady
+		s.snap.Verified = true
+		s.snap.Installable = true
+		s.snap.Error = "安装更新失败，已保持当前版本不变，可重试或手动下载：" + installErr.Error()
+		return
+	}
+	_ = os.Remove(localPath)
+	s.clearCandidateLocked()
+	s.snap.Phase = PhaseError
+	s.snap.Verified = false
+	s.snap.Installable = false
+	s.snap.Error = "安装更新失败，且本地缓存不可用，请重新检查更新或手动下载：" + installErr.Error()
+}
+
+func (s *Service) fail(gen int64, msg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.generation != gen {
+		return
+	}
+	s.clearCandidateLocked()
+	s.snap.Phase = PhaseError
+	s.snap.Verified = false
+	s.snap.Installable = false
+	s.snap.Error = msg
+	s.ensurePageURLLocked()
+}
+
+func (s *Service) ensurePageURLLocked() {
+	if s.snap.PageURL == "" {
+		s.snap.PageURL = strings.TrimRight(s.base, "/") + "/" + OwnerRepo + "/releases/latest"
+	}
+}
+
+func (s *Service) clearCandidateLocked() {
+	s.candidate = nil
+	s.source = nil
+	s.targetVersion = ""
+	s.pkgSize = 0
+	s.pkgSig2 = ""
+}
+
+func (s *Service) noteRollback(badVersion string) {
+	s.mu.Lock()
+	s.rolledBackVersion = badVersion
+	s.rollbackNotice = fmt.Sprintf("更新后首次启动异常，已自动恢复到上一版本，并跳过有问题的版本 %s", badVersion)
+	s.clearCandidateLocked()
+	s.snap.Phase = PhaseError
+	s.snap.Verified = false
+	s.snap.Installable = false
+	s.snap.Error = s.rollbackNotice
+	s.ensurePageURLLocked()
+	s.mu.Unlock()
+
+	// 只写版本号等脱敏字段；由 diagnostics.Log 再做凭据与敏感字段脱敏后落盘。
+	s.logFn("update_rollback", map[string]string{
+		"version": badVersion,
+		"current": s.current,
+		"message": "框架检测到新版本首窗显示前异常，已自动回滚到上一版本并跳过该版本",
+	})
+}
+
+func (s *Service) cleanHistoricalCache(keepName, reason string) {
+	if dir := s.cacheDir(); dir != "" && s.dataRoot() != "" {
+		if err := cleanCacheDir(dir, keepName); err != nil {
+			s.logFn("update_cache_cleanup", map[string]string{"reason": reason, "result": err.Error()})
+		}
+	}
+}
+
+// cleanCacheDir 删除 dir 下除 keepName（非空时）以外的普通文件（含旧 .exe、.sig、旧 .tar.gz、残留 .part）。
+// 不递归删除目录，避免误伤数据根里的其他内容。
+func cleanCacheDir(dir, keepName string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var firstErr error
+	for _, entry := range entries {
+		if entry.IsDir() || (keepName != "" && entry.Name() == keepName) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !os.IsNotExist(err) && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }

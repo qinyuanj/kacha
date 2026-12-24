@@ -77,3 +77,33 @@ func TestShellFollowsSwitchedRoot(t *testing.T) {
 		t.Fatalf("切换后画板根没建出来: %v", err)
 	}
 }
+
+func TestShellUpdateFeatureReflectsDynamicCallback(t *testing.T) {
+	shell := New("1.9.7", t.TempDir())
+	info, err := shell.Info()
+	if err != nil {
+		t.Fatalf("Info: %v", err)
+	}
+	if info.Features.Update {
+		t.Fatal("未设置 WithUpdateEnabled 时 features.update 默认应为 false")
+	}
+
+	enabled := true
+	shell.WithUpdateEnabled(func() bool { return enabled })
+	info, err = shell.Info()
+	if err != nil {
+		t.Fatalf("Info(enabled=true): %v", err)
+	}
+	if !info.Features.Update {
+		t.Fatal("WithUpdateEnabled 返回 true 时 features.update 必须为 true")
+	}
+
+	enabled = false
+	info, err = shell.Info()
+	if err != nil {
+		t.Fatalf("Info(enabled=false): %v", err)
+	}
+	if info.Features.Update {
+		t.Fatal("WithUpdateEnabled 返回 false 时 features.update 必须随之变为 false")
+	}
+}
