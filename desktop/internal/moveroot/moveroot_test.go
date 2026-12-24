@@ -1,9 +1,11 @@
 package moveroot
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestMigrateAndGuards(t *testing.T) {
@@ -122,4 +124,75 @@ func TestMigrateRechecksEmptyAfterLockTarget(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dst, "a.txt")); !os.IsNotExist(err) {
 		t.Fatalf("非空目标不应被覆盖复制 a.txt: %v", err)
 	}
+}
+
+func TestMigrateDoesNotProbeWriteBeforeLockTarget(t *testing.T) {
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "a.txt"), []byte("payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+
+	t.Run("existing-empty-target", func(t *testing.T) {
+		dst := t.TempDir()
+		if err := os.Chtimes(dst, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.Stat(dst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		statePath := filepath.Join(t.TempDir(), "shell-state.json")
+		lockErr := errors.New("target occupied")
+		_, err = Migrate(src, dst, statePath, &Options{
+			LockTarget: func(string) (func() error, error) {
+				return nil, lockErr
+			},
+		})
+		if !errors.Is(err, lockErr) {
+			t.Fatalf("Migrate err = %v, want %v", err, lockErr)
+		}
+		after, err := os.Stat(dst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !after.ModTime().Equal(before.ModTime()) {
+			t.Fatalf("目标锁拒绝前发生了探测写入：dst mtime 从 %v 变为 %v", before.ModTime(), after.ModTime())
+		}
+		if _, err := os.Stat(statePath); !os.IsNotExist(err) {
+			t.Fatalf("目标锁拒绝后不应写状态文件: %v", err)
+		}
+	})
+
+	t.Run("missing-target-under-existing-parent", func(t *testing.T) {
+		parent := t.TempDir()
+		if err := os.Chtimes(parent, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.Stat(parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst := filepath.Join(parent, "not-yet-created")
+		statePath := filepath.Join(t.TempDir(), "shell-state.json")
+		lockErr := errors.New("target occupied")
+		_, err = Migrate(src, dst, statePath, &Options{
+			LockTarget: func(string) (func() error, error) {
+				return nil, lockErr
+			},
+		})
+		if !errors.Is(err, lockErr) {
+			t.Fatalf("Migrate err = %v, want %v", err, lockErr)
+		}
+		after, err := os.Stat(parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !after.ModTime().Equal(before.ModTime()) {
+			t.Fatalf("目标锁拒绝前在父目录发生了探测写入：parent mtime 从 %v 变为 %v", before.ModTime(), after.ModTime())
+		}
+		if _, err := os.Stat(dst); !os.IsNotExist(err) {
+			t.Fatalf("目标锁拒绝后不应创建目标目录: %v", err)
+		}
+	})
 }

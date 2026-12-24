@@ -92,9 +92,16 @@ func startHelperProcess(t *testing.T, exe string, args []string, env []string, s
 
 // runHelperProcess 同步运行带独立 deadline 的子进程直至退出回收。
 func runHelperProcess(exe string, args []string, env []string, stderr *lockedBuffer) error {
+	return runHelperProcessInDir(exe, "", args, env, stderr)
+}
+
+func runHelperProcessInDir(exe, dir string, args []string, env []string, stderr *lockedBuffer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), testSubprocessTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
 	cmd.Env = env
 	cmd.Stderr = stderr
 	return cmd.Run()
@@ -132,7 +139,7 @@ func runSingleInstanceSubprocessHelper() int {
 	}()
 
 	// 与 main 启动一致：先解析实际数据根并取得实际根跨进程写锁，再允许打开数据根。
-	root, rootGuard, rootErr := acquireStartupDataRoot()
+	root, stateFile, rootGuard, rootErr := acquireStartupDataRoot()
 	if rootErr != nil {
 		log.Printf("helper data root lock failed: %v", rootErr)
 		return 6
@@ -141,9 +148,13 @@ func runSingleInstanceSubprocessHelper() int {
 	if os.Getenv("MYGO_GENERATE") != "" {
 		roots := dataroot.NewRoots(root)
 		roots.AttachGuard(rootGuard)
-		if err := bindDesktopServices(root, roots); err != nil {
+		if err := bindDesktopServices(root, stateFile, roots); err != nil {
 			log.Printf("helper generate bindDesktopServices failed: %v", err)
 			return 7
+		}
+		if mygo.Theme.Source() != mygo.ThemeSystem {
+			log.Printf("helper generate unexpectedly modified theme source: %q", mygo.Theme.Source())
+			return 9
 		}
 		if err := mygo.App.Run(); err != nil {
 			log.Printf("helper generate App.Run failed: %v", err)
@@ -733,7 +744,9 @@ func TestSingleInstanceIdentityMutexFailsClosed(t *testing.T) {
 
 func TestProdMigrateIntoDevDefaultRootBlocksLaterDevStartup(t *testing.T) {
 	prodSrc := t.TempDir()
-	_ = os.WriteFile(filepath.Join(prodSrc, "board.json"), []byte(`{"prod":true}`), 0o644)
+	if err := os.WriteFile(filepath.Join(prodSrc, "board.json"), []byte(`{"prod":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	roots := dataroot.NewRoots(prodSrc)
 	prodGuard, err := dataroot.AcquireRootGuard(prodSrc)
 	if err != nil {
@@ -757,14 +770,17 @@ func TestProdMigrateIntoDevDefaultRootBlocksLaterDevStartup(t *testing.T) {
 		t.Fatalf("prod Move into dev default root = %+v, current=%q", o, roots.Current())
 	}
 
-	// 后启动的开发版按自身数据根解析到同一 devDefaultRoot：取得实际根写锁时必须被拦截。
+	// 后启动的开发版按自身数据根只读解析到同一 devDefaultRoot：取得实际根写锁时必须被拦截且不建状态文件。
 	devState := dataroot.StatePath(filepath.Join(devAppData, "Kacha Dev"))
-	devResolved, err := dataroot.Resolve(devState, devDefaultRoot)
-	if err != nil || devResolved != devDefaultRoot {
-		t.Fatalf("dev Resolve = %q, %v", devResolved, err)
+	devPlan, err := dataroot.Plan(devState, devDefaultRoot)
+	if err != nil || devPlan.Root != devDefaultRoot {
+		t.Fatalf("dev Plan = %+v, %v", devPlan, err)
 	}
-	if _, err := dataroot.AcquireRootGuard(devResolved); !errors.Is(err, dataroot.ErrRootOccupied) {
+	if _, err := dataroot.AcquireRootGuard(devPlan.Root); !errors.Is(err, dataroot.ErrRootOccupied) {
 		t.Fatalf("dev startup must be blocked from writing prod-occupied root, err=%v", err)
+	}
+	if _, statErr := os.Stat(devState); !os.IsNotExist(statErr) {
+		t.Fatalf("被拒启动前不应写入开发版 shell-state.json: %v", statErr)
 	}
 }
 
@@ -799,6 +815,18 @@ func TestDifferentIdentitiesSharingActualRootAreMutuallyExcluded(t *testing.T) {
 	// B 的不同身份 shell-state.json 显式指向同一个实际根（如迁移或自定义路径重合）。
 	stateB := dataroot.StatePath(filepath.Join(appDataB, nameB))
 	if err := dataroot.Remember(stateB, sharedRoot, ""); err != nil {
+		t.Fatal(err)
+	}
+	oldStateTime := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(stateB, oldStateTime, oldStateTime); err != nil {
+		t.Fatal(err)
+	}
+	stateBBefore, err := os.ReadFile(stateB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateBInfoBefore, err := os.Stat(stateB)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -844,6 +872,18 @@ func TestDifferentIdentitiesSharingActualRootAreMutuallyExcluded(t *testing.T) {
 	}
 	if got, readErr := os.ReadFile(sentinel); readErr != nil || string(got) != "untouched" {
 		t.Fatalf("shared root sentinel modified: %q %v", got, readErr)
+	}
+	stateBAfter, err := os.ReadFile(stateB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateBInfoAfter, err := os.Stat(stateB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(stateBAfter, stateBBefore) || !stateBInfoAfter.ModTime().Equal(stateBInfoBefore.ModTime()) {
+		t.Fatalf("被拒启动不得改写或等字节重写 shell-state.json：bytesEqual=%v mtime=%v vs %v",
+			bytes.Equal(stateBAfter, stateBBefore), stateBInfoAfter.ModTime(), stateBInfoBefore.ModTime())
 	}
 
 	// A 退出后实际根锁释放，B 可正常启动同一实际根。
@@ -913,7 +953,15 @@ func TestMyGoGenerateBypassesOccupiedRootWithoutTouchingData(t *testing.T) {
 	if err := dataroot.Remember(stateB, sharedRoot, ""); err != nil {
 		t.Fatal(err)
 	}
+	oldTime := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(stateB, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
 	stateBefore, err := os.ReadFile(stateB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateInfoBefore, err := os.Stat(stateB)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -970,6 +1018,13 @@ func TestMyGoGenerateBypassesOccupiedRootWithoutTouchingData(t *testing.T) {
 	if err != nil || !bytes.Equal(stateAfter, stateBefore) {
 		t.Fatalf("generate 不得改写 shell-state.json: before=%q after=%q err=%v", stateBefore, stateAfter, err)
 	}
+	stateInfoAfter, err := os.Stat(stateB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stateInfoAfter.ModTime().Equal(stateInfoBefore.ModTime()) {
+		t.Fatalf("generate 不得重写 shell-state.json: mtime=%v vs %v", stateInfoAfter.ModTime(), stateInfoBefore.ModTime())
+	}
 	entriesAfter, err := os.ReadDir(userDataB)
 	if err != nil || len(entriesAfter) != len(entriesBefore) {
 		t.Fatalf("generate 不应在 PathUserData 新增文件/目录: before=%v after=%v err=%v", entriesBefore, entriesAfter, err)
@@ -981,10 +1036,21 @@ func TestMyGoGenerateBypassesOccupiedRootWithoutTouchingData(t *testing.T) {
 	missingAppData := t.TempDir()
 	missingName := "KachaGenMissing"
 	missingUserData := filepath.Join(missingAppData, missingName)
-	if err := dataroot.Remember(dataroot.StatePath(missingUserData), missingRoot, ""); err != nil {
+	missingStatePath := dataroot.StatePath(missingUserData)
+	if err := dataroot.Remember(missingStatePath, missingRoot, ""); err != nil {
 		t.Fatal(err)
 	}
-	missingStateBefore, _ := os.ReadFile(dataroot.StatePath(missingUserData))
+	if err := os.Chtimes(missingStatePath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	missingStateBefore, err := os.ReadFile(missingStatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missingInfoBefore, err := os.Stat(missingStatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	stderrGenMissing := &lockedBuffer{}
 	if err := runHelperProcess(exe, nil, buildIsolatedEnv(shortTemp, shortTemp, missingAppData, map[string]string{
 		testSingleInstanceModeEnv: "once",
@@ -997,7 +1063,15 @@ func TestMyGoGenerateBypassesOccupiedRootWithoutTouchingData(t *testing.T) {
 	if _, statErr := os.Stat(missingRoot); !os.IsNotExist(statErr) {
 		t.Fatalf("generate 不得创建尚不存在的数据根目录 %s: %v", missingRoot, statErr)
 	}
-	if stateAfterMissing, _ := os.ReadFile(dataroot.StatePath(missingUserData)); !bytes.Equal(stateAfterMissing, missingStateBefore) {
+	stateAfterMissing, err := os.ReadFile(missingStatePath)
+	if err != nil {
+		t.Fatalf("read missingStatePath after generate: %v", err)
+	}
+	missingInfoAfter, err := os.Stat(missingStatePath)
+	if err != nil {
+		t.Fatalf("stat missingStatePath after generate: %v", err)
+	}
+	if !bytes.Equal(stateAfterMissing, missingStateBefore) || !missingInfoAfter.ModTime().Equal(missingInfoBefore.ModTime()) {
 		t.Fatalf("generate 不得改写指向不存在根的 shell-state.json: before=%q after=%q", missingStateBefore, stateAfterMissing)
 	}
 
@@ -1019,6 +1093,18 @@ func TestMyGoGenerateBypassesOccupiedRootWithoutTouchingData(t *testing.T) {
 	if _, statErr := os.Stat(dataNormal); !os.IsNotExist(statErr) {
 		t.Fatalf("常规启动被拦截后不应打开数据根: %v", statErr)
 	}
+	stateAfterReject, err := os.ReadFile(stateB)
+	if err != nil {
+		t.Fatalf("read stateB after normal reject: %v", err)
+	}
+	stateInfoAfterReject, err := os.Stat(stateB)
+	if err != nil {
+		t.Fatalf("stat stateB after normal reject: %v", err)
+	}
+	if !bytes.Equal(stateAfterReject, stateBefore) || !stateInfoAfterReject.ModTime().Equal(stateInfoBefore.ModTime()) {
+		t.Fatalf("常规启动被拒后不得改写 shell-state.json：bytesEqual=%v mtime=%v vs %v",
+			bytes.Equal(stateAfterReject, stateBefore), stateInfoAfterReject.ModTime(), stateInfoBefore.ModTime())
+	}
 
 	// 放行 A 正常退出，避免泄漏根锁。
 	if err := writeTestMarker(triggerQuit, "quit"); err != nil {
@@ -1036,4 +1122,200 @@ func TestMyGoGenerateBypassesOccupiedRootWithoutTouchingData(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatalf("A did not exit in time; stderr:\n%s", stderr1.String())
 	}
+}
+
+func TestMyGoGenerateFreshAppDataDoesNotCreateAppDirOrReadCWD(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shortTemp, err := os.MkdirTemp("", "kgf*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(shortTemp) })
+
+	// 全新临时 APPDATA：原本不存在任何应用子目录。
+	freshAppData := t.TempDir()
+	// 独立 CWD 中放置 .kacha/settings.json（dark），生成流程不应读取也不应改动。
+	cwd := t.TempDir()
+	cwdMeta := filepath.Join(cwd, ".kacha")
+	if err := os.MkdirAll(cwdMeta, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cwdSettings := filepath.Join(cwdMeta, "settings.json")
+	if err := os.WriteFile(cwdSettings, []byte(`{"theme":"dark"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	genOut := filepath.Join(t.TempDir(), "mygo.generated.ts")
+	stderr := &lockedBuffer{}
+	if err := runHelperProcessInDir(exe, cwd, nil, buildIsolatedEnv(shortTemp, shortTemp, freshAppData, map[string]string{
+		testSingleInstanceModeEnv: "once",
+		testSingleInstanceAppEnv:  "KachaGenFresh",
+		testSingleInstanceIDEnv:   "app.kacha.test.genFresh",
+		"MYGO_GENERATE":           genOut,
+	}), stderr); err != nil {
+		t.Fatalf("全新 APPDATA 下 MYGO_GENERATE 失败: %v\nstderr:\n%s", err, stderr.String())
+	}
+
+	// 1. 生成出的绑定名称与类型必须与仓库提交的 client/src/mygo.ts 完全一致。
+	gotBindings, err := os.ReadFile(genOut)
+	if err != nil {
+		t.Fatalf("读取生成的绑定文件失败: %v", err)
+	}
+	wantBindings, err := os.ReadFile(filepath.Join("..", "client", "src", "mygo.ts"))
+	if err != nil {
+		t.Fatalf("读取基准 client/src/mygo.ts 失败: %v", err)
+	}
+	norm := func(b []byte) string { return strings.ReplaceAll(string(b), "\r\n", "\n") }
+	if norm(gotBindings) != norm(wantBindings) {
+		t.Fatalf("MYGO_GENERATE 生成的绑定与 client/src/mygo.ts 不一致（got %d bytes, want %d bytes）", len(gotBindings), len(wantBindings))
+	}
+
+	// 2. 全新 APPDATA 必须仍为空：不得由 statePath()/PathUserData 触发 MkdirAll 创建应用子目录。
+	//    （Go 工具链自身在 mygo.GenerateTypeScript 调用 go list 时可能写入 APPDATA/go，只检查不得出现应用目录或 Kacha 相关目录。）
+	for _, forbidden := range []string{"KachaGenFresh", "Kacha", "Kacha Dev"} {
+		if _, statErr := os.Stat(filepath.Join(freshAppData, forbidden)); !os.IsNotExist(statErr) {
+			t.Fatalf("MYGO_GENERATE 不得在全新 APPDATA 创建应用目录 %s: %v", forbidden, statErr)
+		}
+	}
+	entries, err := os.ReadDir(freshAppData)
+	if err != nil {
+		t.Fatalf("读取 freshAppData 失败: %v", err)
+	}
+	for _, e := range entries {
+		if !strings.EqualFold(e.Name(), "go") {
+			t.Fatalf("MYGO_GENERATE 在全新 APPDATA 创建了非预期项: %q", e.Name())
+		}
+	}
+}
+
+func TestRejectedStartupPreservesFallbackStateAndDoesNotCreateDirs(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shortTemp, err := os.MkdirTemp("", "krj*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(shortTemp) })
+
+	nonce := time.Now().UnixNano()
+	oldTime := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+
+	t.Run("fallback-candidate-occupied-keeps-state-and-does-not-redirect", func(t *testing.T) {
+		// B 的 shell-state.json 指向缺失的 missingRoot，previous 指向已存在的 fallbackRoot；
+		// 当 fallbackRoot 已被占用时，B 必须按回退候选锁定并被拒绝，不得覆写 shell-state.json，
+		// 不得创建 missingRoot，也不得静默绕到 defaultRoot 启动。
+		appDataB := t.TempDir()
+		nameB := fmt.Sprintf("KachaFallbackB%d", nonce%1_000_000)
+		idB := fmt.Sprintf("app.kacha.test.fallbackB.%d", nonce)
+		fallbackRoot := filepath.Join(t.TempDir(), "fallback-existing")
+		if err := os.MkdirAll(fallbackRoot, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		missingRoot := filepath.Join(t.TempDir(), "missing-target")
+		stateB := dataroot.StatePath(filepath.Join(appDataB, nameB))
+		if err := dataroot.Remember(stateB, missingRoot, fallbackRoot); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(stateB, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+		beforeBytes, err := os.ReadFile(stateB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		beforeInfo, err := os.Stat(stateB)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		holder, err := dataroot.AcquireRootGuard(fallbackRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = holder.Release() }()
+
+		dataOpened := filepath.Join(t.TempDir(), "opened")
+		stderr := &lockedBuffer{}
+		err = runHelperProcess(exe, nil, buildIsolatedEnv(shortTemp, shortTemp, appDataB, map[string]string{
+			testSingleInstanceModeEnv: "once",
+			testSingleInstanceAppEnv:  nameB,
+			testSingleInstanceIDEnv:   idB,
+			testSingleInstanceDataEnv: dataOpened,
+		}), stderr)
+		if err == nil {
+			t.Fatalf("回退候选被占用时启动必须失败，实际成功；stderr:\n%s", stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "数据根正被其他运行中的 Kacha 实例占用") {
+			t.Fatalf("应因 ErrRootOccupied 拒绝启动，实际 stderr:\n%s", stderr.String())
+		}
+		if _, statErr := os.Stat(dataOpened); !os.IsNotExist(statErr) {
+			t.Fatalf("被拒启动不得打开数据根或静默绕到默认目录: %v", statErr)
+		}
+		if _, statErr := os.Stat(missingRoot); !os.IsNotExist(statErr) {
+			t.Fatalf("被拒启动不得创建缺失的 root 目录: %v", statErr)
+		}
+		if _, statErr := os.Stat(filepath.Join(appDataB, nameB, "data")); !os.IsNotExist(statErr) {
+			t.Fatalf("被拒启动不得静默创建并绕到默认数据根: %v", statErr)
+		}
+		afterBytes, err := os.ReadFile(stateB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		afterInfo, err := os.Stat(stateB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(afterBytes, beforeBytes) || !afterInfo.ModTime().Equal(beforeInfo.ModTime()) {
+			t.Fatalf("回退候选被拒后不得改写 shell-state.json：bytesEqual=%v mtime=%v vs %v",
+				bytes.Equal(afterBytes, beforeBytes), afterInfo.ModTime(), beforeInfo.ModTime())
+		}
+	})
+
+	t.Run("fresh-default-root-occupied-creates-nothing-in-appdata", func(t *testing.T) {
+		// 全新 APPDATA（无应用子目录），其默认数据根已被另一持有者锁定：
+		// 启动必须被拒，且不得在 APPDATA 下创建应用目录、shell-state.json 或默认数据根。
+		freshAppData := t.TempDir()
+		devName := fmt.Sprintf("KachaFreshDev%d", nonce%1_000_000)
+		devID := fmt.Sprintf("app.kacha.test.freshDev.%d", nonce)
+		devDefaultRoot := filepath.Join(freshAppData, devName, "data")
+
+		holder, err := dataroot.AcquireRootGuard(devDefaultRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = holder.Release() }()
+
+		dataOpened := filepath.Join(t.TempDir(), "opened")
+		stderr := &lockedBuffer{}
+		err = runHelperProcess(exe, nil, buildIsolatedEnv(shortTemp, shortTemp, freshAppData, map[string]string{
+			testSingleInstanceModeEnv: "once",
+			testSingleInstanceAppEnv:  devName,
+			testSingleInstanceIDEnv:   devID,
+			testSingleInstanceDataEnv: dataOpened,
+		}), stderr)
+		if err == nil {
+			t.Fatalf("默认根被占用时启动必须失败，实际成功；stderr:\n%s", stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "数据根正被其他运行中的 Kacha 实例占用") {
+			t.Fatalf("应因 ErrRootOccupied 拒绝启动，实际 stderr:\n%s", stderr.String())
+		}
+		if _, statErr := os.Stat(dataOpened); !os.IsNotExist(statErr) {
+			t.Fatalf("被拒启动不得打开数据根: %v", statErr)
+		}
+		entries, err := os.ReadDir(freshAppData)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			var names []string
+			for _, e := range entries {
+				names = append(names, e.Name())
+			}
+			t.Fatalf("默认根被拒启动时不得在全新 APPDATA 创建任何目录或状态文件，实际发现: %v", names)
+		}
+	})
 }

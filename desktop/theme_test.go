@@ -113,6 +113,23 @@ func TestStartupThemeReadsOnlyThemeField(t *testing.T) {
 	}
 }
 
+func TestStartupThemeEmptyRootIgnoresCWDSettings(t *testing.T) {
+	cwd := t.TempDir()
+	dir := filepath.Join(cwd, localstore.MetaDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("建 CWD 元数据目录: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"theme":"dark"}`), 0o600); err != nil {
+		t.Fatalf("写 CWD settings.json: %v", err)
+	}
+	t.Chdir(cwd)
+	for _, empty := range []string{"", "   "} {
+		if got := startupTheme(empty); got != mygo.ThemeLight {
+			t.Fatalf("startupTheme(%q) 读取了 CWD 下的 .kacha/settings.json，返回 %q，想要 %q", empty, got, mygo.ThemeLight)
+		}
+	}
+}
+
 // tokensAppBg 取 client/src/styles/tokens.css 里某个主题块的 --app-bg 值。
 //
 // 同一份 tokens.css 里 :root[data-theme="light"] 出现多次（还有只覆盖个别变量的补充小节），

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/qinyuanj/kacha/desktop/internal/dataroot"
 	"github.com/qinyuanj/kacha/desktop/internal/moveroot"
@@ -50,7 +51,15 @@ func TestStorageMoveTargetLockAndHandoffLifecycle(t *testing.T) {
 	svc := NewWithBusy(roots, statePath, nil)
 
 	// 1. 目标根已被另一持有者锁定：返回 busy 冲突，不复制、不切换、不改写源根。
-	busyDst := filepath.Join(t.TempDir(), "occupied-dst")
+	busyDst := t.TempDir()
+	oldTime := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(busyDst, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	busyBefore, err := os.Stat(busyDst)
+	if err != nil {
+		t.Fatal(err)
+	}
 	holder, err := dataroot.AcquireRootGuard(busyDst)
 	if err != nil {
 		t.Fatal(err)
@@ -64,6 +73,13 @@ func TestStorageMoveTargetLockAndHandoffLifecycle(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(busyDst, "a.txt")); !os.IsNotExist(statErr) {
 		t.Fatalf("occupied target should not receive copied files: %v", statErr)
+	}
+	busyAfter, err := os.Stat(busyDst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !busyAfter.ModTime().Equal(busyBefore.ModTime()) {
+		t.Fatalf("被占用目标锁拒绝前不应探测写入目标目录：mtime 从 %v 变为 %v", busyBefore.ModTime(), busyAfter.ModTime())
 	}
 	_ = holder.Release()
 

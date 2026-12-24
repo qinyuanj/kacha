@@ -1,9 +1,11 @@
 package dataroot
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestResolveRememberAndRoots(t *testing.T) {
@@ -33,4 +35,87 @@ func TestResolveRememberAndRoots(t *testing.T) {
 		t.Fatalf("Roots state mismatch")
 	}
 	roots.EndMove()
+}
+
+func TestPlanIsReadOnlyAndPreservesFallbackSemantics(t *testing.T) {
+	// 1. 尚无状态文件且默认根不存在：Plan 只读返回默认根，不建目录不写状态；Commit 后落盘。
+	base1 := t.TempDir()
+	state1 := StatePath(filepath.Join(base1, "Kacha Dev"))
+	def1 := filepath.Join(base1, "Kacha Dev", "data")
+	plan1, err := Plan(state1, def1)
+	if err != nil || plan1.Root != def1 {
+		t.Fatalf("Plan fresh = (%+v, %v), want %q", plan1, err, def1)
+	}
+	if _, err := os.Stat(state1); !os.IsNotExist(err) {
+		t.Fatalf("Plan 不得创建状态文件 %s: %v", state1, err)
+	}
+	if _, err := os.Stat(filepath.Dir(state1)); !os.IsNotExist(err) {
+		t.Fatalf("Plan 不得创建应用数据目录 %s: %v", filepath.Dir(state1), err)
+	}
+	if _, err := os.Stat(def1); !os.IsNotExist(err) {
+		t.Fatalf("Plan 不得创建默认根 %s: %v", def1, err)
+	}
+	if err := plan1.Commit(); err != nil {
+		t.Fatalf("Commit fresh: %v", err)
+	}
+	if info, err := os.Stat(def1); err != nil || !info.IsDir() {
+		t.Fatalf("Commit 应创建数据根 %s: %v", def1, err)
+	}
+	if _, err := os.Stat(state1); err != nil {
+		t.Fatalf("Commit 应写入状态文件 %s: %v", state1, err)
+	}
+
+	// 2. 既有回退语义：保存的 root 不存在而 previous 存在时，Plan 返回 previous 且不改写状态文件内容或 mtime。
+	base2 := t.TempDir()
+	state2 := StatePath(base2)
+	prevDir := filepath.Join(base2, "prev-data")
+	missingDir := filepath.Join(base2, "missing-data")
+	if err := os.MkdirAll(prevDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Remember(state2, missingDir, prevDir); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(state2, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	beforeBytes, err := os.ReadFile(state2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeInfo, err := os.Stat(state2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	plan2, err := Plan(state2, filepath.Join(base2, "default-data"))
+	if err != nil || plan2.Root != prevDir {
+		t.Fatalf("Plan fallback = (%+v, %v), want %q", plan2, err, prevDir)
+	}
+	afterBytes, err := os.ReadFile(state2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterInfo, err := os.Stat(state2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(afterBytes, beforeBytes) || !afterInfo.ModTime().Equal(beforeInfo.ModTime()) {
+		t.Fatalf("Plan 不得改写回退前 shell-state.json：bytesEqual=%v mtime=%v vs %v",
+			bytes.Equal(afterBytes, beforeBytes), afterInfo.ModTime(), beforeInfo.ModTime())
+	}
+	if _, err := os.Stat(missingDir); !os.IsNotExist(err) {
+		t.Fatalf("Plan 不得创建已缺失的目标根 %s: %v", missingDir, err)
+	}
+	if err := plan2.Commit(); err != nil {
+		t.Fatalf("Commit fallback: %v", err)
+	}
+	committedBytes, err := os.ReadFile(state2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(committedBytes, []byte("previous")) {
+		t.Fatalf("Commit 回退后应清除 previous 字段，实际 %s", committedBytes)
+	}
 }

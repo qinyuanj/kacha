@@ -25,7 +25,7 @@ import (
 	"github.com/qinyuanj/kacha/desktop/internal/videomedia"
 )
 
-func bindServices(shell *shellapp.Shell, roots *dataroot.Roots) {
+func bindServices(shell *shellapp.Shell, roots *dataroot.Roots, statePath string) {
 	store := localstore.NewFollowing(roots)
 	mygo.BindAs("Shell", shellService{shell: shell})
 	feedbackAuth := feedbackauth.New(feedbackauth.Config{RootFunc: roots.Current})
@@ -46,7 +46,7 @@ func bindServices(shell *shellapp.Shell, roots *dataroot.Roots) {
 	mygo.BindAs("Diagnostics", diagnostics.NewFollowing(shell.Version(), roots, func() []string {
 		return collectDiagnosticSecrets(gw, feedbackAuth)
 	}))
-	storageSvc := storage.NewWithBusy(roots, statePath(), func() string {
+	storageSvc := storage.NewWithBusy(roots, statePath, func() string {
 		return storageBusyReason(pack, gw)
 	})
 	mygo.BindAs("Storage", storageSvc)
@@ -78,14 +78,6 @@ func collectDiagnosticSecrets(gw *gateway.Service, feedbackAuth *feedbackauth.Se
 		secrets = append(secrets, feedbackAuth.StoredSecrets()...)
 	}
 	return secrets
-}
-
-func statePath() string {
-	userData, err := mygo.App.Path(mygo.PathUserData)
-	if err != nil {
-		return ""
-	}
-	return dataroot.StatePath(userData)
 }
 
 const assetScheme = "kacha"
