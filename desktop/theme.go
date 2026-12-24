@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/egoist/mygo"
 
@@ -29,6 +30,9 @@ func settingsPath(root string) string {
 }
 
 func startupTheme(root string) mygo.ThemeSource {
+	if strings.TrimSpace(root) == "" {
+		return themeSourceOf("")
+	}
 	body, err := os.ReadFile(settingsPath(root))
 	if err != nil {
 		return themeSourceOf("")

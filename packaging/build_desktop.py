@@ -16,7 +16,7 @@ import sys
 
 from release_gate import check_release_notes, desktop_version
 
-MYGO_VERSION = "0.11.1"
+MYGO_VERSION = "1.0.0-beta.15"
 """固定的 MyGo 版本：go.mod 的 tool 指令也钉在同一版本，升级要单独验证（ADR 0023）。"""
 
 PLATFORM = "windows/amd64"
@@ -50,8 +50,11 @@ def capture(command: list[str], cwd: Path) -> str:
 
 
 def parse_mygo_version(output: str) -> str | None:
-    """mygo version 的输出形如 "mygo 0.11.1"。"""
-    match = re.search(r"mygo\s+(\d+\.\d+\.\d+)", output)
+    """mygo version 的输出形如 "mygo 1.0.0-beta.15"（整行锚定完整版本 token，拒绝 build metadata 或尾部杂质）。"""
+    match = re.search(
+        r"(?m)^[ \t]*mygo[ \t]+(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)[ \t]*\r?$",
+        output,
+    )
     return match.group(1) if match else None
 
 
@@ -84,6 +87,13 @@ def main() -> int:
     version = desktop_version(root)
     check_release_notes(root, version)
 
+    # 构建前先核对实际 CLI 版本：解析失败或与钉版不一致直接退出，绝不先跑构建再发现。
+    mygo = parse_mygo_version(capture(["go", "tool", "mygo", "version"], root))
+    if mygo is None:
+        raise SystemExit(f"无法解析 go tool mygo version 输出，本切片要求 {MYGO_VERSION}：检查 go.mod 的 tool 指令")
+    if mygo != MYGO_VERSION:
+        raise SystemExit(f"CLI 版本是 {mygo}，本切片固定在 {MYGO_VERSION}：检查 go.mod 的 tool 指令")
+
     if not args.skip_install:
         run(["npm", "ci"], root / "client")
 
@@ -101,9 +111,6 @@ def main() -> int:
     if not args.debug and not installer.exists():
         raise SystemExit(f"正式构建没有产出当前用户安装器 {installer}")
 
-    mygo = parse_mygo_version(capture(["go", "tool", "mygo", "version"], root))
-    if mygo is not None and mygo != MYGO_VERSION:
-        raise SystemExit(f"CLI 版本是 {mygo}，本切片固定在 {MYGO_VERSION}：检查 go.mod 的 tool 指令")
     info = {
         "app": "Kacha",
         "version": version,

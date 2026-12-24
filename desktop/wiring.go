@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/protocol"
 
 	"github.com/qinyuanj/kacha/desktop/internal/clipboard"
 	"github.com/qinyuanj/kacha/desktop/internal/dataroot"
@@ -24,7 +25,7 @@ import (
 	"github.com/qinyuanj/kacha/desktop/internal/videomedia"
 )
 
-func bindServices(shell *shellapp.Shell, roots *dataroot.Roots) {
+func bindServices(shell *shellapp.Shell, roots *dataroot.Roots, statePath string) {
 	store := localstore.NewFollowing(roots)
 	mygo.BindAs("Shell", shellService{shell: shell})
 	feedbackAuth := feedbackauth.New(feedbackauth.Config{RootFunc: roots.Current})
@@ -45,7 +46,7 @@ func bindServices(shell *shellapp.Shell, roots *dataroot.Roots) {
 	mygo.BindAs("Diagnostics", diagnostics.NewFollowing(shell.Version(), roots, func() []string {
 		return collectDiagnosticSecrets(gw, feedbackAuth)
 	}))
-	storageSvc := storage.NewWithBusy(roots, statePath(), func() string {
+	storageSvc := storage.NewWithBusy(roots, statePath, func() string {
 		return storageBusyReason(pack, gw)
 	})
 	mygo.BindAs("Storage", storageSvc)
@@ -79,14 +80,6 @@ func collectDiagnosticSecrets(gw *gateway.Service, feedbackAuth *feedbackauth.Se
 	return secrets
 }
 
-func statePath() string {
-	userData, err := mygo.App.Path(mygo.PathUserData)
-	if err != nil {
-		return ""
-	}
-	return dataroot.StatePath(userData)
-}
-
 const assetScheme = "kacha"
 
 func init() {
@@ -107,12 +100,12 @@ func assetProtocolHandler(roots *dataroot.Roots) http.Handler {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		mygo.FileServer(os.DirFS(roots.Current())).ServeHTTP(w, r)
+		protocol.FileServer(os.DirFS(roots.Current())).ServeHTTP(w, r)
 	})
 }
 
 func registerAssetProtocol(roots *dataroot.Roots) error {
-	return mygo.Protocol.Handle(assetScheme, assetProtocolHandler(roots))
+	return protocol.Handle(assetScheme, assetProtocolHandler(roots))
 }
 
 func defaultRoot(userData string) string { return filepath.Join(userData, "data") }

@@ -14,7 +14,7 @@
   "dependencies": {
     "@noble/hashes": "^2.4.0",
     "@xyflow/react": "^12.11.6",
-    "mygo-runtime": "^0.11.1",
+    "mygo-runtime": "1.0.0-beta.15",
     "react": "^19.3.0",
     "react-dom": "^19.3.0"
   },

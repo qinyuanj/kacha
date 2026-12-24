@@ -50,8 +50,9 @@ type Progress struct {
 }
 
 type Options struct {
-	Progress  func(Progress)
-	Cancelled func() bool
+	Progress   func(Progress)
+	Cancelled  func() bool
+	LockTarget func(dst string) (unlock func() error, err error)
 }
 
 type Report struct {
@@ -74,6 +75,27 @@ func Migrate(source, target, statePath string, opts *Options) (Report, error) {
 		return Report{}, err
 	}
 	if err := ensureEmpty(dst); err != nil {
+		return Report{}, err
+	}
+	keepTargetLock := false
+	if opts.LockTarget != nil {
+		unlock, lockErr := opts.LockTarget(dst)
+		if lockErr != nil {
+			return Report{}, lockErr
+		}
+		defer func() {
+			// 成功时锁所有权随 Report 移交调用方（用于切换后继续持有），失败时在这里释放。
+			if !keepTargetLock && unlock != nil {
+				_ = unlock()
+			}
+		}()
+		// 加锁后再复查一次空目录，关闭锁前 ensureEmpty → LockTarget 之间的 TOCTOU 窗口。
+		if err := ensureEmpty(dst); err != nil {
+			return Report{}, err
+		}
+	}
+	// 持有目标锁后才做探测写入，避免在锁拒绝前向另一实例的目标目录或其上级写临时文件。
+	if err := writable(dst); err != nil {
 		return Report{}, err
 	}
 	if err := os.MkdirAll(dst, 0o755); err != nil {
@@ -99,6 +121,7 @@ func Migrate(source, target, statePath string, opts *Options) (Report, error) {
 		cleanup(dst)
 		return Report{}, fail(KindFailed, "写数据根记录失败：%v", err)
 	}
+	keepTargetLock = true
 	return report, nil
 }
 
@@ -124,33 +147,42 @@ func prepare(source, target string) (string, string, error) {
 	if pathguard.InsideOrSame(src, dst) || pathguard.InsideOrSame(dst, src) {
 		return "", "", fail(KindNested, "目标不能与当前数据根互相包含：%s", dst)
 	}
-	if err := writable(dst); err != nil {
+	// prepare 阶段保持纯只读：先核验目标及上级路径类型，探测写入延后到持有目标锁之后。
+	if _, err := probeTargetDir(dst); err != nil {
 		return "", "", err
 	}
 	return src, dst, nil
 }
 
-func writable(dst string) error {
+func probeTargetDir(dst string) (string, error) {
 	if info, err := os.Stat(dst); err == nil {
 		if !info.IsDir() {
-			return fail(KindInvalid, "目标是一个文件，不是文件夹：%s", dst)
+			return "", fail(KindInvalid, "目标是一个文件，不是文件夹：%s", dst)
 		}
-		return probeWrite(dst)
+		return dst, nil
 	}
 	ancestor := filepath.Dir(dst)
 	for {
 		if info, err := os.Stat(ancestor); err == nil {
 			if !info.IsDir() {
-				return fail(KindInvalid, "目标的上级不是文件夹：%s", ancestor)
+				return "", fail(KindInvalid, "目标的上级不是文件夹：%s", ancestor)
 			}
-			return probeWrite(ancestor)
+			return ancestor, nil
 		}
 		parent := filepath.Dir(ancestor)
 		if parent == ancestor {
-			return fail(KindInvalid, "目标位置不存在：%s", dst)
+			return "", fail(KindInvalid, "目标位置不存在：%s", dst)
 		}
 		ancestor = parent
 	}
+}
+
+func writable(dst string) error {
+	dir, err := probeTargetDir(dst)
+	if err != nil {
+		return err
+	}
+	return probeWrite(dir)
 }
 
 func probeWrite(dir string) error {
