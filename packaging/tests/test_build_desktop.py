@@ -31,7 +31,11 @@ def write_stub(tools: Path, name: str, body: str) -> None:
         launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR)
 
 
-def make_repo(root: Path, changelog: str = VALID_CHANGELOG) -> dict[str, str]:
+def make_repo(
+    root: Path,
+    changelog: str = VALID_CHANGELOG,
+    mygo_cli_output: str = "mygo 1.0.0-beta.15",
+) -> dict[str, str]:
     """最小仓库：打包脚本与门禁模块、桌面清单、更新说明，与会写产物、记下调用参数的 go 桩。
 
     门禁规则本身在 test_release_gate 里测，这里只测入口：门禁不通过就不构建。
@@ -64,7 +68,7 @@ def make_repo(root: Path, changelog: str = VALID_CHANGELOG) -> dict[str, str]:
         "if args[:1] == ['version']:\n"
         "    print('go version go1.27.3 windows/amd64')\n"
         "elif args[:3] == ['tool', 'mygo', 'version']:\n"
-        "    print('mygo 1.0.0-beta.15')\n"
+        f"    print({mygo_cli_output!r})\n"
         "else:\n"
         "    base = args[args.index('-o') + 1] if '-o' in args else 'build'\n"
         "    out = Path(base) / 'windows-amd64'\n"
@@ -124,8 +128,22 @@ class VersionParsingTest(unittest.TestCase):
 
     def test_mygo_version_preserves_prerelease_suffix(self):
         self.assertEqual(build_desktop.parse_mygo_version("mygo 1.0.0-beta.15"), "1.0.0-beta.15")
+        self.assertEqual(build_desktop.parse_mygo_version("  mygo 1.0.0-beta.15 \r\n"), "1.0.0-beta.15")
         self.assertEqual(build_desktop.parse_mygo_version("mygo 1.2.3-rc.1"), "1.2.3-rc.1")
         self.assertEqual(build_desktop.parse_mygo_version("mygo 0.11.1"), "0.11.1")
+
+    def test_mygo_version_rejects_unanchored_or_trailing_garbage_tokens(self):
+        for output in (
+            "mygo 1.0.0-beta.15+custom",
+            "mygo 1.0.0-beta.15.",
+            "mygo 1.0.0-beta.15!",
+            "mygo 1.0.0-beta.15_foo",
+            "mygo 1.0.0-beta.15 extra",
+            "prefix mygo 1.0.0-beta.15",
+            "mygo\n1.0.0-beta.15",
+        ):
+            with self.subTest(output=output):
+                self.assertIsNone(build_desktop.parse_mygo_version(output))
 
     def test_go_version_missing(self):
         self.assertIsNone(build_desktop.parse_go_version("something else"))
@@ -299,6 +317,24 @@ class BuildDesktopTest(unittest.TestCase):
             self.assertIn("go tool mygo version", result.stderr)
             calls = (root / "calls.log").read_text(encoding="utf-8") if (root / "calls.log").exists() else ""
             self.assertNotIn("tool mygo build", calls, "CLI 版本解析失败时不得执行 mygo build")
+
+    def test_rejects_non_exact_mygo_cli_token_before_running_build(self):
+        for cli_output in (
+            "mygo 1.0.0-beta.15+custom",
+            "mygo 1.0.0-beta.15.",
+            "mygo 1.0.0-beta.15-rc1",
+            "mygo 1.0.0-beta.15 extra",
+        ):
+            with self.subTest(cli_output=cli_output):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    env = make_repo(root, mygo_cli_output=cli_output)
+                    result = run_build(root, env, "--debug", "--skip-install")
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    calls = (root / "calls.log").read_text(encoding="utf-8") if (root / "calls.log").exists() else ""
+                    self.assertNotIn("tool mygo build", calls, f"CLI 输出 {cli_output!r} 不得启动 mygo build")
+                    self.assertNotIn("npm ", calls, f"CLI 输出 {cli_output!r} 不得先执行 npm ci")
+                    self.assertFalse((root / "build" / "debug" / "windows-amd64" / "Kacha.exe").exists())
 
 
 class PrintedExeAssertionTest(unittest.TestCase):

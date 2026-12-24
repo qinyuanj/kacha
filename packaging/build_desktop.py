@@ -50,8 +50,11 @@ def capture(command: list[str], cwd: Path) -> str:
 
 
 def parse_mygo_version(output: str) -> str | None:
-    """mygo version 的输出形如 "mygo 1.0.0-beta.15"（完整保留 beta 等预发布后缀）。"""
-    match = re.search(r"mygo\s+(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)", output)
+    """mygo version 的输出形如 "mygo 1.0.0-beta.15"（整行锚定完整版本 token，拒绝 build metadata 或尾部杂质）。"""
+    match = re.search(
+        r"(?m)^[ \t]*mygo[ \t]+(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)[ \t]*\r?$",
+        output,
+    )
     return match.group(1) if match else None
 
 

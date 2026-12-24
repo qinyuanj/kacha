@@ -54,8 +54,15 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
+// helperProcess 用 close(done) 广播子进程退出，waitErr 在 close 前写入；
+// 多个等待方与 Cleanup 可重复观察，不会因 channel 被消费一次而空等。
+type helperProcess struct {
+	done    chan struct{}
+	waitErr error
+}
+
 // startHelperProcess 启动带独立 deadline 的子进程并统一注册 kill + Wait 回收，防止回归时挂死测试。
-func startHelperProcess(t *testing.T, exe string, args []string, env []string, stderr *lockedBuffer) <-chan error {
+func startHelperProcess(t *testing.T, exe string, args []string, env []string, stderr *lockedBuffer) *helperProcess {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), testSubprocessTimeout)
 	cmd := exec.CommandContext(ctx, exe, args...)
@@ -65,16 +72,19 @@ func startHelperProcess(t *testing.T, exe string, args []string, env []string, s
 		cancel()
 		t.Fatalf("start helper failed: %v", err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	p := &helperProcess{done: make(chan struct{})}
+	go func() {
+		p.waitErr = cmd.Wait()
+		close(p.done)
+	}()
 	t.Cleanup(func() {
 		cancel()
 		select {
-		case <-done:
+		case <-p.done:
 		case <-time.After(10 * time.Second):
 		}
 	})
-	return done
+	return p
 }
 
 // runHelperProcess 同步运行带独立 deadline 的子进程直至退出回收。
@@ -249,7 +259,7 @@ func buildIsolatedEnv(tempDir, localAppData, appData string, extra map[string]st
 	return env
 }
 
-func waitForFile(t *testing.T, path string, timeout time.Duration, errCh <-chan error, stderr *lockedBuffer) {
+func waitForFile(t *testing.T, path string, timeout time.Duration, p *helperProcess, stderr *lockedBuffer) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -257,8 +267,12 @@ func waitForFile(t *testing.T, path string, timeout time.Duration, errCh <-chan 
 			return
 		}
 		select {
-		case err := <-errCh:
-			t.Fatalf("子进程提前退出 (%v)，等待文件 %s 失败；stderr:\n%s", err, path, stderr.String())
+		case <-p.done:
+			// 子进程刚写完标记即退出时，done 触发后再 Stat 复查一次。
+			if _, err := os.Stat(path); err == nil {
+				return
+			}
+			t.Fatalf("子进程提前退出 (%v)，等待文件 %s 失败；stderr:\n%s", p.waitErr, path, stderr.String())
 		default:
 		}
 		time.Sleep(25 * time.Millisecond)
@@ -266,7 +280,7 @@ func waitForFile(t *testing.T, path string, timeout time.Duration, errCh <-chan 
 	t.Fatalf("等待文件 %s 超时 (%v)；stderr:\n%s", path, timeout, stderr.String())
 }
 
-func waitForStderr(t *testing.T, stderr *lockedBuffer, substr string, timeout time.Duration, errCh <-chan error) {
+func waitForStderr(t *testing.T, stderr *lockedBuffer, substr string, timeout time.Duration, p *helperProcess) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -274,8 +288,11 @@ func waitForStderr(t *testing.T, stderr *lockedBuffer, substr string, timeout ti
 			return
 		}
 		select {
-		case err := <-errCh:
-			t.Fatalf("子进程在输出预期日志 %q 前退出 (%v)；stderr:\n%s", substr, err, stderr.String())
+		case <-p.done:
+			if strings.Contains(stderr.String(), substr) {
+				return
+			}
+			t.Fatalf("子进程在输出预期日志 %q 前退出 (%v)；stderr:\n%s", substr, p.waitErr, stderr.String())
 		default:
 		}
 		time.Sleep(25 * time.Millisecond)
@@ -303,31 +320,81 @@ func TestSingleInstanceMutexNameRule(t *testing.T) {
 	}
 }
 
-func TestSingleInstanceDevAndProdMutexCoexist(t *testing.T) {
+func TestSingleInstanceIdentitySeparatesDevAndProd(t *testing.T) {
 	prodID, prodName := singleInstanceIdentity("Kacha")
-	if prodID != appIdentifier || prodName != appName {
-		t.Fatalf("prod identity = (%q, %q), want (%q, %q)", prodID, prodName, appIdentifier, appName)
+	if prodID != "app.kacha.desktop" || prodName != "Kacha" {
+		t.Fatalf("prod identity = (%q, %q), want (app.kacha.desktop, Kacha)", prodID, prodName)
 	}
 	// mygo build -debug 保留正式打包名 "Kacha"（尽管 mygo.IsDev() 为 true），必须仍归正式互斥量。
 	if debugBuildID, debugBuildName := singleInstanceIdentity("Kacha"); debugBuildID != prodID || debugBuildName != prodName {
 		t.Fatalf("mygo build -debug identity drifted: (%q, %q)", debugBuildID, debugBuildName)
 	}
 	devID, devName := singleInstanceIdentity("Kacha Dev")
-	if devID != appIdentifier+".dev" {
-		t.Fatalf("dev identifier = %q, want %q", devID, appIdentifier+".dev")
+	if devID != "app.kacha.desktop.dev" || devName != "Kacha Dev" {
+		t.Fatalf("dev identity = (%q, %q), want (app.kacha.desktop.dev, Kacha Dev)", devID, devName)
 	}
 	prodMutex := singleInstanceMutexName(prodID, prodName)
+	if prodMutex != `Local\kacha-single-instance-7c3f6f5d5ce460f7` {
+		t.Fatalf("prod mutex = %q, want Local\\kacha-single-instance-7c3f6f5d5ce460f7", prodMutex)
+	}
 	devMutex := singleInstanceMutexName(devID, devName)
-	if prodMutex != singleInstanceMutexName("app.kacha.desktop", "Kacha") || devMutex == prodMutex {
-		t.Fatalf("dev/prod mutex not isolated: prod=%q dev=%q", prodMutex, devMutex)
+	if devMutex != `Local\kacha-single-instance-9f26a6463ffa5d35` || devMutex == prodMutex {
+		t.Fatalf("dev mutex = %q, want Local\\kacha-single-instance-9f26a6463ffa5d35 (and != prod)", devMutex)
+	}
+}
+
+func TestResolveAppIdentityKeepsDevNameAndIsolatesUserData(t *testing.T) {
+	origName := mygo.App.Name()
+	t.Cleanup(func() { mygo.App.SetName(origName) })
+	appData := t.TempDir()
+	t.Setenv("APPDATA", appData)
+
+	mygo.App.SetName("Kacha")
+	prodID, prodName := resolveAppIdentity()
+	if prodID != "app.kacha.desktop" || prodName != "Kacha" || mygo.App.Name() != "Kacha" {
+		t.Fatalf("prod resolve = (%q, %q), App.Name=%q", prodID, prodName, mygo.App.Name())
+	}
+	prodUserData, err := mygo.App.Path(mygo.PathUserData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prodUserData != filepath.Join(appData, "Kacha") {
+		t.Fatalf("prod PathUserData = %q, want %q", prodUserData, filepath.Join(appData, "Kacha"))
 	}
 
-	// 实测正式版持有时开发版互斥量仍可取得，反之亦然，证明两者可共存。
+	mygo.App.SetName("Kacha Dev")
+	devID, devName := resolveAppIdentity()
+	if devID != "app.kacha.desktop.dev" || devName != "Kacha Dev" || mygo.App.Name() != "Kacha Dev" {
+		t.Fatalf("dev resolve = (%q, %q), App.Name=%q; SetName must not overwrite dev back to Kacha", devID, devName, mygo.App.Name())
+	}
+	devUserData, err := mygo.App.Path(mygo.PathUserData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if devUserData != filepath.Join(appData, "Kacha Dev") || devUserData == prodUserData {
+		t.Fatalf("dev PathUserData = %q, prod = %q", devUserData, prodUserData)
+	}
+}
+
+func TestSingleInstanceDevAndProdMutexCoexist(t *testing.T) {
+	// OS 级双互斥量共存测试只使用本次运行独有的测试标识，绝不触碰真实产品或开发互斥量。
+	safeTestName := strings.NewReplacer("/", "-", " ", "-").Replace(t.Name())
+	nonce := fmt.Sprintf("%s-%d-%d", safeTestName, os.Getpid(), time.Now().UnixNano())
+	prodMutex := singleInstanceMutexName("app.kacha.test.coexist.prod."+nonce, "KachaTestProd-"+nonce)
+	devMutex := singleInstanceMutexName("app.kacha.test.coexist.dev."+nonce, "KachaTestDev-"+nonce)
+	if prodMutex == devMutex {
+		t.Fatalf("synthetic prod/dev mutex collided: %q", prodMutex)
+	}
+
+	// 实测第一把测试互斥量持有时，另一把仍可取得；同一把再次申请则报告已存在，证明互斥语义真实有效。
 	dropProd, existsProd, err := acquirePlatformSingleInstanceMutex(prodMutex)
 	if err != nil || existsProd || dropProd == nil {
 		t.Fatalf("acquire prod mutex failed: exists=%v err=%v", existsProd, err)
 	}
 	defer func() { _ = dropProd() }()
+	if _, existsAgain, err := acquirePlatformSingleInstanceMutex(prodMutex); err != nil || !existsAgain {
+		t.Fatalf("same test mutex while held = (exists=%v, err=%v), want exists=true", existsAgain, err)
+	}
 	dropDev, existsDev, err := acquirePlatformSingleInstanceMutex(devMutex)
 	if err != nil || existsDev || dropDev == nil {
 		t.Fatalf("dev mutex blocked while prod held: exists=%v err=%v", existsDev, err)
@@ -431,9 +498,9 @@ func TestSingleInstanceShortPathActivatesExistingWindowCallback(t *testing.T) {
 	}
 
 	select {
-	case err := <-done1:
-		if err != nil {
-			t.Fatalf("primary exited with error: %v\nstderr:\n%s", err, stderr1.String())
+	case <-done1.done:
+		if done1.waitErr != nil {
+			t.Fatalf("primary exited with error: %v\nstderr:\n%s", done1.waitErr, stderr1.String())
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatalf("primary did not exit after quit; stderr:\n%s", stderr1.String())
@@ -551,8 +618,8 @@ func TestSingleInstanceLongTempBlockedByNamedMutexAndReleasedOnQuit(t *testing.T
 	// 严格证明锁是在首实例 OnQuit 回调内提前释放，而非首实例退出后由 OS 回收句柄：
 	// 在写 allowExit 放行首实例退出之前，首实例必须仍未退出，且新实例已拿到互斥量进入 ready。
 	select {
-	case err := <-done1:
-		t.Fatalf("首实例在 OnQuit 屏障放行前已退出 (%v)，互斥量可能由 OS 回收而非 OnQuit 释放；stderr:\n%s", err, stderr1.String())
+	case <-done1.done:
+		t.Fatalf("首实例在 OnQuit 屏障放行前已退出 (%v)，互斥量可能由 OS 回收而非 OnQuit 释放；stderr:\n%s", done1.waitErr, stderr1.String())
 	default:
 	}
 	if _, err := os.Stat(data3); err != nil {
@@ -563,17 +630,17 @@ func TestSingleInstanceLongTempBlockedByNamedMutexAndReleasedOnQuit(t *testing.T
 		t.Fatal(err)
 	}
 	select {
-	case err := <-done3:
-		if err != nil {
-			t.Fatalf("relaunch instance exited with error: %v\nstderr:\n%s", err, stderr3.String())
+	case <-done3.done:
+		if done3.waitErr != nil {
+			t.Fatalf("relaunch instance exited with error: %v\nstderr:\n%s", done3.waitErr, stderr3.String())
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatalf("relaunch instance did not exit in time; stderr:\n%s", stderr3.String())
 	}
 	select {
-	case err := <-done1:
-		if err != nil {
-			t.Fatalf("long-temp primary exited with error: %v\nstderr:\n%s", err, stderr1.String())
+	case <-done1.done:
+		if done1.waitErr != nil {
+			t.Fatalf("long-temp primary exited with error: %v\nstderr:\n%s", done1.waitErr, stderr1.String())
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatalf("long-temp primary did not exit after allowExit; stderr:\n%s", stderr1.String())

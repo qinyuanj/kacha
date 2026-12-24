@@ -11,8 +11,10 @@ import (
 )
 
 const (
-	appName       = "Kacha"
-	appIdentifier = "app.kacha.desktop"
+	appName          = "Kacha"
+	appIdentifier    = "app.kacha.desktop"
+	devAppName       = appName + " Dev"
+	devAppIdentifier = appIdentifier + ".dev"
 )
 
 // singleInstanceMutexName 按既定规则派生当前用户会话命名空间下的 Windows named mutex 名称：
@@ -22,14 +24,26 @@ func singleInstanceMutexName(identifier, name string) string {
 	return "Local\\kacha-single-instance-" + hex.EncodeToString(sum[:8])
 }
 
-// singleInstanceIdentity 在 SetName 覆盖前根据运行时打包名称区分 mygo dev 开发版与正式版：
-// mygo dev 的 devConfig 注入 "<name> Dev"（标识符 <identifier>.dev），而 mygo build（含 -debug）
-// 注入正式名称与正式标识符，必须让开发版与已安装正式版持有不同的 named mutex 以允许共存。
+// singleInstanceIdentity 根据运行时应用名称推导 (identifier, name) 互斥身份：
+// MyGo devConfig 为 mygo dev 注入 "<name> Dev" 与 "<identifier>.dev"（packageName/packageIdentifier），
+// 使 App.Name() 为 "Kacha Dev"，且 PathUserData = UserConfigDir/App.Name() 落到独立开发目录；
+// mygo build（含 -debug）注入正式名称 "Kacha"。开发版保留 "Kacha Dev"，互斥身份同步使用 dev 名称与标识。
 func singleInstanceIdentity(bundledName string) (identifier, name string) {
-	if bundledName == appName+" Dev" {
-		return appIdentifier + ".dev", appName
+	if bundledName == devAppName {
+		return devAppIdentifier, devAppName
 	}
 	return appIdentifier, appName
+}
+
+// resolveAppIdentity 按当前 App.Name() 确定单实例身份并应用应用名：
+// 正式版（含 mygo build -debug）固定为 Kacha（保持既有 PathUserData 与 mutex 哈希），
+// mygo dev 的 "Kacha Dev" 保持不变，绝不 SetName 回 Kacha，从而保留开发版独立数据目录。
+func resolveAppIdentity() (identifier, name string) {
+	identifier, name = singleInstanceIdentity(mygo.App.Name())
+	if mygo.App.Name() != name {
+		mygo.App.SetName(name)
+	}
+	return identifier, name
 }
 
 type singleInstanceGuard struct {
