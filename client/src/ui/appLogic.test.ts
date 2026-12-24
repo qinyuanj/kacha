@@ -216,7 +216,7 @@ describe("工作台动作、回调、视图、外壳与上下文", () => {
     await act(async () => { await packApi!.importPack(); });
   });
 
-  it("更新横幅 8 秒自动关闭并走手动关闭回调，提前关闭/隐藏/卸载均清理定时器", async () => {
+  it("AppShell 更新横幅手动关闭、外部隐藏与卸载清理定时器，焦点在横幅内时暂停自动关闭", async () => {
     vi.useFakeTimers();
     try {
       const port = createFakePort();
@@ -253,20 +253,7 @@ describe("工作台动作、回调、视图、外壳与上下文", () => {
         return renderShell(notice);
       }
 
-      // 1. 未手动操作达到 8 秒后自动消失并触发一次关闭回调
-      await act(async () => root.render(createElement(NoticeHost, { initial: "1.9.8" })));
-      expect(container.querySelector(".update-notice")?.textContent).toContain("已更新到 1.9.8");
-      await act(async () => { vi.advanceTimersByTime(7999); });
-      expect(container.querySelector(".update-notice")).not.toBeNull();
-      expect(closeSpy).not.toHaveBeenCalled();
-      await act(async () => { vi.advanceTimersByTime(1); });
-      expect(closeSpy).toHaveBeenCalledTimes(1);
-      expect(container.querySelector(".update-notice")).toBeNull();
-      await act(async () => { vi.advanceTimersByTime(20000); });
-      expect(closeSpy).toHaveBeenCalledTimes(1);
-
-      // 2. 手动提前点击「关闭」立即消失且推进时间不再二次回调
-      closeSpy.mockClear();
+      // 1. 手动提前点击「关闭」立即消失且推进时间不再二次回调
       await act(async () => root.render(createElement(NoticeHost, { key: "manual", initial: "1.9.8" })));
       await act(async () => { vi.advanceTimersByTime(3000); });
       expect(container.querySelector(".update-notice")).not.toBeNull();
@@ -275,6 +262,22 @@ describe("工作台动作、回调、视图、外壳与上下文", () => {
       expect(container.querySelector(".update-notice")).toBeNull();
       await act(async () => { vi.advanceTimersByTime(20000); });
       expect(closeSpy).toHaveBeenCalledTimes(1);
+
+      // 2. 焦点进入横幅内按钮后暂停自动关闭，焦点离开横幅后恢复计时
+      closeSpy.mockClear();
+      await act(async () => root.render(createElement(NoticeHost, { key: "focus", initial: "1.9.8" })));
+      await act(async () => { vi.advanceTimersByTime(6000); });
+      const changelogBtn = container.querySelector('.update-notice button:not([aria-label])') as HTMLButtonElement;
+      await act(async () => { changelogBtn.focus(); });
+      await act(async () => { vi.advanceTimersByTime(30000); });
+      expect(container.querySelector(".update-notice")).not.toBeNull();
+      expect(closeSpy).not.toHaveBeenCalled();
+      await act(async () => { changelogBtn.blur(); });
+      await act(async () => { vi.advanceTimersByTime(7999); });
+      expect(container.querySelector(".update-notice")).not.toBeNull();
+      await act(async () => { vi.advanceTimersByTime(1); });
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+      expect(container.querySelector(".update-notice")).toBeNull();
 
       // 3. 横幅因外部原因隐藏（未经 onClose）时定时器被清理
       closeSpy.mockClear();

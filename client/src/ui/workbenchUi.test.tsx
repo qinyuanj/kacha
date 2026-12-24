@@ -7,7 +7,7 @@ import { BUILTIN_TABLE, findModel } from "../core/capabilities";
 import type { BoardChange } from "../core/edit";
 import { emptyHistory } from "../core/history";
 import { DEFAULT_PROMPT_OPTIONS } from "../core/sendPlan";
-import { emptySnapshot, updateText, type UpdatePhase } from "../core/update";
+import { emptySnapshot, type UpdatePhase } from "../core/update";
 import { IDLE_AUTO_VIEW } from "../core/updateAutoInstall";
 import type { BoardListing } from "../shell/port";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
@@ -152,9 +152,9 @@ describe("工作台列表、标签栏、工具栏、主题与更新入口", () =
     const port = createFakePort();
     const state = { preparing: false, prepareError: "", installError: "" };
     const cases = [
-      { snap: { ...emptySnapshot(), phase: "downloading" as const, version: "2.0.0", downloaded: 50, total: 200 }, label: "下载并安装", disabled: true },
-      { snap: { ...emptySnapshot(), phase: "ready" as const, version: "2.0.0", verified: true, installable: true }, label: "下载并安装", disabled: false },
-      { snap: { ...emptySnapshot(), phase: "installing" as const, version: "2.0.0" }, label: "安装中…", disabled: true },
+      { snap: { ...emptySnapshot(), phase: "downloading" as const, version: "2.0.0", downloaded: 50, total: 200 }, label: "下载并安装", disabled: true, bannerText: "正在下载 2.0.0（25%）" },
+      { snap: { ...emptySnapshot(), phase: "ready" as const, version: "2.0.0", verified: true, installable: true }, label: "下载并安装", disabled: false, bannerText: "新版本 2.0.0 已下载并验签，可安装" },
+      { snap: { ...emptySnapshot(), phase: "installing" as const, version: "2.0.0" }, label: "安装中…", disabled: true, bannerText: "正在安装，安装完成后请重新启动" },
     ];
     for (const c of cases) {
       const status = updateStatusView({ snapshot: c.snap, auto: IDLE_AUTO_VIEW });
@@ -169,17 +169,16 @@ describe("工作台列表、标签栏、工具栏、主题与更新入口", () =
       </>);
       const toolbar = container.querySelector(".topbar-update")!;
       expect(toolbar.querySelector(".topbar-update-status")).toBeNull();
-      expect(toolbar.textContent).not.toContain(updateText(c.snap));
+      expect(toolbar.textContent).not.toContain(c.bannerText);
       const versionBtn = toolbar.querySelector(".topbar-update-btn") as HTMLButtonElement;
       expect(versionBtn.dataset.updateTone).toBe("action");
-      expect(versionBtn.getAttribute("aria-label")).toContain(updateText(c.snap));
+      expect(versionBtn.getAttribute("aria-label")).toContain(c.bannerText);
       const installBtn = toolbar.querySelector(".topbar-update-install") as HTMLButtonElement;
       expect(installBtn.textContent).toBe(c.label);
       expect(installBtn.disabled).toBe(c.disabled);
       const banner = container.querySelector(".update-status") as HTMLElement;
       expect(banner).not.toBeNull();
-      expect(banner.textContent).toBe(status.text);
-      expect(banner.textContent!.length).toBeGreaterThan(0);
+      expect(banner.textContent).toBe(c.bannerText);
     }
   });
 

@@ -191,15 +191,15 @@ export function useToastTimer(toastText: string | null, setToastText: (text: str
 
 const UPDATE_NOTICE_AUTO_CLOSE_MS = 8000;
 
-/** 更新后横幅 8 秒自动关闭：回调经 ref 取最新，避免内联回调身份变化重置计时。 */
-export function useUpdateNoticeTimer(updateNotice: string | null, onClose: () => void): void {
+/** 更新后横幅 8 秒自动关闭：回调经 ref 取最新避免重置计时；横幅内有键盘焦点时暂停，离开后重新计时。 */
+export function useUpdateNoticeTimer(updateNotice: string | null, onClose: () => void, paused = false): void {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   useEffect(() => {
-    if (!updateNotice) return;
+    if (!updateNotice || paused) return;
     const timer = setTimeout(() => onCloseRef.current(), UPDATE_NOTICE_AUTO_CLOSE_MS);
     return () => clearTimeout(timer);
-  }, [updateNotice]);
+  }, [updateNotice, paused]);
 }
 
 export function useUiStateWriter(write: () => Promise<void>): () => Promise<void> {
