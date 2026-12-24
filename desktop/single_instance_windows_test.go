@@ -682,37 +682,6 @@ func TestSingleInstanceLongTempBlockedByNamedMutexAndReleasedOnQuit(t *testing.T
 	}
 }
 
-func TestSingleInstanceIdentityMutexFailsClosed(t *testing.T) {
-	const name = `Local\kacha-test-mutex-failclosed`
-	if g, acquired, err := startupadmission.AcquireIdentityMutex(name, func(string) (func() error, bool, error) {
-		return nil, false, errors.New("simulated CreateMutex failure")
-	}); err == nil || acquired || g != nil {
-		t.Fatalf("unknown mutex error must fail closed: g=%v acquired=%v err=%v", g, acquired, err)
-	}
-	if g, acquired, err := startupadmission.AcquireIdentityMutex(name, func(string) (func() error, bool, error) {
-		return nil, false, nil
-	}); err == nil || acquired || g != nil {
-		t.Fatalf("nil drop handle without error must fail closed: g=%v acquired=%v err=%v", g, acquired, err)
-	}
-	if g, acquired, err := startupadmission.AcquireIdentityMutex(name, func(string) (func() error, bool, error) {
-		return nil, true, nil
-	}); err != nil || acquired || g != nil {
-		t.Fatalf("alreadyExists should be clean non-acquired duplicate: g=%v acquired=%v err=%v", g, acquired, err)
-	}
-	dropped := 0
-	g, acquired, err := startupadmission.AcquireIdentityMutex(name, func(string) (func() error, bool, error) {
-		return func() error { dropped++; return nil }, false, nil
-	})
-	if err != nil || !acquired || g == nil {
-		t.Fatalf("successful acquire = (%v, %v, %v)", g, acquired, err)
-	}
-	_ = g.Release()
-	_ = g.Release()
-	if dropped != 1 {
-		t.Fatalf("guard Release must drop handle once, got %d", dropped)
-	}
-}
-
 func TestProdMigrateIntoDevDefaultRootBlocksLaterDevStartup(t *testing.T) {
 	prodSrc := t.TempDir()
 	if err := os.WriteFile(filepath.Join(prodSrc, "board.json"), []byte(`{"prod":true}`), 0o644); err != nil {

@@ -4,8 +4,6 @@ package startupadmission
 
 import (
 	"errors"
-	"io/fs"
-	"os"
 
 	"golang.org/x/sys/windows"
 )
@@ -60,26 +58,4 @@ func probeNamedMutexOccupied(name string) (bool, error) {
 		return true, nil
 	}
 	return true, err
-}
-
-// startedLockFree 以不带 O_CREATE 方式打开 started.lock，并用非阻塞 LockFileEx 探测字节 0 长度 1 的锁。
-// 与 MyGo v1.0.0-beta.15 document_windows.go lockFile 参数一致（LOCKFILE_FAIL_IMMEDIATELY=1, LOCKFILE_EXCLUSIVE_LOCK=2）。
-func startedLockFree(path string) bool {
-	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
-	if err != nil {
-		return errors.Is(err, fs.ErrNotExist)
-	}
-	defer f.Close()
-
-	const lockFlags = 1 | 2
-	var ol windows.Overlapped
-	lockErr := windows.LockFileEx(windows.Handle(f.Fd()), lockFlags, 0, 1, 0, &ol)
-	if lockErr != nil {
-		// ERROR_LOCK_VIOLATION 表示存活首启仍持锁；其他打开/加锁错误同样保守按「非空闲待回滚」处理（返回 false）。
-		return false
-	}
-	if unlockErr := windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, &ol); unlockErr != nil {
-		return false
-	}
-	return true
 }

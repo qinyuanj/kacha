@@ -986,21 +986,6 @@ func TestRealMyGoUpdaterFirstStartCrashRollsBackWithoutLockConflict(t *testing.T
 				}
 				return info, true
 			}
-			shutdownURL := func(info probeURLInfo) {
-				if info.URL != "" {
-					req, _ := http.NewRequest(http.MethodPost, info.URL+"/shutdown", nil)
-					if resp, err := httpClient.Do(req); err == nil {
-						_ = resp.Body.Close()
-					}
-				}
-				if info.PID > 0 {
-					if proc, err := os.FindProcess(info.PID); err == nil {
-						time.Sleep(150 * time.Millisecond)
-						_ = proc.Kill()
-						_, _ = proc.Wait()
-					}
-				}
-			}
 
 			// 阶段 1：启动旧版 1.5.0（App.Run + WhenReady 拿三把锁），预下载并安装真实 1.6.0 崩溃探针。
 			cmdV1 := exec.Command(installExe)
@@ -1087,8 +1072,7 @@ func TestRealMyGoUpdaterFirstStartCrashRollsBackWithoutLockConflict(t *testing.T
 			// 零正式锁交接给框架 judgeUpdatedStart() 恢复 1.5.0、拉起恢复进程并 os.Exit(0)。
 			_ = os.Remove(urlFile)
 			var restoredInfo probeURLInfo
-			trackedRestoredPID := 0
-			t.Cleanup(func() { shutdownURL(restoredInfo) })
+			var restoredProc *trackedDetachedProcess
 
 			cmdRecover := exec.Command(installExe)
 			cmdRecover.Dir = installDir
@@ -1100,23 +1084,14 @@ func TestRealMyGoUpdaterFirstStartCrashRollsBackWithoutLockConflict(t *testing.T
 			}
 
 			// 恢复出的旧版 1.5.0 进程必须零锁冲突通过 RequestSingleInstanceLock + named mutex + AcquireRootGuard 并发布控制口。
-			// 一发现恢复孙进程 PID 立即登记到 trackedRestoredPID，保证后续任何断言失败都会 Kill + Wait 回收。
+			// 首次发现恢复孙进程 PID 当下立即固定进程句柄，全程通过该固定句柄 Wait/清理。
 			waitForProbe(t, 20*time.Second, "恢复出来的旧版 1.5.0 进程无锁冲突就绪", func() bool {
 				info, ok := readURLFile()
 				if !ok || info.PID <= 0 {
 					return false
 				}
 				restoredInfo = info
-				if trackedRestoredPID == 0 {
-					trackedRestoredPID = info.PID
-					pid := info.PID
-					t.Cleanup(func() {
-						if proc, findErr := os.FindProcess(pid); findErr == nil {
-							_ = proc.Kill()
-							_, _ = proc.Wait()
-						}
-					})
-				}
+				restoredProc = trackDetachedProcess(t, info.PID, installExe)
 				return true
 			})
 			if restoredInfo.Version != "1.5.0" {
@@ -1187,6 +1162,11 @@ func TestRealMyGoUpdaterFirstStartCrashRollsBackWithoutLockConflict(t *testing.T
 
 			// 干净关闭恢复进程并确认锁已释放（同一数据根可再次拿到写锁）。
 			restoredClient.postRaw("/shutdown", nil)
+			code, ok := restoredProc.waitExit(15 * time.Second)
+			if !ok || code != 0 {
+				t.Fatalf("恢复进程未能正常退出 0：exited=%v code=%d", ok, code)
+			}
+			restoredProc.disarm()
 			waitForProbe(t, 10*time.Second, "恢复进程退出并释放数据根写锁", func() bool {
 				g, err := dataroot.AcquireRootGuard(dataRoot)
 				if err != nil {
@@ -1195,7 +1175,6 @@ func TestRealMyGoUpdaterFirstStartCrashRollsBackWithoutLockConflict(t *testing.T
 				_ = g.Release()
 				return true
 			})
-			restoredInfo = probeURLInfo{} // 已正常退出，Cleanup 无需再杀。
 		})
 	}
 }
@@ -1768,8 +1747,8 @@ func TestRealMyGoUpdaterLegacyRestoredBinaryWithoutStartupGateHandoff(t *testing
 					return e1 == nil && e2 == nil
 				})
 				restored := readProbeURLJSON(t, urlFile)
-				// 一发现恢复孙进程 PID 立即注册 Kill + Wait 兜底回收。
-				t.Cleanup(func() { killAndReapPID(restored.PID) })
+				// 发现恢复孙进程 PID 当下固定内核进程句柄，正常 Wait 后停用清理。
+				restoredProc := trackDetachedProcess(t, restored.PID, candExe)
 
 				for _, bp := range badPIDs {
 					if restored.PID == bp {
@@ -1793,10 +1772,11 @@ func TestRealMyGoUpdaterLegacyRestoredBinaryWithoutStartupGateHandoff(t *testing
 				}
 
 				restoredClient.postRaw("/shutdown", nil)
-				code, ok := waitDetachedExitCode(restored.PID, 15*time.Second)
+				code, ok := restoredProc.waitExit(15 * time.Second)
 				if !ok || code != 0 {
 					t.Fatalf("历史恢复版应零锁冲突正常退出 0（退出 91/92/93 代表历史直拿锁冲突），实际 exited=%v code=%d", ok, code)
 				}
+				restoredProc.disarm()
 			})
 		}
 	}
@@ -1916,12 +1896,16 @@ func TestRealMyGoUpdaterPendingRollbackBlockedWhenDevOccupiesSharedRoot(t *testi
 				return err == nil
 			})
 			restored := readProbeURLJSON(t, rURL)
-			t.Cleanup(func() { killAndReapPID(restored.PID) })
+			restoredProc := trackDetachedProcess(t, restored.PID, candExe)
 			if restored.Version != "1.5.0" {
 				t.Fatalf("恢复版本应为 1.5.0，实际=%+v", restored)
 			}
 			(&probeInstance{t: t, baseURL: restored.URL, client: httpClient}).postRaw("/shutdown", nil)
-			_, _ = waitDetachedExitCode(restored.PID, 15*time.Second)
+			code, ok := restoredProc.waitExit(15 * time.Second)
+			if !ok || code != 0 {
+				t.Fatalf("共享根释放后恢复出的 1.5.0 进程关闭退出异常：exited=%v code=%d", ok, code)
+			}
+			restoredProc.disarm()
 		})
 	}
 }
@@ -2230,7 +2214,7 @@ func TestRealMyGoUpdaterStaleBadCandidateCannotUsurpRestoredVersionAfterRollback
 			})
 
 			active := readProbeURLJSON(t, urlFile)
-			t.Cleanup(func() { killAndReapPID(active.PID) })
+			activeProc := trackDetachedProcess(t, active.PID, candExe)
 			if active.PID == p1.cmd.Process.Pid || active.PID == p2.cmd.Process.Pid {
 				t.Fatalf("已失效的坏版候选进程竟抢占了正式实例锁：active=%+v p1=%d p2=%d", active, p1.cmd.Process.Pid, p2.cmd.Process.Pid)
 			}
@@ -2247,6 +2231,11 @@ func TestRealMyGoUpdaterStaleBadCandidateCannotUsurpRestoredVersionAfterRollback
 				t.Fatalf("恢复版 1.5.0 应完整消费回滚标记并报告已自动恢复 1.6.0，实际=%+v", snap)
 			}
 			restoredClient.postRaw("/shutdown", nil)
+			code, ok := activeProc.waitExit(15 * time.Second)
+			if !ok || code != 0 {
+				t.Fatalf("恢复版 1.5.0 进程关闭退出异常：exited=%v code=%d", ok, code)
+			}
+			activeProc.disarm()
 		})
 	}
 }
@@ -2521,38 +2510,4 @@ func exitCodeOf(err error) int {
 		return ee.ExitCode()
 	}
 	return -1
-}
-
-func killAndReapPID(pid int) {
-	if pid <= 0 {
-		return
-	}
-	p, err := os.FindProcess(pid)
-	if err != nil {
-		return
-	}
-	_ = p.Kill()
-	_, _ = p.Wait()
-}
-
-func waitDetachedExitCode(pid int, timeout time.Duration) (int, bool) {
-	p, err := os.FindProcess(pid)
-	if err != nil {
-		return -1, false
-	}
-	ch := make(chan int, 1)
-	go func() {
-		ps, waitErr := p.Wait()
-		if waitErr != nil {
-			ch <- -999
-			return
-		}
-		ch <- ps.ExitCode()
-	}()
-	select {
-	case code := <-ch:
-		return code, true
-	case <-time.After(timeout):
-		return -1, false
-	}
 }

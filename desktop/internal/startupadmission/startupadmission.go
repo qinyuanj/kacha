@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -29,6 +30,17 @@ const (
 
 	rootLockRetryBudget = 5 * time.Second
 	rootLockRetryStep   = 25 * time.Millisecond
+)
+
+type rollbackMarkState int
+
+const (
+	// markNormal 表示框架不会恢复当前版本（无标记、标记版本不同或标记 started 未置位）。
+	markNormal rollbackMarkState = iota
+	// markPendingRollback 表示本版标记已写 started，应交框架无正式锁判断（started.lock 由框架在 App.Run 内原子判定）。
+	markPendingRollback
+	// markUncertain 表示标记读取异常或解析不确定：绝不持正式锁冒险进入回滚判定，交框架无正式锁处理并由 WhenReady 兜底正式准入。
+	markUncertain
 )
 
 // SingleInstanceMutexName 按既定规则派生当前用户会话命名空间下的 Windows named mutex 名称：
@@ -75,8 +87,7 @@ func (g *SingleInstanceGuard) Release() error {
 	return err
 }
 
-// AcquireIdentityMutex 通用 fail-closed named mutex 获取器。
-func AcquireIdentityMutex(mutexName string, acquire func(string) (func() error, bool, error)) (*SingleInstanceGuard, bool, error) {
+func acquireIdentityMutex(mutexName string, acquire func(string) (func() error, bool, error)) (*SingleInstanceGuard, bool, error) {
 	drop, alreadyExists, err := acquire(mutexName)
 	if err != nil {
 		return nil, false, fmt.Errorf("互斥量 %s 申请失败: %w", mutexName, err)
@@ -92,47 +103,47 @@ func AcquireIdentityMutex(mutexName string, acquire func(string) (func() error, 
 
 // AcquireNamedMutex 申请指定名称的 named mutex（不依赖 MyGo 原生锁）。
 func AcquireNamedMutex(mutexName string) (*SingleInstanceGuard, bool, error) {
-	return AcquireIdentityMutex(mutexName, createPlatformNamedMutex)
+	return acquireIdentityMutex(mutexName, createPlatformNamedMutex)
 }
 
-// AcquireSingleInstanceGuard 先执行 MyGo 原生单实例锁（常规短路径下保留同身份转发），
+// acquireSingleInstanceGuard 先执行 MyGo 原生单实例锁（常规短路径下保留同身份转发），
 // 再追加 Windows named mutex 兜底长 TEMP 路径下原生锁 fail-open。
-func AcquireSingleInstanceGuard(identifier, name string) (*SingleInstanceGuard, bool, error) {
-	if !mygo.App.RequestSingleInstanceLock() {
-		return nil, false, nil
-	}
-	if os.Getenv("MYGO_GENERATE") != "" {
-		return &SingleInstanceGuard{}, true, nil
+// nativeStarted 为 true 表示本进程 RequestSingleInstanceLock 已返回 true（原生锁/监听生命周期已在本进程启动），
+// 此后再因 named mutex 被拒时必须让启动门随进程退出由 OS 回收，不可在监听仍可能 ACK 时提前放门。
+func acquireSingleInstanceGuard(identifier, name string) (guard *SingleInstanceGuard, acquired, nativeStarted bool, err error) {
+	nativeStarted = mygo.App.RequestSingleInstanceLock()
+	if !nativeStarted {
+		return nil, false, false, nil
 	}
 	mutexName := SingleInstanceMutexName(identifier, name)
-	guard, acquired, err := AcquireNamedMutex(mutexName)
+	guard, acquired, err = AcquireNamedMutex(mutexName)
 	if err != nil {
 		log.Printf("kacha: 创建单实例互斥量 %s 失败: %v", mutexName, err)
-		return nil, false, err
+		return nil, false, true, err
 	}
 	if !acquired {
 		log.Printf("kacha: 检测到当前用户会话已有实例运行（单实例互斥量 %s 已存在），跳过数据根初始化并直接退出", mutexName)
-		return nil, false, nil
+		return nil, false, true, nil
 	}
 	mygo.App.OnQuit(func() {
 		if err := guard.Release(); err != nil {
 			log.Printf("kacha: 退出时释放单实例互斥量 %s 失败: %v", mutexName, err)
 		}
 	})
-	return guard, true, nil
+	return guard, true, true, nil
 }
 
-// IsPendingRollback 只读判别当前安装目录是否处于「首启写过 started 后未存活至确认」的待回滚态。
-// 严格对齐 MyGo v1.0.0-beta.15 judgeUpdatedStart / checkUpdatedStart：
-// 不修改 .mygo-previous/update，绝不以 O_CREATE 创建 started.lock；
-// started 为 false 的正常待首启配置直接返回 false（100% 纯只读）。
-func IsPendingRollback(version string, isDev bool) bool {
+// readRollbackMark 严格按 MyGo v1.0.0-beta.15 installTarget() 与 readPreviousMark() 的只读语义判定标记：
+// - 不读取、不探测、更不创建 started.lock（started.lock 由框架在 App.Run 内原子打开与判定）；
+// - 解析 strings.Fields 与 from 参数跳位规则与 readPreviousMark 一致；
+// - started=false 或版本不匹配 100% 只读；读取异常/空标记归为 markUncertain。
+func readRollbackMark(version string, isDev bool) rollbackMarkState {
 	if isDev || version == "" {
-		return false
+		return markNormal
 	}
 	exe, err := os.Executable()
-	if err != nil {
-		return false
+	if err != nil || exe == "" {
+		return markUncertain
 	}
 	if real, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = real
@@ -140,22 +151,29 @@ func IsPendingRollback(version string, isDev bool) bool {
 	prev := filepath.Join(filepath.Dir(exe), ".mygo-previous")
 	b, err := os.ReadFile(filepath.Join(prev, "update"))
 	if err != nil {
-		return false
+		if errors.Is(err, fs.ErrNotExist) {
+			return markNormal
+		}
+		return markUncertain
 	}
 	fields := strings.Fields(string(b))
-	if len(fields) == 0 || fields[0] != version {
-		return false
+	if len(fields) == 0 {
+		return markUncertain
 	}
+	v := fields[0]
 	started := false
-	for _, f := range fields[1:] {
-		if f == "started" {
+	for i := 1; i < len(fields); i++ {
+		switch {
+		case fields[i] == "started":
 			started = true
+		case fields[i] == "from" && i+1 < len(fields):
+			i++
 		}
 	}
-	if !started {
-		return false
+	if v != version || !started {
+		return markNormal
 	}
-	return startedLockFree(filepath.Join(prev, "started.lock"))
+	return markPendingRollback
 }
 
 func resolveUserDataDir(explicit string) (string, error) {
@@ -169,31 +187,28 @@ func resolveUserDataDir(explicit string) (string, error) {
 	return filepath.Join(appData, mygo.App.Name()), nil
 }
 
-// acquireStartupDataRootOnce 按「只读解析候选 → 持有实际根写锁 → 创建目录并持久化 shell-state.json」执行一次。
-func acquireStartupDataRootOnce(userDataDir, defaultRoot string) (root, statePath string, rootGuard *dataroot.RootGuard, err error) {
+// lockStartupDataRootOnce 只解析并持有实际根写锁，尚不 Commit 目录与 shell-state.json：
+// 保证在拿到正式锁后的标记复核失败退出时，绝不改写目标目录与状态文件。
+func lockStartupDataRootOnce(userDataDir, defaultRoot string) (plan dataroot.Resolution, statePath string, rootGuard *dataroot.RootGuard, err error) {
 	statePath = dataroot.StatePath(userDataDir)
-	plan, err := dataroot.Plan(statePath, defaultRoot)
+	plan, err = dataroot.Plan(statePath, defaultRoot)
 	if err != nil {
-		return "", statePath, nil, err
+		return plan, statePath, nil, err
 	}
 	rootGuard, err = dataroot.AcquireRootGuard(plan.Root)
 	if err != nil {
-		return "", statePath, nil, err
+		return plan, statePath, nil, err
 	}
-	if err := plan.Commit(); err != nil {
-		_ = rootGuard.Release()
-		return "", statePath, nil, err
-	}
-	return plan.Root, statePath, rootGuard, nil
+	return plan, statePath, rootGuard, nil
 }
 
-// acquireStartupDataRootRetry 遇 ErrRootOccupied 在限定预算内重试，承接前任 OnQuit 尾段释放根锁的交接。
-func acquireStartupDataRootRetry(userDataDir, defaultRoot string) (root, statePath string, rootGuard *dataroot.RootGuard, err error) {
+// lockStartupDataRootRetry 遇 ErrRootOccupied 在限定预算内重试，承接前任 OnQuit 尾段释放根锁的交接。
+func lockStartupDataRootRetry(userDataDir, defaultRoot string) (plan dataroot.Resolution, statePath string, rootGuard *dataroot.RootGuard, err error) {
 	deadline := time.Now().Add(rootLockRetryBudget)
 	for {
-		root, statePath, rootGuard, err = acquireStartupDataRootOnce(userDataDir, defaultRoot)
+		plan, statePath, rootGuard, err = lockStartupDataRootOnce(userDataDir, defaultRoot)
 		if err == nil || !errors.Is(err, dataroot.ErrRootOccupied) || !time.Now().Before(deadline) {
-			return root, statePath, rootGuard, err
+			return plan, statePath, rootGuard, err
 		}
 		time.Sleep(rootLockRetryStep)
 	}
@@ -223,6 +238,7 @@ func Run(opts Options) error {
 		log.Printf("kacha: 跨进程启动门不可用，拒绝无保护启动: %v", err)
 		os.Exit(5)
 	}
+	// 仅对 Run 正常返回兜底释放（幂等）；所有 os.Exit 路径上的 defer 不执行，门由 OS 在进程终止时原子释放。
 	defer gate.Release()
 
 	if current, imgErr := startupgate.RunningImageCurrent(); imgErr != nil {
@@ -246,7 +262,7 @@ func Run(opts Options) error {
 		defaultRoot = filepath.Join(userDataDir, "data")
 	}
 
-	bindRootGuard := func(root, statePath string, rootGuard *dataroot.RootGuard) {
+	bindRootGuard := func(root string, rootGuard *dataroot.RootGuard) {
 		if opts.Roots != nil {
 			opts.Roots.SwitchGuarded(root, rootGuard)
 			mygo.App.OnQuit(func() {
@@ -259,46 +275,66 @@ func Run(opts Options) error {
 		}
 	}
 
-	if !IsPendingRollback(mygo.App.Version(), mygo.IsDev()) {
-		// 分支 A：普通启动 / 真正首启 / 首启仍存活时的并发启动——在 App.Run() 前完成全部正式准入。
-		instanceGuard, acquired, guardErr := AcquireSingleInstanceGuard(opts.Identifier, opts.AppName)
+	if readRollbackMark(mygo.App.Version(), mygo.IsDev()) == markNormal {
+		// 分支 A：普通启动 / 首启标记尚未写 started——在 App.Run() 前完成正式准入并复核标记。
+		_, acquired, nativeStarted, guardErr := acquireSingleInstanceGuard(opts.Identifier, opts.AppName)
 		if guardErr != nil {
-			gate.Release()
+			if !nativeStarted {
+				gate.Release()
+			}
 			log.Printf("kacha: 单实例互斥保护不可用，拒绝无保护启动: %v", guardErr)
 			os.Exit(5)
 		}
 		if !acquired {
-			gate.Release()
+			// 原生监听已在本进程开启（RequestSingleInstanceLock 返回 true 后被 named mutex 拒）时：
+			// 必须持启动门直至 os.Exit 由 OS 回收全部句柄，绝不在监听仍开启时先放门。
+			if !nativeStarted {
+				gate.Release()
+			}
 			os.Exit(0)
 		}
 
-		root, statePath, rootGuard, rootErr := acquireStartupDataRootRetry(userDataDir, defaultRoot)
+		plan, statePath, rootGuard, rootErr := lockStartupDataRootRetry(userDataDir, defaultRoot)
 		if rootErr != nil {
-			_ = instanceGuard.Release()
-			// 保持启动门直至进程退出（os.Exit 不执行 OnQuit，OS 同步释放句柄并遗弃启动门互斥量），
-			// 避免 RequestSingleInstanceLock 已开启的 socket 监听在放门与退出间隙误 ACK 后继进程。
+			// 保持启动门与原生监听直至进程退出由 OS 统一释放，避免放门与退出间隙误 ACK 后继进程。
 			log.Printf("kacha: 数据根不可用或已被其他实例占用，拒绝并发写入: %v", rootErr)
 			os.Exit(6)
 		}
-		bindRootGuard(root, statePath, rootGuard)
+
+		// 拿齐正式锁后、写入 shell-state.json 与进入 App.Run 前复核标记：
+		// 若等待正式锁期间标记已变为 started 或读取异常，立即退出而不进入 App.Run，由后续启动在无正式锁状态恢复。
+		if current, imgErr := startupgate.RunningImageCurrent(); imgErr != nil {
+			log.Printf("kacha: 获取正式锁后复核运行映像失败，拒绝无保护启动: %v", imgErr)
+			os.Exit(5)
+		} else if !current {
+			log.Printf("kacha: 获取正式锁期间运行映像已被替换，失效进程直接退出")
+			os.Exit(0)
+		}
+		if state := readRollbackMark(mygo.App.Version(), mygo.IsDev()); state != markNormal {
+			log.Printf("kacha: 获取正式锁期间回滚标记已变化（state=%d），当前实例不进入 App.Run，交由后续启动处理", state)
+			os.Exit(0)
+		}
+
+		if commitErr := plan.Commit(); commitErr != nil {
+			log.Printf("kacha: 持久化数据根状态失败: %v", commitErr)
+			os.Exit(6)
+		}
+		bindRootGuard(plan.Root, rootGuard)
 
 		mygo.App.WhenReady(func() {
 			defer gate.Release()
 			if opts.OnReady != nil {
-				if err := opts.OnReady(root, statePath); err != nil {
+				if err := opts.OnReady(plan.Root, statePath); err != nil {
 					log.Printf("kacha: 启动就绪处理失败: %v", err)
 					os.Exit(7)
 				}
 			}
 		})
-
-		if err := mygo.App.Run(); err != nil {
-			return err
-		}
-		return nil
+		return mygo.App.Run()
 	}
 
-	// 分支 B：崩后待回滚态——先做非持有式占用探测，避免历史旧版或重试冲突与占用者相撞。
+	// 分支 B：本版 started 已置位（或标记读取异常/不确定）——不探测 started.lock、不持有正式锁交给框架。
+	// 仅做非持有式互斥体占用探测，避免历史旧版或重试冲突与占用者相撞。
 	instanceMutex := SingleInstanceMutexName(opts.Identifier, opts.AppName)
 	if occupied, probeErr := probeNamedMutexOccupied(instanceMutex); probeErr != nil {
 		gate.Release()
@@ -321,20 +357,20 @@ func Run(opts Options) error {
 		log.Printf("kacha: 待回滚恢复前解析数据根互斥量标识失败: %v", mutexNameErr)
 		os.Exit(6)
 	}
-	if occupied, probeErr := probeNamedMutexOccupied(rootMutex); probeErr != nil || occupied {
+	if occupied, probeErr := probeNamedMutexOccupied(rootMutex); probeErr != nil {
 		gate.Release()
-		log.Printf("kacha: 待回滚恢复前探测到目标数据根互斥量 %s 已被占用，拒绝并发恢复（err=%v）", rootMutex, probeErr)
+		log.Printf("kacha: 待回滚恢复前探测目标数据根互斥量 %s 失败: %v", rootMutex, probeErr)
+		os.Exit(5)
+	} else if occupied {
+		gate.Release()
+		log.Printf("kacha: 待回滚恢复前探测到目标数据根互斥量 %s 已被占用，拒绝并发恢复", rootMutex)
 		os.Exit(6)
 	}
 
-	// 不调用 RequestSingleInstanceLock、不持有两把正式 named mutex，仅持启动门进入 App.Run() 让框架完成恢复。
-	formalAdmitted := false
+	// 不调用 RequestSingleInstanceLock、不持有两把正式 named mutex，仅持启动门进入 App.Run() 让框架自行原子判定与恢复。
+	// 若框架未在 judgeUpdatedStart 中恢复退出而落入 WhenReady，补执行完整正式准入（fail-closed）后建首窗再放门。
 	mygo.App.WhenReady(func() {
 		defer gate.Release()
-		if formalAdmitted {
-			return
-		}
-		// 兜底：框架未在 judgeUpdatedStart 中恢复退出而落入 WhenReady 时，补执行完整正式准入（fail-closed）。
 		if current, imgErr := startupgate.RunningImageCurrent(); imgErr != nil || !current {
 			gate.Release()
 			if imgErr != nil {
@@ -343,34 +379,38 @@ func Run(opts Options) error {
 			}
 			os.Exit(0)
 		}
-		instanceGuard, acquired, guardErr := AcquireSingleInstanceGuard(opts.Identifier, opts.AppName)
+		_, acquired, nativeStarted, guardErr := acquireSingleInstanceGuard(opts.Identifier, opts.AppName)
 		if guardErr != nil {
-			gate.Release()
+			if !nativeStarted {
+				gate.Release()
+			}
 			log.Printf("kacha: 待回滚兜底单实例互斥保护不可用: %v", guardErr)
 			os.Exit(5)
 		}
 		if !acquired {
-			gate.Release()
+			if !nativeStarted {
+				gate.Release()
+			}
 			os.Exit(0)
 		}
-		root, statePath, rootGuard, rootErr := acquireStartupDataRootRetry(userDataDir, defaultRoot)
-		if rootErr != nil {
-			_ = instanceGuard.Release()
-			log.Printf("kacha: 待回滚兜底数据根获取失败，拒绝并发写入: %v", rootErr)
+		fbPlan, fbStatePath, fbRootGuard, fbErr := lockStartupDataRootRetry(userDataDir, defaultRoot)
+		if fbErr != nil {
+			// 与分支 A 一致：原生监听已开启时持门至进程退出，由 OS 一次性释放全部锁。
+			log.Printf("kacha: 待回滚兜底数据根获取失败，拒绝并发写入: %v", fbErr)
 			os.Exit(6)
 		}
-		bindRootGuard(root, statePath, rootGuard)
-		formalAdmitted = true
+		if commitErr := fbPlan.Commit(); commitErr != nil {
+			log.Printf("kacha: 待回滚兜底持久化数据根失败: %v", commitErr)
+			os.Exit(6)
+		}
+		bindRootGuard(fbPlan.Root, fbRootGuard)
 		if opts.OnReady != nil {
-			if err := opts.OnReady(root, statePath); err != nil {
+			if err := opts.OnReady(fbPlan.Root, fbStatePath); err != nil {
 				log.Printf("kacha: 待回滚兜底启动就绪处理失败: %v", err)
 				os.Exit(7)
 			}
 		}
 	})
 
-	if err := mygo.App.Run(); err != nil {
-		return err
-	}
-	return nil
+	return mygo.App.Run()
 }

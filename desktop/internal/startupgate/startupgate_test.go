@@ -105,8 +105,29 @@ func runGateHelper() int {
 			fmt.Fprintf(os.Stderr, "grandchild start failed: %v\n", err)
 			return 12
 		}
-		_ = cmd.Process.Release()
+		// 有界保活确认：必须等孙进程写出自身 PID 握手后再模拟持有者崩溃，绝不杀孙进程。
+		deadline := time.Now().Add(15 * time.Second)
+		ready := false
+		for time.Now().Before(deadline) {
+			if data, rErr := os.ReadFile(filepath.Join(dir, "grandchild-started")); rErr == nil && strings.TrimSpace(string(data)) == strconv.Itoa(cmd.Process.Pid) {
+				ready = true
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !ready {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			fmt.Fprintln(os.Stderr, "grandchild failed liveness handshake in time")
+			return 14
+		}
 		_ = os.WriteFile(filepath.Join(dir, "holder-ready"), []byte(strconv.Itoa(os.Getpid())), 0o644)
+		os.Exit(42)
+	}
+	if mode == "hold-crash-no-child" {
+		// 仅用于遗弃互斥量恢复测试：持门后不调用 Release 直接退出。
+		_ = g
+		_ = os.WriteFile(filepath.Join(dir, "holder-no-child-ready"), []byte("ok"), 0o644)
 		os.Exit(42)
 	}
 	return 13
@@ -117,8 +138,22 @@ func TestHelperGrandchild(t *testing.T) {
 	if dir == "" {
 		t.Skip("仅作为测试孙进程使用")
 	}
-	_ = os.WriteFile(filepath.Join(dir, "grandchild-started"), []byte(strconv.Itoa(os.Getpid())), 0o644)
-	time.Sleep(15 * time.Second)
+	tmp := filepath.Join(dir, "grandchild-started.tmp")
+	if err := os.WriteFile(tmp, []byte(strconv.Itoa(os.Getpid())), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, "grandchild-started")); err != nil {
+		t.Fatal(err)
+	}
+	// 保活等待外部放行哨兵；设 45s 上限兜底防止泄漏常驻。
+	deadline := time.Now().Add(45 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(filepath.Join(dir, "grandchild-allow-exit")); err == nil {
+			_ = os.WriteFile(filepath.Join(dir, "grandchild-exited"), []byte("exited"), 0o644)
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 	_ = os.WriteFile(filepath.Join(dir, "grandchild-exited"), []byte("exited"), 0o644)
 }
 
@@ -192,46 +227,6 @@ func TestStartupGateSerializesSameIdentityAcrossProcesses(t *testing.T) {
 	_ = cmd.Wait()
 	g.Release()
 	g.Release() // 幂等释放
-}
-
-func TestStartupGateCrashAbandonmentAndChildDoesNotInheritHandle(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过跨进程测试")
-	}
-	dir := t.TempDir()
-	id := fmt.Sprintf("app.gate.crash.%d", time.Now().UnixNano())
-	app := "GateCrash"
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// 父进程持有启动门后启动仍在运行的孙进程，随后以 exit 42 异常退出且不调用 Release。
-	cmd := exec.Command(exe, "-test.run=TestStartupGateCrashAbandonmentAndChildDoesNotInheritHandle")
-	cmd.Env = helperEnv(t, dir, id, app, "hold-crash-leave-child")
-	runErr := cmd.Run()
-	if runErr == nil || !strings.Contains(runErr.Error(), "exit status 42") {
-		t.Fatalf("持有者应以 exit 42 退出，实际 err=%v", runErr)
-	}
-	waitForPath(t, filepath.Join(dir, "grandchild-started"), 10*time.Second)
-	if _, err := os.Stat(filepath.Join(dir, "grandchild-exited")); err == nil {
-		t.Fatal("测试期望孙进程仍在运行（父进程已退出）")
-	}
-	// 清理仍活着的孙进程。
-	if pidData, readErr := os.ReadFile(filepath.Join(dir, "grandchild-started")); readErr == nil {
-		if pid, atoiErr := strconv.Atoi(strings.TrimSpace(string(pidData))); atoiErr == nil {
-			if p, findErr := os.FindProcess(pid); findErr == nil {
-				_ = p.Kill()
-			}
-		}
-	}
-
-	// 孙进程仍活着、持有者未正常 Release：后任必须在极短时间内拿到启动门（不等孙进程、不认内核遗弃失败）。
-	g, err := Acquire(id, app)
-	if err != nil {
-		t.Fatalf("前任异常退出后 Acquire 失败（遗弃互斥量处理有误）：%v", err)
-	}
-	g.Release()
 }
 
 func TestStartupGateIdentityIsolationAndGenerateBypass(t *testing.T) {

@@ -10,7 +10,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func TestIsPendingRollbackRespectsHeldStartedLock(t *testing.T) {
+func TestReadRollbackMarkNeverProbesOrLocksStartedLock(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -38,8 +38,9 @@ func TestIsPendingRollbackRespectsHeldStartedLock(t *testing.T) {
 	}
 	defer windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, &ol)
 
-	// started.lock 正被首启进程持有（首启仍存活）→ 不判为待回滚，走分支 A 转发拒启。
-	if IsPendingRollback("1.6.0", false) {
-		t.Fatal("started.lock 仍被存活首启持有时不得判为待回滚")
+	// started.lock 即使被存活首启持有，准入模块也不再自行探测它：
+	// 版本匹配且 started 已置位时一律交给无正式锁分支，由框架在 App.Run 内原子判定 started.lock。
+	if got := readRollbackMark("1.6.0", false); got != markPendingRollback {
+		t.Fatalf("started=true 且版本匹配时 readRollbackMark 应为 markPendingRollback（不探测 started.lock），实际 %v", got)
 	}
 }
