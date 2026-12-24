@@ -18,6 +18,7 @@ import (
 	"github.com/qinyuanj/kacha/desktop/internal/dataroot"
 	"github.com/qinyuanj/kacha/desktop/internal/diagnostics"
 	"github.com/qinyuanj/kacha/desktop/internal/startupadmission"
+	"github.com/qinyuanj/kacha/desktop/internal/startupgate"
 	"github.com/qinyuanj/kacha/desktop/internal/updateservice"
 )
 
@@ -135,30 +136,18 @@ func runWithMyGoAppLifecycle() {
 		})
 	}
 
-	// 进入 App.Run() 后第一时刻（WhenReady 第一个回调，先于 startupadmission 的内部 WhenReady）直接观察回滚目录状态，
-	// 不需要等进程退出后事后推断。用公开 mygo.App.WhenReady 监听顺序完成。
-	if entryObserve := os.Getenv("PROBE_ENTRY_OBSERVE_FILE"); entryObserve != "" {
-		mygo.App.WhenReady(func() {
-			prevDir := filepath.Join(installDir, ".mygo-previous")
-			markBytes, _ := os.ReadFile(filepath.Join(prevDir, "update"))
-			prevExists := false
-			if _, err := os.Stat(prevDir); err == nil {
-				prevExists = true
-			}
-			oldDirs, _ := filepath.Glob(filepath.Join(installDir, ".mygo-previous.old-*"))
-			payload, _ := json.Marshal(map[string]any{
-				"pid":         os.Getpid(),
-				"version":     current,
-				"prev_exists": prevExists,
-				"old_dirs":    len(oldDirs),
-				"mark":        string(markBytes),
-			})
-			_ = atomicWriteFile(entryObserve, payload)
-		})
-	}
-
 	if beforeGate := os.Getenv("PROBE_BEFORE_GATE_FILE"); beforeGate != "" {
-		_ = atomicWriteFile(beforeGate, []byte(fmt.Sprint(os.Getpid())))
+		if err := atomicWriteFile(beforeGate, []byte(fmt.Sprint(os.Getpid()))); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+	}
+	// 拒启不运行 WhenReady；先独立排队，记录取得生产门的当下，再走正式准入。
+	if entryObserve := os.Getenv("PROBE_ENTRY_OBSERVE_FILE"); entryObserve != "" {
+		if err := observeStartupGate(identifier, instanceName, installDir, entryObserve); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
 	}
 	if barrier := os.Getenv("PROBE_START_BARRIER"); barrier != "" {
 		deadline := time.Now().Add(20 * time.Second)
@@ -375,6 +364,23 @@ func runLegacyNoGateLifecycle(mode string) {
 	if err := mygo.App.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "legacy App.Run: %v\n", err)
 		os.Exit(3)
+	}
+}
+
+func observeStartupGate(identifier, name, installDir, output string) error {
+	gate, err := startupgate.Acquire(identifier, name)
+	if err != nil {
+		return err
+	}
+	defer gate.Release()
+	_, err = os.Stat(filepath.Join(installDir, ".mygo-previous"))
+	switch {
+	case err == nil:
+		return atomicWriteFile(output, []byte("present"))
+	case os.IsNotExist(err):
+		return atomicWriteFile(output, []byte("absent"))
+	default:
+		return err
 	}
 }
 

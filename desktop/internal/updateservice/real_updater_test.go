@@ -2253,7 +2253,7 @@ func TestRealMyGoUpdaterStaleBadCandidateCannotUsurpRestoredVersionAfterRollback
 
 // TestRealMyGoUpdaterStartupGateCoversFirstWindowConfirmation 加固验证 Major ②：
 // - B 必须先写 before-gate 握手文件，测试确认 B 已抵达门前后再验证 A 持门期间 B 未进门；
-// - B 若在拿到门后进入 App.Run() 的 WhenReady，第一时间记录当下 .mygo-previous 是否已移走（不在 B 退出后事后查）；
+// - B 获取同一把门后、执行正式准入前，必须记录当下 .mygo-previous 已移走；
 // 同时持续监控 A 建窗前不被并发启动触发回滚，确认后 B 再进入并按被拒二次实例退出 0。
 func TestRealMyGoUpdaterStartupGateCoversFirstWindowConfirmation(t *testing.T) {
 	ensureRealProbeBuilt(t)
@@ -2295,7 +2295,7 @@ func TestRealMyGoUpdaterStartupGateCoversFirstWindowConfirmation(t *testing.T) {
 			aURLFile := filepath.Join(work, "a-url.json")
 			aShownFile := filepath.Join(work, "a-shown.json")
 			bBeforeGate := filepath.Join(work, "b-before-gate")
-			bEntryObserve := filepath.Join(work, "b-entry-observe.json")
+			bEntryObserve := filepath.Join(work, "b-entry-observe")
 
 			baseEnv := probeBaseEnv(work, tc.longTemp,
 				"PROBE_APP_RUN=1",
@@ -2366,7 +2366,7 @@ func TestRealMyGoUpdaterStartupGateCoversFirstWindowConfirmation(t *testing.T) {
 			}
 			if _, err := os.Stat(bEntryObserve); !os.IsNotExist(err) {
 				close(stopMonitor)
-				t.Fatalf("A 持门建窗前 B 不应已进入 App.Run() WhenReady，但观察到 entry-observe：%v", err)
+				t.Fatalf("A 持门建窗前 B 不应已获得启动门，stat err=%v", err)
 			}
 			select {
 			case msg := <-rollbackObserved:
@@ -2383,14 +2383,8 @@ func TestRealMyGoUpdaterStartupGateCoversFirstWindowConfirmation(t *testing.T) {
 			if err := bLc.wait(25 * time.Second); err != nil || bLc.waitErr != nil {
 				t.Fatalf("A 首窗确认释放启动门后，B 应按被拒二次启动退出 0：err=%v waitErr=%v stderr=%s", err, bLc.waitErr, bLc.stderrText())
 			}
-			// 若 B 曾进入 WhenReady（例如回归成 App.Run 后才拒启），它进入当下记录的 prev_exists 必须为 false（已移走）。
-			if raw, err := os.ReadFile(bEntryObserve); err == nil {
-				var obs struct {
-					PrevExists bool `json:"prev_exists"`
-				}
-				if json.Unmarshal(raw, &obs) != nil || obs.PrevExists {
-					t.Fatalf("B 进入 App.Run() 当下观察到 .mygo-previous 尚未移走（提前放门或确认未完成）：%s", string(raw))
-				}
+			if raw := mustReadFile(t, bEntryObserve); string(raw) != "absent" {
+				t.Fatalf("B 获得启动门当下 .mygo-previous 应已移走，观测值：%q", raw)
 			}
 
 			waitForProbe(t, 20*time.Second, "A 完成首窗展示且 .mygo-previous 已移走", func() bool {
