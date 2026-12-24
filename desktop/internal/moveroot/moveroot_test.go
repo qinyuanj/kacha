@@ -36,3 +36,55 @@ func TestMigrateAndGuards(t *testing.T) {
 		t.Fatalf("migrated file = %q, %v", got, err)
 	}
 }
+
+func TestMigrateLockTargetLifecycle(t *testing.T) {
+	src := t.TempDir()
+	_ = os.WriteFile(filepath.Join(src, "a.txt"), []byte("payload"), 0o644)
+	statePath := filepath.Join(t.TempDir(), "shell-state.json")
+	dst := filepath.Join(t.TempDir(), "target")
+
+	var lockedDst string
+	lockCalls, unlocks := 0, 0
+	release := func() error { unlocks++; return nil }
+	opts := &Options{
+		LockTarget: func(gotDst string) (func() error, error) {
+			lockCalls++
+			lockedDst = gotDst
+			return release, nil
+		},
+	}
+
+	// 校验失败（同根、非空）时不占用目标锁，保持原有错误分类。
+	if _, err := Migrate(src, src, statePath, opts); KindOf(err) != KindSameRoot {
+		t.Fatalf("same root = %v", err)
+	}
+	if lockCalls != 0 {
+		t.Fatalf("sameRoot 校验失败前不应锁定目标，实际 LockTarget 调用 %d 次", lockCalls)
+	}
+
+	// 成功时目标锁所有权随 Report 移交调用方，Migrate 内部不得自行释放。
+	rep, err := Migrate(src, dst, statePath, opts)
+	if err != nil {
+		t.Fatalf("Migrate success = %v", err)
+	}
+	if lockCalls != 1 || lockedDst != rep.Target {
+		t.Fatalf("LockTarget dst = %q (calls=%d), want rep.Target %q", lockedDst, lockCalls, rep.Target)
+	}
+	if unlocks != 0 {
+		t.Fatalf("Migrate 成功后不应释放已移交的目标锁，unlocks=%d", unlocks)
+	}
+	if err := release(); err != nil || unlocks != 1 {
+		t.Fatalf("caller release = %v (unlocks=%d)", err, unlocks)
+	}
+
+	// 锁定后中途失败（此处让 Remember 的 statePath 父路径是文件）必须释放目标锁。
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	_ = os.WriteFile(blocker, []byte("not a dir"), 0o644)
+	badState := filepath.Join(blocker, "shell-state.json")
+	if _, err := Migrate(src, filepath.Join(t.TempDir(), "dst2"), badState, opts); err == nil {
+		t.Fatal("expected Remember failure")
+	}
+	if lockCalls != 2 || unlocks != 2 {
+		t.Fatalf("失败迁移后必须释放目标锁: lockCalls=%d unlocks=%d, want 2/2", lockCalls, unlocks)
+	}
+}

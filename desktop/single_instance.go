@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"log"
 	"os"
 	"sync"
@@ -47,7 +48,6 @@ func resolveAppIdentity() (identifier, name string) {
 }
 
 type singleInstanceGuard struct {
-	name string
 	once sync.Once
 	drop func() error
 }
@@ -66,31 +66,46 @@ func (g *singleInstanceGuard) Release() error {
 	return err
 }
 
-// acquireSingleInstanceGuard 先执行 MyGo 原生单实例锁（常规路径下保留跨版转发与窗口激活），
-// 取得后再追加当前用户会话级 Windows named mutex，兜底长 TEMP 路径下的 fail-open。
-// 命中已存在互斥量时记录诊断日志并返回 false，调用方应直接退出、不初始化或打开数据根。
-func acquireSingleInstanceGuard(identifier, name string) (*singleInstanceGuard, bool) {
+// acquireSingleInstanceGuard 先执行 MyGo 原生单实例锁（常规路径下保留同身份转发与窗口激活），
+// 取得后再追加当前用户会话级 Windows named mutex，兜底长 TEMP 路径下的原生 fail-open。
+// 返回三元组 (guard, acquired, err)：
+//   - 命中已存在实例（原生已转发或身份 mutex 已存在）：(nil, false, nil)，调用方直接退出、不打开数据根；
+//   - 平台 mutex 未知错误或缺少有效句柄：(nil, false, err)，调用方必须明确失败退出，绝不无保护继续。
+func acquireSingleInstanceGuard(identifier, name string) (*singleInstanceGuard, bool, error) {
 	if !mygo.App.RequestSingleInstanceLock() {
-		return nil, false
+		return nil, false, nil
 	}
 	if os.Getenv("MYGO_GENERATE") != "" {
-		return &singleInstanceGuard{}, true
+		return &singleInstanceGuard{}, true, nil
 	}
 	mutexName := singleInstanceMutexName(identifier, name)
-	drop, alreadyExists, err := acquirePlatformSingleInstanceMutex(mutexName)
-	if alreadyExists {
-		log.Printf("kacha: 检测到当前用户会话已有实例运行（单实例互斥量 %s 已存在），跳过数据根初始化并直接退出", mutexName)
-		return nil, false
-	}
+	guard, acquired, err := acquireIdentityMutex(mutexName, acquirePlatformSingleInstanceMutex)
 	if err != nil {
 		log.Printf("kacha: 创建单实例互斥量 %s 失败: %v", mutexName, err)
-		return &singleInstanceGuard{name: mutexName}, true
+		return nil, false, err
 	}
-	guard := &singleInstanceGuard{name: mutexName, drop: drop}
+	if !acquired {
+		log.Printf("kacha: 检测到当前用户会话已有实例运行（单实例互斥量 %s 已存在），跳过数据根初始化并直接退出", mutexName)
+		return nil, false, nil
+	}
 	mygo.App.OnQuit(func() {
 		if err := guard.Release(); err != nil {
 			log.Printf("kacha: 退出时释放单实例互斥量 %s 失败: %v", mutexName, err)
 		}
 	})
-	return guard, true
+	return guard, true, nil
+}
+
+func acquireIdentityMutex(mutexName string, acquire func(string) (func() error, bool, error)) (*singleInstanceGuard, bool, error) {
+	drop, alreadyExists, err := acquire(mutexName)
+	if err != nil {
+		return nil, false, fmt.Errorf("互斥量 %s 申请失败: %w", mutexName, err)
+	}
+	if alreadyExists {
+		return nil, false, nil
+	}
+	if drop == nil {
+		return nil, false, fmt.Errorf("互斥量 %s 未返回有效释放句柄", mutexName)
+	}
+	return &singleInstanceGuard{drop: drop}, true, nil
 }

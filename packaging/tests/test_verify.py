@@ -375,6 +375,48 @@ class MyGoVersionGateTest(unittest.TestCase):
                     mutate(root)
                     self.assertNotEqual(mygo_version_problems(root), [], f"{name} 漂移未被检出")
 
+    def test_non_object_or_non_dict_json_is_reported_without_attribute_error(self):
+        mutations = {
+            "package_top_list": (Path("client/package.json"), "[]"),
+            "package_top_null": (Path("client/package.json"), "null"),
+            "package_top_string": (Path("client/package.json"), '"1.0.0-beta.15"'),
+            "package_deps_list": (Path("client/package.json"), '{"dependencies": ["mygo-runtime"]}'),
+            "package_deps_string": (Path("client/package.json"), '{"dependencies": "1.0.0-beta.15"}'),
+            "lock_top_list": (Path("client/package-lock.json"), "[1, 2]"),
+            "lock_top_null": (Path("client/package-lock.json"), "null"),
+            "lock_packages_list": (Path("client/package-lock.json"), '{"packages": []}'),
+            "lock_entry_string": (
+                Path("client/package-lock.json"),
+                '{"packages": {"node_modules/mygo-runtime": "1.0.0-beta.15"}}',
+            ),
+        }
+        for name, (relative, raw) in mutations.items():
+            with self.subTest(case=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    write_mygo_version_files(root)
+                    (root / relative).write_text(raw, encoding="utf-8")
+                    problems = mygo_version_problems(root)
+                    self.assertNotEqual(problems, [], f"{name} 非对象 JSON 未被检出")
+
+    def test_preflight_non_object_json_returns_2_without_traceback(self):
+        for relative in (Path("client/package.json"), Path("client/package-lock.json")):
+            with self.subTest(relative=str(relative)):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    write_mygo_version_files(root)
+                    (root / relative).write_text("[]", encoding="utf-8")
+                    with (
+                        mock.patch.object(verify, "ROOT", root),
+                        mock.patch.object(verify, "integrity_problems", return_value=[]),
+                        mock.patch.object(verify, "tracked_tree_preflight", return_value=0),
+                        mock.patch("subprocess.run", side_effect=AssertionError("预检失败时不应启动任何子进程")),
+                        mock.patch("sys.stdout", new_callable=io.StringIO),
+                        mock.patch("sys.stderr", new_callable=io.StringIO) as stderr,
+                    ):
+                        self.assertEqual(main(["--preflight"]), 2)
+                    self.assertIn("MyGo 跨文件版本一致性预检失败", stderr.getvalue())
+
     def test_preflight_stops_build_before_any_command_on_drift(self):
         for argv in ([], ["--tasks", "packaging"], ["--tasks", "build", "--preflight"]):
             with self.subTest(argv=argv):

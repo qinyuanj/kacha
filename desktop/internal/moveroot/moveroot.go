@@ -50,8 +50,9 @@ type Progress struct {
 }
 
 type Options struct {
-	Progress  func(Progress)
-	Cancelled func() bool
+	Progress   func(Progress)
+	Cancelled  func() bool
+	LockTarget func(dst string) (unlock func() error, err error)
 }
 
 type Report struct {
@@ -76,6 +77,19 @@ func Migrate(source, target, statePath string, opts *Options) (Report, error) {
 	if err := ensureEmpty(dst); err != nil {
 		return Report{}, err
 	}
+	keepTargetLock := false
+	if opts.LockTarget != nil {
+		unlock, lockErr := opts.LockTarget(dst)
+		if lockErr != nil {
+			return Report{}, lockErr
+		}
+		defer func() {
+			// 成功时锁所有权随 Report 移交调用方（用于切换后继续持有），失败时在这里释放。
+			if !keepTargetLock && unlock != nil {
+				_ = unlock()
+			}
+		}()
+	}
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return Report{}, fail(KindInvalid, "建不了目标目录 %s: %v", dst, err)
 	}
@@ -99,6 +113,7 @@ func Migrate(source, target, statePath string, opts *Options) (Report, error) {
 		cleanup(dst)
 		return Report{}, fail(KindFailed, "写数据根记录失败：%v", err)
 	}
+	keepTargetLock = true
 	return report, nil
 }
 

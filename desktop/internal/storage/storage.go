@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"errors"
+	"log"
 	"sync"
 
 	"github.com/egoist/mygo"
@@ -74,16 +76,41 @@ func (s *Service) Move(target string) Outcome {
 	}
 
 	source := s.roots.Current()
+	var (
+		targetGuard *dataroot.RootGuard
+		adopted     bool
+	)
+	defer func() {
+		if !adopted && targetGuard != nil {
+			_ = targetGuard.Release()
+		}
+	}()
 	report, err := moveroot.Migrate(source, target, s.statePath, &moveroot.Options{
 		Progress: func(p moveroot.Progress) {
 			s.mu.Lock()
 			s.done, s.total = p.Done, p.Total
 			s.mu.Unlock()
 		},
+		LockTarget: func(dst string) (func() error, error) {
+			g, lockErr := dataroot.AcquireRootGuard(dst)
+			if lockErr != nil {
+				return nil, lockErr
+			}
+			targetGuard = g
+			return g.Release, nil
+		},
 	})
 	if err != nil {
+		if errors.Is(err, dataroot.ErrRootOccupied) {
+			return Outcome{Kind: "busy", Message: err.Error() + "；请等对方退出后再迁移，或换一个目标位置"}
+		}
 		return Outcome{Kind: moveroot.KindOf(err), Message: err.Error()}
 	}
-	s.roots.Switch(report.Target)
+	// 先原子换入新根与新根锁，再释放旧根锁：新根全程受锁保护，失败时旧根锁从未中断。
+	prev := s.roots.SwitchGuarded(report.Target, targetGuard)
+	adopted = true
+	if err := prev.Release(); err != nil {
+		log.Printf("kacha: 释放旧数据根写保护锁失败: %v", err)
+	}
 	return Outcome{OK: true, Root: report.Target, Files: report.Files, Bytes: report.Bytes}
 }

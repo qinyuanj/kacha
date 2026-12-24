@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -19,6 +20,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/qinyuanj/kacha/desktop/internal/dataroot"
+	"github.com/qinyuanj/kacha/desktop/internal/storage"
 )
 
 const (
@@ -116,7 +119,11 @@ func runSingleInstanceSubprocessHelper() int {
 	dataOpenedFile := os.Getenv(testSingleInstanceDataEnv)
 
 	mygo.App.SetName(name)
-	guard, acquired := acquireSingleInstanceGuard(identifier, mygo.App.Name())
+	guard, acquired, guardErr := acquireSingleInstanceGuard(identifier, mygo.App.Name())
+	if guardErr != nil {
+		log.Printf("helper identity mutex failed: %v", guardErr)
+		return 5
+	}
 	if !acquired {
 		return 0
 	}
@@ -124,9 +131,22 @@ func runSingleInstanceSubprocessHelper() int {
 		_ = guard.Release()
 	}()
 
-	// 只有取得单实例锁后才模拟打开数据根。
+	// 与 main 启动一致：先解析实际数据根并取得实际根跨进程写锁，再允许打开数据根。
+	_, rootGuard, rootErr := acquireStartupDataRoot()
+	if rootErr != nil {
+		log.Printf("helper data root lock failed: %v", rootErr)
+		return 6
+	}
+	mygo.App.OnQuit(func() {
+		_ = rootGuard.Release()
+	})
+	defer func() {
+		_ = rootGuard.Release()
+	}()
+
+	// 只有取得身份锁与实际数据根锁后才模拟打开数据根（标记原子发布）。
 	if dataOpenedFile != "" {
-		if err := os.WriteFile(dataOpenedFile, []byte("opened"), 0o644); err != nil {
+		if err := writeTestMarker(dataOpenedFile, "opened"); err != nil {
 			log.Printf("helper write data marker failed: %v", err)
 			return 2
 		}
@@ -135,7 +155,7 @@ func runSingleInstanceSubprocessHelper() int {
 	if mode == "once" {
 		mygo.App.WhenReady(func() {
 			if readyFile != "" {
-				_ = os.WriteFile(readyFile, []byte("ready"), 0o644)
+				_ = writeTestMarker(readyFile, "ready")
 			}
 			mygo.App.Quit()
 		})
@@ -148,7 +168,7 @@ func runSingleInstanceSubprocessHelper() int {
 
 	if activatedFile != "" {
 		mygo.App.OnSecondInstance(func(args []string, _ string) {
-			_ = os.WriteFile(activatedFile, []byte(strings.Join(args, "\n")), 0o644)
+			_ = writeTestMarker(activatedFile, strings.Join(args, "\n"))
 			if mode == "short-primary" {
 				mygo.App.Quit()
 			}
@@ -158,7 +178,7 @@ func runSingleInstanceSubprocessHelper() int {
 	if quitFiredFile != "" {
 		// 注册在 acquireSingleInstanceGuard 之后：当此处执行时，named mutex 应已在退出回调中释放。
 		mygo.App.OnQuit(func() {
-			_ = os.WriteFile(quitFiredFile, []byte("quit-fired"), 0o644)
+			_ = writeTestMarker(quitFiredFile, "quit-fired")
 			if allowExitFile != "" {
 				// 兜底超时仅防测试崩溃后永久悬挂；父进程清理会写 allowExit，且会显式断言首实例在放行前未退出。
 				deadline := time.Now().Add(45 * time.Second)
@@ -174,7 +194,7 @@ func runSingleInstanceSubprocessHelper() int {
 
 	mygo.App.WhenReady(func() {
 		if readyFile != "" {
-			_ = os.WriteFile(readyFile, []byte("ready"), 0o644)
+			_ = writeTestMarker(readyFile, "ready")
 		}
 		if triggerQuitFile != "" {
 			go func() {
@@ -196,6 +216,28 @@ func runSingleInstanceSubprocessHelper() int {
 		return 4
 	}
 	return 0
+}
+
+// writeTestMarker 先写临时文件再原子改名发布：Stat 到目标路径时内容必然完整，
+// 消除「Stat 到已创建但尚未写完的文件，ReadFile 读到空/半截内容」的发布竞态。
+func writeTestMarker(path, content string) error {
+	if path == "" {
+		return nil
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".marker-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.WriteString(content); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
 }
 
 func testShortPathWin(dir string) string {
@@ -300,46 +342,29 @@ func waitForStderr(t *testing.T, stderr *lockedBuffer, substr string, timeout ti
 	t.Fatalf("等待 stderr 包含 %q 超时 (%v)，实际 stderr:\n%s", substr, timeout, stderr.String())
 }
 
-func TestSingleInstanceMutexNameRule(t *testing.T) {
-	sum := sha256.Sum256([]byte("app.kacha.desktop\nKacha"))
-	want := "Local\\kacha-single-instance-" + hex.EncodeToString(sum[:8])
-	got := singleInstanceMutexName(appIdentifier, appName)
-	if got != want {
-		t.Fatalf("singleInstanceMutexName = %q, want %q", got, want)
-	}
-	if !strings.HasPrefix(got, "Local\\kacha-single-instance-") {
-		t.Fatalf("missing Local prefix: %q", got)
-	}
-	suffix := strings.TrimPrefix(got, "Local\\kacha-single-instance-")
-	if len(suffix) != 16 {
-		t.Fatalf("hash suffix len = %d, want 16 (%q)", len(suffix), suffix)
-	}
-	other := singleInstanceMutexName("app.kacha.other", appName)
-	if other == got {
-		t.Fatalf("different identifier collided: %q", other)
-	}
-}
-
 func TestSingleInstanceIdentitySeparatesDevAndProd(t *testing.T) {
-	prodID, prodName := singleInstanceIdentity("Kacha")
-	if prodID != "app.kacha.desktop" || prodName != "Kacha" {
-		t.Fatalf("prod identity = (%q, %q), want (app.kacha.desktop, Kacha)", prodID, prodName)
+	cases := []struct {
+		bundledName string
+		wantID      string
+		wantName    string
+		wantMutex   string
+	}{
+		// 正式版与 mygo build -debug（打包名均为 "Kacha"）及未打包运行时（如 exe 名 "desktop"）都归既定正式互斥量。
+		{"Kacha", "app.kacha.desktop", "Kacha", `Local\kacha-single-instance-7c3f6f5d5ce460f7`},
+		{"desktop", "app.kacha.desktop", "Kacha", `Local\kacha-single-instance-7c3f6f5d5ce460f7`},
+		// mygo dev 开发版保持独立标识与名称。
+		{"Kacha Dev", "app.kacha.desktop.dev", "Kacha Dev", `Local\kacha-single-instance-9f26a6463ffa5d35`},
 	}
-	// mygo build -debug 保留正式打包名 "Kacha"（尽管 mygo.IsDev() 为 true），必须仍归正式互斥量。
-	if debugBuildID, debugBuildName := singleInstanceIdentity("Kacha"); debugBuildID != prodID || debugBuildName != prodName {
-		t.Fatalf("mygo build -debug identity drifted: (%q, %q)", debugBuildID, debugBuildName)
-	}
-	devID, devName := singleInstanceIdentity("Kacha Dev")
-	if devID != "app.kacha.desktop.dev" || devName != "Kacha Dev" {
-		t.Fatalf("dev identity = (%q, %q), want (app.kacha.desktop.dev, Kacha Dev)", devID, devName)
-	}
-	prodMutex := singleInstanceMutexName(prodID, prodName)
-	if prodMutex != `Local\kacha-single-instance-7c3f6f5d5ce460f7` {
-		t.Fatalf("prod mutex = %q, want Local\\kacha-single-instance-7c3f6f5d5ce460f7", prodMutex)
-	}
-	devMutex := singleInstanceMutexName(devID, devName)
-	if devMutex != `Local\kacha-single-instance-9f26a6463ffa5d35` || devMutex == prodMutex {
-		t.Fatalf("dev mutex = %q, want Local\\kacha-single-instance-9f26a6463ffa5d35 (and != prod)", devMutex)
+	for _, tc := range cases {
+		t.Run(tc.bundledName, func(t *testing.T) {
+			gotID, gotName := singleInstanceIdentity(tc.bundledName)
+			if gotID != tc.wantID || gotName != tc.wantName {
+				t.Fatalf("singleInstanceIdentity(%q) = (%q, %q), want (%q, %q)", tc.bundledName, gotID, gotName, tc.wantID, tc.wantName)
+			}
+			if gotMutex := singleInstanceMutexName(gotID, gotName); gotMutex != tc.wantMutex {
+				t.Fatalf("mutex = %q, want %q", gotMutex, tc.wantMutex)
+			}
+		})
 	}
 }
 
@@ -360,6 +385,20 @@ func TestResolveAppIdentityKeepsDevNameAndIsolatesUserData(t *testing.T) {
 	}
 	if prodUserData != filepath.Join(appData, "Kacha") {
 		t.Fatalf("prod PathUserData = %q, want %q", prodUserData, filepath.Join(appData, "Kacha"))
+	}
+
+	// 未打包运行时 App.Name() 为可执行文件名（如 "desktop"），必须 SetName 回正式名 "Kacha"。
+	mygo.App.SetName("desktop")
+	fallbackID, fallbackName := resolveAppIdentity()
+	if fallbackID != "app.kacha.desktop" || fallbackName != "Kacha" || mygo.App.Name() != "Kacha" {
+		t.Fatalf("unbundled resolve = (%q, %q), App.Name=%q, want fallback SetName to Kacha", fallbackID, fallbackName, mygo.App.Name())
+	}
+	fallbackUserData, err := mygo.App.Path(mygo.PathUserData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fallbackUserData != prodUserData {
+		t.Fatalf("unbundled fallback PathUserData = %q, want prod %q", fallbackUserData, prodUserData)
 	}
 
 	mygo.App.SetName("Kacha Dev")
@@ -408,7 +447,7 @@ func TestSingleInstanceMutexIdempotentRelease(t *testing.T) {
 	if err1 != nil || exists1 || drop1 == nil {
 		t.Fatalf("first acquire = (drop=%v, exists=%v, err=%v), want acquired", drop1 != nil, exists1, err1)
 	}
-	guard1 := &singleInstanceGuard{name: name, drop: drop1}
+	guard1 := &singleInstanceGuard{drop: drop1}
 	defer func() { _ = guard1.Release() }()
 
 	_, exists2, err2 := acquirePlatformSingleInstanceMutex(name)
@@ -644,5 +683,185 @@ func TestSingleInstanceLongTempBlockedByNamedMutexAndReleasedOnQuit(t *testing.T
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatalf("long-temp primary did not exit after allowExit; stderr:\n%s", stderr1.String())
+	}
+}
+
+func TestSingleInstanceIdentityMutexFailsClosed(t *testing.T) {
+	const name = `Local\kacha-test-mutex-failclosed`
+	if g, acquired, err := acquireIdentityMutex(name, func(string) (func() error, bool, error) {
+		return nil, false, errors.New("simulated CreateMutex failure")
+	}); err == nil || acquired || g != nil {
+		t.Fatalf("unknown mutex error must fail closed: g=%v acquired=%v err=%v", g, acquired, err)
+	}
+	if g, acquired, err := acquireIdentityMutex(name, func(string) (func() error, bool, error) {
+		return nil, false, nil
+	}); err == nil || acquired || g != nil {
+		t.Fatalf("nil drop handle without error must fail closed: g=%v acquired=%v err=%v", g, acquired, err)
+	}
+	if g, acquired, err := acquireIdentityMutex(name, func(string) (func() error, bool, error) {
+		return nil, true, nil
+	}); err != nil || acquired || g != nil {
+		t.Fatalf("alreadyExists should be clean non-acquired duplicate: g=%v acquired=%v err=%v", g, acquired, err)
+	}
+	dropped := 0
+	g, acquired, err := acquireIdentityMutex(name, func(string) (func() error, bool, error) {
+		return func() error { dropped++; return nil }, false, nil
+	})
+	if err != nil || !acquired || g == nil {
+		t.Fatalf("successful acquire = (%v, %v, %v)", g, acquired, err)
+	}
+	_ = g.Release()
+	_ = g.Release()
+	if dropped != 1 {
+		t.Fatalf("guard Release must drop handle once, got %d", dropped)
+	}
+}
+
+func TestProdMigrateIntoDevDefaultRootBlocksLaterDevStartup(t *testing.T) {
+	prodSrc := t.TempDir()
+	_ = os.WriteFile(filepath.Join(prodSrc, "board.json"), []byte(`{"prod":true}`), 0o644)
+	roots := dataroot.NewRoots(prodSrc)
+	prodGuard, err := dataroot.AcquireRootGuard(prodSrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots.AttachGuard(prodGuard)
+	t.Cleanup(func() { _ = roots.ReleaseGuard() })
+	prodState := filepath.Join(t.TempDir(), "shell-state.json")
+	svc := storage.NewWithBusy(roots, prodState, nil)
+
+	// 尚不存在的开发默认数据根（%AppData%\Kacha Dev\data 的等价隔离临时路径）。
+	devAppData := t.TempDir()
+	devDefaultRoot := filepath.Join(devAppData, "Kacha Dev", "data")
+	if _, err := os.Stat(devDefaultRoot); !os.IsNotExist(err) {
+		t.Fatalf("dev default root must not exist yet: %v", err)
+	}
+
+	// 正式版迁移到尚不存在的开发默认根并切换。
+	o := svc.Move(devDefaultRoot)
+	if !o.OK || roots.Current() != devDefaultRoot {
+		t.Fatalf("prod Move into dev default root = %+v, current=%q", o, roots.Current())
+	}
+
+	// 后启动的开发版按自身数据根解析到同一 devDefaultRoot：取得实际根写锁时必须被拦截。
+	devState := dataroot.StatePath(filepath.Join(devAppData, "Kacha Dev"))
+	devResolved, err := dataroot.Resolve(devState, devDefaultRoot)
+	if err != nil || devResolved != devDefaultRoot {
+		t.Fatalf("dev Resolve = %q, %v", devResolved, err)
+	}
+	if _, err := dataroot.AcquireRootGuard(devResolved); !errors.Is(err, dataroot.ErrRootOccupied) {
+		t.Fatalf("dev startup must be blocked from writing prod-occupied root, err=%v", err)
+	}
+}
+
+func TestDifferentIdentitiesSharingActualRootAreMutuallyExcluded(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shortTemp, err := os.MkdirTemp("", "kr*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(shortTemp) })
+
+	appDataA := t.TempDir()
+	appDataB := t.TempDir()
+	nonce := time.Now().UnixNano()
+	nameA := fmt.Sprintf("KachaRootA%d", nonce%1_000_000)
+	nameB := fmt.Sprintf("KachaRootB%d", nonce%1_000_000)
+	idA := fmt.Sprintf("app.kacha.test.rootA.%d", nonce)
+	idB := fmt.Sprintf("app.kacha.test.rootB.%d", nonce)
+
+	sharedRoot := filepath.Join(appDataA, nameA, "data") // A 的默认实际数据根
+	if err := os.MkdirAll(sharedRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(sharedRoot, "sentinel.txt")
+	if err := os.WriteFile(sentinel, []byte("untouched"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// B 的不同身份 shell-state.json 显式指向同一个实际根（如迁移或自定义路径重合）。
+	stateB := dataroot.StatePath(filepath.Join(appDataB, nameB))
+	if err := dataroot.Remember(stateB, sharedRoot, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	coord := t.TempDir()
+	ready1 := filepath.Join(coord, "ready1")
+	data1 := filepath.Join(coord, "data1")
+	triggerQuit := filepath.Join(coord, "trigger-quit")
+	quitFired := filepath.Join(coord, "quit-fired")
+	allowExit := filepath.Join(coord, "allow-exit")
+
+	stderr1 := &lockedBuffer{}
+	done1 := startHelperProcess(t, exe, nil, buildIsolatedEnv(shortTemp, shortTemp, appDataA, map[string]string{
+		testSingleInstanceModeEnv:  "root-hold",
+		testSingleInstanceAppEnv:   nameA,
+		testSingleInstanceIDEnv:    idA,
+		testSingleInstanceReadyEnv: ready1,
+		testSingleInstanceDataEnv:  data1,
+		testSingleInstanceQuitEnv:  triggerQuit,
+		testSingleInstanceFiredEnv: quitFired,
+		testSingleInstanceExitEnv:  allowExit,
+	}), stderr1)
+	t.Cleanup(func() { _ = writeTestMarker(allowExit, "cleanup") })
+	waitForFile(t, ready1, 15*time.Second, done1, stderr1)
+	waitForFile(t, data1, 15*time.Second, done1, stderr1)
+
+	// B 持不同身份（原生锁与身份 mutex 均独立可通过），但解析到同一实际根，必须在打开数据根前明确失败。
+	data2 := filepath.Join(coord, "data2")
+	stderr2 := &lockedBuffer{}
+	err = runHelperProcess(exe, []string{"--cross-identity-root"}, buildIsolatedEnv(shortTemp, shortTemp, appDataB, map[string]string{
+		testSingleInstanceModeEnv: "once",
+		testSingleInstanceAppEnv:  nameB,
+		testSingleInstanceIDEnv:   idB,
+		testSingleInstanceDataEnv: data2,
+	}), stderr2)
+	if err == nil {
+		t.Fatalf("B sharing A's effective root must fail non-zero; stderr:\n%s", stderr2.String())
+	}
+	if _, statErr := os.Stat(data2); !os.IsNotExist(statErr) {
+		t.Fatalf("B 被实际根锁拦截后不应打开数据根: %v", statErr)
+	}
+	if !strings.Contains(stderr2.String(), "helper data root lock failed") {
+		t.Fatalf("B 应记录实际根占用诊断日志，实际 stderr:\n%s", stderr2.String())
+	}
+	if got, readErr := os.ReadFile(sentinel); readErr != nil || string(got) != "untouched" {
+		t.Fatalf("shared root sentinel modified: %q %v", got, readErr)
+	}
+
+	// A 退出后实际根锁释放，B 可正常启动同一实际根。
+	if err := writeTestMarker(triggerQuit, "quit"); err != nil {
+		t.Fatal(err)
+	}
+	waitForFile(t, quitFired, 15*time.Second, done1, stderr1)
+	if err := writeTestMarker(allowExit, "go"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done1.done:
+		if done1.waitErr != nil {
+			t.Fatalf("A exited with error: %v", done1.waitErr)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatalf("A did not exit in time; stderr:\n%s", stderr1.String())
+	}
+
+	data3 := filepath.Join(coord, "data3")
+	ready3 := filepath.Join(coord, "ready3")
+	stderr3 := &lockedBuffer{}
+	if err := runHelperProcess(exe, nil, buildIsolatedEnv(shortTemp, shortTemp, appDataB, map[string]string{
+		testSingleInstanceModeEnv:  "once",
+		testSingleInstanceAppEnv:   nameB,
+		testSingleInstanceIDEnv:    idB,
+		testSingleInstanceDataEnv:  data3,
+		testSingleInstanceReadyEnv: ready3,
+	}), stderr3); err != nil {
+		t.Fatalf("B after A quit should acquire released root and start: %v\nstderr:\n%s", err, stderr3.String())
+	}
+	if _, err := os.Stat(data3); err != nil {
+		t.Fatalf("B ready marker missing: %v", err)
 	}
 }

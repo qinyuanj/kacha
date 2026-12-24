@@ -284,20 +284,35 @@ def mygo_version_problems(root: Path) -> list[str]:
 
     try:
         manifest = json.loads((root / "client" / "package.json").read_text(encoding="utf-8"))
-        declared = (manifest.get("dependencies") or {}).get("mygo-runtime")
-        if declared != expected:
-            problems.append(
-                f"client/package.json 的 mygo-runtime 是 {declared!r}，必须精确写为无范围前缀的 {expected!r}"
-            )
-    except (OSError, ValueError) as error:
+        deps = manifest.get("dependencies") if isinstance(manifest, dict) else None
+        if not isinstance(manifest, dict):
+            problems.append("client/package.json 顶层不是 JSON 对象，无法核对 mygo-runtime")
+        elif deps is not None and not isinstance(deps, dict):
+            problems.append("client/package.json 的 dependencies 不是 JSON 对象，无法核对 mygo-runtime")
+        else:
+            declared = (deps or {}).get("mygo-runtime")
+            if declared != expected:
+                problems.append(
+                    f"client/package.json 的 mygo-runtime 是 {declared!r}，必须精确写为无范围前缀的 {expected!r}"
+                )
+    except (OSError, ValueError, AttributeError) as error:
         problems.append(f"client/package.json 无法解析：{error}")
 
     try:
         lock = json.loads((root / "client" / "package-lock.json").read_text(encoding="utf-8"))
-        locked = ((lock.get("packages") or {}).get("node_modules/mygo-runtime") or {}).get("version")
-        if locked != expected:
-            problems.append(f"client/package-lock.json 解析出的 mygo-runtime 版本是 {locked!r}，期望 {expected!r}")
-    except (OSError, ValueError) as error:
+        packages = lock.get("packages") if isinstance(lock, dict) else None
+        entry = packages.get("node_modules/mygo-runtime") if isinstance(packages, dict) else None
+        if not isinstance(lock, dict):
+            problems.append("client/package-lock.json 顶层不是 JSON 对象，无法核对 mygo-runtime")
+        elif packages is not None and not isinstance(packages, dict):
+            problems.append("client/package-lock.json 的 packages 不是 JSON 对象，无法核对 mygo-runtime")
+        elif entry is not None and not isinstance(entry, dict):
+            problems.append("client/package-lock.json 的 mygo-runtime 条目不是 JSON 对象，无法核对版本")
+        else:
+            locked = (entry or {}).get("version")
+            if locked != expected:
+                problems.append(f"client/package-lock.json 解析出的 mygo-runtime 版本是 {locked!r}，期望 {expected!r}")
+    except (OSError, ValueError, AttributeError) as error:
         problems.append(f"client/package-lock.json 无法解析：{error}")
     return problems
 

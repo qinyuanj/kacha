@@ -15,7 +15,10 @@ const devVersion = "dev"
 func main() {
 	identifier, instanceName := resolveAppIdentity()
 
-	instanceGuard, acquired := acquireSingleInstanceGuard(identifier, instanceName)
+	instanceGuard, acquired, guardErr := acquireSingleInstanceGuard(identifier, instanceName)
+	if guardErr != nil {
+		log.Fatalf("kacha: 单实例互斥保护不可用，拒绝无保护启动: %v", guardErr)
+	}
 	if !acquired {
 		return
 	}
@@ -34,11 +37,18 @@ func main() {
 		win.Focus()
 	})
 
-	root, err := userDataRoot()
+	root, rootGuard, err := acquireStartupDataRoot()
 	if err != nil {
-		log.Fatalf("kacha: 数据根不可用: %v", err)
+		log.Fatalf("kacha: 数据根不可用或已被其他实例占用，拒绝并发写入: %v", err)
 	}
 	roots := dataroot.NewRoots(root)
+	roots.AttachGuard(rootGuard)
+	mygo.App.OnQuit(func() {
+		_ = roots.ReleaseGuard()
+	})
+	defer func() {
+		_ = roots.ReleaseGuard()
+	}()
 	if err := registerAssetProtocol(roots); err != nil {
 		log.Fatalf("kacha: 注册本机文件协议失败: %v", err)
 	}
@@ -79,4 +89,18 @@ func userDataRoot() (string, error) {
 		return "", err
 	}
 	return dataroot.Resolve(dataroot.StatePath(userData), defaultRoot(userData))
+}
+
+// acquireStartupDataRoot 解析当前身份的有效数据根并取得实际根跨进程写保护锁；
+// 与打包身份无关，同一实际根只允许一个进程持有写锁，失败时绝不返回可用根。
+func acquireStartupDataRoot() (string, *dataroot.RootGuard, error) {
+	root, err := userDataRoot()
+	if err != nil {
+		return "", nil, err
+	}
+	rootGuard, err := dataroot.AcquireRootGuard(root)
+	if err != nil {
+		return "", nil, err
+	}
+	return root, rootGuard, nil
 }
