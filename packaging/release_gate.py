@@ -2,7 +2,9 @@
 """桌面打包门禁：mygo.config.ts 是唯一产品版本源，当前版本必须有更新说明，历史说明不参与取版本。"""
 
 from pathlib import Path
+import base64
 import re
+from urllib.parse import urlsplit
 
 CHANGELOG = Path("docs") / "release" / "changelog.md"
 CHANGELOG_GROUPS = ("新增", "改进", "修复")
@@ -21,10 +23,18 @@ TECHNICAL_CHANGELOG_TERMS = (
     "Gitea",
 )
 DESKTOP_CONFIG = Path("mygo.config.ts")
+
+PUBLISHER_KEY_FILE = Path("desktop") / "internal" / "updateservice" / "publisher_key.txt"
+
+DERIVED_CHANGELOG = Path("build") / "derived" / "updater-changelog.md"
+"""框架 updates.changelog 读取的构建派生说明路径（位于 .gitignore 忽略的 build/ 下）。"""
 def parse_config_version(text: str) -> str | None:
     """从普通对象配置里取唯一的 version 声明。"""
-    match = re.search(r"""^\s*version:\s*["']([^"']+)["']""", text, re.MULTILINE)
-    return match.group(1) if match else None
+    try:
+        value = _literal_config(text).get("version")
+    except ValueError:
+        return None
+    return value if isinstance(value, str) and value else None
 
 
 def desktop_version(root: Path) -> str:
@@ -109,6 +119,223 @@ def check_release_notes(root: Path, version: str) -> None:
     problems = changelog_review_problems(section)
     if problems:
         raise SystemExit(f"{where} 中 {version} 一节未通过审查：" + "；".join(problems))
+
+
+_CONFIG_TOKEN = re.compile(r'''\s+|//[^\r\n\u2028\u2029]*|/\*[\s\S]*?\*/|"[^"\\\r\n]*"|'[^'\\\r\n]*'|[A-Za-z_][A-Za-z_0-9]*|-?(?:0|[1-9][0-9]*)|[{}\[\]:,;]''')
+
+# MyGo cmd/mygo Config 与 Updates 结构体的 json tag（MyGo 用 encoding/json 反序列化，
+# 对 tag 做不区分大小写匹配且后出现的同名/同折叠键覆盖先出现的）。
+_PROTECTED_TOP_KEYS = (
+    "name", "slug", "identifier", "version", "copyright", "publisher", "license", "icon", "main", "out",
+    "webBasePath", "bindings", "devUrl", "devCommand", "buildCommand", "frontendDist", "resources",
+    "resourcesExclude", "urlSchemes", "fileAssociations", "i18n", "updates", "macos", "windows", "linux",
+    "ios", "android",
+)
+_PROTECTED_UPDATE_KEYS = (
+    "publicKey", "github", "tagPrefix", "url", "s3", "privateKey", "publicKeys", "privateKeys", "changelog", "deltas",
+)
+_ASCII_CONFIG_KEY = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*$")
+
+
+def _check_canonical_protected_keys(obj: dict[str, object], protected: tuple[str, ...], where: str) -> None:
+    fold_map = {key.casefold(): key for key in protected}
+    seen_fold: dict[str, str] = {}
+    for key in obj:
+        if not key.isascii() or not _ASCII_CONFIG_KEY.fullmatch(key):
+            raise ValueError(f"{where}属性名必须为规范 ASCII 标识符，不接受 {key!r}")
+        folded = key.casefold()
+        if folded in seen_fold:
+            raise ValueError(f"{where}存在大小写等价重复属性：{seen_fold[folded]} 与 {key}")
+        seen_fold[folded] = key
+        canonical = fold_map.get(folded)
+        if canonical is not None and key != canonical:
+            raise ValueError(f"{where}受保护字段必须使用规范拼写 {canonical}，不接受 {key}")
+
+
+def _literal_config(text: str) -> dict[str, object]:
+    """只接受 export default 字面对象；表达式、转义和重复属性一律拒绝。"""
+    tokens: list[str] = []
+    pos = 0
+    while pos < len(text):
+        match = _CONFIG_TOKEN.match(text, pos)
+        if not match:
+            raise ValueError("配置只支持普通字面对象")
+        token = match[0]
+        if not token.isspace() and not token.startswith(("//", "/*")):
+            tokens.append(token)
+        pos = match.end()
+    stream = iter(tokens)
+    head = next(stream, None)
+
+    def take() -> str:
+        nonlocal head
+        if head is None:
+            raise ValueError("配置不完整")
+        token, head = head, next(stream, None)
+        return token
+
+    def expect(token: str) -> None:
+        if take() != token:
+            raise ValueError(f"配置预期 {token}")
+
+    def value(depth: int) -> object:
+        token = take()
+        if depth > 16:
+            raise ValueError("配置嵌套过深")
+        if token in ("{", "["):
+            close = "}" if token == "{" else "]"
+            fields: dict[str, object] = {}
+            items: list[object] = []
+            while head != close:
+                if token == "{":
+                    key = take()
+                    if key.startswith(('"', "'")):
+                        key = key[1:-1]
+                    elif not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", key):
+                        raise ValueError("配置属性名必须为字面量")
+                    if key == "__proto__" or key in fields:
+                        raise ValueError(f"配置属性重复或不支持：{key}")
+                    expect(":")
+                    fields[key] = value(depth + 1)
+                else:
+                    items.append(value(depth + 1))
+                if head != close:
+                    expect(",")
+            expect(close)
+            return fields if token == "{" else items
+        if token.startswith(('"', "'")):
+            return token[1:-1]
+        if token[0] in "-0123456789":
+            return int(token)
+        if token in ("true", "false", "null"):
+            return {"true": True, "false": False, "null": None}[token]
+        raise ValueError("配置属性值必须为字面量")
+
+    expect("export")
+    expect("default")
+    parsed = value(0)
+    if head == ";":
+        take()
+    if head is not None or not isinstance(parsed, dict):
+        raise ValueError("配置必须只导出一个普通字面对象")
+    _check_canonical_protected_keys(parsed, _PROTECTED_TOP_KEYS, "顶层配置")
+    if isinstance(parsed.get("updates"), dict):
+        _check_canonical_protected_keys(parsed["updates"], _PROTECTED_UPDATE_KEYS, "updates 段")
+    return parsed
+
+
+def publisher_public_key(root: Path) -> str:
+    """publisher_key.txt 内置发布者公钥（第一条非空非注释行）；读不到时 SystemExit。"""
+    path = root / PUBLISHER_KEY_FILE
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise SystemExit(f"读取内置公钥文件 {PUBLISHER_KEY_FILE.as_posix()} 失败：{error}") from error
+    for line in text.splitlines():
+        value = line.strip()
+        if value and not value.startswith("#"):
+            return value
+    raise SystemExit(f"内置公钥文件 {PUBLISHER_KEY_FILE.as_posix()} 里没有公钥")
+
+
+def updater_config_problems(root: Path) -> list[str]:
+    """#316 AC1：mygo.config.ts 的 updates 段与内置发布者公钥逐字一致、HTTPS 目录占位地址、deltas: 0 与派生路径对齐。"""
+    config = root / DESKTOP_CONFIG
+    if not config.is_file():
+        return [f"缺少 {DESKTOP_CONFIG.as_posix()}"]
+    try:
+        block = _literal_config(config.read_text(encoding="utf-8")).get("updates")
+    except (OSError, ValueError) as error:
+        return [f"读取 {DESKTOP_CONFIG.as_posix()} 失败：{error}"]
+    if not isinstance(block, dict):
+        return [f"{DESKTOP_CONFIG.as_posix()} 缺少 updates 段"]
+
+    problems: list[str] = []
+    url = block.get("url")
+    try:
+        parsed_url = urlsplit(url) if isinstance(url, str) else None
+    except ValueError:
+        parsed_url = None
+    if (
+        parsed_url is None
+        or parsed_url.scheme != "https"
+        or not parsed_url.hostname
+        or "?" in str(url)
+        or "#" in str(url)
+        or parsed_url.path.endswith("update-windows-amd64.json")
+    ):
+        problems.append("mygo.config.ts updates.url 必须是不带 query/fragment、不以清单文件结尾的目录 HTTPS 地址")
+
+    raw_key = block.get("publicKey")
+    if not isinstance(raw_key, str) or not raw_key:
+        problems.append("mygo.config.ts updates.publicKey 必须是非空 base64 公钥字符串")
+    else:
+        try:
+            decoded = base64.b64decode(raw_key, validate=True)
+        except (ValueError, base64.binascii.Error):
+            decoded = b""
+        if len(decoded) != 32:
+            problems.append("mygo.config.ts updates.publicKey 不是合法的 32 字节 Ed25519 base64 公钥")
+        try:
+            builtin = publisher_public_key(root)
+        except SystemExit as error:
+            problems.append(str(error))
+        else:
+            if raw_key != builtin:
+                problems.append(
+                    f"mygo.config.ts updates.publicKey（{raw_key}）与 publisher_key.txt 内置公钥（{builtin}）不逐字一致"
+                )
+
+    if type(block.get("deltas")) is not int or block["deltas"] != 0:
+        problems.append("mygo.config.ts updates.deltas 必须为 0（首发不做增量包）")
+    if block.get("changelog") != DERIVED_CHANGELOG.as_posix():
+        problems.append(
+            f"mygo.config.ts updates.changelog 必须指向构建派生路径 {DERIVED_CHANGELOG.as_posix()}"
+        )
+    return problems
+
+
+def derive_updater_changelog(text: str, version: str) -> str:
+    """从唯一 changelog.md 抽取 version 节：剔除 HTML 注释，标题整体降一级，供 MyGo `## <版本>` 读取。"""
+    section = changelog_section(text, version)
+    if section is None:
+        raise SystemExit(f"更新说明 {CHANGELOG.as_posix()} 缺少当前版本 {version} 的一节")
+    compact: list[str] = []
+    blank = True  # 去掉节首空行
+    for line in section:
+        is_blank = line.strip() == ""
+        if is_blank and blank:
+            continue
+        compact.append(("#" + line) if line.startswith("#") else line)
+        blank = is_blank
+    while compact and compact[-1].strip() == "":
+        compact.pop()
+    body = "\n".join(compact)
+    return f"## {version}\n\n{body}\n" if body else f"## {version}\n"
+
+
+def verify_derived_changelog(root: Path, expected_text: str) -> None:
+    """字节级核对磁盘上的派生说明与期望内容逐字一致（CRLF 或篡改都拒绝）。"""
+    target = root / DERIVED_CHANGELOG
+    try:
+        actual = target.read_bytes()
+    except OSError as error:
+        raise SystemExit(f"派生更新说明 {DERIVED_CHANGELOG.as_posix()} 不存在或不可读：{error}") from error
+    if actual != expected_text.encode("utf-8"):
+        raise SystemExit(f"派生更新说明 {DERIVED_CHANGELOG.as_posix()} 与源节派生内容不一致")
+
+
+def prepare_updater_changelog(root: Path, version: str | None = None) -> Path:
+    """构建前生成派生说明：先过面向用户审查门禁，写出后回读磁盘核对逐字一致。"""
+    version = version or desktop_version(root)
+    check_release_notes(root, version)
+    raw = (root / CHANGELOG).read_text(encoding="utf-8")
+    expected = derive_updater_changelog(raw, version)
+    target = root / DERIVED_CHANGELOG
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(expected.encode("utf-8"))
+    verify_derived_changelog(root, expected)
+    return target
 
 
 def validate_release_assets(manifest: dict[str, object], expected_version: str) -> None:

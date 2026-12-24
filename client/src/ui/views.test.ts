@@ -21,7 +21,7 @@ import {
 } from "./previewLogic";
 import { BUILTIN_TABLE } from "../core/capabilities";
 import { concurrencyOnBlur, connectionText, discoveryText, settingsFileProblem, settingsPanelView, settingsToSave } from "./settingsPanelView";
-import { updateButtonView, updateSectionView, updateStatusView } from "./updateView";
+import { manualDownloadUrl, updateButtonView, updateSectionView, updateStatusView, updateToolbarView } from "./updateView";
 import { canClean, cleanUnreferenced, cleanupNote, limitDraftOf, parseLimitDraft, unreadableNotice, unreferencedSummary, usageBreakdown, usageByDate, usageNoticeOf } from "./usageView";
 
 const snap = (phase: UpdatePhase, patch: Partial<ReturnType<typeof emptySnapshot>> = {}) => ({ ...emptySnapshot(), phase, ...patch });
@@ -44,6 +44,21 @@ describe("UI 视图与纯逻辑合集", () => {
     expect(updateButtonView(snap("available"), "1.8.6", false)).toEqual({ label: "1.8.6", tone: "neutral", status: "自动更新尚不可用" });
     expect(updateStatusView({ snapshot: snap("ready"), auto: { ...IDLE_AUTO_VIEW, counting: true } }).canDefer).toBe(true);
     expect(updateSectionView({ snapshot: snap("ready", { verified: true, installable: true }), preparing: true, prepareError: "busy" })).toMatchObject({ canCheck: false, canInstall: false });
+    const page = "http://lzxsvn:3000/qinyuanj/kacha-cd/releases/tag/v2.0.0";
+    expect(manualDownloadUrl(snap("error", { error: "net", page_url: page }), "", false)).toBe(page);
+    expect(manualDownloadUrl(snap("error", { error: "net", page_url: page }), "", true)).toBe("");
+    expect(manualDownloadUrl(snap("error", { error: "net", page_url: "file:///C:/evil.exe" }), "", false)).toBe("");
+    expect(manualDownloadUrl(snap("idle", { page_url: page }), "", false)).toBe("");
+    expect(manualDownloadUrl(snap("ready", { page_url: page }), "替换失败", false)).toBe(page);
+    expect(updateToolbarView({ snapshot: snap("ready", { verified: true, installable: true }), preparing: false, prepareError: "", installError: "", updateEnabled: true })).toMatchObject({
+      showInstall: true, canInstall: true, manualUrl: "",
+    });
+    expect(updateToolbarView({ snapshot: snap("installing"), preparing: true, prepareError: "busy", installError: "", updateEnabled: true })).toMatchObject({
+      canInstall: false, reason: "busy",
+    });
+    expect(updateToolbarView({ snapshot: snap("ready", { error: "安装失败，可重试", page_url: page }), preparing: false, prepareError: "", installError: "", updateEnabled: true })).toMatchObject({
+      reason: "安装失败，可重试", manualUrl: page,
+    });
 
     expect(usageNoticeOf(sampleUsage())).toEqual({ level: "warn", total: 1024, limit: 2048 });
     expect(usageNoticeOf(sampleUsage({ limit_level: null }))).toBeNull();

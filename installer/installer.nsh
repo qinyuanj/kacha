@@ -5,9 +5,9 @@
 ; 这里补这一步：装完之后由安装器自己启动 $INSTDIR\Kacha.exe。
 ; 安装器此时已经写完文件，不用另起一个等安装器退出的进程去抢 exe。
 ;
-; 只有命令行带 --relaunch 时才启动：desktop/internal/updateservice 的 Install
-; 传这个参数（那里的 relaunchFlag），别的静默安装（装机脚本、批量部署）
-; 不会突然弹出应用。这个字面量两端必须一致，packaging/tests 有测试锁住。
+; 只有命令行带 --relaunch 时才在静默安装后启动：应用内自动更新已迁到 MyGo 原生
+; mygo.Updater + mygo.App.Relaunch()（#316），本参数保留给显式要求拉起的静默安装脚本，
+; 普通 /S 静默安装（装机脚本、批量部署）不会突然弹出应用。packaging/tests 有测试锁住。
 
 !include "FileFunc.nsh"
 

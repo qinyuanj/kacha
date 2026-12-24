@@ -42,6 +42,29 @@ from verify import (
 
 VERIFY = ROOT / "packaging" / "verify.py"
 
+# 32 字节测试公钥的 base64（仅测试夹具，不是发布密钥）。
+FIXTURE_PUBKEY = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+OTHER_PUBKEY = "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8="
+
+
+def fixture_updates_config(pubkey: str = FIXTURE_PUBKEY, url: str = "https://updates.kacha.invalid/updates",
+                           changelog: str = "build/derived/updater-changelog.md", deltas: object = 0) -> str:
+    deltas_text = "None" if deltas is None else str(deltas)
+    return (
+        "  updates: {\n"
+        f'    url: "{url}",\n'
+        f'    publicKey: "{pubkey}",\n'
+        f'    changelog: "{changelog}",\n'
+        f"    deltas: {deltas_text},\n"
+        "  },\n"
+    )
+
+
+def write_publisher_key(root: Path, pubkey: str = FIXTURE_PUBKEY) -> None:
+    target = root / "desktop" / "internal" / "updateservice" / "publisher_key.txt"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("# 测试公钥\n\n" + pubkey + "\n", encoding="utf-8")
+
 LOCKED = {
     "": {"name": "kacha-client", "devDependencies": {"@playwright/test": "^1.65.1"}},
     "node_modules/@playwright/test": {"version": "1.65.1"},
@@ -463,7 +486,9 @@ class DocumentationGateTest(unittest.TestCase):
                   token_docs: bool = True, legacy_server_token: bool = False,
                   legacy_changelog_token: bool = False) -> None:
         (root / "mygo.config.ts").write_text(
-            f'export default {{\n  version: "{version}",\n}};\n', encoding="utf-8")
+            f'export default {{\n  version: "{version}",\n' + fixture_updates_config() + "};\n",
+            encoding="utf-8")
+        write_publisher_key(root)
         heading = changelog_version or version
         item = "- 修复了本地画板保存问题。"
         if legacy_changelog_token:
@@ -575,6 +600,92 @@ class DocumentationGateTest(unittest.TestCase):
             ):
                 self.assertEqual(main([]), 2)
             self.assertIn("文档与版本门禁失败", "".join(str(call.args[0]) for call in stderr.write.call_args_list))
+
+
+class UpdaterPublicKeyGateTest(unittest.TestCase):
+    """#316 AC1：updates.publicKey 与内置公钥逐字一致、URL 与派生说明路径合规，在构建前拦截漂移。"""
+
+    def test_valid_fixture_and_real_repository_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            DocumentationGateTest.make_tree(root)
+            self.assertEqual(documentation_problems(root), [])
+        self.assertEqual(documentation_problems(ROOT), [])
+
+    def test_each_config_or_public_key_drift_is_reported(self):
+        mutations = {
+            "public_key_wrong_value": lambda r: (
+                r / "mygo.config.ts"
+            ).write_text(
+                'export default {\n  version: "2.0.0",\n' + fixture_updates_config(pubkey=OTHER_PUBKEY) + "};\n",
+                encoding="utf-8",
+            ),
+            "public_key_extra_space_not_verbatim": lambda r: (
+                r / "mygo.config.ts"
+            ).write_text(
+                'export default {\n  version: "2.0.0",\n' + fixture_updates_config(pubkey=" " + FIXTURE_PUBKEY) + "};\n",
+                encoding="utf-8",
+            ),
+            "public_key_file_drift": lambda r: write_publisher_key(r, OTHER_PUBKEY),
+            "updates_missing": lambda r: (r / "mygo.config.ts").write_text(
+                'export default {\n  version: "2.0.0",\n};\n', encoding="utf-8"),
+            "url_not_https": lambda r: (r / "mygo.config.ts").write_text(
+                'export default {\n  version: "2.0.0",\n'
+                + fixture_updates_config(url="http://updates.kacha.invalid/updates") + "};\n",
+                encoding="utf-8",
+            ),
+            "url_has_query": lambda r: (r / "mygo.config.ts").write_text(
+                'export default {\n  version: "2.0.0",\n'
+                + fixture_updates_config(url="https://updates.kacha.invalid/updates?channel=stable") + "};\n",
+                encoding="utf-8",
+            ),
+            "url_is_manifest_file_not_directory": lambda r: (r / "mygo.config.ts").write_text(
+                'export default {\n  version: "2.0.0",\n'
+                + fixture_updates_config(url="https://updates.kacha.invalid/update-windows-amd64.json") + "};\n",
+                encoding="utf-8",
+            ),
+            "deltas_not_zero": lambda r: (r / "mygo.config.ts").write_text(
+                'export default {\n  version: "2.0.0",\n' + fixture_updates_config(deltas=3) + "};\n",
+                encoding="utf-8",
+            ),
+            "changelog_not_derived_build_path": lambda r: (r / "mygo.config.ts").write_text(
+                'export default {\n  version: "2.0.0",\n'
+                + fixture_updates_config(changelog="docs/release/release-notes.md") + "};\n",
+                encoding="utf-8",
+            ),
+            "publisher_key_file_missing": lambda r: (
+                r / "desktop" / "internal" / "updateservice" / "publisher_key.txt"
+            ).unlink(),
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(case=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    DocumentationGateTest.make_tree(root)
+                    mutate(root)
+                    problems = documentation_problems(root)
+                    self.assertNotEqual(problems, [], f"{name} 漂移未被 documentation_problems 检出")
+                    self.assertTrue(any("updates" in p or "publicKey" in p or "publisher_key" in p for p in problems), problems)
+
+    def test_public_key_drift_stops_preflight_and_full_suite_before_any_subprocess(self):
+        for argv in (["--preflight"], [], ["--tasks", "docs"], ["--tasks", "build", "--preflight"]):
+            with self.subTest(argv=argv):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    DocumentationGateTest.make_tree(root)
+                    write_publisher_key(root, OTHER_PUBKEY)
+                    with (
+                        mock.patch.object(verify, "ROOT", root),
+                        mock.patch.object(verify, "integrity_problems", return_value=[]),
+                        mock.patch.object(verify, "mygo_version_problems", return_value=[]),
+                        mock.patch.object(verify, "tracked_tree_preflight", return_value=0),
+                        mock.patch.object(verify, "dependencies_preflight", return_value=0),
+                        mock.patch("subprocess.run", side_effect=AssertionError("公钥漂移时不应启动任何子进程")),
+                        mock.patch("sys.stdout", new_callable=io.StringIO),
+                        mock.patch("sys.stderr", new_callable=io.StringIO) as stderr,
+                    ):
+                        self.assertEqual(main(list(argv)), 2)
+                    self.assertIn("publicKey", stderr.getvalue())
 
 
 class DependencyPreflightTest(unittest.TestCase):

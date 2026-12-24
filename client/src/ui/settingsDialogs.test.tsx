@@ -17,6 +17,9 @@ import {
   loadedState, loadSettingsState, refreshModelsState, savedState, saveProblemOf, saveSettingsState, setThemeState,
 } from "./useSettingsOps";
 import { useUsageLimit } from "./useUsageLimit";
+import { emptySnapshot } from "../core/update";
+import { UpdateToolbarControl } from "./UpdateToolbarControl";
+import { useUpdateActions } from "./useUpdate";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -27,6 +30,47 @@ afterEach(async () => { await act(async () => root.unmount()); container.remove(
 
 const renderIn = (port: FakePort, el: ReturnType<typeof createElement>) =>
   act(async () => root.render(createElement(ShellProvider, { port, children: el })));
+
+it("安装失败解除提交保护，可重试并打开可信手动下载页", async () => {
+  const port = createFakePort();
+  const install = vi.fn<() => Promise<void>>().mockRejectedValueOnce(new Error("替换失败")).mockResolvedValueOnce(undefined);
+  port.update.install = install;
+  const guard = vi.fn();
+  const saveBoards = vi.fn(async () => undefined);
+  const page = "http://lzxsvn:3000/qinyuanj/kacha-cd/releases/tag/v2.0.0";
+  const snapshot = { ...emptySnapshot(), phase: "ready" as const, verified: true, installable: true, page_url: page };
+  function Toolbar() {
+    const actions = useUpdateActions({ queue: { pending: () => 0, setSubmissionGuard: guard }, saveBoards,
+      saveUi: async () => undefined, unsavedChanges: () => false }, async () => undefined);
+    return <UpdateToolbarControl {...actions} snapshot={snapshot} version="1.5.0" onOpenChangelog={() => undefined} />;
+  }
+  const button = (label: string) => [...container.querySelectorAll("button")].find((b) => b.textContent === label);
+  await renderIn(port, <Toolbar />);
+  expect(button("手动下载")).toBeUndefined();
+  await act(async () => button("下载并安装")!.click());
+  expect(guard).toHaveBeenLastCalledWith(null);
+  expect(button("下载并安装")?.disabled).toBe(false);
+  expect(button("手动下载")).toBeDefined();
+  await act(async () => button("手动下载")!.click());
+  expect(port.calls.openExternal).toEqual([page]);
+  await act(async () => button("下载并安装")!.click());
+  expect(install).toHaveBeenCalledTimes(2);
+  expect(saveBoards).toHaveBeenCalledTimes(2);
+
+  // 非 http(s) 地址不得渲染为可点击外链按钮。
+  await renderIn(
+    port,
+    <UpdateToolbarControl
+      snapshot={{ ...emptySnapshot(), phase: "error", error: "替换失败", page_url: "javascript:alert(1)" }}
+      state={{ preparing: false, prepareError: "", installError: "替换失败" }}
+      check={() => undefined}
+      install={async () => ({ ok: false, reason: "err" })}
+      version="1.5.0"
+      onOpenChangelog={() => undefined}
+    />,
+  );
+  expect(button("手动下载")).toBeUndefined();
+});
 
 const sampleUsage = (patch: Partial<Usage> = {}): Usage => ({
   total_bytes: 2048, boards_bytes: 1024, meta_bytes: 256, last_access: 1700000000,

@@ -1,6 +1,5 @@
 import { useShell } from "./shell";
-import { updateButtonView } from "./updateView";
-import { updateSectionView } from "./updateView";
+import { updateButtonView, updateToolbarView } from "./updateView";
 import type { UpdateControl } from "./useUpdate";
 import type { UpdatePhase } from "../core/update";
 
@@ -9,22 +8,9 @@ export type UpdateToolbarControlProps = UpdateControl & {
   onOpenChangelog(): void;
 };
 
-const UPDATE_PHASES: ReadonlySet<UpdatePhase> = new Set(["available", "downloading", "ready", "installing"]);
-
-const VISIBLE_STATUS_PHASES: ReadonlySet<UpdatePhase> = new Set(["downloading", "ready", "installing"]);
-
-function hasUpdate(phase: UpdatePhase): boolean {
-  return UPDATE_PHASES.has(phase);
-}
-
 function installLabel(preparing: boolean, phase: UpdatePhase): string {
   if (preparing) return "准备中…";
   return phase === "installing" ? "安装中…" : "下载并安装";
-}
-
-function errorText(error: string, prepareError: string): string {
-  if (prepareError) return prepareError;
-  return error;
 }
 
 export function UpdateToolbarControl({
@@ -37,11 +23,14 @@ export function UpdateToolbarControl({
   const port = useShell();
   const updateEnabled = Boolean(port.features.update);
 
-  const view = updateSectionView({ snapshot, preparing: state.preparing, prepareError: state.prepareError || state.installError });
+  const view = updateToolbarView({
+    snapshot,
+    preparing: state.preparing,
+    prepareError: state.prepareError,
+    installError: state.installError,
+    updateEnabled,
+  });
   const button = updateButtonView(snapshot, version, updateEnabled);
-  const failed = snapshot.phase === "error";
-  const reason = errorText(failed ? snapshot.error : "", view.prepareError);
-  const visibleStatus = updateEnabled && VISIBLE_STATUS_PHASES.has(snapshot.phase) ? view.status : "";
   const accessibleName = `当前版本 ${version}，${button.status}，查看更新说明`;
 
   return (
@@ -56,17 +45,22 @@ export function UpdateToolbarControl({
       >
         {version}
       </button>
-      {visibleStatus && <span className="topbar-update-status">{visibleStatus}</span>}
-      {updateEnabled && hasUpdate(snapshot.phase) && (
+      {view.statusText && <span className="topbar-update-status">{view.statusText}</span>}
+      {view.showInstall && (
         <button
           className="topbar-button topbar-update-install"
           onClick={() => void install()}
-          disabled={!view.canInstall || state.preparing}
+          disabled={!view.canInstall}
         >
           {installLabel(state.preparing, snapshot.phase)}
         </button>
       )}
-      {reason && <span className="topbar-update-error">{reason}</span>}
+      {view.reason && <span className="topbar-update-error">{view.reason}</span>}
+      {view.manualUrl && (
+        <button className="topbar-button topbar-update-manual" onClick={() => port.ui.openExternal(view.manualUrl)}>
+          手动下载
+        </button>
+      )}
     </div>
   );
 }

@@ -1,218 +1,383 @@
 package updateservice
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo"
 )
 
-// 测试用发布者密钥：每个测试自己生成，绝不复用发布环境的私钥。
-type publisher struct {
+const testLatestManifestPath = "/qinyuanj/kacha-cd/releases/download/latest/update-windows-amd64.json"
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return fn(req) }
+
+// testKey 是测试期临时生成的 Ed25519 密钥对（与 mygo keygen 同为 Ed25519 密钥格式）。
+type testKey struct {
 	pub  ed25519.PublicKey
 	priv ed25519.PrivateKey
 }
 
-func newPublisher(t *testing.T) publisher {
+func newTestKey(t *testing.T) *testKey {
 	t.Helper()
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		t.Fatalf("GenerateKey: %v", err)
+		t.Fatal(err)
 	}
-	return publisher{pub: pub, priv: priv}
+	return &testKey{pub: pub, priv: priv}
 }
 
-func (p publisher) keyText() string { return base64.StdEncoding.EncodeToString(p.pub) }
+func (k *testKey) keyText() string { return base64.StdEncoding.EncodeToString(k.pub) }
 
-// privText 是发布环境里 MYGO_UPDATER_PRIVATE_KEY 的值：只给测试里的签名工具用。
-func (p publisher) privText() string { return base64.StdEncoding.EncodeToString(p.priv) }
+func (k *testKey) privText() string { return base64.StdEncoding.EncodeToString(k.priv) }
 
-// sign 用测试私钥对包摘要签名，格式与 MyGo 一致：base64(Ed25519(sha256(包)))。
-func (p publisher) sign(pkg []byte) string {
-	digest := sha256.Sum256(pkg)
-	return base64.StdEncoding.EncodeToString(ed25519.Sign(p.priv, digest[:]))
+// signArchive 在测试侧按协议字面格式独立签名（不调用被测代码），避免自证。
+func (k *testKey) signArchive(archive []byte, version string) string {
+	sum := sha256.Sum256(archive)
+	return k.signLiteral("app.kacha.desktop", "archive", "windows-amd64", version, "", fmt.Sprintf("%x", sum[:]))
 }
 
-// fixture 是一份可发布的发行：描述、安装器与签名三件资产 + 一个测试服务器。
-type fixture struct {
-	server   *httptest.Server
-	base     string
-	releases []Release
-	mu       sync.Mutex
-	requests []string
+func (k *testKey) signLiteral(app, kind, target, version, from, hexDigest string) string {
+	stmt := fmt.Sprintf(
+		"mygo-update-file-2\napp %s\nkind %s\ntarget %s\nversion %s\nfrom %s\nsha256 %s\n",
+		app, kind, target, version, from, hexDigest,
+	)
+	return base64.StdEncoding.EncodeToString(ed25519.Sign(k.priv, []byte(stmt)))
 }
 
-// releaseSpec 描述要造一份怎样的发行。
-type releaseSpec struct {
-	Version string
-	// Package 是安装器字节；空则用默认内容。
-	Package []byte
-	// Signature 覆盖签名附件；空则用测试私钥正确签名。
-	Signature string
-	// DescriptorSignature 覆盖描述里的签名；空则与签名附件一致。
-	DescriptorSignature string
-	// Omit 是要缺掉的资产名。
-	Omit       []string
-	Draft      bool
-	Prerelease bool
-	// Platform 覆盖描述里的平台。
-	Platform string
-	// Notes 覆盖更新说明；空则用带一级标题的说明。
-	Notes string
-	// Tag 覆盖 tag 名；空则用 v<Version>。
-	Tag string
-	// URL 覆盖描述里的包地址；空则指向本发行里的安装器。
-	URL string
-}
-
-func defaultNotes(version string) string {
-	return "# " + version + "\n\n## 新增\n\n- 自动更新\n"
-}
-
-// buildFixture 造一份或多份发行，并把它们的资产挂到测试服务器上。
-func buildFixture(t *testing.T, pub publisher, specs ...releaseSpec) *fixture {
+func makeTarGz(t *testing.T, files map[string][]byte) []byte {
 	t.Helper()
-	f := &fixture{}
-	assets := map[string][]byte{}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v1/repos/"+OwnerRepo+"/releases", func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		f.requests = append(f.requests, r.URL.String())
-		releases := append([]Release(nil), f.releases...)
-		f.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(releases); err != nil {
-			t.Errorf("Encode: %v", err)
-		}
-	})
-	mux.HandleFunc("/assets/", func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		body, ok := assets[r.URL.Path]
-		f.mu.Unlock()
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		_, _ = w.Write(body)
-	})
-	f.server = httptest.NewServer(mux)
-	t.Cleanup(f.server.Close)
-	f.base = f.server.URL
-	for _, spec := range specs {
-		version := spec.Version
-		tag := spec.Tag
-		if tag == "" {
-			tag = "v" + version
-		}
-		pkg := spec.Package
-		if pkg == nil {
-			pkg = []byte("installer-" + version)
-		}
-		sig := spec.Signature
-		if sig == "" {
-			sig = pub.sign(pkg)
-		}
-		descSig := spec.DescriptorSignature
-		if descSig == "" {
-			descSig = sig
-		}
-		notes := spec.Notes
-		if notes == "" {
-			notes = defaultNotes(version)
-		}
-		platform := spec.Platform
-		if platform == "" {
-			platform = "windows-amd64"
-		}
-		pkgName := InstallerName(version)
-		pkgURL := spec.URL
-		if pkgURL == "" {
-			pkgURL = f.base + "/assets/" + tag + "/" + pkgName
-		}
-		m := Manifest{Version: version, Platform: platform, URL: pkgURL, Size: int64(len(pkg)), Signature: descSig, Notes: notes}
-		descBytes, err := json.Marshal(m)
-		if err != nil {
-			t.Fatalf("Marshal: %v", err)
-		}
-		omit := map[string]bool{}
-		for _, name := range spec.Omit {
-			omit[name] = true
-		}
-		var list []Asset
-		for _, a := range []struct {
-			name string
-			body []byte
-		}{
-			{ManifestName, descBytes},
-			{pkgName, pkg},
-			{pkgName + ".sig", []byte(sig)},
-		} {
-			if omit[a.name] {
-				continue
-			}
-			f.mu.Lock()
-			assets["/assets/"+tag+"/"+a.name] = a.body
-			f.mu.Unlock()
-			list = append(list, Asset{Name: a.name, URL: f.base + "/assets/" + tag + "/" + a.name})
-		}
-		f.releases = append(f.releases, Release{Tag: tag, Draft: spec.Draft, Prerelease: spec.Prerelease, Assets: list})
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
 	}
+	sort.Strings(names)
+	for _, name := range names {
+		data := files[name]
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// giteaFixture 模拟内网 Gitea 的静态 Release 下载路径：latest 清单 + 不可变标签附件路径。
+type giteaFixture struct {
+	t      *testing.T
+	server *httptest.Server
+
+	mu           sync.Mutex
+	version      string
+	notes        string
+	size         int64 // <=0 时取 len(archiveBody)
+	sig2         string
+	omitSig2     bool
+	manifestCode int
+	manifestURL  string
+	archiveBody  []byte
+	onArchive    func(w http.ResponseWriter, r *http.Request)
+	manifestHits int
+	archiveHits  int
+	archivePaths []string
+}
+
+func newGiteaFixture(t *testing.T, version string, archive []byte, sig2 string) *giteaFixture {
+	t.Helper()
+	f := &giteaFixture{
+		t:            t,
+		version:      version,
+		notes:        "### 改进\n\n- 改进体验与稳定性。",
+		size:         int64(len(archive)),
+		sig2:         sig2,
+		archiveBody:  archive,
+		manifestCode: http.StatusOK,
+	}
+	f.server = httptest.NewServer(http.HandlerFunc(f.handle))
+	t.Cleanup(f.server.Close)
 	return f
 }
 
-// newService 造一个指向测试服务器的服务；launch/quit 被替换掉，测试不真装。
-type recorder struct {
-	mu       sync.Mutex
-	launched []string
-	args     [][]string
-	quits    int
+func (f *giteaFixture) base() string { return f.server.URL }
+
+func (f *giteaFixture) handle(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	version := f.version
+	notes := f.notes
+	sig2 := f.sig2
+	omitSig2 := f.omitSig2
+	code := f.manifestCode
+	size := f.size
+	mURL := f.manifestURL
+	body := f.archiveBody
+	onArchive := f.onArchive
+	f.mu.Unlock()
+
+	switch {
+	case r.URL.Path == testLatestManifestPath:
+		f.mu.Lock()
+		f.manifestHits++
+		f.mu.Unlock()
+		if code != http.StatusOK {
+			http.Error(w, "upstream failed", code)
+			return
+		}
+		if size <= 0 {
+			size = int64(len(body))
+		}
+		if mURL == "" {
+			mURL = "https://updates.kacha.invalid/updates/" + ArchiveName(version)
+		}
+		payload := map[string]any{
+			"version": version,
+			"url":     mURL,
+			"size":    size,
+			"notes":   notes,
+		}
+		if !omitSig2 {
+			payload["signature2"] = sig2
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(payload)
+	case strings.HasPrefix(r.URL.Path, "/qinyuanj/kacha-cd/releases/download/"):
+		f.mu.Lock()
+		f.archiveHits++
+		f.archivePaths = append(f.archivePaths, r.URL.Path)
+		f.mu.Unlock()
+		if onArchive != nil {
+			onArchive(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(body)
+	default:
+		http.NotFound(w, r)
+	}
 }
 
-func (r *recorder) launch(path string, args []string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.launched = append(r.launched, path)
-	r.args = append(r.args, args)
+func (f *giteaFixture) counts() (manifestHits, archiveHits int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.manifestHits, f.archiveHits
+}
+
+// testBackend 按 mygo.Updater 的真实契约调用 SetSource/Manifest 与 Open 的 Backend 替身：
+// - Check 通过 src.Manifest 真实读取并解析清单，复用 mygo.CompareUpdateVersions 比较版本；
+// - 缺 signature2 时与框架一样拒绝；Install 默认通过捕获的 source.Open 读取归档字节并核对大小与签名。
+type testBackend struct {
+	mu                 sync.Mutex
+	enabled            bool
+	currentVersion     string
+	rolledBack         string
+	checkErr           error
+	skipVersionCompare bool
+	source             mygo.UpdateSource
+	lastGS             *giteaSource
+
+	pubKey          ed25519.PublicKey
+	installCalls    int
+	lastInstallData []byte
+	installHook     func(ctx context.Context, data []byte) error
+}
+
+func newTestBackend(current string, pub ed25519.PublicKey) *testBackend {
+	return &testBackend{enabled: true, currentVersion: current, pubKey: pub}
+}
+
+func (b *testBackend) Enabled() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.enabled
+}
+
+func (b *testBackend) SetSource(src mygo.UpdateSource) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.source = src
+	if gs, ok := src.(*giteaSource); ok {
+		b.lastGS = gs
+	}
+}
+
+func (b *testBackend) Check(ctx context.Context) (UpdateCandidate, error) {
+	b.mu.Lock()
+	src := b.source
+	checkErr := b.checkErr
+	current := b.currentVersion
+	b.mu.Unlock()
+	if checkErr != nil {
+		return nil, checkErr
+	}
+	if src == nil {
+		return nil, errors.New("testBackend: source not set")
+	}
+	rc, err := src.Manifest(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(rc)
+	_ = rc.Close()
+	if err != nil {
+		return nil, err
+	}
+	var m mygoManifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, err
+	}
+	if m.Version == "" || m.URL == "" || m.Signature2 == "" {
+		return nil, errors.New("mygo: manifest incomplete or missing signature2")
+	}
+	if !b.skipVersionCompare && mygo.CompareUpdateVersions(m.Version, current) <= 0 {
+		return nil, nil
+	}
+	gs, _ := src.(*giteaSource)
+	return &testCandidate{
+		version: m.Version,
+		notes:   m.Notes,
+		url:     m.URL,
+		size:    m.Size,
+		sig2:    m.Signature2,
+		src:     gs,
+		backend: b,
+		pub:     b.pubKey,
+	}, nil
+}
+
+func (b *testBackend) RolledBack() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rb := b.rolledBack
+	b.rolledBack = "" // 与 mygo.Updater.RolledBack 一致：只报一次
+	return rb
+}
+
+type testCandidate struct {
+	version string
+	notes   string
+	url     string
+	size    int64
+	sig2    string
+	src     *giteaSource
+	backend *testBackend
+	pub     ed25519.PublicKey
+}
+
+func (c *testCandidate) Version() string { return c.version }
+
+func (c *testCandidate) Notes() string { return c.notes }
+
+func (c *testCandidate) Install(ctx context.Context) error {
+	b := c.backend
+	b.mu.Lock()
+	b.installCalls++
+	hook := b.installHook
+	b.mu.Unlock()
+
+	var data []byte
+	// 真实框架 Install 同样经 up.source.Open 取包并复核签名与大小。
+	if c.src != nil {
+		rc, err := c.src.Open(ctx, c.url)
+		if err != nil {
+			return err
+		}
+		blob, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			return err
+		}
+		if int64(len(blob)) != c.size {
+			return errors.New("mygo: downloaded size mismatch")
+		}
+		if err := verifySignature2(c.pub, c.version, sha256Sum(blob), c.sig2); err != nil {
+			return err
+		}
+		data = blob
+		b.mu.Lock()
+		b.lastInstallData = data
+		b.mu.Unlock()
+	}
+	if hook != nil {
+		return hook(ctx, data)
+	}
 	return nil
 }
 
-func (r *recorder) quit() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.quits++
+func sha256Sum(b []byte) []byte {
+	s := sha256.Sum256(b)
+	return s[:]
 }
 
-func newService(t *testing.T, f *fixture, pub publisher, current string) (*Service, *recorder) {
+func waitFor(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
 	t.Helper()
-	rec := &recorder{}
-	svc := New(Options{
-		Current:   current,
-		Root:      t.TempDir(),
-		BaseURL:   f.base,
-		PublicKey: pub.keyText(),
-		Client:    f.server.Client(),
-		Launch:    rec.launch,
-		Quit:      rec.quit,
-	})
-	return svc, rec
-}
-
-// waitPhase 等快照到某个阶段；超时即失败（服务是后台 goroutine，测试要等它）。
-func waitPhase(t *testing.T, svc *Service, want Phase) Snapshot {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		snap := svc.Status()
-		if snap.Phase == want {
-			return snap
+		if cond() {
+			return
 		}
-		time.Sleep(2 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
-	return svc.Status()
+	t.Fatalf("等待超时（%s）：%s", timeout, desc)
+}
+
+// waitPhaseNeverReady 等到目标阶段（默认 PhaseError 或指定阶段），同时若中途出现 ready 立即失败。
+func waitPhaseNeverReady(t *testing.T, svc *Service, target Phase, timeout time.Duration) Snapshot {
+	t.Helper()
+	var last Snapshot
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		last = svc.Status()
+		if last.Phase == PhaseReady && target != PhaseReady {
+			t.Fatalf("本不应进入 ready 却进入了 ready：%+v", last)
+		}
+		if last.Phase == target {
+			return last
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("等待阶段 %q 超时，最后状态 = %+v", target, last)
+	return last
+}
+
+func waitPhase(t *testing.T, svc *Service, phases ...Phase) Snapshot {
+	t.Helper()
+	var last Snapshot
+	waitFor(t, 10*time.Second, fmt.Sprintf("进入阶段 %v", phases), func() bool {
+		last = svc.Status()
+		for _, p := range phases {
+			if last.Phase == p {
+				return true
+			}
+		}
+		return false
+	})
+	return last
 }

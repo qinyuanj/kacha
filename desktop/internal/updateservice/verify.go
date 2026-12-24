@@ -3,13 +3,28 @@ package updateservice
 import (
 	"crypto/ed25519"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"strings"
 )
 
 var ErrBadSignature = errors.New("updateservice: the package is not signed by the publisher")
+
+//go:embed publisher_key.txt
+var publisherKeyFile string
+
+// PublisherKey 返回编进客户端的内置发布者公钥（base64，取第一条非空非注释行）。
+func PublisherKey() string {
+	for _, line := range strings.Split(publisherKeyFile, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		return line
+	}
+	return ""
+}
 
 func ParsePublicKey(text string) (ed25519.PublicKey, error) {
 	b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(text))
@@ -29,15 +44,6 @@ func Verify(key ed25519.PublicKey, digest []byte, signature string) error {
 	}
 	if len(digest) != sha256.Size || !ed25519.Verify(key, digest, sig) {
 		return ErrBadSignature
-	}
-	return nil
-}
-
-func sameSignature(descriptor, asset string) error {
-	a := strings.TrimSpace(descriptor)
-	b := strings.TrimSpace(asset)
-	if a == "" || b == "" || a != b {
-		return fmt.Errorf("描述里的签名与 .sig 附件不一致")
 	}
 	return nil
 }

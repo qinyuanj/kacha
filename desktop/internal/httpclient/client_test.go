@@ -1,6 +1,7 @@
 package httpclient_test
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,8 +15,92 @@ import (
 	"github.com/qinyuanj/kacha/desktop/internal/httpclient/httpclienttest"
 )
 
+const proxyChildPrintEnv = "KACHA_TEST_PRINT_PROXY_ENV_JSON"
+
 func TestMain(m *testing.M) {
 	os.Exit(httpclienttest.RunMain(m))
+}
+
+func TestToolchainEnvRestoresOriginalProxyWhileClientUsesFakeProxy(t *testing.T) {
+	type entry struct {
+		Value   string `json:"value"`
+		Present bool   `json:"present"`
+	}
+	// 若子测试自身是打印代理环境变量的子进程：输出全部 6 个代理键的实际 LookupEnv 结果（精确值与存在性）。
+	if os.Getenv(proxyChildPrintEnv) == "1" {
+		out := map[string]entry{}
+		for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"} {
+			v, ok := os.LookupEnv(k)
+			out[k] = entry{Value: v, Present: ok}
+		}
+		b, _ := json.Marshal(out)
+		_, _ = os.Stdout.Write(b)
+		os.Exit(0)
+	}
+
+	fakeProxy := os.Getenv("HTTP_PROXY")
+	if fakeProxy == "" {
+		t.Fatal("RunMain 应已把测试进程的 HTTP_PROXY 指向本地假代理")
+	}
+
+	// 先证明：不经过 ToolchainEnv 的子进程确实会继承假代理（排除本测试因原环境恰好等于假代理而恒真）。
+	rawCmd := exec.Command(os.Args[0], "-test.run=TestToolchainEnvRestoresOriginalProxyWhileClientUsesFakeProxy")
+	rawCmd.Env = append(os.Environ(), proxyChildPrintEnv+"=1", httpclienttest.HelperEnvName+"=1")
+	rawOut, rawErr := rawCmd.Output()
+	if rawErr != nil {
+		t.Fatalf("运行未还原探针失败：%v", rawErr)
+	}
+	var rawMap map[string]entry
+	if err := json.Unmarshal(rawOut, &rawMap); err != nil {
+		t.Fatal(err)
+	}
+	if !rawMap["HTTP_PROXY"].Present || rawMap["HTTP_PROXY"].Value != fakeProxy {
+		t.Fatalf("未还原的子进程应继承假代理 %q，实际 %+v", fakeProxy, rawMap["HTTP_PROXY"])
+	}
+
+	childEnv := httpclienttest.ToolchainEnv(os.Environ())
+	cmd := exec.Command(os.Args[0], "-test.run=TestToolchainEnvRestoresOriginalProxyWhileClientUsesFakeProxy")
+	cmd.Env = append(childEnv, proxyChildPrintEnv+"=1", httpclienttest.HelperEnvName+"=1")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("运行环境探针子进程失败：%v", err)
+	}
+	var gotMap map[string]entry
+	if err := json.Unmarshal(out, &gotMap); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"} {
+		expectedVal := ""
+		expectedPresent := false
+		for _, kv := range childEnv {
+			kk, vv, _ := strings.Cut(kv, "=")
+			if kk == k {
+				expectedVal, expectedPresent = vv, true
+			}
+		}
+		got := gotMap[k]
+		if got.Present != expectedPresent || (expectedPresent && got.Value != expectedVal) {
+			t.Fatalf("键 %s 未精确还原：got=(%q, present=%v)，want=(%q, present=%v)", k, got.Value, got.Present, expectedVal, expectedPresent)
+		}
+		if got.Present && got.Value == fakeProxy {
+			t.Fatalf("工具链子进程键 %s 仍拿到了 TestMain 注入的假代理 %q", k, fakeProxy)
+		}
+	}
+
+	// 同时验证测试进程内的被测客户端公网请求仍命中假代理（LAN/公网代理测试未被关闭或绕过）。
+	client := httpclient.NewClient(time.Second)
+	req, err := http.NewRequest(http.MethodGet, "http://203.0.113.10:3000/proxy-check", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := httpclienttest.ProxyHits()
+	resp, err := client.Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	if delta := httpclienttest.ProxyHits() - before; delta != 1 {
+		t.Fatalf("被测客户端公网请求应命中假代理 +1 次，实际 delta=%d (err=%v)", delta, err)
+	}
 }
 
 func TestProxyRoutesOnlyLANTargetsDirect(t *testing.T) {

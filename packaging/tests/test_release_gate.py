@@ -5,6 +5,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import release_gate  # noqa: E402
 from release_gate import (  # noqa: E402
     MAX_CHANGELOG_ITEM_LENGTH,
     check_release_notes,
@@ -13,6 +14,9 @@ from release_gate import (  # noqa: E402
     release_notes_section,
     validate_release_assets,
 )
+
+# 派生说明落盘的固定仓库相对路径（独立于实现常量手写）。
+DERIVED_RELATIVE = "build/derived/updater-changelog.md"
 
 
 def write_repo(root: Path, *, desktop: str | None = "1.5.0", notes: str = "") -> Path:
@@ -169,6 +173,9 @@ class ReleaseAssetGateTest(unittest.TestCase):
 
 
 class ConfigVersionParsingTest(unittest.TestCase):
+    def test_block_comment_is_not_the_product_version(self):
+        self.assertEqual(parse_config_version('export default {\n/*\nversion: "9.9.9",\n*/\nversion: "1.5.0",\n};'), "1.5.0")
+
     """桌面配置的版本解析：配置是普通对象，版本只在那一处定义。"""
 
     def test_reads_the_version(self):
@@ -179,6 +186,154 @@ class ConfigVersionParsingTest(unittest.TestCase):
 
     def test_missing_version_is_none(self):
         self.assertIsNone(parse_config_version('export default {\n  name: "Kacha",\n};\n'))
+
+    def test_rejects_noncanonical_case_and_case_equivalent_aliases(self):
+        # MyGo 用 Go encoding/json 解析配置，字段匹配不区分大小写、后者覆盖前者；
+        # 预检若按精确键名读取 version，就会与 Node/Go 实际生效值不一致。
+        for text in (
+            'export default {\n  Version: "1.5.0",\n};\n',
+            'export default {\n  VERSION: "1.5.0",\n};\n',
+            'export default {\n  version: "1.5.0",\n  Version: "9.9.9",\n};\n',
+            'export default {\n  Version: "9.9.9",\n  version: "1.5.0",\n};\n',
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(parse_config_version(text))
+
+    def test_updater_config_rejects_case_aliases_of_protected_fields(self):
+        base = (
+            'export default {\n  version: "1.5.0",\n'
+            '  updates: {\n    url: "https://updates.kacha.invalid/updates",\n'
+            '    publicKey: "6su3Jn5oKFmNjgKR0ww1yTBvMJCT1W70XyLsyD/KSGk=",\n'
+            '    changelog: "build/derived/updater-changelog.md",\n    deltas: 0,\n  },\n};\n'
+        )
+        for bad in (
+            base.replace('version: "1.5.0"', 'Version: "1.5.0"'),
+            base.replace('version: "1.5.0"', 'version: "1.5.0", version: "1.5.0", VERSION: "1.5.0"'),
+            base.replace("updates: {", "Updates: {"),
+            base.replace('url: "https://', 'URL: "https://'),
+            base.replace('publicKey:', 'PublicKey:'),
+            base.replace('publicKey:', 'publicKey: "different", PUBLICKEY:'),
+            base.replace("deltas: 0", "DELTAS: 0"),
+            base.replace("deltas: 0", "deltas: 0, Deltas: 0"),
+            base.replace('changelog:', 'Changelog:'),
+        ):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "mygo.config.ts").write_text(bad, encoding="utf-8")
+                key_file = root / release_gate.PUBLISHER_KEY_FILE
+                key_file.parent.mkdir(parents=True)
+                key_file.write_text("6su3Jn5oKFmNjgKR0ww1yTBvMJCT1W70XyLsyD/KSGk=\n", encoding="utf-8")
+                problems = release_gate.updater_config_problems(root)
+                self.assertTrue(problems, f"非规范大小写/大小写别名不应通过预检：{bad}")
+                self.assertIsNone(parse_config_version(bad))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "mygo.config.ts").write_text(base, encoding="utf-8")
+            key_file = root / release_gate.PUBLISHER_KEY_FILE
+            key_file.parent.mkdir(parents=True)
+            key_file.write_text("6su3Jn5oKFmNjgKR0ww1yTBvMJCT1W70XyLsyD/KSGk=\n", encoding="utf-8")
+            self.assertEqual(release_gate.updater_config_problems(root), [])
+            self.assertEqual(parse_config_version(base), "1.5.0")
+
+    def test_rejects_non_ascii_and_unicode_folded_keys_on_protected_levels_while_keeping_nested_keys(self):
+        # Go encoding/json 使用 Unicode simple case folding（如 U+017F 'ſ' 折叠到 's'、U+212A 'K' 折叠到 'k'），
+        # 顶层与 updates 段必须限制为规范 ASCII 属性名；更深嵌套对象里的业务/本地化键保持合法。
+        base = (
+            'export default {\n  version: "1.5.0",\n'
+            '  updates: {\n    url: "https://updates.kacha.invalid/updates",\n'
+            '    publicKey: "6su3Jn5oKFmNjgKR0ww1yTBvMJCT1W70XyLsyD/KSGk=",\n'
+            '    changelog: "build/derived/updater-changelog.md",\n    deltas: 0,\n  },\n};\n'
+        )
+        unicode_bad_configs = (
+            base.replace('version: "1.5.0"', 'version: "1.5.0", "ver\u017fion": "9.9.9"'),
+            base.replace('version: "1.5.0"', '"ver\u017fion": "1.5.0"'),
+            base.replace("updates: {", '"update\u017f": {'),
+            base.replace('version: "1.5.0"', 'version: "1.5.0", "版本": "9.9.9"'),
+            base.replace('version: "1.5.0"', 'version: "1.5.0", " version": "9.9.9"'),
+            base.replace('publicKey:', 'publicKey: "6su3Jn5oKFmNjgKR0ww1yTBvMJCT1W70XyLsyD/KSGk=", "public\u212aey":'),
+            base.replace("deltas: 0", 'deltas: 0, "delta\u017f": 1'),
+            base.replace("deltas: 0", 'deltas: 0, "增量": 1'),
+            base.replace('url: "https://', 'url: "https://updates.kacha.invalid/updates", "url\u200b": "https://'),
+        )
+        for bad in unicode_bad_configs:
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "mygo.config.ts").write_text(bad, encoding="utf-8")
+                key_file = root / release_gate.PUBLISHER_KEY_FILE
+                key_file.parent.mkdir(parents=True)
+                key_file.write_text("6su3Jn5oKFmNjgKR0ww1yTBvMJCT1W70XyLsyD/KSGk=\n", encoding="utf-8")
+                self.assertTrue(release_gate.updater_config_problems(root), f"两层受保护对象的非规范 ASCII/Unicode 键不应通过：{bad}")
+                self.assertIsNone(parse_config_version(bad))
+
+        nested_ok = (
+            'export default {\n'
+            '  name: "卡嚓",\n'
+            '  version: "1.5.0",\n'
+            '  windows: { installerInclude: "installer/installer.nsh" },\n'
+            '  i18n: { "zh-CN": { "启动提示": "欢迎使用" } },\n'
+            '  updates: {\n'
+            '    url: "https://updates.kacha.invalid/updates",\n'
+            '    publicKey: "6su3Jn5oKFmNjgKR0ww1yTBvMJCT1W70XyLsyD/KSGk=",\n'
+            '    changelog: "build/derived/updater-changelog.md",\n'
+            '    deltas: 0,\n'
+            '  },\n'
+            '};\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "mygo.config.ts").write_text(nested_ok, encoding="utf-8")
+            key_file = root / release_gate.PUBLISHER_KEY_FILE
+            key_file.parent.mkdir(parents=True)
+            key_file.write_text("6su3Jn5oKFmNjgKR0ww1yTBvMJCT1W70XyLsyD/KSGk=\n", encoding="utf-8")
+            self.assertEqual(release_gate.updater_config_problems(root), [])
+            self.assertEqual(parse_config_version(nested_ok), "1.5.0")
+
+
+class UpdaterChangelogDerivationTest(unittest.TestCase):
+    """#316 AC2：派生说明从唯一 changelog.md 当前版本节派生，去注释、标题降一级、格式逐字固定。"""
+
+    def test_derives_version_and_groups_one_level_down_without_comments_or_history(self):
+        raw = (
+            "<!--\n# 9.9.9\n## 新增\n- 注释里的版本绝不能进来\n-->\n"
+            "感谢反馈：张三\n\n"
+            "# 1.5.0\n\n## 新增\n\n- 新功能甲。\n<!-- 行内说明 # 忽略 -->\n\n## 改进\n\n- 改进乙。\n\n## 修复\n\n- 修复丙。\n\n"
+            "# 1.4.0\n\n## 新增\n\n- 旧版本条目。\n"
+        )
+        expected = (
+            "## 1.5.0\n\n"
+            "### 新增\n\n"
+            "- 新功能甲。\n\n"
+            "### 改进\n\n"
+            "- 改进乙。\n\n"
+            "### 修复\n\n"
+            "- 修复丙。\n"
+        )
+        self.assertEqual(release_gate.derive_updater_changelog(raw, "1.5.0"), expected)
+
+    def test_missing_version_section_raises_system_exit(self):
+        with self.assertRaises(SystemExit):
+            release_gate.derive_updater_changelog("# 1.4.0\n\n## 新增\n\n- 旧。\n", "1.5.0")
+        # 注释里的当前版本标题不算真实源节。
+        with self.assertRaises(SystemExit):
+            release_gate.derive_updater_changelog("<!--\n# 1.5.0\n\n## 新增\n\n- 未定稿。\n-->\n", "1.5.0")
+
+    def test_verify_derived_changelog_catches_on_disk_drift_and_crlf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / DERIVED_RELATIVE
+            target.parent.mkdir(parents=True)
+            expected = "## 1.5.0\n\n### 新增\n\n- 一条。\n"
+            target.write_bytes(expected.encode("utf-8"))
+            # 与给定派生期望一致时通过。
+            release_gate.verify_derived_changelog(root, expected)
+            # 篡改磁盘内容（哪怕只是换行变成 CRLF）必须被字节级核对拒绝。
+            target.write_bytes(expected.replace("\n", "\r\n").encode("utf-8"))
+            with self.assertRaises(SystemExit):
+                release_gate.verify_derived_changelog(root, expected)
+            target.unlink()
+            with self.assertRaises(SystemExit):
+                release_gate.verify_derived_changelog(root, expected)
 
 
 if __name__ == "__main__":

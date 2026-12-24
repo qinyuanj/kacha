@@ -21,6 +21,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/qinyuanj/kacha/desktop/internal/dataroot"
+	"github.com/qinyuanj/kacha/desktop/internal/startupadmission"
 	"github.com/qinyuanj/kacha/desktop/internal/storage"
 )
 
@@ -126,29 +127,10 @@ func runSingleInstanceSubprocessHelper() int {
 	dataOpenedFile := os.Getenv(testSingleInstanceDataEnv)
 
 	mygo.App.SetName(name)
-	guard, acquired, guardErr := acquireSingleInstanceGuard(identifier, mygo.App.Name())
-	if guardErr != nil {
-		log.Printf("helper identity mutex failed: %v", guardErr)
-		return 5
-	}
-	if !acquired {
-		return 0
-	}
-	defer func() {
-		_ = guard.Release()
-	}()
-
-	// 与 main 启动一致：先解析实际数据根并取得实际根跨进程写锁，再允许打开数据根。
-	root, stateFile, rootGuard, rootErr := acquireStartupDataRoot()
-	if rootErr != nil {
-		log.Printf("helper data root lock failed: %v", rootErr)
-		return 6
-	}
-	// MYGO_GENERATE 下与 main 走同一协议/服务绑定路径，再调 mygo.App.Run() 实际写出 TS 绑定文件。
+	roots := dataroot.NewRoots("")
+	// MYGO_GENERATE 下与 main 一样先完成服务绑定，再让 startupadmission 直接调 mygo.App.Run() 写出 TS 绑定。
 	if os.Getenv("MYGO_GENERATE") != "" {
-		roots := dataroot.NewRoots(root)
-		roots.AttachGuard(rootGuard)
-		if err := bindDesktopServices(root, stateFile, roots); err != nil {
+		if err := bindDesktopServices("", "", roots); err != nil {
 			log.Printf("helper generate bindDesktopServices failed: %v", err)
 			return 7
 		}
@@ -156,37 +138,13 @@ func runSingleInstanceSubprocessHelper() int {
 			log.Printf("helper generate unexpectedly modified theme source: %q", mygo.Theme.Source())
 			return 9
 		}
-		if err := mygo.App.Run(); err != nil {
+		if err := startupadmission.Run(startupadmission.Options{
+			Identifier: identifier,
+			AppName:    name,
+			Roots:      roots,
+		}); err != nil {
 			log.Printf("helper generate App.Run failed: %v", err)
 			return 8
-		}
-		return 0
-	}
-	mygo.App.OnQuit(func() {
-		_ = rootGuard.Release()
-	})
-	defer func() {
-		_ = rootGuard.Release()
-	}()
-
-	// 只有取得身份锁与实际数据根锁后才模拟打开数据根（标记原子发布）。
-	if dataOpenedFile != "" {
-		if err := writeTestMarker(dataOpenedFile, "opened"); err != nil {
-			log.Printf("helper write data marker failed: %v", err)
-			return 2
-		}
-	}
-
-	if mode == "once" {
-		mygo.App.WhenReady(func() {
-			if readyFile != "" {
-				_ = writeTestMarker(readyFile, "ready")
-			}
-			mygo.App.Quit()
-		})
-		if err := mygo.App.Run(); err != nil {
-			log.Printf("helper App.Run failed: %v", err)
-			return 3
 		}
 		return 0
 	}
@@ -200,45 +158,60 @@ func runSingleInstanceSubprocessHelper() int {
 		})
 	}
 
-	if quitFiredFile != "" {
-		// 注册在 acquireSingleInstanceGuard 之后：当此处执行时，named mutex 应已在退出回调中释放。
-		mygo.App.OnQuit(func() {
-			_ = writeTestMarker(quitFiredFile, "quit-fired")
-			if allowExitFile != "" {
-				// 兜底超时仅防测试崩溃后永久悬挂；父进程清理会写 allowExit，且会显式断言首实例在放行前未退出。
-				deadline := time.Now().Add(45 * time.Second)
-				for time.Now().Before(deadline) {
-					if _, err := os.Stat(allowExitFile); err == nil {
-						return
-					}
-					time.Sleep(20 * time.Millisecond)
+	// 非生成模式的正式单实例、实际数据根写锁与 OnQuit 释放统一由共享生产准入模块 startupadmission 编排。
+	err := startupadmission.Run(startupadmission.Options{
+		Identifier: identifier,
+		AppName:    mygo.App.Name(),
+		Roots:      roots,
+		OnReady: func(root, stateFile string) error {
+			if dataOpenedFile != "" {
+				if err := writeTestMarker(dataOpenedFile, "opened"); err != nil {
+					return err
 				}
 			}
-		})
-	}
-
-	mygo.App.WhenReady(func() {
-		if readyFile != "" {
-			_ = writeTestMarker(readyFile, "ready")
-		}
-		if triggerQuitFile != "" {
-			go func() {
-				deadline := time.Now().Add(20 * time.Second)
-				for time.Now().Before(deadline) {
-					if _, err := os.Stat(triggerQuitFile); err == nil {
-						mygo.App.Quit()
-						return
+			if quitFiredFile != "" {
+				// 注册在 startupadmission 的 named mutex 与数据根锁释放 OnQuit 之后：此处执行时它们已释放。
+				mygo.App.OnQuit(func() {
+					_ = writeTestMarker(quitFiredFile, "quit-fired")
+					if allowExitFile != "" {
+						// 兜底超时仅防测试崩溃后永久悬挂；父进程清理会写 allowExit，且会显式断言首实例在放行前未退出。
+						deadline := time.Now().Add(45 * time.Second)
+						for time.Now().Before(deadline) {
+							if _, err := os.Stat(allowExitFile); err == nil {
+								return
+							}
+							time.Sleep(20 * time.Millisecond)
+						}
 					}
-					time.Sleep(20 * time.Millisecond)
-				}
+				})
+			}
+			if readyFile != "" {
+				_ = writeTestMarker(readyFile, "ready")
+			}
+			if mode == "once" && triggerQuitFile == "" {
 				mygo.App.Quit()
-			}()
-		}
+				return nil
+			}
+			if triggerQuitFile != "" {
+				go func() {
+					deadline := time.Now().Add(20 * time.Second)
+					for time.Now().Before(deadline) {
+						if _, err := os.Stat(triggerQuitFile); err == nil {
+							mygo.App.Quit()
+							return
+						}
+						time.Sleep(20 * time.Millisecond)
+					}
+					mygo.App.Quit()
+				}()
+			}
+			return nil
+		},
 	})
-
-	if err := mygo.App.Run(); err != nil {
+	if err != nil {
 		log.Printf("helper App.Run failed: %v", err)
-		return 4
+		// 直接 os.Exit 而非向上返回，保持启动门直至进程退出由 OS 与原生监听一并释放。
+		os.Exit(4)
 	}
 	return 0
 }
@@ -382,11 +355,11 @@ func TestSingleInstanceIdentitySeparatesDevAndProd(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.bundledName, func(t *testing.T) {
-			gotID, gotName := singleInstanceIdentity(tc.bundledName)
+			gotID, gotName := startupadmission.SingleInstanceIdentity(tc.bundledName)
 			if gotID != tc.wantID || gotName != tc.wantName {
-				t.Fatalf("singleInstanceIdentity(%q) = (%q, %q), want (%q, %q)", tc.bundledName, gotID, gotName, tc.wantID, tc.wantName)
+				t.Fatalf("startupadmission.SingleInstanceIdentity(%q) = (%q, %q), want (%q, %q)", tc.bundledName, gotID, gotName, tc.wantID, tc.wantName)
 			}
-			if gotMutex := singleInstanceMutexName(gotID, gotName); gotMutex != tc.wantMutex {
+			if gotMutex := startupadmission.SingleInstanceMutexName(gotID, gotName); gotMutex != tc.wantMutex {
 				t.Fatalf("mutex = %q, want %q", gotMutex, tc.wantMutex)
 			}
 		})
@@ -400,7 +373,7 @@ func TestResolveAppIdentityKeepsDevNameAndIsolatesUserData(t *testing.T) {
 	t.Setenv("APPDATA", appData)
 
 	mygo.App.SetName("Kacha")
-	prodID, prodName := resolveAppIdentity()
+	prodID, prodName := startupadmission.ResolveAppIdentity()
 	if prodID != "app.kacha.desktop" || prodName != "Kacha" || mygo.App.Name() != "Kacha" {
 		t.Fatalf("prod resolve = (%q, %q), App.Name=%q", prodID, prodName, mygo.App.Name())
 	}
@@ -414,7 +387,7 @@ func TestResolveAppIdentityKeepsDevNameAndIsolatesUserData(t *testing.T) {
 
 	// 未打包运行时 App.Name() 为可执行文件名（如 "desktop"），必须 SetName 回正式名 "Kacha"。
 	mygo.App.SetName("desktop")
-	fallbackID, fallbackName := resolveAppIdentity()
+	fallbackID, fallbackName := startupadmission.ResolveAppIdentity()
 	if fallbackID != "app.kacha.desktop" || fallbackName != "Kacha" || mygo.App.Name() != "Kacha" {
 		t.Fatalf("unbundled resolve = (%q, %q), App.Name=%q, want fallback SetName to Kacha", fallbackID, fallbackName, mygo.App.Name())
 	}
@@ -427,7 +400,7 @@ func TestResolveAppIdentityKeepsDevNameAndIsolatesUserData(t *testing.T) {
 	}
 
 	mygo.App.SetName("Kacha Dev")
-	devID, devName := resolveAppIdentity()
+	devID, devName := startupadmission.ResolveAppIdentity()
 	if devID != "app.kacha.desktop.dev" || devName != "Kacha Dev" || mygo.App.Name() != "Kacha Dev" {
 		t.Fatalf("dev resolve = (%q, %q), App.Name=%q; SetName must not overwrite dev back to Kacha", devID, devName, mygo.App.Name())
 	}
@@ -444,40 +417,39 @@ func TestSingleInstanceDevAndProdMutexCoexist(t *testing.T) {
 	// OS 级双互斥量共存测试只使用本次运行独有的测试标识，绝不触碰真实产品或开发互斥量。
 	safeTestName := strings.NewReplacer("/", "-", " ", "-").Replace(t.Name())
 	nonce := fmt.Sprintf("%s-%d-%d", safeTestName, os.Getpid(), time.Now().UnixNano())
-	prodMutex := singleInstanceMutexName("app.kacha.test.coexist.prod."+nonce, "KachaTestProd-"+nonce)
-	devMutex := singleInstanceMutexName("app.kacha.test.coexist.dev."+nonce, "KachaTestDev-"+nonce)
+	prodMutex := startupadmission.SingleInstanceMutexName("app.kacha.test.coexist.prod."+nonce, "KachaTestProd-"+nonce)
+	devMutex := startupadmission.SingleInstanceMutexName("app.kacha.test.coexist.dev."+nonce, "KachaTestDev-"+nonce)
 	if prodMutex == devMutex {
 		t.Fatalf("synthetic prod/dev mutex collided: %q", prodMutex)
 	}
 
 	// 实测第一把测试互斥量持有时，另一把仍可取得；同一把再次申请则报告已存在，证明互斥语义真实有效。
-	dropProd, existsProd, err := acquirePlatformSingleInstanceMutex(prodMutex)
-	if err != nil || existsProd || dropProd == nil {
-		t.Fatalf("acquire prod mutex failed: exists=%v err=%v", existsProd, err)
+	guardProd, acquiredProd, err := startupadmission.AcquireNamedMutex(prodMutex)
+	if err != nil || !acquiredProd || guardProd == nil {
+		t.Fatalf("acquire prod mutex failed: acquired=%v err=%v", acquiredProd, err)
 	}
-	defer func() { _ = dropProd() }()
-	if _, existsAgain, err := acquirePlatformSingleInstanceMutex(prodMutex); err != nil || !existsAgain {
-		t.Fatalf("same test mutex while held = (exists=%v, err=%v), want exists=true", existsAgain, err)
+	defer func() { _ = guardProd.Release() }()
+	if _, acquiredAgain, err := startupadmission.AcquireNamedMutex(prodMutex); err != nil || acquiredAgain {
+		t.Fatalf("same test mutex while held = (acquired=%v, err=%v), want acquired=false", acquiredAgain, err)
 	}
-	dropDev, existsDev, err := acquirePlatformSingleInstanceMutex(devMutex)
-	if err != nil || existsDev || dropDev == nil {
-		t.Fatalf("dev mutex blocked while prod held: exists=%v err=%v", existsDev, err)
+	guardDev, acquiredDev, err := startupadmission.AcquireNamedMutex(devMutex)
+	if err != nil || !acquiredDev || guardDev == nil {
+		t.Fatalf("dev mutex blocked while prod held: acquired=%v err=%v", acquiredDev, err)
 	}
-	_ = dropDev()
+	_ = guardDev.Release()
 }
 
 func TestSingleInstanceMutexIdempotentRelease(t *testing.T) {
-	name := singleInstanceMutexName("app.kacha.test.idempotent", fmt.Sprintf("probe-%d", time.Now().UnixNano()))
-	drop1, exists1, err1 := acquirePlatformSingleInstanceMutex(name)
-	if err1 != nil || exists1 || drop1 == nil {
-		t.Fatalf("first acquire = (drop=%v, exists=%v, err=%v), want acquired", drop1 != nil, exists1, err1)
+	name := startupadmission.SingleInstanceMutexName("app.kacha.test.idempotent", fmt.Sprintf("probe-%d", time.Now().UnixNano()))
+	guard1, acquired1, err1 := startupadmission.AcquireNamedMutex(name)
+	if err1 != nil || !acquired1 || guard1 == nil {
+		t.Fatalf("first acquire = (drop=%v, acquired=%v, err=%v), want acquired", guard1 != nil, acquired1, err1)
 	}
-	guard1 := &singleInstanceGuard{drop: drop1}
 	defer func() { _ = guard1.Release() }()
 
-	_, exists2, err2 := acquirePlatformSingleInstanceMutex(name)
-	if err2 != nil || !exists2 {
-		t.Fatalf("second acquire while held = (exists=%v, err=%v), want alreadyExists=true", exists2, err2)
+	_, acquired2, err2 := startupadmission.AcquireNamedMutex(name)
+	if err2 != nil || acquired2 {
+		t.Fatalf("second acquire while held = (acquired=%v, err=%v), want acquired=false", acquired2, err2)
 	}
 
 	if err := guard1.Release(); err != nil {
@@ -487,11 +459,11 @@ func TestSingleInstanceMutexIdempotentRelease(t *testing.T) {
 		t.Fatalf("second idempotent Release failed: %v", err)
 	}
 
-	drop3, exists3, err3 := acquirePlatformSingleInstanceMutex(name)
-	if err3 != nil || exists3 || drop3 == nil {
-		t.Fatalf("acquire after Release = (drop=%v, exists=%v, err=%v), want acquired", drop3 != nil, exists3, err3)
+	guard3, acquired3, err3 := startupadmission.AcquireNamedMutex(name)
+	if err3 != nil || !acquired3 || guard3 == nil {
+		t.Fatalf("acquire after Release = (drop=%v, acquired=%v, err=%v), want acquired", guard3 != nil, acquired3, err3)
 	}
-	_ = drop3()
+	_ = guard3.Release()
 }
 
 func TestSingleInstanceShortPathActivatesExistingWindowCallback(t *testing.T) {
@@ -657,7 +629,7 @@ func TestSingleInstanceLongTempBlockedByNamedMutexAndReleasedOnQuit(t *testing.T
 	if _, err := os.Stat(data2); !os.IsNotExist(err) {
 		t.Fatalf("长 TEMP 第二实例被 named mutex 拦截后不应打开数据根，但检测到 %s", data2)
 	}
-	wantMutex := singleInstanceMutexName(testID, testName)
+	wantMutex := startupadmission.SingleInstanceMutexName(testID, testName)
 	if !strings.Contains(stderr2.String(), wantMutex) {
 		t.Fatalf("长 TEMP 第二实例被拦截时应记录互斥量诊断日志 %q，实际 stderr:\n%s", wantMutex, stderr2.String())
 	}
@@ -708,37 +680,6 @@ func TestSingleInstanceLongTempBlockedByNamedMutexAndReleasedOnQuit(t *testing.T
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatalf("long-temp primary did not exit after allowExit; stderr:\n%s", stderr1.String())
-	}
-}
-
-func TestSingleInstanceIdentityMutexFailsClosed(t *testing.T) {
-	const name = `Local\kacha-test-mutex-failclosed`
-	if g, acquired, err := acquireIdentityMutex(name, func(string) (func() error, bool, error) {
-		return nil, false, errors.New("simulated CreateMutex failure")
-	}); err == nil || acquired || g != nil {
-		t.Fatalf("unknown mutex error must fail closed: g=%v acquired=%v err=%v", g, acquired, err)
-	}
-	if g, acquired, err := acquireIdentityMutex(name, func(string) (func() error, bool, error) {
-		return nil, false, nil
-	}); err == nil || acquired || g != nil {
-		t.Fatalf("nil drop handle without error must fail closed: g=%v acquired=%v err=%v", g, acquired, err)
-	}
-	if g, acquired, err := acquireIdentityMutex(name, func(string) (func() error, bool, error) {
-		return nil, true, nil
-	}); err != nil || acquired || g != nil {
-		t.Fatalf("alreadyExists should be clean non-acquired duplicate: g=%v acquired=%v err=%v", g, acquired, err)
-	}
-	dropped := 0
-	g, acquired, err := acquireIdentityMutex(name, func(string) (func() error, bool, error) {
-		return func() error { dropped++; return nil }, false, nil
-	})
-	if err != nil || !acquired || g == nil {
-		t.Fatalf("successful acquire = (%v, %v, %v)", g, acquired, err)
-	}
-	_ = g.Release()
-	_ = g.Release()
-	if dropped != 1 {
-		t.Fatalf("guard Release must drop handle once, got %d", dropped)
 	}
 }
 
@@ -867,7 +808,7 @@ func TestDifferentIdentitiesSharingActualRootAreMutuallyExcluded(t *testing.T) {
 	if _, statErr := os.Stat(data2); !os.IsNotExist(statErr) {
 		t.Fatalf("B 被实际根锁拦截后不应打开数据根: %v", statErr)
 	}
-	if !strings.Contains(stderr2.String(), "helper data root lock failed") {
+	if !strings.Contains(stderr2.String(), "数据根不可用或已被其他实例占用") {
 		t.Fatalf("B 应记录实际根占用诊断日志，实际 stderr:\n%s", stderr2.String())
 	}
 	if got, readErr := os.ReadFile(sentinel); readErr != nil || string(got) != "untouched" {

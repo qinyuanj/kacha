@@ -13,8 +13,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import build_desktop  # noqa: E402
 
 PACKAGING = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
-CONFIG = 'export default {\n  name: "Kacha",\n  version: "0.1.0",\n};\n'
+# 夹具公钥独立于仓库真实发布公钥：只测「两处逐字一致」门禁，不依赖发布私钥。
+FIXTURE_PUBKEY = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+
+CONFIG = (
+    'export default {\n  name: "Kacha",\n  version: "0.1.0",\n'
+    '  updates: {\n'
+    '    url: "https://updates.kacha.invalid/updates",\n'
+    f'    publicKey: "{FIXTURE_PUBKEY}",\n'
+    '    changelog: "build/derived/updater-changelog.md",\n'
+    '    deltas: 0,\n'
+    '  },\n'
+    '};\n'
+)
 
 VALID_CHANGELOG = "# 0.1.0\n\n## 新增\n\n- 一条。\n"
 
@@ -35,6 +48,7 @@ def make_repo(
     root: Path,
     changelog: str = VALID_CHANGELOG,
     mygo_cli_output: str = "mygo 1.0.0-beta.15",
+    config: str = CONFIG,
 ) -> dict[str, str]:
     """最小仓库：打包脚本与门禁模块、桌面清单、更新说明，与会写产物、记下调用参数的 go 桩。
 
@@ -43,7 +57,10 @@ def make_repo(
     (root / "packaging").mkdir()
     for name in ("build_desktop.py", "release_gate.py"):
         shutil.copy2(PACKAGING / name, root / "packaging" / name)
-    (root / "mygo.config.ts").write_text(CONFIG, encoding="utf-8")
+    (root / "mygo.config.ts").write_text(config, encoding="utf-8")
+    key_file = root / "desktop" / "internal" / "updateservice" / "publisher_key.txt"
+    key_file.parent.mkdir(parents=True, exist_ok=True)
+    key_file.write_text("# 测试公钥\n\n" + FIXTURE_PUBKEY + "\n", encoding="utf-8")
     (root / "docs" / "release").mkdir(parents=True)
     (root / "docs" / "release" / "changelog.md").write_text(changelog, encoding="utf-8")
     (root / "client").mkdir()
@@ -169,6 +186,98 @@ class BuildDesktopGateTest(unittest.TestCase):
             self.assertIn("0.1.0", result.stderr)
             self.assertFalse((root / "build" / "windows-amd64" / "Kacha.exe").exists())
             self.assertFalse((root / "calls.log").exists(), "门禁失败前不应运行任何构建命令")
+
+    def test_rejects_when_only_commented_out_section_exists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = make_repo(root, "<!--\n# 0.1.0\n\n## 新增\n\n- 未定稿。\n-->\n\n# 0.0.9\n\n## 修复\n\n- 旧。\n")
+            result = run_build(root, env, "--debug", "--skip-install")
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("更新说明", result.stderr)
+            self.assertFalse((root / "calls.log").exists(), "注释里的版本节不得触发构建")
+
+    def test_rejects_when_review_fails_before_any_build_command(self):
+        bad_notes = {
+            "technical_term": "# 0.1.0\n\n## 修复\n\n- 修复 token 过期的问题。\n",
+            "over_72_chars": "# 0.1.0\n\n## 改进\n\n- " + "长" * 73 + "\n",
+            "over_5_items": "# 0.1.0\n\n## 新增\n\n" + "\n".join(f"- 第 {i} 条。" for i in range(6)) + "\n",
+        }
+        for name, changelog in bad_notes.items():
+            with self.subTest(case=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    env = make_repo(root, changelog)
+                    result = run_build(root, env, "--debug", "--skip-install")
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn("审查", result.stderr)
+                    self.assertFalse((root / "calls.log").exists(), f"{name} 审查失败不得执行构建命令")
+
+    def test_rejects_public_key_drift_before_any_build_command(self):
+        bad_config = CONFIG.replace(FIXTURE_PUBKEY, "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = make_repo(root, config=bad_config)
+            result = run_build(root, env, "--debug", "--skip-install")
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("publicKey", result.stderr)
+            self.assertFalse((root / "calls.log").exists(), "公钥漂移不得执行任何构建命令")
+
+    def test_rejects_nonliteral_or_ambiguous_updates_before_build(self):
+        for config in (
+            CONFIG.replace("deltas: 0", "deltas: 0.5"),
+            CONFIG.replace("deltas: 0", "deltas: false"),
+            CONFIG.replace(f'publicKey: "{FIXTURE_PUBKEY}"', f'publicKey: "{FIXTURE_PUBKEY}", publicKey: "different"'),
+            CONFIG.replace('version: "0.1.0"', 'Version: "0.1.0"'),
+            CONFIG.replace('version: "0.1.0"', 'version: "0.1.0", VERSION: "0.1.0"'),
+            CONFIG.replace("updates: {", "Updates: {"),
+            CONFIG.replace(f'publicKey: "{FIXTURE_PUBKEY}"', f'PublicKey: "{FIXTURE_PUBKEY}"'),
+            CONFIG.replace("deltas: 0", "DELTAS: 0"),
+            CONFIG.replace('version: "0.1.0"', 'version: "0.1.0", "ver\u017fion": "9.9.9"'),
+            CONFIG.replace("deltas: 0", 'deltas: 0, "delta\u017f": 1'),
+            CONFIG.replace(f'publicKey: "{FIXTURE_PUBKEY}"', f'publicKey: "{FIXTURE_PUBKEY}", "public\u212aey": "other"'),
+        ):
+            with self.subTest(config=config), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                result = run_build(root, make_repo(root, config=config), "--debug", "--skip-install")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertFalse((root / "calls.log").exists())
+
+
+class DerivedUpdaterChangelogTest(unittest.TestCase):
+    """#316 AC2：build_desktop.py 每次构建前从 changelog.md 派生说明写到忽略目录并核对一致。"""
+
+    def test_writes_derived_file_matching_source_section_with_demoted_headings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            changelog = (
+                "<!-- 顶部注释 # 9.9.9 -->\n\n# 0.1.0\n\n## 新增\n\n- 第一条。\n\n## 改进\n\n- 第二条。\n\n"
+                "# 0.0.9\n\n## 修复\n\n- 历史条目。\n"
+            )
+            env = make_repo(root, changelog)
+            result = run_build(root, env, "--debug", "--skip-install")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            derived = root / "build" / "derived" / "updater-changelog.md"
+            self.assertTrue(derived.is_file(), "构建前应写出派生更新说明")
+            expected = "## 0.1.0\n\n### 新增\n\n- 第一条。\n\n### 改进\n\n- 第二条。\n"
+            self.assertEqual(derived.read_bytes(), expected.encode("utf-8"))
+            self.assertFalse((root / "docs" / "release" / "release-notes-0.1.0.md").exists())
+
+    def test_real_repo_config_uses_derived_path_and_gitignored_directory(self):
+        config_text = (REPO_ROOT / "mygo.config.ts").read_text(encoding="utf-8")
+        self.assertIn('changelog: "build/derived/updater-changelog.md"', config_text)
+        # 派生文件位于 .gitignore 忽略的 build/ 下，仓库中不提交手写第二份说明。
+        ignored = subprocess.run(
+            ["git", "check-ignore", "-q", "build/derived/updater-changelog.md"],
+            cwd=REPO_ROOT, check=False,
+        )
+        self.assertEqual(ignored.returncode, 0, "build/derived/updater-changelog.md 必须被 .gitignore 忽略")
+        tracked = subprocess.run(
+            ["git", "ls-files", "build", "docs/release"],
+            cwd=REPO_ROOT, capture_output=True, text=True, check=True,
+        ).stdout.splitlines()
+        for rel in tracked:
+            self.assertNotIn("release-notes-", rel, f"仓库不得跟踪手写第二份说明文件：{rel}")
+            self.assertFalse(rel.startswith("build/"), f"派生构建产物不得被跟踪：{rel}")
 
 class BuildDesktopTest(unittest.TestCase):
     """打包入口：跑固定版本的 CLI，记录版本，写出产物路径与构建记录。"""

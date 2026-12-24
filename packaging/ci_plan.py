@@ -91,7 +91,7 @@ FEEDBACK_SYNC_PATHS = frozenset({
     "client/src/ui/redaction.parity.test.ts",
     "desktop/internal/redaction/parity_test.go",
 })
-# packaging/tests/test_release_repo.py 与 test_installer_include.py 读取的 Go 端发布/安装器契约声明
+# packaging/tests/test_release_repo.py 读取的 Go 端发布仓库契约声明（OwnerRepo）
 # （精确到单个文件，不扩大普通 desktop/**/*.go 的 tiered 规则）。
 RELEASE_CONTRACT_PATHS = frozenset({
     "desktop/internal/updateservice/service.go",

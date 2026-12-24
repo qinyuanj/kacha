@@ -1,105 +1,46 @@
 package updateservice
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"testing"
 )
 
-// digestOf 是包的 sha256：签名签的就是它，但哈希本身不是签名。
-func digestOf(pkg []byte) []byte {
-	sum := sha256.Sum256(pkg)
-	return sum[:]
-}
-
-// base64Of 是 base64 编码：签名与公钥都是这个形状的文本。
-func base64Of(raw []byte) string {
-	return base64.StdEncoding.EncodeToString(raw)
-}
-
-// 版本比较与正式版本识别是选版的基础：预发布与 v 前缀都不算正式版本。
-func TestFormalTagAcceptsOnlyPlainVersions(t *testing.T) {
-	cases := []struct {
-		tag  string
-		want string
-		ok   bool
-	}{
-		{"v1.5.0", "1.5.0", true},
-		{"1.5.0", "1.5.0", true},
-		{"v1.5.0-beta.1", "", false},
-		{"v1.5", "", false},
-		{"v1.5.0.1", "", false},
-		{"nightly", "", false},
-		{"v", "", false},
-		{"", "", false},
-	}
-	for _, c := range cases {
-		got, ok := formalTag(c.tag)
-		if ok != c.ok || got != c.want {
-			t.Fatalf("formalTag(%q) = (%q, %v), want (%q, %v)", c.tag, got, ok, c.want, c.ok)
-		}
+// ReleaseURL 是手动下载入口，格式钉死为 Gitea tag 发布页（独立于实现手写期望值）。
+func TestReleaseURLPointsToVersionTagPage(t *testing.T) {
+	got := ReleaseURL("http://lzxsvn:3000/", "qinyuanj/kacha-cd", "1.9.7")
+	want := "http://lzxsvn:3000/qinyuanj/kacha-cd/releases/tag/v1.9.7"
+	if got != want {
+		t.Fatalf("ReleaseURL = %q, want %q", got, want)
 	}
 }
 
-// 比较按数字大小，不按字符串：1.10.0 比 1.9.0 新。
-func TestCompareVersions(t *testing.T) {
-	cases := []struct {
-		a, b string
-		want int
-	}{
-		{"1.5.0", "1.5.0", 0},
-		{"1.6.0", "1.5.0", 1},
-		{"1.5.0", "1.6.0", -1},
-		{"1.10.0", "1.9.0", 1},
-		{"2.0.0", "1.99.99", 1},
-		{"1.5.10", "1.5.9", 1},
-		{"0.1.0", "dev", 1},
-		{"dev", "0.1.0", -1},
-		{"dev", "dev", 0},
-		{"1.5.0", "1.5", 1},
-		{"1.5", "1.5.0", -1},
-		{"1.5.0", "", 1},
-		{"1.5.0.1", "dev", 0},
-	}
-	for _, c := range cases {
-		got := compareVersions(c.a, c.b)
-		if (got > 0) != (c.want > 0) || (got < 0) != (c.want < 0) {
-			t.Fatalf("compareVersions(%q, %q) = %d, want sign of %d", c.a, c.b, got, c.want)
-		}
-	}
-}
-
-// 安装器文件名是发布资产名的约定（packaging/publish_release.py 也按这个名字产出）。
-func TestInstallerNameMatchesReleaseAssets(t *testing.T) {
-	if got := InstallerName("1.6.0"); got != "kacha-setup-1.6.0-amd64.exe" {
-		t.Fatalf("InstallerName = %q", got)
-	}
-}
-
-// 签名是发布者的 Ed25519 签名，不是文件哈希：哈希对得上但签名不对时必须拒绝。
 func TestVerifyRejectsHashInPlaceOfSignature(t *testing.T) {
-	pub := newPublisher(t)
-	pkg := []byte("安装包内容")
-	digest := digestOf(pkg)
-	key, err := ParsePublicKey(pub.keyText())
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		t.Fatalf("ParsePublicKey: %v", err)
+		t.Fatal(err)
 	}
-	// 拿哈希当签名：长度不对，必须拒绝。
-	if err := Verify(key, digest, base64Of(digest)); err == nil {
-		t.Fatalf("a bare digest must never pass as a signature")
+	sum := sha256.Sum256([]byte("pkg"))
+	// 真实 Ed25519 签名通过；把摘要或 hex 摘要在代签名位置时拒绝。
+	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, sum[:]))
+	if err := Verify(pub, sum[:], sig); err != nil {
+		t.Fatalf("真实签名必须验过：%v", err)
 	}
-	// 真签名通过。
-	if err := Verify(key, digest, pub.sign(pkg)); err != nil {
-		t.Fatalf("a real publisher signature must pass: %v", err)
+	if err := Verify(pub, sum[:], base64.StdEncoding.EncodeToString(sum[:])); err == nil {
+		t.Fatal("哈希不能冒充签名")
+	}
+	if err := Verify(pub, sum[:], hex.EncodeToString([]byte(sig))); err == nil {
+		t.Fatal("签名必须是标准 base64，不是 hex")
 	}
 }
 
-// 公钥解析要拒绝形状不对的输入，而不是静默当成「没有签名」。
 func TestParsePublicKeyRejectsBadInput(t *testing.T) {
-	for _, text := range []string{"", "不是 base64", "AAAA"} {
+	for _, text := range []string{"", "not-base64", "AA==", hex.EncodeToString(make([]byte, 20))} {
 		if _, err := ParsePublicKey(text); err == nil {
-			t.Fatalf("ParsePublicKey(%q) must fail", text)
+			t.Fatalf("坏公钥 %q 必须拒绝", text)
 		}
 	}
 }

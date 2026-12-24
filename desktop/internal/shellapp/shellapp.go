@@ -17,8 +17,8 @@ type Features struct {
 	Feedback   bool `json:"feedback"`
 }
 
-func DesktopFeatures(hasPublisherKey bool) Features {
-	return Features{Generation: true, Usage: true, PackExport: true, Archive: true, Update: hasPublisherKey, Feedback: true}
+func DesktopFeatures(updateEnabled bool) Features {
+	return Features{Generation: true, Usage: true, PackExport: true, Archive: true, Update: updateEnabled, Feedback: true}
 }
 
 type Info struct {
@@ -29,10 +29,10 @@ type Info struct {
 }
 
 type Shell struct {
-	version         string
-	root            string
-	roots           *dataroot.Roots
-	hasPublisherKey bool
+	version       string
+	root          string
+	roots         *dataroot.Roots
+	updateEnabled func() bool
 }
 
 func New(version, userDataRoot string) *Shell {
@@ -43,8 +43,8 @@ func NewFollowing(version string, roots *dataroot.Roots) *Shell {
 	return &Shell{version: version, roots: roots}
 }
 
-func (s *Shell) WithPublisherKey(ok bool) *Shell {
-	s.hasPublisherKey = ok
+func (s *Shell) WithUpdateEnabled(fn func() bool) *Shell {
+	s.updateEnabled = fn
 	return s
 }
 
@@ -65,10 +65,11 @@ func (s *Shell) Info() (Info, error) {
 			return Info{}, err
 		}
 	}
+	updateOn := s.updateEnabled != nil && s.updateEnabled()
 	return Info{
 		Version:      s.version,
 		UserDataRoot: root,
 		BoardRoot:    boardRoot,
-		Features:     DesktopFeatures(s.hasPublisherKey),
+		Features:     DesktopFeatures(updateOn),
 	}, nil
 }
