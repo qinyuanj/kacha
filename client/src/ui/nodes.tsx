@@ -53,6 +53,7 @@ import type { RequestPreview, TaskView } from "../core/taskView";
 import { videoDurationLabel } from "../core/video";
 import { TaskDebugDetails, TaskPromptAssembly, TaskRequestParams } from "./TaskSendDetails";
 import { VideoParamsFields, type VideoSpeedControl } from "./VideoParamsFields";
+import { ARCHIVE_TEXT } from "./boardText";
 import { useBoardActions, useImageInfo } from "./context";
 import { useShell } from "./shell";
 import { HoverButton, HoverSpan, useHover } from "./hoverInfo";
@@ -104,6 +105,7 @@ export type TaskFlowNode = Node<
     ports: TaskPorts;
     view: TaskView;
     locked: boolean;
+    readOnly?: boolean;
     workflow: WorkflowName;
     chained: boolean;
     sendPlan: SendPlan | null;
@@ -426,26 +428,28 @@ export const PromptNodeView = memo(function PromptNodeView({ data, width, height
                     <button key={`${guide.taskId}:${image.port}`} type="button" className="reference-guide-thumb" title={image.label} onMouseDown={holdFocus} onClick={() => insertReference(image.port)}>
                       {image.absPath && (
                         <span className="reference-guide-thumb-box">
-                          <img {...LAZY_IMAGE} src={port.media.thumbUrl(image.absPath)} alt="" draggable={false} />
-                          {image.rects.map((r, k) => {
-                            const regionIdx = (image.firstRegion ?? 0) + k;
-                            const rKey = `${guide.taskId}:${image.port}:${k}`;
-                            const highlighted = hoveredRegion === rKey;
-                            return (
-                              <span
-                                key={k}
-                                className={`reference-guide-rect ${highlighted ? "reference-guide-rect-active" : ""}`}
-                                style={{
-                                  left: `${r[0] * 100}%`,
-                                  top: `${r[1] * 100}%`,
-                                  width: `${(r[2] - r[0]) * 100}%`,
-                                  height: `${(r[3] - r[1]) * 100}%`,
-                                  borderColor: regionCss(regionIdx, 0.95),
-                                  background: regionCss(regionIdx, highlighted ? 0.55 : 0.3),
-                                }}
-                              />
-                            );
-                          })}
+                          <span className="reference-guide-thumb-stage">
+                            <img {...LAZY_IMAGE} src={port.media.thumbUrl(image.absPath)} alt="" draggable={false} />
+                            {image.rects.map((r, k) => {
+                              const regionIdx = (image.firstRegion ?? 0) + k;
+                              const rKey = `${guide.taskId}:${image.port}:${k}`;
+                              const highlighted = hoveredRegion === rKey;
+                              return (
+                                <span
+                                  key={k}
+                                  className={`reference-guide-rect ${highlighted ? "reference-guide-rect-active" : ""}`}
+                                  style={{
+                                    left: `${r[0] * 100}%`,
+                                    top: `${r[1] * 100}%`,
+                                    width: `${(r[2] - r[0]) * 100}%`,
+                                    height: `${(r[3] - r[1]) * 100}%`,
+                                    borderColor: regionCss(regionIdx, 0.95),
+                                    background: regionCss(regionIdx, highlighted ? 0.55 : 0.3),
+                                  }}
+                                />
+                              );
+                            })}
+                          </span>
                         </span>
                       )}
                       <span className="reference-guide-port">图{image.port}</span>
@@ -1108,10 +1112,49 @@ function TaskActionsRow({ run, cost, onRun }: { run: MenuItem; cost: TaskCostEst
   );
 }
 
+function readOnlyPillView(rectCount: number) {
+  return {
+    label: rectCount > 0 ? `${rectCount} 区域` : "只读",
+    hint: ARCHIVE_TEXT.readOnly,
+    disabled: true,
+    showDots: false,
+    cls: "port-region-locked",
+  };
+}
+
+function unsupportedPillView(rectCount: number) {
+  const hasStashed = rectCount > 0;
+  return {
+    label: hasStashed ? `已暂存(${rectCount})` : "不支持框选",
+    hint: hasStashed ? `当前模型不支持框选修改区域；已暂存 ${rectCount} 个区域，切回支持模型即可恢复` : "当前模型不支持框选修改区域",
+    disabled: false,
+    showDots: false,
+    cls: "port-region-unsupported",
+  };
+}
+
+function editablePillView(rectCount: number) {
+  const hasRects = rectCount > 0;
+  return {
+    label: hasRects ? `${rectCount} 区域` : "框选",
+    hint: hasRects ? `已框选 ${rectCount} 个修改区域，点击修改` : "在放大预览里框出希望模型修改的位置",
+    disabled: false,
+    showDots: hasRects,
+    cls: "",
+  };
+}
+
+function portRegionPillView(unsupported: boolean, locked: boolean, readOnly: boolean, rectCount: number) {
+  if (readOnly) return readOnlyPillView(rectCount);
+  if (unsupported) return unsupportedPillView(rectCount);
+  if (locked) return { label: "已锁定", hint: "任务排队 / 执行中，不能修改区域", disabled: true, showDots: false, cls: "port-region-locked" };
+  return editablePillView(rectCount);
+}
+
 export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskFlowNode>) {
   const port = useShell();
   const { table, apply, switchModel, switchVideoMode, availableModels, concurrency, editRegion, previewNode, perform } = useBoardActions();
-  const { node, ports, view, locked, workflow, chained, sendPlan, requestPreview, slots, regionRender, hasPositive, status, summary, expanded, run } = data;
+  const { node, ports, view, locked, readOnly = false, workflow, chained, sendPlan, requestPreview, slots, regionRender, hasPositive, status, summary, expanded, run } = data;
   const keyframeSlots = data.keyframeSlots ?? [];
   const filledImages = slots.filter((s) => s.kind === "image").length;
   const filledKeyframes = keyframeSlots.filter((s) => s.filled !== null).length;
@@ -1416,24 +1459,7 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
           }
           const i = slot.handleIndex!;
           const unsupportedRegion = regionRender === null;
-          const pillLabel = unsupportedRegion
-            ? slot.rects.length > 0
-              ? `已暂存(${slot.rects.length})`
-              : "不支持框选"
-            : locked
-              ? "已锁定"
-              : slot.rects.length > 0
-                ? `${slot.rects.length} 区域`
-                : "框选";
-          const pillHint = unsupportedRegion
-            ? slot.rects.length > 0
-              ? `当前模型不支持框选修改区域；已暂存 ${slot.rects.length} 个区域，切回支持模型即可恢复`
-              : "当前模型不支持框选修改区域"
-            : locked
-              ? "任务排队 / 执行中，不能修改区域"
-              : slot.rects.length > 0
-                ? `已框选 ${slot.rects.length} 个修改区域，点击修改`
-                : "在放大预览里框出希望模型修改的位置";
+          const pill = portRegionPillView(unsupportedRegion, locked, readOnly, slot.rects.length);
           return (
             <PortRow
               key={`image-${i}`}
@@ -1471,14 +1497,14 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
               )}
               {slot.edgeRef && (
                 <HoverButton
-                  className={`port-region port-region-pill ${unsupportedRegion ? "port-region-unsupported" : ""} ${locked && !unsupportedRegion ? "port-region-locked" : ""}`}
-                  aria-label={unsupportedRegion ? pillLabel : "框选修改区域"}
-                  disabled={locked && !unsupportedRegion}
-                  info={textHoverInfo(pillHint)}
+                  className={`port-region port-region-pill ${pill.cls}`}
+                  aria-label={unsupportedRegion || readOnly ? pill.label : "框选修改区域"}
+                  disabled={pill.disabled}
+                  info={textHoverInfo(pill.hint)}
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={() => editRegion(node.id, slot.edgeRef!)}
                 >
-                  {!unsupportedRegion && !locked && slot.rects.length > 0 ? (
+                  {pill.showDots ? (
                     <span className="port-region-dots">
                       {slot.rects.slice(0, 3).map((_, k) => (
                         <span key={k} className="port-region-dot" style={{ background: regionCss(slot.firstRegion + k, 0.95) }} />
@@ -1487,7 +1513,7 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
                   ) : (
                     <RegionIcon size={12} />
                   )}
-                  <span>{pillLabel}</span>
+                  <span>{pill.label}</span>
                 </HoverButton>
               )}
               {!locked && (

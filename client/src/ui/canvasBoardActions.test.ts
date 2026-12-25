@@ -21,7 +21,9 @@ import type { Discovery } from "../core/settings";
 import { TEST_VIDEO_MODEL_ID } from "../core/testing/videoCapabilities";
 import type { ImageInfo } from "../shell/port";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
+import { ARCHIVE_TEXT } from "./boardText";
 import { canvasBoardActions, type CanvasBoardActionsDeps } from "./canvasBoardActions";
+import { livePreviewRequest, nodePreviewRequest, regionEditRequest } from "./canvasPreview";
 import type { BoardActions } from "./context";
 import type { PreviewRequest } from "./PreviewDialog";
 
@@ -418,5 +420,66 @@ describe("canvasBoardActions.startRegionEdit：7 种前置状态", () => {
     expect(req.regionTargets?.map((t) => t.status)).toEqual(["unsupported", "editable"]);
     expect(h.toast).not.toHaveBeenCalled();
     expect(h.apply).not.toHaveBeenCalled();
+  });
+
+  it("归档画板的端口胶囊 / 连线徽标入口拒绝进入编辑并提示只读；预览请求强制只读", () => {
+    const edge = makeEdge(["r1", "out"], ["t1", "image:0"], { region: REGION_ONE });
+    const board = boardOf([refNode(), taskNode("t1")], [edge]);
+    const h = setup({ board, readOnly: true });
+    h.actions.editRegion("t1", { from: edge.from, to: edge.to });
+    expect(h.toast).toHaveBeenCalledWith(ARCHIVE_TEXT.readOnly);
+    expect(h.showPreview).not.toHaveBeenCalled();
+
+    const req = regionEditRequest(board, BUILTIN_TABLE, ROOT, "t1", { from: edge.from, to: edge.to }, new Set(), true);
+    expect(req.kind).toBe("preview");
+    if (req.kind === "preview") {
+      expect(req.req.edit).toBeUndefined();
+      expect(req.req.regionTargets?.[0].status).toBe("locked");
+      expect(req.req.regionTargets?.[0].disabledReason).toBe(ARCHIVE_TEXT.readOnly);
+    }
+  });
+
+  it("结果图层连线的区域预览使用该连线实际引用的图层路径，而非合成图路径", () => {
+    const res: ResultNode = {
+      id: "res1", type: "result", pos: [0, 0], size: [200, 200], extra: {},
+      task_id: "sub1", file: "result.png", path: "2026-12-25/sub1/result.png", layer_count: 2,
+      record: {
+        model: FLASH, prompt: "p", negative_prompt: "",
+        size_spec: { tier: "1K", ratio: "1:1", width: null, height: null }, submitted_at: "0",
+        layers: [
+          { file: "layers/01.png", z_index: 1, bounding_box: [0, 0, 100, 100], name: "背景" },
+          { file: "layers/02.png", z_index: 2, bounding_box: [0, 0, 100, 100], name: "前景" },
+        ],
+      },
+    };
+    const layerEdge = makeEdge(["res1", "out"], ["t1", "image:0"], { source_layer: 2 });
+    const board = boardOf([res, taskNode("t1")], [layerEdge]);
+    const resReq = regionEditRequest(board, BUILTIN_TABLE, ROOT, "t1", { from: layerEdge.from, to: layerEdge.to });
+    expect(resReq.kind).toBe("preview");
+    if (resReq.kind === "preview") {
+      expect(resReq.req.absPath).toBe("/root/2026-12-25/sub1/layers/02.png");
+      expect(resReq.req.regionTargets?.[0].absPath).toBe("/root/2026-12-25/sub1/layers/02.png");
+    }
+    const nodeReq = nodePreviewRequest(board, BUILTIN_TABLE, ROOT, "res1");
+    expect(nodeReq?.regionTargets?.[0].absPath).toBe("/root/2026-12-25/sub1/layers/02.png");
+  });
+
+  it("livePreviewRequest 实时同步预览目标状态，并原样透传视频与无源节点请求", () => {
+    const edge = makeEdge(["r1", "out"], ["t1", "image:0"], { region: REGION_ONE });
+    const board = boardOf([refNode(), taskNode("t1")], [edge]);
+    const initial = nodePreviewRequest(board, BUILTIN_TABLE, ROOT, "r1")!;
+    expect(initial.regionTargets?.[0].status).toBe("editable");
+
+    const lockedLive = livePreviewRequest(initial, board, BUILTIN_TABLE, ROOT, new Set(["t1"]), false);
+    expect(lockedLive.regionTargets?.[0].status).toBe("locked");
+
+    const readOnlyLive = livePreviewRequest(initial, board, BUILTIN_TABLE, ROOT, new Set(), true);
+    expect(readOnlyLive.regionTargets?.[0].disabledReason).toBe(ARCHIVE_TEXT.readOnly);
+
+    const videoReq = nodePreviewRequest(boardOf([videoResultNode()]), BUILTIN_TABLE, ROOT, "v1")!;
+    expect(livePreviewRequest(videoReq, board, BUILTIN_TABLE, ROOT, new Set(), false)).toBe(videoReq);
+
+    const noSource: PreviewRequest = { title: "无源", absPath: "/root/x.png" };
+    expect(livePreviewRequest(noSource, board, BUILTIN_TABLE, ROOT, new Set(), false)).toBe(noSource);
   });
 });

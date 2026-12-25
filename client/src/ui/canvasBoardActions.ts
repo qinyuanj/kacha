@@ -15,6 +15,7 @@ import { findReferenceFile, findResultFile } from "../core/relocate";
 import { availableModels, defaultEditModel, type Discovery } from "../core/settings";
 import type { ImageInfo, ShellPort } from "../shell/port";
 import { RELOCATE_TEXT, REGION_TEXT, VARIANT_TEXT } from "./boardText";
+import { ARCHIVE_TEXT } from "./boardText";
 import { imageNodeOf, nodePreviewRequest, regionEditRequest, type ImageNode } from "./canvasPreview";
 import { posOf } from "./canvasPoint";
 import { notifyFileRelocated, type BoardActions } from "./context";
@@ -112,9 +113,10 @@ function previewNodeAction(deps: CanvasBoardActionsDeps): BoardActions["previewN
  */
 function editRegionAction(deps: CanvasBoardActionsDeps): BoardActions["editRegion"] {
   return (taskId, ref) => {
+    if (deps.readOnly) return deps.toast(ARCHIVE_TEXT.readOnly);
     if (deps.lockedRef.current.has(taskId)) return deps.toast(LOCKED_HINT);
     const board = deps.boardRef.current;
-    const result = regionEditRequest(board, deps.table, deps.userRoot, taskId, ref, deps.lockedRef.current);
+    const result = regionEditRequest(board, deps.table, deps.userRoot, taskId, ref, deps.lockedRef.current, Boolean(deps.readOnly));
     if (result.kind === "refuse") {
       const edge = board.edges.find((e) => e.from[0] === ref.from[0] && e.from[1] === ref.from[1] && e.to[0] === ref.to[0] && e.to[1] === ref.to[1]);
       const stashed = edge?.region?.rects.length ?? 0;
@@ -244,7 +246,7 @@ function openRegionByKey(deps: CanvasBoardActionsDeps, board: Board, pickKey: st
 }
 
 function openRegionPreview(deps: CanvasBoardActionsDeps, board: Board, taskId: string, edge: BoardEdge): void {
-  const opened = regionEditRequest(board, deps.table, deps.userRoot, taskId, { from: edge.from, to: edge.to }, deps.lockedRef.current);
+  const opened = regionEditRequest(board, deps.table, deps.userRoot, taskId, { from: edge.from, to: edge.to }, deps.lockedRef.current, Boolean(deps.readOnly));
   if (opened.kind === "preview") deps.showPreview(opened.req);
 }
 

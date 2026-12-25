@@ -7,6 +7,7 @@ import { emptyHistory, recordChange, undo } from "../core/history";
 import { boardsDir, joinPath } from "../core/paths";
 import { sha256Hex } from "../core/sha256";
 import { PortError, type BoardListing } from "../shell/port";
+import { createFakePort } from "../shell/testing/fakePort";
 import { ARCHIVE_TEXT } from "./boardText";
 import {
   applyChange,
@@ -57,6 +58,7 @@ function makePorts(overrides: { board?: Partial<SessionPorts["board"]>; files?: 
       read: vi.fn(async (_path: string) => ({ main: null, bak: null, version: null })),
       write: vi.fn(async (_path: string, _text: string, _options?: { version?: string; createOnly?: boolean }) => {}),
       rename: vi.fn(async (_from: string, _to: string, _version?: string) => {}),
+      renameText: vi.fn(async (_from: string, _to: string, _text: string, _version?: string) => {}),
       remove: vi.fn(async (_path: string, _version?: string) => {}),
       archive: vi.fn(async (_from: string, _to: string, _version?: string) => {}),
       unarchive: vi.fn(async (_from: string, _to: string) => {}),
@@ -1177,7 +1179,8 @@ describe("boardSessionsOps 画板会话操作", () => {
       const moving = new Set<string>();
       const ports = makePorts();
       const flush = vi.fn(async (_key: string) => {});
-      const apply = vi.fn((_key: string, _change: BoardChange): EditResult | null => null);
+      const env = editEnv();
+      const apply = vi.fn((key: string, change: BoardChange): EditResult | null => applyChange(store, env, () => {}, () => false, moving, key, change));
       const movedTo = vi.fn((_from: string, _to: string) => {});
       const result = await renameBoardSession(store, ports, flush, apply, movedTo, () => false, moving, "k1", "   ");
       expect(result).toBeNull();
@@ -1185,6 +1188,7 @@ describe("boardSessionsOps 画板会话操作", () => {
       expect(ports.board.rename).toHaveBeenCalledWith(from, to, "v1");
       expect(movedTo).toHaveBeenCalledWith(from, to);
       expect(apply).toHaveBeenCalledWith("k1", { kind: "title", title: DEFAULT_BOARD_TITLE });
+      expect(mustOk(store.sessionOf("k1")).board.title).toBe(DEFAULT_BOARD_TITLE);
       expect(flush).toHaveBeenCalledTimes(2);
       expect(moving.size).toBe(0);
     });
@@ -1195,15 +1199,48 @@ describe("boardSessionsOps 画板会话操作", () => {
       const moving = new Set<string>();
       const ports = makePorts({ board: { listNames: vi.fn(async (_dir: string) => ["新名字.ugcboard.json"]) } });
       const flush = vi.fn(async (_key: string) => {});
-      const apply = vi.fn((_key: string, _change: BoardChange): EditResult | null => null);
+      const env = editEnv();
+      const apply = vi.fn((key: string, change: BoardChange): EditResult | null => applyChange(store, env, () => {}, () => false, moving, key, change));
       const movedTo = vi.fn((_from: string, _to: string) => {});
       const result = await renameBoardSession(store, ports, flush, apply, movedTo, () => false, moving, "k1", "新名字");
       expect(result).toBeNull();
       expect(ports.board.rename).not.toHaveBeenCalled();
       expect(movedTo).toHaveBeenCalledWith(path, path);
       expect(apply).toHaveBeenCalledWith("k1", { kind: "title", title: "新名字" });
+      expect(mustOk(store.sessionOf("k1")).board.title).toBe("新名字");
       expect(flush).toHaveBeenCalledTimes(2);
       expect(moving.size).toBe(0);
+    });
+
+    it("应用标题被拒或最终落盘产生 saveError 时把错误回传调用方", async () => {
+      // 1) apply 返回 null → 不视为成功
+      {
+        const from = boardPath("不可编辑");
+        const store = makeStore([okSession("k1", from, newBoard("不可编辑"))]);
+        const ports = makePorts();
+        const flush = vi.fn(async (_key: string) => {});
+        const apply = vi.fn((_key: string, _change: BoardChange): EditResult | null => null);
+        const result = await renameBoardSession(store, ports, flush, apply, () => {}, () => false, new Set(), "k1", "改后名");
+        expect(result).toBe("画板当前不可编辑，未能保存新标题");
+        expect(flush).toHaveBeenCalledTimes(1);
+      }
+      // 2) 第二次 flush 写入失败并在会话上记下 saveError → 改名返回该错误
+      {
+        const from = boardPath("最终落盘失败");
+        const store = makeStore([okSession("k1", from, newBoard("最终落盘失败"))]);
+        const moving = new Set<string>();
+        const ports = makePorts();
+        let flushCount = 0;
+        const flush = vi.fn(async (key: string) => {
+          flushCount += 1;
+          if (flushCount === 2) store.patch(key, (s) => ({ ...s, saveError: "未能保存到磁盘：只读介质" }));
+        });
+        const env = editEnv();
+        const apply = vi.fn((key: string, change: BoardChange): EditResult | null => applyChange(store, env, () => {}, () => false, moving, key, change));
+        const result = await renameBoardSession(store, ports, flush, apply, () => {}, () => false, moving, "k1", "新名");
+        expect(result).toBe("未能保存到磁盘：只读介质");
+        expect(flush).toHaveBeenCalledTimes(2);
+      }
     });
 
     it("flush 后会话消失时返回无法打开且不继续改名", async () => {
@@ -1279,7 +1316,8 @@ describe("boardSessionsOps 画板会话操作", () => {
       const moving = new Set<string>();
       const ports = makePorts();
       const flush = vi.fn(async (_key: string) => {});
-      const apply = vi.fn((_key: string, _change: BoardChange): EditResult | null => null);
+      const env = editEnv();
+      const apply = vi.fn((key: string, change: BoardChange): EditResult | null => applyChange(store, env, () => {}, () => false, moving, key, change));
       const movedTo = vi.fn((_from: string, _to: string) => {});
       const result = await renameBoardAtPath(store, ports, flush, apply, movedTo, () => false, moving, lookup, "列表新名");
       expect(result).toBeNull();
@@ -1357,86 +1395,116 @@ describe("boardSessionsOps 画板会话操作", () => {
       expect(movedTo).not.toHaveBeenCalled();
     });
 
-    it("未打开画板成功时改名并写回新标题", async () => {
+    it("未打开画板通过单次带版本 renameText 原子提交标题与路径，验证最终文件、内容与备份", async () => {
       const from = boardPath("旧路径名");
       const oldBoard = newBoard("旧标题");
-      const ports = makePorts({
-        board: {
-          read: vi.fn(async (_p: string) => ({ main: serializeBoard(oldBoard), bak: null, version: "v-old" })),
-          listNames: vi.fn(async (_dir: string) => [] as string[]),
-        },
+      const oldMain = serializeBoard(oldBoard);
+      const oldBak = serializeBoard({ ...oldBoard, title: "备份标题" });
+      const oldVer = await sha256Hex(encode(oldMain));
+      const fake = createFakePort({
+        userRoot: ROOT,
+        boards: [{ path: from, main: oldMain, bak: oldBak, version: oldVer }],
       });
       const flush = vi.fn(async (_key: string) => {});
       const apply = vi.fn((_key: string, _change: BoardChange): EditResult | null => null);
       const movedTo = vi.fn((_from: string, _to: string) => {});
-      const result = await renameBoardAtPath(makeStore(), ports, flush, apply, movedTo, () => false, new Set<string>(), from, "  新标题  ");
+      const result = await renameBoardAtPath(makeStore(), fake, flush, apply, movedTo, () => false, new Set<string>(), from, "  新标题  ");
       expect(result).toBeNull();
       const to = boardPath("新标题");
-      expect(ports.board.rename).toHaveBeenCalledWith(from, to, "v-old");
-      expect(ports.board.write).toHaveBeenCalledTimes(1);
-      expect(ports.board.write).toHaveBeenCalledWith(to, serializeBoard({ ...oldBoard, title: "新标题" }));
+      const expectedMain = serializeBoard({ ...oldBoard, title: "新标题" });
+      expect(fake.calls.rename).toHaveLength(0);
+      expect(fake.calls.write).toHaveLength(0);
+      expect(fake.calls.renameText).toEqual([{ from, to, text: expectedMain, version: oldVer }]);
+      expect((await fake.board.read(from)).main).toBeNull();
+      const saved = await fake.board.read(to);
+      expect(saved.main).toBe(expectedMain);
+      expect(saved.bak).toBe(oldBak);
+      expect(saved.version).toBe(await sha256Hex(encode(expectedMain)));
       expect(flush).not.toHaveBeenCalled();
       expect(apply).not.toHaveBeenCalled();
       expect(movedTo).not.toHaveBeenCalled();
     });
 
-    it("未打开画板目标路径未变时跳过 rename 但仍写回标题", async () => {
+    it("未打开画板目标路径未变时仍经带版本 renameText 写回标题并保留备份", async () => {
       const path = boardPath("新标题");
       const oldBoard = newBoard("旧标题");
-      const ports = makePorts({
-        board: {
-          read: vi.fn(async (_p: string) => ({ main: serializeBoard(oldBoard), bak: null, version: "v1" })),
-          listNames: vi.fn(async (_dir: string) => ["新标题.ugcboard.json"]),
-        },
+      const oldMain = serializeBoard(oldBoard);
+      const oldVer = await sha256Hex(encode(oldMain));
+      const fake = createFakePort({
+        userRoot: ROOT,
+        boards: [{ path, main: oldMain, bak: null, version: oldVer }],
       });
-      const result = await renameBoardAtPath(makeStore(), ports, vi.fn(async (_key: string) => {}), vi.fn((_key: string, _change: BoardChange): EditResult | null => null), vi.fn((_from: string, _to: string) => {}), () => false, new Set<string>(), path, "新标题");
+      const result = await renameBoardAtPath(makeStore(), fake, vi.fn(async (_key: string) => {}), vi.fn((_key: string, _change: BoardChange): EditResult | null => null), vi.fn((_from: string, _to: string) => {}), () => false, new Set<string>(), path, "新标题");
       expect(result).toBeNull();
-      expect(ports.board.listNames).toHaveBeenCalledWith(BOARDS);
-      expect(ports.board.rename).not.toHaveBeenCalled();
-      expect(ports.board.write).toHaveBeenCalledWith(path, serializeBoard({ ...oldBoard, title: "新标题" }));
+      const expectedMain = serializeBoard({ ...oldBoard, title: "新标题" });
+      expect(fake.calls.rename).toHaveLength(0);
+      expect(fake.calls.write).toHaveLength(0);
+      expect(fake.calls.renameText).toEqual([{ from: path, to: path, text: expectedMain, version: oldVer }]);
+      const saved = await fake.board.read(path);
+      expect(saved.main).toBe(expectedMain);
+      expect(saved.bak).toBe(oldMain);
+      expect(saved.version).toBe(await sha256Hex(encode(expectedMain)));
     });
 
-    it("未打开画板读取、改名或写回抛错时返回重命名失败", async () => {
+    it("未打开画板写入失败、并发更新或并发删除时保留原路径/内容/备份且不重建已删文件", async () => {
       const path = boardPath("旧路径名");
       const oldBoard = newBoard("旧标题");
+      const oldMain = serializeBoard(oldBoard);
+      const oldBak = serializeBoard({ ...oldBoard, title: "旧备份" });
+      const oldVer = await sha256Hex(encode(oldMain));
+      // 1) 读盘失败
       {
         const readError = new Error("读取磁盘失败");
         const ports = makePorts({ board: { read: vi.fn(async (_p: string) => { throw readError; }) } });
         const result = await renameBoardAtPath(makeStore(), ports, vi.fn(async (_key: string) => {}), vi.fn((_key: string, _change: BoardChange): EditResult | null => null), vi.fn((_from: string, _to: string) => {}), () => false, new Set<string>(), path, "新标题");
         expect(result).toBe("重命名失败：读取磁盘失败");
-        expect(ports.board.rename).not.toHaveBeenCalled();
-        expect(ports.board.write).not.toHaveBeenCalled();
+        expect(ports.board.renameText).not.toHaveBeenCalled();
       }
+      // 2) 写入失败：原文件与备份保持原样，目标未产生
       {
-        const renameError = new PortError({ kind: "conflict", code: "conflict", message: "画板已在别处修改", status: 409 });
-        const ports = makePorts({
-          board: {
-            read: vi.fn(async (_p: string) => ({ main: serializeBoard(oldBoard), bak: null, version: "v1" })),
-            rename: vi.fn(async (_from: string, _to: string, _version?: string) => {
-              throw renameError;
-            }),
-          },
+        const fake = createFakePort({
+          userRoot: ROOT,
+          boards: [{ path, main: oldMain, bak: oldBak, version: oldVer }],
+          renameFailures: new Map([[path, "failed"]]),
         });
-        const result = await renameBoardAtPath(makeStore(), ports, vi.fn(async (_key: string) => {}), vi.fn((_key: string, _change: BoardChange): EditResult | null => null), vi.fn((_from: string, _to: string) => {}), () => false, new Set<string>(), path, "新标题");
+        const result = await renameBoardAtPath(makeStore(), fake, vi.fn(async (_key: string) => {}), vi.fn((_key: string, _change: BoardChange): EditResult | null => null), vi.fn((_from: string, _to: string) => {}), () => false, new Set<string>(), path, "新标题");
+        expect(result).toBe("重命名失败：写入失败");
+        expect((await fake.board.read(path)).main).toBe(oldMain);
+        expect((await fake.board.read(path)).bak).toBe(oldBak);
+        expect((await fake.board.read(boardPath("新标题"))).main).toBeNull();
+      }
+      // 3) 读盘后并发更新：版本冲突，保留并发写入的新内容与原路径
+      {
+        const fake = createFakePort({
+          userRoot: ROOT,
+          boards: [{ path, main: oldMain, bak: oldBak, version: oldVer }],
+        });
+        const concurrentMain = serializeBoard({ ...oldBoard, title: "别处已改" });
+        const origListNames = fake.board.listNames;
+        fake.board.listNames = async (dir) => {
+          await fake.board.write(path, concurrentMain, { version: oldVer });
+          return origListNames(dir);
+        };
+        const result = await renameBoardAtPath(makeStore(), fake, vi.fn(async (_key: string) => {}), vi.fn((_key: string, _change: BoardChange): EditResult | null => null), vi.fn((_from: string, _to: string) => {}), () => false, new Set<string>(), path, "新标题");
         expect(result).toBe("重命名失败：画板已在别处修改");
-        expect(ports.board.rename).toHaveBeenCalledWith(path, boardPath("新标题"), "v1");
-        expect(ports.board.write).not.toHaveBeenCalled();
+        expect((await fake.board.read(path)).main).toBe(concurrentMain);
+        expect((await fake.board.read(boardPath("新标题"))).main).toBeNull();
       }
+      // 4) 读盘后并发删除：报 missing，既不写回旧路径也不重建新路径
       {
-        const writeError = new Error("写回失败");
-        const write = vi.fn(async (_p: string, _text: string) => {
-          throw writeError;
+        const fake = createFakePort({
+          userRoot: ROOT,
+          boards: [{ path, main: oldMain, bak: oldBak, version: oldVer }],
         });
-        const ports = makePorts({
-          board: {
-            read: vi.fn(async (_p: string) => ({ main: serializeBoard(oldBoard), bak: null, version: "v1" })),
-            write,
-          },
-        });
-        const result = await renameBoardAtPath(makeStore(), ports, vi.fn(async (_key: string) => {}), vi.fn((_key: string, _change: BoardChange): EditResult | null => null), vi.fn((_from: string, _to: string) => {}), () => false, new Set<string>(), path, "新标题");
-        expect(result).toBe("重命名失败：写回失败");
-        expect(ports.board.rename).toHaveBeenCalledWith(path, boardPath("新标题"), "v1");
-        expect(write).toHaveBeenCalledWith(boardPath("新标题"), serializeBoard({ ...oldBoard, title: "新标题" }));
+        const origListNames = fake.board.listNames;
+        fake.board.listNames = async (dir) => {
+          await fake.board.remove(path, oldVer);
+          return origListNames(dir);
+        };
+        const result = await renameBoardAtPath(makeStore(), fake, vi.fn(async (_key: string) => {}), vi.fn((_key: string, _change: BoardChange): EditResult | null => null), vi.fn((_from: string, _to: string) => {}), () => false, new Set<string>(), path, "新标题");
+        expect(result).toBe("重命名失败：画板不存在");
+        expect((await fake.board.read(path)).main).toBeNull();
+        expect((await fake.board.read(boardPath("新标题"))).main).toBeNull();
       }
     });
   });

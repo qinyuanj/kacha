@@ -141,6 +141,8 @@ export const layerOcrStyles = (layer: LayerRecord): string[] => {
 };
 export const baseImagePath = (req: { absPath: string }, layers: readonly { absPath: string }[], solo: number | null): string =>
   solo === null ? req.absPath : layers[solo].absPath;
+export const previewStagePath = (reqPath: string, activeTarget: RegionTarget | null, inspectingLayers = false): string =>
+  !inspectingLayers && activeTarget?.absPath ? activeTarget.absPath : reqPath;
 export const baseImageAlt = (req: { title: string }, layers: readonly { record: LayerRecord }[], solo: number | null): string =>
   solo === null ? req.title : layers[solo].record.file;
 
@@ -183,25 +185,42 @@ function isStashedTarget(target: RegionTarget | null): boolean {
 export const stashedReadOnlyOf = (editing: RegionTarget | null, active: RegionTarget | null): boolean =>
   editing === null && isStashedTarget(active);
 
+export interface RegionDraft {
+  rects: Rect01[];
+  regionMode: RegionMode;
+}
+
+export function editStateWithDraft(target: RegionTarget, draft: RegionDraft | undefined) {
+  if (!draft) return editStateOf(target);
+  return { editing: target, regionMode: draft.regionMode, rects: draft.rects.map((r) => [...r] as Rect01), selected: null as number | null };
+}
+
+export function liveEditingTarget(editing: RegionTarget | null, targets: readonly RegionTarget[]): RegionTarget | null {
+  if (!editing) return null;
+  const live = targets.find((t) => targetKeyOf(t) === targetKeyOf(editing));
+  return live && isTargetEditable(live) ? live : null;
+}
+
 function stashedRegionText(target: RegionTarget): string {
   return `${target.label}：当前模型不支持框选修改区域，已暂存 ${target.rects.length} 个区域，切回支持模型即可恢复`;
 }
 
-function readonlyRegionText(target: RegionTarget): string {
-  return `${target.label}：${target.disabledReason ?? "当前为只读模式"}`;
+function readonlyRegionText(target: RegionTarget, hasDraft = false): string {
+  const base = `${target.label}：${target.disabledReason ?? "当前为只读模式"}`;
+  return hasDraft ? `${base}（已停止编辑，草稿已保留）` : base;
 }
 
-export function statusBannerOf(editing: RegionTarget | null, active: RegionTarget | null): string | null {
+export function statusBannerOf(editing: RegionTarget | null, active: RegionTarget | null, hasDraft = false): string | null {
   if (editing !== null || active === null) return null;
   if (isTargetEditable(active)) return null;
-  return isStashedTarget(active) ? stashedRegionText(active) : readonlyRegionText(active);
+  return isStashedTarget(active) ? stashedRegionText(active) : readonlyRegionText(active, hasDraft);
 }
 
-export const displayRectsOf = (editing: RegionTarget | null, shown: Rect01[], active: RegionTarget | null): Rect01[] =>
-  editing ? shown : (active?.rects ?? []);
+export const displayRectsOf = (editing: RegionTarget | null, shown: Rect01[], active: RegionTarget | null, draft?: RegionDraft): Rect01[] =>
+  editing ? shown : (draft?.rects ?? active?.rects ?? []);
 
-export const displayModeOf = (editing: RegionTarget | null, mode: RegionMode, active: RegionTarget | null): RegionMode =>
-  editing ? mode : active ? regionModeOf(active) : "overlay";
+export const displayModeOf = (editing: RegionTarget | null, mode: RegionMode, active: RegionTarget | null, draft?: RegionDraft): RegionMode =>
+  editing ? mode : draft ? draft.regionMode : active ? regionModeOf(active) : "overlay";
 
 export const primaryRegionOf = (editing: RegionTarget | null, active: RegionTarget | null): number =>
   editing ? editing.firstRegion : (active?.firstRegion ?? 0);

@@ -20,6 +20,7 @@ interface Props {
   onArchive?: (key: string) => void;
   onUnarchive?: (key: string) => void;
   onNotify?: (message: string) => void;
+  onMenuOpenChange?: (open: boolean) => void;
 }
 
 type MenuState = { key: string; at: { x: number; y: number } };
@@ -188,11 +189,17 @@ export function TabBar({
   onArchive,
   onUnarchive,
   onNotify,
+  onMenuOpenChange,
 }: Props) {
   const [menu, setMenu] = useState<MenuState | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const { editing, setEditing, beginRename } = useTabRename(sessions, userRoot, renameRequest, onNotify);
   const menuSession = menu && sessions.find((s) => s.key === menu.key);
+  const menuOpen = Boolean(menu && menuSession);
+  useEffect(() => {
+    onMenuOpenChange?.(menuOpen);
+    return () => onMenuOpenChange?.(false);
+  }, [menuOpen, onMenuOpenChange]);
 
   const commit = (key: string, title: string) => {
     setEditing(null);

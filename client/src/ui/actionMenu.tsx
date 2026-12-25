@@ -54,9 +54,16 @@ function pickableAction<A extends string>(items: ActionMenuItem<A>[], index: num
   return item && item.disabledReason === null ? item.action : null;
 }
 
+function navKeyOf(e: KeyboardEvent): string | null {
+  if (ARROW_KEYS.has(e.key)) return e.key;
+  if (e.key === "Tab") return e.shiftKey ? "ArrowUp" : "ArrowDown";
+  return null;
+}
+
 function arrowTarget<A extends string>(e: KeyboardEvent, items: ActionMenuItem<A>[], active: number): number | null {
-  if (!ARROW_KEYS.has(e.key)) return null;
-  const next = nextIndex(items, active, e.key);
+  const navKey = navKeyOf(e);
+  if (navKey === null) return null;
+  const next = nextIndex(items, active, navKey);
   if (next === null) return null;
   e.preventDefault();
   e.stopPropagation();
@@ -65,7 +72,16 @@ function arrowTarget<A extends string>(e: KeyboardEvent, items: ActionMenuItem<A
 
 const isActivationKey = (key: string): boolean => key === "Enter" || key === " ";
 
+function focusedMenuIndex(menu: HTMLDivElement | null, fallback: number): number {
+  const current = document.activeElement;
+  if (!menu || !(current instanceof HTMLElement) || !menu.contains(current)) return fallback;
+  const buttons = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+  const idx = buttons.indexOf(current as HTMLButtonElement);
+  return idx >= 0 ? idx : fallback;
+}
+
 interface MenuKeyDeps<A extends string> {
+  ref: ElementRef<HTMLDivElement | null>;
   opener: ElementRef<HTMLElement | null>;
   itemsRef: ElementRef<ActionMenuItem<A>[]>;
   activeRef: ElementRef<number>;
@@ -81,13 +97,15 @@ function closeWithFocus<A extends string>(deps: MenuKeyDeps<A>): void {
 
 function createMenuKeyHandler<A extends string>(deps: MenuKeyDeps<A>): (e: KeyboardEvent) => void {
   const settle = (e: KeyboardEvent) => {
-    if (!isActivationKey(e.key)) return;
+    if (!isActivationKey(e.key)) return false;
     e.preventDefault();
     e.stopPropagation();
-    const action = pickableAction(deps.itemsRef.current, deps.activeRef.current);
-    if (action === null) return;
+    const idx = focusedMenuIndex(deps.ref.current, deps.activeRef.current);
+    const action = pickableAction(deps.itemsRef.current, idx);
+    if (action === null) return true;
     closeWithFocus(deps);
     deps.onPickRef.current(action);
+    return true;
   };
   return (e) => {
     if (e.key === "Escape") {
@@ -96,12 +114,15 @@ function createMenuKeyHandler<A extends string>(deps: MenuKeyDeps<A>): (e: Keybo
       closeWithFocus(deps);
       return;
     }
-    const next = arrowTarget(e, deps.itemsRef.current, deps.activeRef.current);
+    const current = focusedMenuIndex(deps.ref.current, deps.activeRef.current);
+    const next = arrowTarget(e, deps.itemsRef.current, current);
     if (next !== null) {
       deps.setActive(next);
       return;
     }
-    settle(e);
+    if (settle(e)) return;
+    // 菜单打开期间拦截按键穿透，防止背后画布快捷键（如 R / 方向键）误触发。
+    e.stopPropagation();
   };
 }
 
@@ -111,9 +132,7 @@ function pointerDownCloser(ref: ElementRef<HTMLDivElement | null>, close: () => 
   };
 }
 
-interface MenuListenerDeps<A extends string> extends MenuKeyDeps<A> {
-  ref: ElementRef<HTMLDivElement | null>;
-}
+type MenuListenerDeps<A extends string> = MenuKeyDeps<A>;
 
 function bindMenuListeners<A extends string>(deps: MenuListenerDeps<A>): () => void {
   const close = () => deps.onCloseRef.current();
@@ -159,7 +178,17 @@ function useMenuListeners<A extends string>(deps: MenuListenerDeps<A>): void {
   useEffect(() => bindMenuListeners(deps), []);
 }
 
-function ActionMenuButton<A extends string>({ item, active, onActivate }: { item: ActionMenuItem<A>; active: boolean; onActivate(action: A): void }) {
+function ActionMenuButton<A extends string>({
+  item,
+  active,
+  onFocus,
+  onActivate,
+}: {
+  item: ActionMenuItem<A>;
+  active: boolean;
+  onFocus(): void;
+  onActivate(action: A): void;
+}) {
   const disabled = item.disabledReason !== null;
   return (
     <>
@@ -171,6 +200,7 @@ function ActionMenuButton<A extends string>({ item, active, onActivate }: { item
         disabled={disabled}
         aria-disabled={disabled || undefined}
         title={item.disabledReason ?? undefined}
+        onFocus={onFocus}
         onClick={() => {
           if (!disabled) onActivate(item.action);
         }}
@@ -208,7 +238,13 @@ export function ActionMenu<A extends string>({ at, items, onPick, onClose }: Pro
   return (
     <div className="context-menu" role="menu" tabIndex={-1} ref={ref} style={{ left: pos.x, top: pos.y }} onContextMenu={(e) => e.preventDefault()}>
       {items.map((item, index) => (
-        <ActionMenuButton key={item.action} item={item} active={index === active} onActivate={activate} />
+        <ActionMenuButton
+          key={item.action}
+          item={item}
+          active={index === active}
+          onFocus={() => setActiveBoth(index)}
+          onActivate={activate}
+        />
       ))}
     </div>
   );

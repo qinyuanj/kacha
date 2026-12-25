@@ -86,12 +86,12 @@ function resolveEditModel(
   requireRegion: boolean,
 ): ModelCapability | null {
   const chosen = chooseEditModel(board, table, discovery, inherited, retired);
-  if (!retired && requireRegion && effectiveRegionRender(chosen ?? undefined) === null) return regionEditModel(table, discovery);
+  if (requireRegion && (retired || effectiveRegionRender(chosen ?? undefined) === null)) return regionEditModel(table, discovery);
   return chosen;
 }
 
-function regionEditBlocker(model: ModelCapability | null, retired: boolean, requireRegion: boolean): string | null {
-  if (!requireRegion || retired || (model !== null && effectiveRegionRender(model) !== null)) return null;
+function regionEditBlocker(model: ModelCapability | null, requireRegion: boolean): string | null {
+  if (!requireRegion || (model !== null && effectiveRegionRender(model) !== null)) return null;
   return "上架清单中没有支持框选修改区域的图片模型";
 }
 
@@ -112,7 +112,7 @@ function editConfigRejection(
   requireRegion: boolean,
   sourceCount: number,
 ): string | null {
-  const regionReason = regionEditBlocker(model, retired, requireRegion);
+  const regionReason = regionEditBlocker(model, requireRegion);
   if (regionReason !== null) return regionReason;
   const missingReason = missingEditModelBlocker(model, retired);
   if (missingReason !== null) return missingReason;
@@ -137,7 +137,7 @@ function resolveEditConfig(
   requireRegion = false,
 ): ResolvedEditConfig | Extract<Verdict, { ok: false }> {
   const inherited = inheritedEditSpec(trigger, producer);
-  const retired = inherited !== null && isRetiredModel(inherited.model);
+  const retired = !requireRegion && inherited !== null && isRetiredModel(inherited.model);
   const model = resolveEditModel(board, table, discovery, inherited, retired, requireRegion);
   const rejection = editConfigRejection(model, retired, requireRegion, sourceCount);
   if (rejection !== null) return { ok: false, reason: rejection };

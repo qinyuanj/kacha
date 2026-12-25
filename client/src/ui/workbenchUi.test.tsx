@@ -88,8 +88,10 @@ describe("工作台列表、标签栏、工具栏、主题与更新入口", () =
     const s2 = session("k2", "画板B");
     const archived: Session = { ...session("k3", "归档板"), path: "/~/画板/归档/归档板.ugcboard.json" };
     const broken: Session = { key: "k4", path: "/~/画板/损坏.ugcboard.json", status: "corrupt", reason: "bad" };
+    const baseFailed = session("k5", "保存异常板");
+    const saveFailed: Session = baseFailed.status === "ok" ? { ...baseFailed, saveError: "磁盘已满" } : baseFailed;
     await renderIn(createFakePort(), createElement(TabBar, {
-      sessions: [s1, s2, archived, broken], activeKey: "k1", userRoot: "/~",
+      sessions: [s1, s2, archived, broken, saveFailed], activeKey: "k1", userRoot: "/~",
       onActivate, onClose, onCloseOthers, onRename, onCreate, onExportPack, onCopy, onArchive, onNotify,
     }));
     const tabs = [...container.querySelectorAll(".tab")] as HTMLElement[];
@@ -135,6 +137,14 @@ describe("工作台列表、标签栏、工具栏、主题与更新入口", () =
     const brokenItems = [...container.querySelectorAll('[role="menuitem"]')] as HTMLButtonElement[];
     expect(brokenItems[0].disabled).toBe(true);
     expect(brokenItems[2].disabled).toBe(true);
+
+    // ok 会话存在 saveError 时，重命名与导出画板包均置灰并说明保存异常原因
+    await act(async () => { tabs[4].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 5, clientY: 5 })); });
+    const failedItems = [...container.querySelectorAll('[role="menuitem"]')] as HTMLButtonElement[];
+    expect(failedItems[0].disabled).toBe(true);
+    expect(failedItems[0].title).toContain("磁盘已满");
+    expect(failedItems[2].disabled).toBe(true);
+    expect(failedItems[2].title).toContain("磁盘已满");
 
     await act(async () => (container.querySelector(".tab-close") as HTMLElement).click());
     expect(onClose).toHaveBeenCalledWith("k1");
@@ -470,6 +480,36 @@ describe("工作台列表、标签栏、工具栏、主题与更新入口", () =
     await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })); });
     expect(onPick).toHaveBeenCalledWith("b");
     expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Tab 与实际聚焦项同步：Tab / 聚焦到项D后按 Enter 必须执行项D（而非旧 activeRef 项B），且菜单打开期间拦截 R 键穿透
+    onPick.mockClear();
+    onClose.mockClear();
+    const leaked = vi.fn();
+    window.addEventListener("keydown", leaked);
+    try {
+      await renderIn(createFakePort(), createElement(ActionMenu, { key: "m-tab", at: { x: 10, y: 10 }, items, onPick, onClose }));
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true }));
+      });
+      expect(leaked).not.toHaveBeenCalled();
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+      });
+      expect(buttons()[3].getAttribute("aria-current")).toBe("true");
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+      expect(onPick).toHaveBeenCalledWith("d");
+
+      // 若外部焦点直接落到项D，Enter 也按当前焦点项执行
+      onPick.mockClear();
+      await renderIn(createFakePort(), createElement(ActionMenu, { key: "m-focus", at: { x: 10, y: 10 }, items, onPick, onClose }));
+      await act(async () => { buttons()[3].focus(); });
+      await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+      expect(onPick).toHaveBeenCalledWith("d");
+    } finally {
+      window.removeEventListener("keydown", leaked);
+    }
 
     onPick.mockClear();
     onClose.mockClear();

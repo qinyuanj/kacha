@@ -220,6 +220,11 @@ describe("交互、菜单、剪贴板、悬浮提示、主题与自动更新契�
     const edgeMenu = menuItems({ kind: "edge", edge: imgEdge }, baseFacts);
     expect(edgeMenu.map((i) => i.action)).toContain("disconnect");
     expect(menuItems({ kind: "edge", edge: imgEdge }, { ...baseFacts, locked: new Set(["t1"]) }).every((i) => i.disabledReason !== null)).toBe(true);
+    // 缺图节点与缺图源连线的右键菜单均不展示区域入口
+    const missingFacts = { ...baseFacts, missing: new Set(["r1", "res1"]) };
+    expect(menuItems({ kind: "node", nodeId: "r1" }, missingFacts).map((i) => i.action)).not.toContain("editRegion");
+    expect(menuItems({ kind: "node", nodeId: "res1" }, missingFacts).map((i) => i.action)).not.toContain("editRegion");
+    expect(menuItems({ kind: "edge", edge: imgEdge }, missingFacts).map((i) => i.action)).not.toContain("editRegion");
 
     // dragCreateItems（提示词拖出、空图片端口反向拖出）与 attachReferences（正常与锁定）
     expect(dragCreateItems(board, { nodeId: "p1", handleId: "out", type: "source" })[0]?.action).toBe("newTask");

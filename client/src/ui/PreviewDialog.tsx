@@ -6,11 +6,12 @@ import { SAVE_TEXT } from "./boardText";
 import { useBoardActions, useImageInfos, type BoardActions } from "./context";
 import { useShell } from "./shell";
 import {
-  clearRects, dirtyEditOf, displayModeOf, displayRectsOf, dragPoint, editStateOf, exportAllImages, exportOneImage,
-  firstEditableOf, initialEditTarget, initialTargetKey, isTargetEditable, pointAt, previewLayers, previewOutlines,
-  previewTargets, primaryRegionOf, rectsAfter, regionChange, regionSaveAccepted, removeSelected, resolveActiveTarget,
-  shownRects, stashedReadOnlyOf, startDragAt, statusBannerOf, targetKeyOf, targetsAfterSave, toggleChecked, toggleSolo,
-  type Drag, type Rect01, type RegionMode,
+  clearRects, dirtyEditOf, displayModeOf, displayRectsOf, dragPoint, editStateWithDraft, exportAllImages, exportOneImage,
+  firstEditableOf, initialEditTarget, initialTargetKey, isTargetEditable, liveEditingTarget, pointAt, previewLayers,
+  previewOutlines, previewStagePath, previewTargets, primaryRegionOf, rectsAfter, regionChange, regionSaveAccepted,
+  removeSelected, resolveActiveTarget, shownRects, stashedReadOnlyOf, startDragAt, statusBannerOf, targetKeyOf,
+  targetsAfterSave, toggleChecked, toggleSolo,
+  type Drag, type Rect01, type RegionDraft, type RegionMode,
 } from "./previewLogic";
 import {
   LayerSidebar, PreviewFooter, PreviewHeader, PreviewStage, type PreviewLayer,
@@ -29,6 +30,8 @@ export interface RegionTarget {
   firstRegion: number;
   status?: RegionTargetStatus;
   disabledReason?: string | null;
+  /** 该连线实际引用的图片路径（结果图层连线用图层文件，否则节点主图）。 */
+  absPath?: string;
 }
 
 export interface VideoPreviewMeta {
@@ -43,6 +46,7 @@ export interface VideoPreviewMeta {
 export interface PreviewRequest {
   title: string;
   absPath: string;
+  sourceNodeId?: string;
   mediaType?: "image" | "video";
   posterPath?: string;
   videoMeta?: VideoPreviewMeta;
@@ -116,10 +120,11 @@ function useRegionEditing(req: { edit?: RegionTarget }) {
   const [rects, setRects] = useState<Rect01[]>(initial.rects);
   const [selected, setSelected] = useState<number | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
+  const [drafts, setDrafts] = useState<ReadonlyMap<string, RegionDraft>>(() => new Map());
 
   const startEdit = (target: RegionTarget) => {
     if (!isTargetEditable(target)) return;
-    const next = editStateOf(target);
+    const next = editStateWithDraft(target, drafts.get(targetKeyOf(target)));
     setEditing(next.editing);
     setRegionMode(next.regionMode);
     setRects(next.rects);
@@ -132,8 +137,21 @@ function useRegionEditing(req: { edit?: RegionTarget }) {
     setDrag(null);
   };
 
+  const stashDraft = (key: string, draft: RegionDraft) => {
+    setDrafts((prev) => new Map([...prev, [key, { rects: draft.rects.map((r) => [...r] as Rect01), regionMode: draft.regionMode }]]));
+  };
+
+  const clearDraft = (key: string) => {
+    setDrafts((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Map(prev);
+      next.delete(key);
+      return next;
+    });
+  };
+
   const onPointerDown = (e: React.PointerEvent) => {
-    if (!editing || e.button !== 0 || !stage.current) return;
+    if (!editing || !isTargetEditable(editing) || e.button !== 0 || !stage.current) return;
     const p = pointAt(stage, e);
     const next = startDragAt({ editing, regionMode, rects, selected, drag }, e.target, p);
     e.preventDefault();
@@ -151,7 +169,7 @@ function useRegionEditing(req: { edit?: RegionTarget }) {
     setRects(clearRects());
     setSelected(null);
   };
-  return { stage, editing, regionMode, setRegionMode, rects, selected, startEdit, exitEdit, onPointerDown, removeOne, clearAll, shown: shownRects(drag, rects) };
+  return { stage, editing, setEditing, regionMode, setRegionMode, rects, selected, drafts, stashDraft, clearDraft, startEdit, exitEdit, onPointerDown, removeOne, clearAll, shown: shownRects(drag, rects) };
 }
 
 function VideoPreviewDialog({ req, toast, onClose }: Props) {
@@ -211,6 +229,7 @@ interface RegionSaveContext {
   rects: Rect01[];
   regionMode: RegionMode;
   setTargets: SetTargetsFn;
+  clearDraft: (key: string) => void;
 }
 
 interface RegionActionContext {
@@ -243,7 +262,31 @@ function useImagePreviewModal(req: PreviewRequest, region: ReturnType<typeof use
 function usePreviewTargets(req: PreviewRequest) {
   const [targets, setTargets] = useState<RegionTarget[]>(() => previewTargets(req.regionTargets));
   const [activeKey, setActiveKey] = useState<string | null>(() => initialTargetKey(previewTargets(req.regionTargets), req.edit));
+  const prevIncoming = useRef(req.regionTargets);
+  useEffect(() => {
+    if (req.regionTargets === prevIncoming.current) return;
+    prevIncoming.current = req.regionTargets;
+    setTargets(previewTargets(req.regionTargets));
+  }, [req.regionTargets]);
   return { targets, setTargets, activeKey, setActiveKey };
+}
+
+/** 任务状态实时变化时：当前编辑目标不再可编辑则保留草稿并停止编辑，否则同步最新目标快照。 */
+function useSyncLiveEditing(region: ReturnType<typeof useRegionEditing>, targets: readonly RegionTarget[]): void {
+  const { editing, setEditing, rects, regionMode, stashDraft, exitEdit } = region;
+  const prevTargets = useRef(targets);
+  useEffect(() => {
+    if (targets === prevTargets.current) return;
+    prevTargets.current = targets;
+    if (!editing) return;
+    const live = liveEditingTarget(editing, targets);
+    if (!live) {
+      stashDraft(targetKeyOf(editing), { rects, regionMode });
+      exitEdit();
+      return;
+    }
+    if (live !== editing) setEditing(live);
+  }, [targets]);
 }
 
 function usePreviewLayerControls() {
@@ -266,7 +309,9 @@ function usePreviewImages(req: PreviewRequest, layers: PreviewLayer[]) {
 function commitRegionSave(target: RegionTarget, ctx: RegionSaveContext): boolean {
   const result = ctx.apply(regionChange(target.edgeRef, ctx.rects, ctx.regionMode));
   if (!regionSaveAccepted(result)) return false;
-  ctx.setTargets((prev) => targetsAfterSave(prev, targetKeyOf(target), ctx.rects, ctx.regionMode));
+  const key = targetKeyOf(target);
+  ctx.setTargets((prev) => targetsAfterSave(prev, key, ctx.rects, ctx.regionMode));
+  ctx.clearDraft(key);
   ctx.onRegionSaved?.(target.edgeRef.to[0]);
   return true;
 }
@@ -290,6 +335,7 @@ function switchEditingOnTarget(target: RegionTarget, ctx: RegionActionContext): 
 }
 
 function selectTargetAction(target: RegionTarget, ctx: RegionActionContext): void {
+  if (ctx.editing !== null && targetKeyOf(ctx.editing) === targetKeyOf(target)) return;
   if (!commitDirtyEditBeforeSwitch(target, ctx)) return;
   ctx.setActiveKey(targetKeyOf(target));
   switchEditingOnTarget(target, ctx);
@@ -326,14 +372,18 @@ function ImagePreviewDialog({ req, toast, onClose }: Props) {
   const layers = previewLayers(req.layers);
   const images = usePreviewImages(req, layers);
   const { targets, setTargets, activeKey, setActiveKey } = usePreviewTargets(req);
+  useSyncLiveEditing(region, targets);
   const outlines = previewOutlines(req.regionOutlines);
   const activeTarget = resolveActiveTarget(editing, targets, activeKey);
+  const activeDraft = activeTarget ? region.drafts.get(targetKeyOf(activeTarget)) : undefined;
   const first = primaryRegionOf(editing, activeTarget);
-  const displayRects = displayRectsOf(editing, shown, activeTarget);
-  const displayMode = displayModeOf(editing, regionMode, activeTarget);
+  const displayRects = displayRectsOf(editing, shown, activeTarget, activeDraft);
+  const displayMode = displayModeOf(editing, regionMode, activeTarget, activeDraft);
   const stashedReadOnly = stashedReadOnlyOf(editing, activeTarget);
-  const statusBanner = statusBannerOf(editing, activeTarget);
-  const commitEditing: CommitEditingFn = (target) => commitRegionSave(target, { apply, onRegionSaved, rects, regionMode, setTargets });
+  const statusBanner = statusBannerOf(editing, activeTarget, activeDraft !== undefined);
+  const inspectingLayers = editing === null && (layer.solo !== null || layer.checked.size > 0);
+  const stageAbsPath = previewStagePath(req.absPath, activeTarget, inspectingLayers);
+  const commitEditing: CommitEditingFn = (target) => commitRegionSave(target, { apply, onRegionSaved, rects, regionMode, setTargets, clearDraft: region.clearDraft });
   const actionCtx: RegionActionContext = { editing, activeTarget, targets, rects, regionMode, commitEditing, setActiveKey, startEdit, exitEdit };
   const selectTarget = (target: RegionTarget) => selectTargetAction(target, actionCtx);
   const toggleEditMode = () => toggleEditAction(actionCtx);
@@ -363,7 +413,7 @@ function ImagePreviewDialog({ req, toast, onClose }: Props) {
         <div className="preview-body">
           <PreviewStage
             stageRef={stage}
-            absPath={req.absPath}
+            absPath={stageAbsPath}
             title={req.title}
             layers={layers}
             baseInfo={images.baseInfo}

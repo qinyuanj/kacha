@@ -542,15 +542,25 @@ function videoParamsDraft(board: Board, change: ChangeOf<"setVideoParams">, env:
   return { board: next, step: { label: change.patch.mode !== undefined ? "切换视频输入模式" : "修改视频参数" } };
 }
 
+function sameRegion(a: Region | null, b: Region | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.render !== b.render || a.coordinate_kind !== b.coordinate_kind || a.rects.length !== b.rects.length) return false;
+  return a.rects.every((r, i) => r[0] === b.rects[i][0] && r[1] === b.rects[i][1] && r[2] === b.rects[i][2] && r[3] === b.rects[i][3]);
+}
+
 function edgeDraft(board: Board, change: ChangeOf<"moveImagePort" | "setRegion">): Draft {
   switch (change.kind) {
     case "moveImagePort": {
       const edges = moveImagePort(board, change.taskId, change.from, change.to);
       return { board: edges === board.edges ? board : { ...board, edges }, step: { label: "调整图片顺序" } };
     }
-    case "setRegion":
-      if (!board.edges.some((e) => sameRef(e, change.edge))) return { board };
+    case "setRegion": {
+      const existing = board.edges.find((e) => sameRef(e, change.edge));
+      if (!existing) return { board, hint: "目标连线已不存在，未能保存区域" };
+      if (sameRegion(existing.region, change.region)) return { board };
       return { board: setEdgeRegion(board, change.edge, change.region), step: { label: change.region ? "框选修改区域" : "清除修改区域" } };
+    }
   }
 }
 

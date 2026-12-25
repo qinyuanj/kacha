@@ -265,8 +265,15 @@ describe("画板模型、编辑、连线、历史与基础工具契约", () => {
     expect(moveImagePort(b, "t1", 0, 0)).toBe(b.edges);
     expect(moveImagePort(b, "t1", -1, 1)).toBe(b.edges);
     expect(runEdit({ kind: "setRegion", edge: { from: ["r1", "out"], to: ["t1", "image:1"] }, region: { rects: [[0.1, 0.1, 0.2, 0.2]], render: "highlight_overlay" } }).step?.label).toBe("框选修改区域");
+    // 重复提交相同区域为无变化（无撤销步、无错误提示）
+    const sameRegionRes = runEdit({ kind: "setRegion", edge: { from: ["r1", "out"], to: ["t1", "image:1"] }, region: { rects: [[0.1, 0.1, 0.2, 0.2]], render: "highlight_overlay" } });
+    expect(sameRegionRes.step).toBeNull();
+    expect(sameRegionRes.hint).toBeUndefined();
     expect(runEdit({ kind: "setRegion", edge: { from: ["r1", "out"], to: ["t1", "image:1"] }, region: null }).step?.label).toBe("清除修改区域");
-    expect(runEdit({ kind: "setRegion", edge: { from: ["nope", "out"], to: ["t1", "image:9"] }, region: null }).step).toBeNull();
+    // 目标连线不存在时给出明确提示，与无变化区分
+    const missingEdgeRes = runEdit({ kind: "setRegion", edge: { from: ["nope", "out"], to: ["t1", "image:9"] }, region: null });
+    expect(missingEdgeRes.step).toBeNull();
+    expect(missingEdgeRes.hint).toContain("目标连线已不存在");
 
     // continueEditingChange / continueEditingDraft / addAsReferenceTarget
     expect(continueEditingChange(new Set(["res1", "r1"]), "res1")).toMatchObject({ kind: "continueEditing", sources: ["res1", "r1"], trigger: "res1" });

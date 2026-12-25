@@ -35,6 +35,7 @@ export interface FakePortOptions {
   pickPackFiles?: (File | null)[];
   imports?: FakeImportOutcome[];
   writeFailures?: Map<string, PortFailureKind>;
+  renameFailures?: Map<string, PortFailureKind>;
   updateDisabled?: boolean;
   nativeThemeFailure?: true;
   slots?: { used: number; total: number };
@@ -59,6 +60,7 @@ export interface FakeCalls {
   write: { path: string; text: string; options?: BoardWriteOptions }[];
   read: string[];
   rename: { from: string; to: string; version?: string }[];
+  renameText: { from: string; to: string; text: string; version?: string }[];
   remove: { path: string; version?: string }[];
   archive: { from: string; to: string; version?: string }[];
   unarchive: { from: string; to: string }[];
@@ -115,18 +117,38 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
   const pickPacks = [...(options.pickPackFiles ?? [])];
   const imports = [...(options.imports ?? [])];
   const calls: FakeCalls = {
-    write: [], read: [], rename: [], remove: [], archive: [], unarchive: [], import: [],
+    write: [], read: [], rename: [], renameText: [], remove: [], archive: [], unarchive: [], import: [],
     updateCheck: 0, updateInstall: 0, copyImage: [], copyText: [], pickImages: [], pickVideo: [], pickPackFile: [],
     saveCopyAs: [], openTaskDir: [], log: [], uploadReference: [], inspectImage: [], list: 0, uiStateWrites: [],
     exportDiagnostics: 0, feedback: [], diagnosticsPack: 0, nativeTheme: [], downloadToFile: [],
   };
   const slots = options.slots ?? { used: 0, total: 20 };
 
-  const moveBoard = async (from: string, to: string, archived: boolean) => {
-    const found = boards.get(from);
+  const sameBoardPath = (a: string, b: string) => normPath(a).toLowerCase() === normPath(b).toLowerCase();
+  const requireVersionMatch = (found: FakeBoard | undefined, version: string | undefined): FakeBoard => {
     if (!found) throw fakeErr("missing", "画板不存在");
+    if (version && found.version !== version) throw fakeErr("conflict", "画板已在别处修改");
+    return found;
+  };
+  const moveBoard = async (from: string, to: string, archived: boolean, version?: string) => {
+    const found = requireVersionMatch(boards.get(from), version);
     boards.delete(from);
     boards.set(to, { ...found, path: to, archived });
+  };
+  const renameBoardText = async (from: string, to: string, text: string, version?: string) => {
+    const failure = options.renameFailures?.get(from) ?? options.writeFailures?.get(to);
+    if (failure) throw fakeErr(failure, failure === "conflict" ? "画板已在别处修改" : "写入失败");
+    const found = requireVersionMatch(boards.get(from), version);
+    if (found.archived) throw fakeErr("archived", "归档画板只读，不能改名");
+    const same = sameBoardPath(from, to);
+    if (!same && boards.has(to)) throw fakeErr("alreadyExists", "目标已存在");
+    const nextVersion = await sha256Hex(new TextEncoder().encode(text));
+    if (same) {
+      boards.set(to, { ...found, path: to, main: text, bak: found.bak ?? found.main, version: nextVersion });
+      return;
+    }
+    boards.delete(from);
+    boards.set(to, { ...found, path: to, main: text, bak: found.bak ?? null, archived: false, version: nextVersion });
   };
 
   const board: BoardStore = {
@@ -145,7 +167,8 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
       if (opts?.version && existing && existing.version !== opts.version) throw fakeErr("conflict", "画板已在别处修改");
       boards.set(path, { path, main: text, bak: existing?.bak ?? existing?.main ?? null, version: await sha256Hex(new TextEncoder().encode(text)) });
     },
-    rename: async (from, to, version) => { calls.rename.push({ from, to, version }); await moveBoard(from, to, false); },
+    rename: async (from, to, version) => { calls.rename.push({ from, to, version }); await moveBoard(from, to, false, version); },
+    renameText: async (from, to, text, version) => { calls.renameText.push({ from, to, text, version }); await renameBoardText(from, to, text, version); },
     remove: async (path, version) => { calls.remove.push({ path, version }); if (!boards.delete(path)) throw fakeErr("missing", "画板不存在"); },
     archive: async (from, to, version) => { calls.archive.push({ from, to, version }); await moveBoard(from, to, true); },
     unarchive: async (from, to) => { calls.unarchive.push({ from, to }); await moveBoard(from, to, false); },

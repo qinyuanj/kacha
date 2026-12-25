@@ -69,6 +69,8 @@ export interface CanvasNodeInput {
   readOnly?: boolean;
   /** 是否正在拖拽节点：拖拽时隐藏图片节点浮动动作条。 */
   draggingNode?: boolean;
+  /** 是否正在调整节点尺寸：缩放过程中隐藏图片节点浮动动作条。 */
+  resizingNode?: boolean;
   /** 刚保存区域的目标任务 id：驱动关联提示词的「区域N」芯片脉冲提示。 */
   regionPulseTaskId?: string | null;
   runStateOf: (taskId: string) => NodeRunState | undefined;
@@ -199,7 +201,8 @@ function referenceNodeOf(input: IndexedCanvasInput, n: ReferenceNode): Node {
 
 /** 图片节点共用的 React Flow 数据：选区、折叠拖拽态、只读、缺图与区域点徽标。 */
 function imageFlowNode(input: IndexedCanvasInput, n: ReferenceNode | ResultNode, type: "reference" | "result"): Node {
-  const singleSelected = input.selected.size === 1 && input.selected.has(n.id) && !input.draggingNode && input.drag === null;
+  const singleSelected =
+    input.selected.size === 1 && input.selected.has(n.id) && !input.draggingNode && !input.resizingNode && input.drag === null;
   return {
     ...baseNodeOf(input, n),
     ...imageBox(input, n),
@@ -264,6 +267,7 @@ function taskNodeOf(input: IndexedCanvasInput, n: TaskNode): Node {
       ports: taskPorts(input.board, input.table, n.id),
       view,
       locked,
+      readOnly: Boolean(input.readOnly),
       workflow: workflowOf(input.board, n.id),
       chained: chainedEdit(input.board, n.id),
       sendPlan: sendPlanOf(input.board, input.table, n.id),

@@ -138,4 +138,35 @@ describe("regionEntry 7 种前置状态解析器与未连线自动建模", () =>
     };
     expect(regionEntryState(board, BUILTIN_TABLE, DISCOVERY, new Set(), "r1")).toEqual({ kind: "unsupported", modelName: "ghost-model", stashedCount: 2 });
   });
+
+  it("视频首帧/尾帧关键帧下游列入不支持框选，不再误判为未连线", () => {
+    const videoTask = taskNode("tv", "happywan");
+    const onlyKeyframe: Board = {
+      ...newBoard("t"),
+      nodes: [refNode("r1"), videoTask],
+      edges: [{ from: ["r1", "out"], to: ["tv", "first_frame"], source_layer: null, region: null, system: false, extra: {} }],
+    };
+    const onlyState = regionEntryState(onlyKeyframe, BUILTIN_TABLE, DISCOVERY, new Set(), "r1");
+    expect(onlyState.kind).toBe("unsupported");
+    const kfViews = regionTargetViewsOf(onlyKeyframe, BUILTIN_TABLE, new Set(), "r1");
+    expect(kfViews).toHaveLength(1);
+    expect(kfViews[0]).toMatchObject({ status: "unsupported", label: expect.stringContaining("首帧") });
+
+    const mixed: Board = {
+      ...newBoard("t"),
+      nodes: [refNode("r1"), taskNode("t1", FLASH), videoTask],
+      edges: [
+        { from: ["r1", "out"], to: ["tv", "last_frame"], source_layer: null, region: null, system: false, extra: {} },
+        { from: ["r1", "out"], to: ["t1", "image:0"], source_layer: null, region: null, system: false, extra: {} },
+      ],
+    };
+    const mixedState = regionEntryState(mixed, BUILTIN_TABLE, DISCOVERY, new Set(), "r1");
+    expect(mixedState.kind).toBe("fanout");
+    if (mixedState.kind === "fanout") {
+      expect(mixedState.targets).toHaveLength(2);
+      expect(mixedState.targets[0]).toMatchObject({ status: "unsupported", label: expect.stringContaining("尾帧") });
+      expect(mixedState.targets[1]).toMatchObject({ status: "editable" });
+      expect(mixedState.defaultTargetKey).toBe("r1:out->t1:image:0");
+    }
+  });
 });

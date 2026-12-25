@@ -25,6 +25,7 @@ function AppTopBar(props: {
   onRename(key: string, title: string): void;
   onCreate(): void; onExportPack(key: string): void;
   onCopy(key: string): void; onArchive(key: string): void; onUnarchive(key: string): void; onNotify(message: string): void;
+  onTabMenuOpenChange?(open: boolean): void;
   updateNotice: string | null; onOpenChangelog(): void; onCloseUpdateNotice(): void;
 }) {
   const [noticeFocused, setNoticeFocused] = useState(false);
@@ -47,6 +48,7 @@ function AppTopBar(props: {
           onArchive={props.onArchive}
           onUnarchive={props.onUnarchive}
           onNotify={props.onNotify}
+          onMenuOpenChange={props.onTabMenuOpenChange}
         />
       </div>
       {props.updateNotice && (
@@ -141,6 +143,7 @@ export function AppShell(props: {
   onRename(key: string, title: string): void;
   onCreate(): void; onOpenList(): void; onExportPack(key: string): void;
   onCopyTab?(key: string): void; onArchiveTab?(key: string): void; onUnarchiveTab?(key: string): void; onNotify?(message: string): void;
+  onTabMenuOpenChange?(open: boolean): void;
   onOpenChangelog(): void;
   onOpenFeedback(): void; onCloseUpdateNotice(): void; onOpenListItem(path: string): void; onCloseBoardList(): void;
   onDeleteBoard(path: string): Promise<void>; onRenameBoard?(path: string, title: string): Promise<string | null>; onArchiveBoard(path: string): Promise<void>;
@@ -186,6 +189,7 @@ export function AppShell(props: {
         onArchive={(k) => props.onArchiveTab?.(k)}
         onUnarchive={(k) => props.onUnarchiveTab?.(k)}
         onNotify={(m) => props.onNotify?.(m)}
+        onTabMenuOpenChange={props.onTabMenuOpenChange}
         updateNotice={props.updateNotice}
         onOpenChangelog={props.onOpenChangelog}
         onCloseUpdateNotice={props.onCloseUpdateNotice}

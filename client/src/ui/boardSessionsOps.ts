@@ -19,6 +19,7 @@ export interface SessionPorts {
     read(path: string): Promise<{ main: string | null; bak: string | null; version: string | null }>;
     write(path: string, text: string, options?: { version?: string; createOnly?: boolean }): Promise<void>;
     rename(from: string, to: string, version?: string): Promise<void>;
+    renameText(from: string, to: string, text: string, version?: string): Promise<void>;
     remove(path: string, version?: string): Promise<void>;
     archive(from: string, to: string, version?: string): Promise<void>;
     unarchive(from: string, to: string): Promise<void>;
@@ -421,6 +422,12 @@ function refuseReadOnlyRename(store: SessionStore, key: string): string {
   return ARCHIVE_TEXT.readOnly;
 }
 
+/** 最终落盘后的错误结果：会话存在保存异常时回传给调用方（如画板列表）。 */
+function renameFlushError(store: SessionStore, key: string): string | null {
+  const latest = store.sessionOf(key);
+  return isOkSession(latest) && latest.saveError ? latest.saveError : null;
+}
+
 /** 占住 moving 标记后改名落盘，改完应用标题并再保存一次。 */
 async function renameLocked(
   store: SessionStore,
@@ -440,9 +447,10 @@ async function renameLocked(
     moving.delete(key);
   }
   if (!outcome.ok) return outcome.error;
-  apply(key, { kind: "title", title });
+  const applied = apply(key, { kind: "title", title });
+  if (!applied) return "画板当前不可编辑，未能保存新标题";
   await flush(key);
-  return null;
+  return renameFlushError(store, key);
 }
 
 /** 改标题：文件名由标题派生，重名加 (2)，连同 .bak 一起改名。 */
@@ -471,15 +479,14 @@ function renameOpenError(opened: OpenFailure): string {
   return opened.kind === "newer" ? `${newerVersionText(opened.version)}，不能重命名` : `画板文件已损坏，不能重命名：${opened.reason}`;
 }
 
-/** 未打开画板改名：安全读盘、校验版本、改标题、搬文件并写回。 */
+/** 未打开画板改名：安全读盘，用同一版本单次原子提交标题与路径。 */
 async function renameClosedBoard(store: SessionStore, ports: SessionPorts, path: string, title: string): Promise<string | null> {
   const texts = await ports.board.read(path);
   const opened = openBoard(texts.main, texts.bak);
   if (opened.kind !== "ok") return renameOpenError(opened);
   if (opened.board.title === title) return null;
   const nextPath = await renamedPath(store, ports, path, title, "");
-  if (nextPath !== path) await ports.board.rename(path, nextPath, texts.version ?? undefined);
-  await ports.board.write(nextPath, serializeBoard({ ...opened.board, title }));
+  await ports.board.renameText(path, nextPath, serializeBoard({ ...opened.board, title }), texts.version ?? undefined);
   return null;
 }
 

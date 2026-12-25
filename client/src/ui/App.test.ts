@@ -394,8 +394,16 @@ describe("App 工作台集成", () => {
     // 切到归档标签后按 F2：不进入输入框并提示只读
     const archTab = [...container.querySelectorAll<HTMLElement>(".tab")].find((t) => t.textContent?.includes("旧档"))!;
     await act(async () => archTab.click());
+    // 按键前不应已有 toast（只读横幅本身不是按键后的新提示）
+    expect(container.querySelector(".toast")).toBeNull();
     await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true })); });
     expect(container.querySelector(".tab input")).toBeNull();
-    expect(container.textContent).toContain("只读");
+    expect(container.querySelector(".toast")?.textContent).toContain("只读");
+
+    // 打开标签右键菜单期间画布进入 modalOpen 守卫，关闭后恢复
+    await act(async () => { archTab.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 10, clientY: 10 })); });
+    expect(canvas.props?.modalOpen).toBe(true);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(canvas.props?.modalOpen).toBe(false);
   });
 });

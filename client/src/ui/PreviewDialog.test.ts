@@ -432,6 +432,77 @@ describe("PreviewDialog 图层、区域编辑与导出", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it("重复点击当前编辑目标保留刚画的框与区域表达，后续保存仍写入新框", async () => {
+    const port = createFakePort({ files: { "/root/base.png": new Uint8Array([1]) } });
+    const onClose = vi.fn();
+    const onApply = vi.fn((_change: unknown) => ({ board: {}, step: { label: "框选修改区域" }, hint: null }));
+    const t1 = targetOf("t1", "Flash 的图1", { rects: [[0.1, 0.1, 0.4, 0.4]] });
+    const t2 = targetOf("t2", "Pro 的图2", { rects: [] });
+    await renderImagePreview(port, { title: "重复点当前目标", absPath: "/root/base.png", regionTargets: [t1, t2], edit: t1 }, {
+      apply: onApply, addAsReference: vi.fn(), continueEditing: vi.fn(),
+    }, onClose);
+
+    // 修改区域表达并新画第二个框
+    await choose(container.querySelector<HTMLSelectElement>('select[aria-label="区域表达"]')!, "bbox");
+    const stageImg = container.querySelector<HTMLImageElement>(".preview-base-image")!;
+    stubStageRect(stageImg);
+    await dragOnStage(stageImg, [60, 60], [90, 90]);
+    expect(rectNodes()).toHaveLength(2);
+
+    // 再次点击当前目标标签：不保存、不重置刚画的框和表达方式
+    await click(tabButtons()[0]);
+    expect(onApply).not.toHaveBeenCalled();
+    expect(rectNodes()).toHaveLength(2);
+    expect(container.querySelector<HTMLSelectElement>('select[aria-label="区域表达"]')!.value).toBe("bbox");
+
+    // 稍后保存：写入的是包含新框与 bbox 的状态
+    await click(buttonByText("保存区域"));
+    expect(onApply).toHaveBeenCalledTimes(1);
+    const saved = onApply.mock.calls[0][0] as { region: { rects: number[][]; render: string; coordinate_kind: string } };
+    expect(saved.region.rects).toHaveLength(2);
+    expect(saved.region).toMatchObject({ render: "bbox_tag", coordinate_kind: "bbox" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("预览打开期间任务转为锁定：立即停止编辑、保留草稿并显示只读状态，恢复可编辑后可继续保存草稿；缺失连线保存被拒不关窗", async () => {
+    const port = createFakePort({ files: { "/root/base.png": new Uint8Array([1]), "/root/layer2.png": new Uint8Array([1]) } });
+    const onClose = vi.fn();
+    const onApply = vi.fn(() => ({ board: {}, step: null, hint: "目标连线已不存在，未能保存区域" }));
+    const t1 = targetOf("t1", "Flash 的图1", { rects: [[0.1, 0.1, 0.3, 0.3]], absPath: "/root/layer2.png" });
+    const actions = { apply: onApply, addAsReference: vi.fn(), continueEditing: vi.fn() };
+    await renderImagePreview(port, { title: "实时状态", absPath: "/root/base.png", regionTargets: [t1], edit: t1 }, actions, onClose);
+
+    // 验证舞台使用该目标连线的图层路径
+    const stageImg = container.querySelector<HTMLImageElement>(".preview-base-image")!;
+    expect(stageImg.src).toContain("layer2.png");
+
+    // 先画一个新框
+    stubStageRect(stageImg);
+    await dragOnStage(stageImg, [60, 60], [90, 90]);
+    expect(rectNodes()).toHaveLength(2);
+
+    // 目标连线不存在时保存被拒（无 step 且有 hint），不关窗且保留 2 个画框
+    await click(buttonByText("保存区域"));
+    expect(onApply).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(rectNodes()).toHaveLength(2);
+
+    // 同一弹窗内任务转为锁定：停止编辑、显示草稿已保留、舞台仍展示 2 个草稿框
+    const lockedT1 = { ...t1, status: "locked" as const, disabledReason: "任务排队 / 执行中" };
+    await renderImagePreview(port, { title: "实时状态", absPath: "/root/base.png", regionTargets: [lockedT1], edit: t1 }, actions, onClose);
+    expect(container.textContent).not.toContain("编辑区域：");
+    expect(container.textContent).toContain("草稿已保留");
+    expect(rectNodes()).toHaveLength(2);
+    expect(container.querySelector<HTMLButtonElement>(".preview-edit-toggle")!.disabled).toBe(true);
+
+    // 解锁后点击开始框选：恢复刚才保留的 2 个草稿框
+    const unlockedT1 = { ...t1, status: "editable" as const, disabledReason: null };
+    await renderImagePreview(port, { title: "实时状态", absPath: "/root/base.png", regionTargets: [unlockedT1], edit: t1 }, actions, onClose);
+    await click(container.querySelector<HTMLButtonElement>(".preview-edit-toggle")!);
+    expect(container.textContent).toContain("编辑区域：Flash 的图1");
+    expect(rectNodes()).toHaveLength(2);
+  });
+
   it("开始/完成框选按钮：区域表达选择随提交落账，提交失败停留编辑态", async () => {
     const port = createFakePort({ files: { "/root/base.png": new Uint8Array([1]) } });
     const onClose = vi.fn();

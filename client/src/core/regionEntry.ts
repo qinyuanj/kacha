@@ -2,7 +2,7 @@
 // 消除各入口各自判断导致的静默失效（#337）。纯函数，只读画板 / 能力表 / 锁定集与界面事实。
 import { isVideoResult, type Board, type BoardEdge, type BoardNode, type PortRef } from "./board";
 import { findModel, type CapabilityTable } from "./capabilities";
-import { imageEdges, imagePortIndex } from "./graph";
+import { imageEdges, imagePortIndex, isKeyframePort, keyframePortLabel } from "./graph";
 import { LOCKED_HINT } from "./iterate";
 import { effectiveRegionRender } from "./region";
 import { regionEditModel } from "./region";
@@ -36,24 +36,34 @@ export type RegionEntryState =
 
 export const regionTargetKeyOf = (ref: { from: PortRef; to: PortRef }): string => `${ref.from.join(":")}->${ref.to.join(":")}`;
 
-/** 节点出向的图片连线（指向任务节点的图片端口）。 */
+/** 目标端口是否属于图片输入端口（有序图片端口或视频关键帧端口）。 */
+export function isDownstreamImagePort(handle: string): boolean {
+  return imagePortIndex(handle) !== null || isKeyframePort(handle);
+}
+
+/** 节点出向的图片连线（指向任务节点的图片端口或视频关键帧端口）。 */
 function downstreamImageEdges(board: Board, nodeId: string): BoardEdge[] {
-  return board.edges.filter((e) => e.from[0] === nodeId && imagePortIndex(e.to[1]) !== null && board.nodes.some((n) => n.id === e.to[0] && n.type === "task"));
+  return board.edges.filter((e) => e.from[0] === nodeId && isDownstreamImagePort(e.to[1]) && board.nodes.some((n) => n.id === e.to[0] && n.type === "task"));
+}
+
+function targetPortLabel(modelName: string, handle: string): string {
+  if (isKeyframePort(handle)) return `${modelName} 的${keyframePortLabel(handle)}`;
+  return `${modelName} 的图${imagePortIndex(handle)! + 1}`;
 }
 
 function targetViewOf(board: Board, table: CapabilityTable, locked: ReadonlySet<string>, edge: BoardEdge): RegionTargetView | null {
   const task = board.nodes.find((n) => n.id === edge.to[0]);
   if (task?.type !== "task") return null;
   const model = findModel(table, task.model);
-  const render = effectiveRegionRender(model);
-  const port = imagePortIndex(edge.to[1])! + 1;
+  const keyframe = isKeyframePort(edge.to[1]);
+  const render = keyframe ? null : effectiveRegionRender(model);
   const modelName = model?.display_name ?? task.model;
   const status: RegionTargetStatus = render === null ? "unsupported" : locked.has(task.id) ? "locked" : "editable";
   const disabledReason = status === "unsupported" ? REGION_UNSUPPORTED_TEXT : status === "locked" ? LOCKED_HINT : null;
   return {
     key: regionTargetKeyOf({ from: edge.from, to: edge.to }),
-    label: `${modelName} 的图${port}`,
-    rectCount: edge.region?.rects.length ?? 0,
+    label: targetPortLabel(modelName, edge.to[1]),
+    rectCount: keyframe ? 0 : (edge.region?.rects.length ?? 0),
     status,
     disabledReason,
   };
@@ -77,7 +87,8 @@ function isRegionEntryNode(node: BoardNode | undefined): node is Extract<BoardNo
   return node?.type === "reference" || node?.type === "result";
 }
 
-function regionEntryHidden(node: BoardNode | undefined, facts: RegionEntryFacts): boolean {
+/** 是否隐藏图片区域入口（非图片节点、视频结果、归档只读或缺图占位）：浮条、右键与快捷键共用。 */
+export function regionEntryHidden(node: BoardNode | undefined, facts: RegionEntryFacts): boolean {
   if (!isRegionEntryNode(node)) return true;
   if (node.type === "result" && isVideoResult(node)) return true;
   return !!(facts.readOnly || facts.missing);
@@ -131,6 +142,7 @@ export function regionEntryState(
 export function regionMarksOf(board: Board, nodeId: string): number[] {
   const marks: number[] = [];
   for (const e of downstreamImageEdges(board, nodeId)) {
+    if (imagePortIndex(e.to[1]) === null) continue;
     const rects = e.region?.rects.length ?? 0;
     if (rects === 0) continue;
     const ordered = imageEdges(board, e.to[0]);

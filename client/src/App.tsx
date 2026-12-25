@@ -162,6 +162,7 @@ export function App({ version }: AppProps) {
   const [table, setTable] = useState<CapabilityTable>(BUILTIN_TABLE);
   const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [tabMenuOpen, setTabMenuOpen] = useState(false);
   const envRef = useRef({ table, discovery: settings.discovery });
   envRef.current = { table, discovery: settings.discovery };
   const runnerRef = useRef<Runner | null>(null);
@@ -396,7 +397,7 @@ export function App({ version }: AppProps) {
   const modalOpen = modalOpenOf({
     settingsOpen: state.settingsOpen, changelogOpen: state.changelogOpen, boardListOpen: state.boardListOpen,
     confirmOpen: state.confirm !== null, sendTextOpen: state.sendText !== null, packDialogOpen: pack.dialog !== null,
-    packMenuOpen: state.packMenu !== null, feedbackOpen,
+    packMenuOpen: state.packMenu !== null, tabMenuOpen, feedbackOpen,
   });
   const { closeOtherTabs, copyTab, archiveTab, unarchiveTab } = useTabActions({
     sessions,
@@ -445,6 +446,7 @@ export function App({ version }: AppProps) {
         onCreate={() => void createOne()} onOpenList={() => openBoardList(boards.flushAll, store.setBoardListOpen)}
         onExportPack={(key) => void pack.prepareExport(key)} onOpenChangelog={openChangelog}
         onCopyTab={copyTab} onArchiveTab={archiveTab} onUnarchiveTab={unarchiveTab} onNotify={toast}
+        onTabMenuOpenChange={setTabMenuOpen}
         onCloseUpdateNotice={() => store.setLastSeenVersion(versionOrUndefined(version))}
         onOpenListItem={(path) => openFromList(openPath, toast, path)}
         onCloseBoardList={() => { closeBoardList(store.setBoardListOpen, store.setManageBoards); usageLimit.refresh(); }}

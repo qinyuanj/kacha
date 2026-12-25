@@ -22,22 +22,41 @@ function resultNode(id: string, model: string, size_spec: SizeSpec): ResultNode 
 }
 
 describe("continueEditing 的模型选择与参考图上限校验", () => {
-  it("退役模型的结果保留退役模型，并把自动宽高比固定为原比例或 1:1", () => {
+  it("普通继续编辑保留退役模型继承契约；区域编辑路径回退到支持区域指示的可用模型或先说明原因", () => {
     const spec: SizeSpec = {
       tier: "1K", ratio: "16:9", width: null, height: null,
       auto_ratio: { ratio: "16:9", image: 1, source: [1600, 900] },
     };
     const board: Board = { ...newBoard("退役"), nodes: [resultNode("res1", RETIRED_LITE_MODEL, spec)], edges: [] };
-    const forced = continueEditing(board, BUILTIN_TABLE, DISCOVERY, ["res1"], "res1", { taskId: "t2", promptId: "p2" }, null, null, true);
-    expect(forced.ok).toBe(true);
-    if (!forced.ok) return;
-    const task = forced.board.nodes.find((n) => n.id === "t2");
+    // 普通「以此继续编辑」保留退役模型
+    const plain = continueEditing(board, BUILTIN_TABLE, DISCOVERY, ["res1"], "res1", { taskId: "t2", promptId: "p2" });
+    expect(plain.ok).toBe(true);
+    if (!plain.ok) return;
+    const task = plain.board.nodes.find((n) => n.id === "t2");
     expect(task?.type).toBe("task");
     if (task?.type !== "task") return;
     expect(task.model).toBe(RETIRED_LITE_MODEL);
     expect(task.size_spec).toEqual({
       tier: "1K", ratio: "16:9", width: null, height: null,
       auto_ratio: { ratio: "16:9", image: null, source: null },
+    });
+
+    // 区域编辑路径必须选用支持框选的模型，不把退役模型写入任务
+    const regionEd = continueEditing(board, BUILTIN_TABLE, DISCOVERY, ["res1"], "res1", { taskId: "t_reg", promptId: "p_reg" }, null, null, true);
+    expect(regionEd.ok).toBe(true);
+    if (!regionEd.ok) return;
+    const regTask = regionEd.board.nodes.find((n) => n.id === "t_reg");
+    expect(regTask?.type).toBe("task");
+    if (regTask?.type === "task") expect(regTask.model).toBe(FLASH);
+
+    // 退役模型且清单无支持区域模型时，变更前拒绝并说明原因
+    const noRegionTable: CapabilityTable = {
+      format_version: BUILTIN_TABLE.format_version,
+      models: BUILTIN_TABLE.models.map((m) => ({ ...m, region_hint: ALL_REGION_UNSUPPORTED })),
+    };
+    expect(continueEditing(board, noRegionTable, DISCOVERY, ["res1"], "res1", { taskId: "t_no", promptId: "p_no" }, null, null, true)).toEqual({
+      ok: false,
+      reason: "上架清单中没有支持框选修改区域的图片模型",
     });
 
     const noRatio: Board = {

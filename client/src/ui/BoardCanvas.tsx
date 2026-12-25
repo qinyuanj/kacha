@@ -48,6 +48,7 @@ import { canvasNodes } from "./canvasNodes";
 import { CanvasOverlays } from "./canvasOverlays";
 import { executeCanvasPaste, useCanvasPaste } from "./canvasPaste";
 import { canvasClassName, canvasEdges, canvasThemeProps, posOf } from "./canvasPoint";
+import { livePreviewRequest } from "./canvasPreview";
 import { CanvasToolbar } from "./canvasToolbar";
 import { BoardContext, primeImageInfo, type BoardActions } from "./context";
 import { useShell } from "./shell";
@@ -128,6 +129,7 @@ export function BoardCanvas({
   const wrapper = useRef<HTMLDivElement>(null);
   const [measured, setMeasured] = useState<Record<string, { width?: number; height?: number }>>({});
   const [draggingNode, setDraggingNode] = useState(false);
+  const [resizingNode, setResizingNode] = useState(false);
   const [regionPulseTaskId, setRegionPulseTaskId] = useState<string | null>(null);
   const pulseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (pulseTimer.current) clearTimeout(pulseTimer.current); }, []);
@@ -167,8 +169,8 @@ export function BoardCanvas({
 
   const highlighted = useMemo(() => lineage(board, [...selectedNodes]), [board, selectedNodes]);
   const menuFacts = useCallback(
-    (selected: ReadonlySet<string>): MenuFacts => ({ board, table, selected, locked, expanded, undoLabel, redoLabel }),
-    [board, table, locked, expanded, undoLabel, redoLabel],
+    (selected: ReadonlySet<string>): MenuFacts => ({ board, table, selected, locked, expanded, missing: canvasData.missing, undoLabel, redoLabel }),
+    [board, table, locked, expanded, canvasData.missing, undoLabel, redoLabel],
   );
   const isValidConnection = useCallback((c: Edge | Connection) => connectionAllowed(board, table, locked, c), [board, table, locked]);
   const dragFrom = useConnection(dragFromOf);
@@ -181,10 +183,10 @@ export function BoardCanvas({
         board, table, userRoot, selected: selectedNodes, measured,
         lineageNodes: highlighted.nodes, drag, focusPrompt, promptDrafts, missing: canvasData.missing,
         imageInfos: canvasData.imageInfos, alphaByNode: canvasData.alphaByNode, discovery, concurrency, expanded, locked,
-        readOnly, draggingNode, regionPulseTaskId,
+        readOnly, draggingNode, resizingNode, regionPulseTaskId,
         runStateOf: canvasData.runStateOf, statusOf: canvasData.statusOf, menuFacts,
       }),
-    [board, table, userRoot, selectedNodes, measured, highlighted, drag, focusPrompt, promptDrafts, canvasData.missing, canvasData.imageInfos, canvasData.alphaByNode, discovery, concurrency, expanded, locked, readOnly, draggingNode, regionPulseTaskId, canvasData.runStateOf, canvasData.statusOf, menuFacts],
+    [board, table, userRoot, selectedNodes, measured, highlighted, drag, focusPrompt, promptDrafts, canvasData.missing, canvasData.imageInfos, canvasData.alphaByNode, discovery, concurrency, expanded, locked, readOnly, draggingNode, resizingNode, regionPulseTaskId, canvasData.runStateOf, canvasData.statusOf, menuFacts],
   );
   const edges = useMemo<Edge[]>(
     () => canvasEdges({ board, selectedEdges, selectedNodes, lineageEdges: highlighted.edges, dragging }),
@@ -195,6 +197,7 @@ export function BoardCanvas({
   const performDragCreateRef = useRef<DragCreate>(() => {});
   const handlers = flowHandlers({
     board, table, locked, apply, check, toast, ask: port.ui.ask, onCancelTask, nav, setMeasured, setSelectedNodes,
+    onResizingChange: setResizingNode,
     performDragCreate: performDragCreateRef,
     screenToFlowPosition: (client) => flow.screenToFlowPosition(client),
     setCenter: (x, y, options) => flow.setCenter(x, y, options),
@@ -296,6 +299,10 @@ export function BoardCanvas({
 
   const menuView = menuViewFor(readOnly);
   const canvasTheme = canvasThemeProps(theme);
+  const livePreview = useMemo(
+    () => (overlays.preview ? { ...overlays.preview, req: livePreviewRequest(overlays.preview.req, board, table, userRoot, locked, readOnly) } : null),
+    [overlays.preview, board, table, userRoot, locked, readOnly],
+  );
 
   return (
     <BoardContext.Provider value={actions}>
@@ -363,7 +370,7 @@ export function BoardCanvas({
               menuEntries={menuEntriesOf(overlays.menu, menuFacts, selectedNodes, menuView)}
               onPickMenu={(action) => pickMenuAction(action, overlays.menu, commands)}
               onCloseMenu={overlays.closeMenu}
-              preview={overlays.preview}
+              preview={livePreview}
               onClosePreview={overlays.closePreview}
               toast={toast}
               hoverLayer={hover.layer}

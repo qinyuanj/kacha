@@ -342,4 +342,76 @@ describe("nodes 节点组件契约", () => {
     expect(container.querySelector('[aria-label="发送像素"]')?.textContent).toBe("2048×1024");
     expect(container.textContent).toContain("¥0.04");
   });
+
+  it("TaskNodeView 端口区域胶囊按可编辑/锁定/不支持/归档只读状态渲染并禁用受限入口", async () => {
+    const flash = "doubao-seedream-5-0-flash-260915";
+    const moss = "moss-image-base-1.0";
+    const discovery = { source: "live" as const, ids: [flash, moss], fetchedAt: "0" };
+    const renderTask = async (opts: { model: string; locked?: boolean; readOnly?: boolean; withRect?: boolean }) => {
+      const board: Board = {
+        ...newBoard("胶囊状态"),
+        nodes: [
+          { id: "r1", type: "reference", pos: [0, 0], size: [180, 140], extra: {}, path: "references/a.png", sha256: "a", display_name: "a.png" },
+          { id: "t1", type: "task", pos: [300, 0], size: [260, 240], extra: {}, model: opts.model, size_spec: { tier: "1K", ratio: "1:1", width: null, height: null }, image_ports: 1, layer_decomposition: false, transparent_background: false, last_submitted: null },
+        ],
+        edges: [{
+          from: ["r1", "out"], to: ["t1", "image:0"], source_layer: null,
+          region: opts.withRect ? { rects: [[0.1, 0.1, 0.3, 0.3]], render: "highlight_overlay" } : null,
+          system: false, extra: {},
+        }],
+      };
+      const rfNodes = canvasNodes({
+        board, table: BUILTIN_TABLE, userRoot: "/root", selected: new Set(["t1"]), measured: {},
+        lineageNodes: new Set(), drag: null, focusPrompt: null, promptDrafts: new Map(), missing: new Set(),
+        imageInfos: new Map(), alphaByNode: new Map(), discovery, concurrency: 4, expanded: new Set(["t1"]),
+        locked: opts.locked ? new Set(["t1"]) : new Set(), readOnly: opts.readOnly,
+        runStateOf: () => undefined, statusOf: () => null, menuFacts: () => ({}) as never,
+      });
+      const taskFlow = rfNodes.find((n) => n.id === "t1") as TaskFlowNode;
+      const editRegion = vi.fn();
+      const actions = {
+        table: BUILTIN_TABLE, discovery, availableModels: availableModels(BUILTIN_TABLE, discovery), concurrency: 4,
+        userRoot: "/root", apply: vi.fn(), editRegion, previewNode: vi.fn(), perform: vi.fn(),
+        setPromptDraft: vi.fn(), takePromptFocus: vi.fn(), relocate: vi.fn(),
+      } as never;
+      await show(createElement(BoardContext.Provider, { value: actions }, createElement(TaskNodeView, { id: "t1", data: taskFlow.data, selected: true } as never)));
+      return { pill: container.querySelector<HTMLButtonElement>(".port-region-pill")!, editRegion };
+    };
+
+    const editableEmpty = await renderTask({ model: flash });
+    expect(editableEmpty.pill.textContent).toContain("框选");
+    expect(editableEmpty.pill.getAttribute("aria-disabled")).toBeNull();
+    await act(async () => editableEmpty.pill.click());
+    expect(editableEmpty.editRegion).toHaveBeenCalledTimes(1);
+
+    const editableFilled = await renderTask({ model: flash, withRect: true });
+    expect(editableFilled.pill.textContent).toContain("1 区域");
+    expect(editableFilled.pill.getAttribute("aria-disabled")).toBeNull();
+
+    const lockedPill = await renderTask({ model: flash, locked: true });
+    expect(lockedPill.pill.textContent).toContain("已锁定");
+    expect(lockedPill.pill.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => lockedPill.pill.click());
+    expect(lockedPill.editRegion).not.toHaveBeenCalled();
+
+    const readOnlyEmpty = await renderTask({ model: flash, readOnly: true });
+    expect(readOnlyEmpty.pill.textContent).toContain("只读");
+    expect(readOnlyEmpty.pill.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => readOnlyEmpty.pill.click());
+    expect(readOnlyEmpty.editRegion).not.toHaveBeenCalled();
+
+    const readOnlyFilled = await renderTask({ model: flash, readOnly: true, withRect: true });
+    expect(readOnlyFilled.pill.textContent).toContain("1 区域");
+    expect(readOnlyFilled.pill.getAttribute("aria-disabled")).toBe("true");
+
+    const unsupportedEmpty = await renderTask({ model: moss });
+    expect(unsupportedEmpty.pill.textContent).toContain("不支持框选");
+    expect(unsupportedEmpty.pill.getAttribute("aria-disabled")).toBeNull();
+    await act(async () => unsupportedEmpty.pill.click());
+    expect(unsupportedEmpty.editRegion).toHaveBeenCalledTimes(1);
+
+    const unsupportedStashed = await renderTask({ model: moss, withRect: true });
+    expect(unsupportedStashed.pill.textContent).toContain("已暂存(1)");
+    expect(unsupportedStashed.pill.getAttribute("aria-disabled")).toBeNull();
+  });
 });
