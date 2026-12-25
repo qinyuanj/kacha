@@ -13,7 +13,7 @@ import { formatBytes, SAVE_TEXT, slotsRefusal } from "./boardText";
 import { canvasBoardActions } from "./canvasBoardActions";
 import { isImageFile } from "./canvasDrop";
 import { saveNodeAsOf } from "./canvasFrame";
-import { imageNodeOf, nodePreviewRequest, regionEditRequest, regionTargetsOf } from "./canvasPreview";
+import { allRegionTargetsOf, imageNodeOf, nodePreviewRequest, regionEditRequest } from "./canvasPreview";
 import { confirmTextOf, performMove } from "./dataRootMove";
 import { createImageInfoCache } from "./imageInfoCache";
 
@@ -218,10 +218,12 @@ describe("画布与会话辅助模块契约", () => {
       ],
     };
 
-    // canvasPreview: regionTargetsOf 只包含支持区域编辑的模型连线；regionEditRequest 区分 preview / refuse
-    const targets = regionTargetsOf(current, TABLE_WITH_VIDEO, "r1");
-    expect(targets).toHaveLength(1);
+    // canvasPreview: allRegionTargetsOf 返回全量下游目标并区分 editable / unsupported；regionEditRequest 区分 preview / refuse
+    const targets = allRegionTargetsOf(current, TABLE_WITH_VIDEO, "r1");
+    expect(targets).toHaveLength(2);
+    expect(targets[0].status).toBe("editable");
     expect(targets[0].rects).toEqual([[0.1, 0.2, 0.3, 0.4]]);
+    expect(targets[1].status).toBe("unsupported");
     const previewReq = regionEditRequest(current, TABLE_WITH_VIDEO, "/root", "t1", { from: ["r1", "out"], to: ["t1", "image:1"] });
     expect(previewReq.kind).toBe("preview");
     expect(regionEditRequest(current, TABLE_WITH_VIDEO, "/root", "t_vid", { from: ["r1", "out"], to: ["t_vid", "image:1"] }).kind).toBe("refuse");

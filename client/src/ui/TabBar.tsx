@@ -1,33 +1,39 @@
-import { useCallback, useState } from "react";
-import { ContextMenu } from "./ContextMenu";
+import { useCallback, useEffect, useState } from "react";
+import { ActionMenu } from "./actionMenu";
 import { CloseIcon, PlusIcon } from "./icons";
+import { InlineRename } from "./inlineRename";
 import type { Session } from "./useBoardSessions";
-import { canRename, renameDraftOf, renameKeyOf, tabClassOf, tabPackMenu, tabTitleOf } from "./tabView";
+import { isTabArchived, renameBlockedNotice, renameDraftOf, tabClassOf, tabMenuItems, tabTitleOf, type TabMenuAction } from "./tabView";
 
 interface Props {
   sessions: Session[];
   activeKey: string | null;
+  userRoot?: string | null;
+  renameRequest?: { key: string; nonce: number } | null;
   onActivate: (key: string) => void;
   onClose: (key: string) => void;
+  onCloseOthers?: (key: string) => void;
   onRename: (key: string, title: string) => void;
   onCreate: () => void;
   onExportPack: (key: string) => void;
+  onCopy?: (key: string) => void;
+  onArchive?: (key: string) => void;
+  onUnarchive?: (key: string) => void;
+  onNotify?: (message: string) => void;
 }
 
 function TabItem(props: {
   session: Session;
   activeKey: string | null;
   editing: boolean;
-  draft: string;
-  onDraft(value: string): void;
   onActivate(): void;
   onClose(): void;
   onStartRename(): void;
-  onCommit(): void;
+  onCommit(title: string): void;
   onCancelRename(): void;
   onMenu(at: { x: number; y: number }): void;
 }) {
-  const { session, activeKey, editing, draft } = props;
+  const { session, activeKey, editing } = props;
   return (
     <div
       className={tabClassOf(session, activeKey)}
@@ -37,21 +43,15 @@ function TabItem(props: {
         e.preventDefault();
         props.onMenu({ x: e.clientX, y: e.clientY });
       }}
-      onDoubleClick={() => {
-        if (canRename(session)) props.onStartRename();
-      }}
+      onDoubleClick={props.onStartRename}
     >
       {editing ? (
-        <input
-          autoFocus
-          value={draft}
-          onChange={(e) => props.onDraft(e.target.value)}
-          onBlur={props.onCommit}
-          onKeyDown={(e) => {
-            const action = renameKeyOf(e.key);
-            if (action === "commit") props.onCommit();
-            if (action === "cancel") props.onCancelRename();
-          }}
+        <InlineRename
+          className="tab-rename-input"
+          label="重命名画板"
+          initial={renameDraftOf(session) ?? ""}
+          onCommit={props.onCommit}
+          onCancel={props.onCancelRename}
         />
       ) : (
         <span className="tab-title">{tabTitleOf(session)}</span>
@@ -70,27 +70,92 @@ function TabItem(props: {
   );
 }
 
-function TabMenu(props: { session: Session; at: { x: number; y: number }; onExport(): void; onClose(): void }) {
+function TabMenu(props: {
+  session: Session;
+  archived: boolean;
+  hasOthers: boolean;
+  at: { x: number; y: number };
+  onPick(action: TabMenuAction): void;
+  onClose(): void;
+}) {
   return (
-    <ContextMenu
+    <ActionMenu
       at={props.at}
-      items={[{ action: "exportPack", ...tabPackMenu(props.session)[0] }]}
-      onPick={props.onExport}
+      items={tabMenuItems(props.session, props.archived, props.hasOthers)}
+      onPick={props.onPick}
       onClose={props.onClose}
     />
   );
 }
 
-export function TabBar({ sessions, activeKey, onActivate, onClose, onRename, onCreate, onExportPack }: Props) {
+export function TabBar({
+  sessions,
+  activeKey,
+  userRoot = null,
+  renameRequest = null,
+  onActivate,
+  onClose,
+  onCloseOthers,
+  onRename,
+  onCreate,
+  onExportPack,
+  onCopy,
+  onArchive,
+  onUnarchive,
+  onNotify,
+}: Props) {
   const [editing, setEditing] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
   const [menu, setMenu] = useState<{ key: string; at: { x: number; y: number } } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const menuSession = menu && sessions.find((s) => s.key === menu.key);
 
-  const commit = (key: string) => {
+  const beginRename = useCallback(
+    (s: Session) => {
+      const blocked = renameBlockedNotice(s, isTabArchived(s, userRoot));
+      if (blocked) {
+        onNotify?.(blocked);
+        return;
+      }
+      setEditing(s.key);
+    },
+    [userRoot, onNotify],
+  );
+
+  useEffect(() => {
+    if (!renameRequest) return;
+    const target = sessions.find((s) => s.key === renameRequest.key);
+    if (target) beginRename(target);
+  }, [renameRequest]);
+
+  const commit = (key: string, title: string) => {
     setEditing(null);
-    onRename(key, draft);
+    onRename(key, title);
+  };
+
+  const handleMenuPick = (s: Session, action: TabMenuAction) => {
+    switch (action) {
+      case "rename":
+        beginRename(s);
+        break;
+      case "copy":
+        onCopy?.(s.key);
+        break;
+      case "exportPack":
+        onExportPack(s.key);
+        break;
+      case "archive":
+        onArchive?.(s.key);
+        break;
+      case "unarchive":
+        onUnarchive?.(s.key);
+        break;
+      case "close":
+        onClose(s.key);
+        break;
+      case "closeOthers":
+        onCloseOthers?.(s.key);
+        break;
+    }
   };
 
   return (
@@ -101,15 +166,10 @@ export function TabBar({ sessions, activeKey, onActivate, onClose, onRename, onC
           session={s}
           activeKey={activeKey}
           editing={editing === s.key}
-          draft={draft}
-          onDraft={setDraft}
           onActivate={() => onActivate(s.key)}
           onClose={() => onClose(s.key)}
-          onStartRename={() => {
-            setDraft(renameDraftOf(s) ?? "");
-            setEditing(s.key);
-          }}
-          onCommit={() => commit(s.key)}
+          onStartRename={() => beginRename(s)}
+          onCommit={(title) => commit(s.key, title)}
           onCancelRename={() => setEditing(null)}
           onMenu={(at) => setMenu({ key: s.key, at })}
         />
@@ -118,7 +178,14 @@ export function TabBar({ sessions, activeKey, onActivate, onClose, onRename, onC
         <PlusIcon />
       </button>
       {menuSession && menu && (
-        <TabMenu session={menuSession} at={menu.at} onExport={() => onExportPack(menuSession.key)} onClose={closeMenu} />
+        <TabMenu
+          session={menuSession}
+          archived={isTabArchived(menuSession, userRoot)}
+          hasOthers={sessions.length > 1}
+          at={menu.at}
+          onPick={(action) => handleMenuPick(menuSession, action)}
+          onClose={closeMenu}
+        />
       )}
     </nav>
   );

@@ -16,6 +16,7 @@
 .tab-active { background: var(--surface); border-color: var(--border-1); color: var(--text-1); font-weight: 600; box-shadow: inset 0 2px 0 var(--accent); }
 .tab-active:hover { background: var(--surface); }
 .tab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab-rename-input { min-width: 80px; max-width: 170px; padding: 1px 4px; font-size: inherit; font-weight: inherit; }
 .tab-bad { color: var(--danger); }
 .tab-bad .tab-title { color: var(--danger); }
 .tab-bad::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--danger); }

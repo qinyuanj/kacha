@@ -82,22 +82,92 @@ describe("工作台列表、标签栏、工具栏、主题与更新入口", () =
   });
 
   it("TabBar 切换、双击改名、右键导出与关闭", async () => {
-    const onActivate = vi.fn(), onClose = vi.fn(), onRename = vi.fn(), onCreate = vi.fn(), onExportPack = vi.fn();
+    const onActivate = vi.fn(), onClose = vi.fn(), onCloseOthers = vi.fn(), onRename = vi.fn(), onCreate = vi.fn(), onExportPack = vi.fn(), onCopy = vi.fn(), onArchive = vi.fn(), onNotify = vi.fn();
+    const s1 = session("k1", "画板A");
+    const s2 = session("k2", "画板B");
+    const archived: Session = { ...session("k3", "归档板"), path: "/~/画板/归档/归档板.ugcboard.json" };
+    const broken: Session = { key: "k4", path: "/~/画板/损坏.ugcboard.json", status: "corrupt", reason: "bad" };
     await renderIn(createFakePort(), createElement(TabBar, {
-      sessions: [session()], activeKey: "k1", onActivate, onClose, onRename, onCreate, onExportPack,
+      sessions: [s1, s2, archived, broken], activeKey: "k1", userRoot: "/~",
+      onActivate, onClose, onCloseOthers, onRename, onCreate, onExportPack, onCopy, onArchive, onNotify,
     }));
-    const tab = container.querySelector(".tab") as HTMLElement;
+    const tabs = [...container.querySelectorAll(".tab")] as HTMLElement[];
+    const tab = tabs[0];
     await act(async () => tab.click());
     expect(onActivate).toHaveBeenCalledWith("k1");
+
+    // 双击改名：进入自动全选，IME 组合态回车不误提交，结束后回车提交
     await act(async () => { tab.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
     const input = container.querySelector(".tab input") as HTMLInputElement;
-    await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
-    expect(onRename).toHaveBeenCalled();
+    expect(input.selectionStart).toBe(0);
+    expect(input.selectionEnd).toBe("画板A".length);
+    await act(async () => {
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(onRename).not.toHaveBeenCalled();
+    await act(async () => {
+      input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(onRename).toHaveBeenCalledWith("k1", "画板A");
+
+    // 右键菜单完整条目 + 导出画板包 + 关闭其他标签
     await act(async () => { tab.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 5, clientY: 5 })); });
-    await act(async () => (container.querySelector('[role="menuitem"]') as HTMLElement).click());
+    const items = [...container.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent?.trim());
+    expect(items).toEqual(["重命名", "复制为新画板", "导出画板包…", "归档", "关闭标签", "关闭其他标签"]);
+    const exportBtn = [...container.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent?.includes("导出画板包")) as HTMLElement;
+    await act(async () => exportBtn.click());
     expect(onExportPack).toHaveBeenCalledWith("k1");
+
+    // 归档标签双击前置拦阻且右键重命名置灰
+    await act(async () => { tabs[2].dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+    expect(container.querySelector(".tab input")).toBeNull();
+    expect(onNotify).toHaveBeenCalledWith(expect.stringContaining("只读"));
+    await act(async () => { tabs[2].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 5, clientY: 5 })); });
+    const archRename = container.querySelector('[role="menuitem"]') as HTMLButtonElement;
+    expect(archRename.disabled).toBe(true);
+    expect(archRename.title).toContain("只读");
+
+    // 损坏标签右键重命名与导出画板包均置灰
+    await act(async () => { tabs[3].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 5, clientY: 5 })); });
+    const brokenItems = [...container.querySelectorAll('[role="menuitem"]')] as HTMLButtonElement[];
+    expect(brokenItems[0].disabled).toBe(true);
+    expect(brokenItems[2].disabled).toBe(true);
+
     await act(async () => (container.querySelector(".tab-close") as HTMLElement).click());
     expect(onClose).toHaveBeenCalledWith("k1");
+  });
+
+  it("BoardListDialog 可编辑行支持原地重命名，归档行隐藏重命名按钮，失败回显错误", async () => {
+    const port = createFakePort();
+    const listing: BoardListing = {
+      boards: [
+        { name: "未命名画板.ugcboard.json", path: "/~/画板/未命名画板.ugcboard.json", archived: false, bytes: 100 },
+        { name: "arch.ugcboard.json", path: "/~/画板/归档/arch.ugcboard.json", archived: true, bytes: 50 },
+      ],
+      slots: { used: 1, total: 20 },
+      size_lines: { warn: 80, alert: 200 },
+    };
+    port.board.list = async () => listing;
+    const onRename = vi.fn(async (_p: string, title: string) => (title === "冲突" ? "重命名失败：磁盘只读" : null));
+    await renderIn(port, createElement(BoardListDialog, {
+      openPaths: [], onOpen: vi.fn(), onDelete: vi.fn(async () => undefined), onRename,
+      onExport: vi.fn(), onClose: vi.fn(), onArchive: vi.fn(async () => undefined),
+      onUnarchive: vi.fn(async () => null), onCopy: vi.fn(async () => null),
+    }));
+    expect(container.querySelector('button[aria-label="重命名「未命名画板」"]')).not.toBeNull();
+    expect(container.querySelector('button[aria-label="重命名「arch」"]')).toBeNull();
+    await act(async () => (container.querySelector('button[aria-label="重命名「未命名画板」"]') as HTMLButtonElement).click());
+    const input = container.querySelector(".board-list-rename-input") as HTMLInputElement;
+    expect(input).not.toBeNull();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "冲突");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(onRename).toHaveBeenCalledWith("/~/画板/未命名画板.ugcboard.json", "冲突");
+    expect(container.textContent).toContain("重命名失败：磁盘只读");
   });
 
   it("BoardToolbar / CanvasToolbar / ThemeSwitch / UpdateToolbarControl", async () => {

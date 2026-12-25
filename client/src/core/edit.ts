@@ -103,7 +103,7 @@ export type BoardChange =
   /** 编辑已提交过的提示词节点，选「断开并分叉」。 */
   | { kind: "forkPrompt"; promptId: string; text: string }
   /** sourceLayer（1 起）= 触发节点接该图层；at = 新任务左上角（拖线建节点的松手处）。构造见 continueEditingChange。 */
-  | { kind: "continueEditing"; sources: string[]; trigger: string; sourceLayer: number | null; at: Pos | null }
+  | { kind: "continueEditing"; sources: string[]; trigger: string; sourceLayer: number | null; at: Pos | null; requireRegion?: boolean }
   /** 目标任务 = 选区里恰好一个生成任务。 */
   | { kind: "addAsReference"; resultId: string; selected: string[]; sourceLayer: number | null }
   /** 缺图 / 缺失视频节点重新定位：picked = 用户手选的文件（参考图随之改显示名）；fileName 为新文件名；poster 可选同步恢复视频封面路径。 */
@@ -142,6 +142,11 @@ export interface EditResult {
 /** 以此继续编辑的变更：拖线建节点（带 at）只接拖出的这一张；右键菜单 / 节点按钮 / 预览发起时，触发节点在选区内则沿用多选。 */
 export function continueEditingChange(selected: ReadonlySet<string>, nodeId: string, sourceLayer: number | null = null, at: Pos | null = null): BoardChange {
   return { kind: "continueEditing", sources: !at && selected.has(nodeId) ? [...selected] : [nodeId], trigger: nodeId, sourceLayer, at };
+}
+
+/** 未连线图片直达局部修改：复用「以此继续编辑」构图，但要求新任务模型支持区域指示、只接这一张。 */
+export function regionAutoCreateChange(nodeId: string): BoardChange {
+  return { kind: "continueEditing", sources: [nodeId], trigger: nodeId, sourceLayer: null, at: null, requireRegion: true };
 }
 
 /** 各变更算出的草稿：用户变更带撤销步描述。 */
@@ -335,8 +340,8 @@ function forkPromptDraft(board: Board, change: ChangeOf<"forkPrompt">, env: Edit
 function continueEditingDraft(board: Board, change: ChangeOf<"continueEditing">, env: EditEnv): Draft {
   const ids = { taskId: env.newId(), promptId: env.newId() };
   const layers = change.sourceLayer === null ? null : new Map([[change.trigger, change.sourceLayer]]);
-  const r = continueEditing(board, env.table, env.discovery, change.sources, change.trigger, ids, layers, change.at && round(change.at));
-  return fromOutcome(board, r, { label: "以此继续编辑" }, [ids.promptId]);
+  const r = continueEditing(board, env.table, env.discovery, change.sources, change.trigger, ids, layers, change.at && round(change.at), change.requireRegion === true);
+  return fromOutcome(board, r, { label: change.requireRegion ? "框选修改区域" : "以此继续编辑" }, [ids.promptId]);
 }
 
 function addAsReferenceDraft(board: Board, change: ChangeOf<"addAsReference">, env: EditEnv): Draft {

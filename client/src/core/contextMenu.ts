@@ -98,7 +98,12 @@ function nodeMenuItems(nodeId: string, facts: MenuFacts): MenuItem[] {
   if (selected.size > 1 && selected.has(nodeId)) return selectionMenuItems(node, facts);
   switch (node?.type) {
     case "reference":
-      return grouped([item("copy", "复制")], [item("preview", "放大预览"), item("saveAs", "另存为…")], [item("delete", "删除")]);
+      return grouped(
+        [item("editRegion", "框选修改区域…"), item("continueEditing", "以此继续编辑")],
+        [item("copy", "复制")],
+        [item("preview", "放大预览"), item("saveAs", "另存为…")],
+        [item("delete", "删除")],
+      );
     case "result":
       if (isVideoResult(node)) {
         return grouped(
@@ -108,6 +113,7 @@ function nodeMenuItems(nodeId: string, facts: MenuFacts): MenuItem[] {
         );
       }
       return grouped(
+        [item("editRegion", "框选修改区域…"), item("continueEditing", "以此继续编辑")],
         [item("copy", "复制"), ...generateVariantIfApplicable(board, node.id, locked)],
         [item("preview", "放大预览"), item("saveAs", "另存为…")],
         [item("delete", "删除")],

@@ -127,6 +127,15 @@ export function BoardCanvas({
   const flow = useReactFlow();
   const wrapper = useRef<HTMLDivElement>(null);
   const [measured, setMeasured] = useState<Record<string, { width?: number; height?: number }>>({});
+  const [draggingNode, setDraggingNode] = useState(false);
+  const [regionPulseTaskId, setRegionPulseTaskId] = useState<string | null>(null);
+  const pulseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (pulseTimer.current) clearTimeout(pulseTimer.current); }, []);
+  const onRegionSaved = useCallback((taskId: string) => {
+    if (pulseTimer.current) clearTimeout(pulseTimer.current);
+    setRegionPulseTaskId(taskId);
+    pulseTimer.current = setTimeout(() => setRegionPulseTaskId(null), 2400);
+  }, []);
   const boardRef = useRef(board);
   boardRef.current = board;
   const lockedRef = useRef(locked);
@@ -139,11 +148,18 @@ export function BoardCanvas({
   } = canvasSelection;
   const apply = useCanvasApply({ applyChange, toast, readOnly, setSelectedNodes, setSelectedEdges });
   const canvasData = useCanvasData({ board, boardFile, userRoot, table, locked, handled, runNodes, apiKeyConfigured, applyChange });
+  const missingRef = useRef(canvasData.missing);
+  missingRef.current = canvasData.missing;
   const overlays = useCanvasOverlaysState({ flow, selectedRef, setSelectedNodes, clearPromptFocus: () => requestPromptFocus(null) });
   const overlayBlocked = isOverlayBlocked(overlays.dialogOpen, modalOpen);
   const overlayBlockedRef = useRef(overlayBlocked);
   overlayBlockedRef.current = overlayBlocked;
-  const nav = useCanvasInteraction({ wrapper, boardRef, selection, dialogOpen: overlayBlockedRef, modalOpen, apply, isEditableTarget: port.ui.isEditableTarget });
+  const startRegionEditRef = useRef<(nodeId: string) => void>(() => {});
+  const nav = useCanvasInteraction({
+    wrapper, boardRef, selection, dialogOpen: overlayBlockedRef, modalOpen, apply,
+    isEditableTarget: port.ui.isEditableTarget,
+    onStartRegionEdit: useCallback((nodeId: string) => startRegionEditRef.current(nodeId), []),
+  });
   const hover = useHoverLayer();
   useEffect(() => {
     setMeasured((prev) => pruneMeasured(prev, board.nodes));
@@ -165,9 +181,10 @@ export function BoardCanvas({
         board, table, userRoot, selected: selectedNodes, measured,
         lineageNodes: highlighted.nodes, drag, focusPrompt, promptDrafts, missing: canvasData.missing,
         imageInfos: canvasData.imageInfos, alphaByNode: canvasData.alphaByNode, discovery, concurrency, expanded, locked,
+        readOnly, draggingNode, regionPulseTaskId,
         runStateOf: canvasData.runStateOf, statusOf: canvasData.statusOf, menuFacts,
       }),
-    [board, table, userRoot, selectedNodes, measured, highlighted, drag, focusPrompt, promptDrafts, canvasData.missing, canvasData.imageInfos, canvasData.alphaByNode, discovery, concurrency, expanded, locked, canvasData.runStateOf, canvasData.statusOf, menuFacts],
+    [board, table, userRoot, selectedNodes, measured, highlighted, drag, focusPrompt, promptDrafts, canvasData.missing, canvasData.imageInfos, canvasData.alphaByNode, discovery, concurrency, expanded, locked, readOnly, draggingNode, regionPulseTaskId, canvasData.runStateOf, canvasData.statusOf, menuFacts],
   );
   const edges = useMemo<Edge[]>(
     () => canvasEdges({ board, selectedEdges, selectedNodes, lineageEdges: highlighted.edges, dragging }),
@@ -192,9 +209,11 @@ export function BoardCanvas({
         table, boardFile, userRoot, discovery, concurrency, apply, boardRef, selectedRef, lockedRef,
         focusPromptRef, requestPromptFocus, setPromptDrafts, setExpandOverrides,
         showPreview: overlays.openPreview, primeImageInfo, onRegenerate, toast, performRef, port,
+        readOnly, missingRef, onRegionSaved,
       }),
-    [table, boardFile, userRoot, discovery, concurrency, apply, requestPromptFocus, setPromptDrafts, setExpandOverrides, overlays.openPreview, onRegenerate, toast, port],
+    [table, boardFile, userRoot, discovery, concurrency, apply, requestPromptFocus, setPromptDrafts, setExpandOverrides, overlays.openPreview, onRegenerate, toast, port, readOnly, onRegionSaved],
   );
+  startRegionEditRef.current = actions.startRegionEdit;
 
   const importLocalFiles = useCallback(
     async (files: File[], at: { x: number; y: number }, attach?: { taskId: string; place: "asIs" | "left" }) => {
@@ -322,10 +341,10 @@ export function BoardCanvas({
               onBeforeDelete={handlers.onBeforeDelete}
               onDelete={handlers.onDelete}
               onMoveEnd={handlers.onMoveEnd}
-              onNodeDragStart={handlers.onNodeDragStart}
-              onNodeDragStop={handlers.onNodeDragStop}
-              onSelectionDragStart={handlers.onNodeDragStart}
-              onSelectionDragStop={handlers.onNodeDragStop}
+              onNodeDragStart={(e, n, ns) => { setDraggingNode(true); handlers.onNodeDragStart(e, n, ns); }}
+              onNodeDragStop={() => { setDraggingNode(false); handlers.onNodeDragStop(); }}
+              onSelectionDragStart={(e, ns) => { setDraggingNode(true); handlers.onNodeDragStart(e, ns[0], ns); }}
+              onSelectionDragStop={() => { setDraggingNode(false); handlers.onNodeDragStop(); }}
               onMoveStart={overlays.onMoveStart}
               onPaneContextMenu={(e) => openPaneContextMenu(overlays.openMenu, e)}
               onNodeContextMenu={(e, n) => openNodeContextMenu(overlays.openMenu, port.ui.isEditableTarget, e, n.id)}

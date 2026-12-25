@@ -323,19 +323,21 @@ async function performRename(
   movedTo: (from: string, to: string) => void,
   key: string,
   title: string,
-): Promise<boolean> {
+): Promise<{ ok: true } | { ok: false; error: string }> {
   await flush(key);
   const latest = store.sessionOf(key);
-  if (!latest || latest.status !== "ok" || latest.saveError) return false;
+  if (!latest || latest.status !== "ok") return { ok: false, error: "画板无法打开，不能重命名" };
+  if (latest.saveError) return { ok: false, error: latest.saveError };
   const nextPath = await renamedPath(store, ports, latest.path, title, key);
   try {
     if (nextPath !== latest.path) await ports.board.rename(latest.path, nextPath, latest.version ?? undefined);
   } catch (e) {
-    store.patch(key, (x) => ({ ...x, notice: `重命名失败：${errorText(e)}` }));
-    return false;
+    const reason = `重命名失败：${errorText(e)}`;
+    store.patch(key, (x) => ({ ...x, notice: reason }));
+    return { ok: false, error: reason };
   }
   movedTo(latest.path, nextPath);
-  return true;
+  return { ok: true };
 }
 
 /** 改标题：文件名由标题派生，重名加 (2)，连同 .bak 一起改名。 */
@@ -349,22 +351,59 @@ export async function renameBoardSession(
   moving: Set<string>,
   key: string,
   rawTitle: string,
-): Promise<void> {
+): Promise<string | null> {
   const session = store.sessionOf(key);
-  if (!session || session.status !== "ok" || moving.has(key)) return;
+  if (!session || session.status !== "ok") return "画板无法打开，不能重命名";
+  if (moving.has(key)) return null;
   const title = rawTitle.trim() || DEFAULT_BOARD_TITLE;
-  if (title === session.board.title) return;
-  if (readOnlyPath(session.path)) return store.patch(key, (x) => ({ ...x, notice: ARCHIVE_TEXT.readOnly }));
+  if (title === session.board.title) return null;
+  if (readOnlyPath(session.path)) {
+    store.patch(key, (x) => ({ ...x, notice: ARCHIVE_TEXT.readOnly }));
+    return ARCHIVE_TEXT.readOnly;
+  }
   moving.add(key);
-  let renamed = false;
+  let outcome: { ok: true } | { ok: false; error: string } = { ok: false, error: "重命名失败" };
   try {
-    renamed = await performRename(store, ports, flush, movedTo, key, title);
+    outcome = await performRename(store, ports, flush, movedTo, key, title);
   } finally {
     moving.delete(key);
   }
-  if (!renamed) return;
+  if (!outcome.ok) return outcome.error;
   apply(key, { kind: "title", title });
   await flush(key);
+  return null;
+}
+
+/** 按路径重命名画板（画板列表用）：已打开走会话改名流，未打开安全读盘校验版本后改标题并改名文件。 */
+export async function renameBoardAtPath(
+  store: SessionStore,
+  ports: SessionPorts,
+  flush: (key: string) => Promise<void>,
+  apply: (key: string, change: BoardChange) => EditResult | null,
+  movedTo: (from: string, to: string) => void,
+  readOnlyPath: (path: string) => boolean,
+  moving: Set<string>,
+  path: string,
+  rawTitle: string,
+): Promise<string | null> {
+  const open = store.sessionsRef.current.find((s) => samePath(s.path, path));
+  if (open) return renameBoardSession(store, ports, flush, apply, movedTo, readOnlyPath, moving, open.key, rawTitle);
+  if (readOnlyPath(path)) return ARCHIVE_TEXT.readOnly;
+  const title = rawTitle.trim() || DEFAULT_BOARD_TITLE;
+  try {
+    const texts = await ports.board.read(path);
+    const opened = openBoard(texts.main, texts.bak);
+    if (opened.kind !== "ok") {
+      return opened.kind === "newer" ? `画板格式版本 ${opened.version} 高于本应用，不能重命名` : `画板文件已损坏，不能重命名：${opened.reason}`;
+    }
+    if (opened.board.title === title) return null;
+    const nextPath = await renamedPath(store, ports, path, title, "");
+    if (nextPath !== path) await ports.board.rename(path, nextPath, texts.version ?? undefined);
+    await ports.board.write(nextPath, serializeBoard({ ...opened.board, title }));
+    return null;
+  } catch (e) {
+    return `重命名失败：${errorText(e)}`;
+  }
 }
 
 /** 改名后的路径：文件名由标题派生，重名加 (2)。 */
@@ -400,4 +439,3 @@ export async function reloadBoardSession(
     store.patch(key, (x) => ({ ...x, notice: `重新载入失败：${errorText(e)}` }));
   }
 }
-

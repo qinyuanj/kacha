@@ -81,14 +81,84 @@ describe("PreviewDialog 图层、区域编辑与导出", () => {
       port,
       children: createElement(BoardContext.Provider, {
         value: { apply: onApply, addAsReference: vi.fn(), continueEditing: vi.fn() } as never,
-        children: createElement(PreviewDialog, { req: viewReq, onClose, toast: vi.fn() }),
+        children: createElement(PreviewDialog, { key: "view", req: viewReq, onClose, toast: vi.fn() }),
       }),
     })));
+    // 查看态默认分色叠加显示已有区域框
+    expect(container.querySelectorAll(".preview-rect").length).toBe(1);
     const outlineCb = container.querySelector('.modal-head input[type="checkbox"]') as HTMLInputElement | null;
     if (outlineCb) await act(async () => outlineCb.click());
-    const editBtn = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("图1"));
+    const editBtn = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("开始框选区域"));
     if (editBtn) await act(async () => editBtn.click());
     expect(container.textContent).toContain("图1");
+  });
+
+  it("保存遭拒绝不关闭弹窗；多下游扇出顶栏切换自动保存且锁定/不支持目标强制只读", async () => {
+    const port = createFakePort({ files: { "/root/base.png": new Uint8Array([1]) } });
+    const onClose = vi.fn();
+    let rejectSave = true;
+    const onApply = vi.fn(() => (rejectSave ? null : { board: {} as never, step: { label: "框选修改区域" } as never, hint: null }));
+    const t1 = {
+      key: "r1:out->t1:image:0",
+      label: "Flash 的图1",
+      edgeRef: { from: ["r1", "out"] as [string, string], to: ["t1", "image:0"] as [string, string] },
+      rects: [[0.1, 0.1, 0.4, 0.4] as [number, number, number, number]],
+      render: "highlight_overlay" as const,
+      firstRegion: 0,
+      status: "editable" as const,
+      disabledReason: null,
+    };
+    const tLocked = {
+      key: "r1:out->t2:image:0",
+      label: "Pro 的图1",
+      edgeRef: { from: ["r1", "out"] as [string, string], to: ["t2", "image:0"] as [string, string] },
+      rects: [[0.2, 0.2, 0.5, 0.5] as [number, number, number, number]],
+      render: "highlight_overlay" as const,
+      firstRegion: 0,
+      status: "locked" as const,
+      disabledReason: "任务排队 / 执行中，不能修改",
+    };
+    const tUnsupported = {
+      key: "r1:out->t3:image:0",
+      label: "MOSS 的图1",
+      edgeRef: { from: ["r1", "out"] as [string, string], to: ["t3", "image:0"] as [string, string] },
+      rects: [[0.3, 0.3, 0.6, 0.6] as [number, number, number, number]],
+      render: "highlight_overlay" as const,
+      firstRegion: 0,
+      status: "unsupported" as const,
+      disabledReason: "当前模型不支持框选修改区域",
+    };
+    const req: PreviewRequest = {
+      title: "多下游图",
+      absPath: "/root/base.png",
+      regionTargets: [t1, tLocked, tUnsupported],
+      edit: t1,
+    };
+    await act(async () => root.render(createElement(ShellProvider, {
+      port,
+      children: createElement(BoardContext.Provider, {
+        value: { apply: onApply, addAsReference: vi.fn(), continueEditing: vi.fn() } as never,
+        children: createElement(PreviewDialog, { req, onClose, toast: vi.fn() }),
+      }),
+    })));
+
+    // 保存失败（apply 返回 null）时绝不关闭弹窗
+    const saveBtn = [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "保存区域") as HTMLButtonElement;
+    await act(async () => saveBtn.click());
+    expect(onApply).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // 切到锁定目标：退出编辑态，展示锁定状态栏，且不能进入编辑
+    rejectSave = false;
+    const tabs = [...container.querySelectorAll('[role="tab"]')] as HTMLButtonElement[];
+    expect(tabs).toHaveLength(3);
+    await act(async () => tabs[1].click());
+    expect(container.textContent).toContain("任务排队 / 执行中");
+
+    // 切到不支持模型目标：展示虚线暂存轮廓与暂存提示
+    await act(async () => tabs[2].click());
+    expect(container.textContent).toContain("已暂存 1 个区域");
+    expect(container.querySelector(".preview-rect-stashed")).not.toBeNull();
   });
 
   it("视频审片预览弹层：原生 controls 播放、展示成片元信息、旁路 inspectImage、屏蔽图片编辑控件", async () => {

@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { PortRef, RegionRender } from "../core/board";
 import { errorText } from "../core/errors";
+import type { RegionTargetStatus } from "../core/regionEntry";
 import { SAVE_TEXT } from "./boardText";
 import { useBoardActions, useImageInfos } from "./context";
 import { useShell } from "./shell";
 import type { Rect01 } from "./previewLogic";
-import { shownRects, type Drag, type RegionMode } from "./previewLogic";
+import { isTargetEditable, rectsEqual, regionModeOf, shownRects, targetKeyOf, type Drag, type RegionMode } from "./previewLogic";
 
 import { clearRects, regionChange, removeSelected, toggleChecked, toggleSolo } from "./previewLogic";
 import {
@@ -18,6 +19,7 @@ import { initialEditTarget, previewLayers, previewOutlines, previewTargets } fro
 import { closeOnBackdrop, useModalFocus } from "./useModalFocus";
 
 export interface RegionTarget {
+  key?: string;
   label: string;
   edgeRef: { from: PortRef; to: PortRef };
   rects: Rect01[];
@@ -25,6 +27,8 @@ export interface RegionTarget {
   coordinateKind?: "point" | "bbox";
   coordinateAvailable?: boolean;
   firstRegion: number;
+  status?: RegionTargetStatus;
+  disabledReason?: string | null;
 }
 
 export interface VideoPreviewMeta {
@@ -106,7 +110,7 @@ function usePreviewDeleteKey(canDelete: boolean, removeOne: () => void, isEditab
 
 function useRegionEditing(req: { edit?: RegionTarget }) {
   const stage = useRef<HTMLImageElement>(null);
-  const initial = initialEditTarget(req);
+  const initial = initialEditTarget(req.edit && isTargetEditable(req.edit) ? req : {});
   const [editing, setEditing] = useState<RegionTarget | null>(initial.editing);
   const [regionMode, setRegionMode] = useState<RegionMode>(initial.regionMode);
   const [rects, setRects] = useState<Rect01[]>(initial.rects);
@@ -114,6 +118,7 @@ function useRegionEditing(req: { edit?: RegionTarget }) {
   const [drag, setDrag] = useState<Drag | null>(null);
 
   const startEdit = (target: RegionTarget) => {
+    if (!isTargetEditable(target)) return;
     const next = editStateOf(target);
     setEditing(next.editing);
     setRegionMode(next.regionMode);
@@ -199,7 +204,7 @@ function VideoPreviewDialog({ req, toast, onClose }: Props) {
 
 function ImagePreviewDialog({ req, toast, onClose }: Props) {
   const port = useShell();
-  const { apply, addAsReference, continueEditing } = useBoardActions();
+  const { apply, addAsReference, continueEditing, onRegionSaved } = useBoardActions();
   const region = useRegionEditing(req);
   const { stage, editing, regionMode, setRegionMode, rects, selected, startEdit, exitEdit, onPointerDown, removeOne, clearAll, shown } = region;
   const onEscape = editing !== null && !req.edit ? exitEdit : onClose;
@@ -212,16 +217,74 @@ function ImagePreviewDialog({ req, toast, onClose }: Props) {
   const [busy, setBusy] = useState(false);
   const layers = previewLayers(req.layers);
   const baseInfo = useImageInfos([req.absPath]).get(req.absPath);
-  const targets = previewTargets(req.regionTargets);
+  const [targets, setTargets] = useState<RegionTarget[]>(() => previewTargets(req.regionTargets));
+  const [activeKey, setActiveKey] = useState<string | null>(() => {
+    const list = previewTargets(req.regionTargets);
+    if (req.edit) return targetKeyOf(req.edit);
+    const withRects = list.find((t) => t.rects.length > 0);
+    return withRects ? targetKeyOf(withRects) : list[0] ? targetKeyOf(list[0]) : null;
+  });
+  const activeTarget = editing ?? targets.find((t) => targetKeyOf(t) === activeKey) ?? targets[0] ?? null;
   const outlines = previewOutlines(req.regionOutlines);
-  const first = editing?.firstRegion ?? 0;
+  const first = editing ? editing.firstRegion : (activeTarget?.firstRegion ?? 0);
   const layerInfos = useImageInfos(layers.map((l) => l.absPath));
+
+  const commitEditing = (target: RegionTarget): boolean => {
+    const res = apply(regionChange(target.edgeRef, rects, regionMode));
+    if (res === null || (res && !res.step && res.hint)) return false;
+    const savedKey = targetKeyOf(target);
+    const nextRender = regionMode === "overlay" ? "highlight_overlay" : "bbox_tag";
+    setTargets((prev) =>
+      prev.map((t) =>
+        targetKeyOf(t) === savedKey
+          ? { ...t, rects: rects.map((r) => [...r] as Rect01), render: nextRender, coordinateKind: regionMode === "overlay" ? undefined : regionMode }
+          : t,
+      ),
+    );
+    onRegionSaved?.(target.edgeRef.to[0]);
+    return true;
+  };
 
   const saveRegion = () => {
     if (!editing) return;
-    apply(regionChange(editing.edgeRef, rects, regionMode));
+    if (!commitEditing(editing)) return;
     onClose();
   };
+
+  const selectTarget = (target: RegionTarget) => {
+    const nextKey = targetKeyOf(target);
+    if (editing && targetKeyOf(editing) !== nextKey) {
+      const dirty = !rectsEqual(rects, editing.rects) || regionMode !== regionModeOf(editing);
+      if (dirty && !commitEditing(editing)) return;
+    }
+    setActiveKey(nextKey);
+    if (editing) {
+      if (isTargetEditable(target)) startEdit(target);
+      else exitEdit();
+    }
+  };
+
+  const toggleEditMode = () => {
+    if (editing) {
+      if (!commitEditing(editing)) return;
+      exitEdit();
+      return;
+    }
+    const candidate = activeTarget && isTargetEditable(activeTarget) ? activeTarget : targets.find(isTargetEditable) ?? null;
+    if (candidate) {
+      setActiveKey(targetKeyOf(candidate));
+      startEdit(candidate);
+    }
+  };
+
+  const displayRects = editing ? shown : (activeTarget?.rects ?? []);
+  const displayMode = editing ? regionMode : activeTarget ? regionModeOf(activeTarget) : "overlay";
+  const stashedReadOnly = !editing && activeTarget?.status === "unsupported" && activeTarget.rects.length > 0;
+  const statusBanner = !editing && activeTarget && !isTargetEditable(activeTarget)
+    ? activeTarget.status === "unsupported" && activeTarget.rects.length > 0
+      ? `${activeTarget.label}：当前模型不支持框选修改区域，已暂存 ${activeTarget.rects.length} 个区域，切回支持模型即可恢复`
+      : `${activeTarget.label}：${activeTarget.disabledReason ?? "当前为只读模式"}`
+    : null;
 
   const exportOne = (absPath: string) => void exportOneImage(port.media, toast, setBusy, absPath);
   const exportAll = () => void exportAllImages(port.media, toast, setBusy, req.absPath);
@@ -232,14 +295,19 @@ function ImagePreviewDialog({ req, toast, onClose }: Props) {
         <PreviewHeader
           title={req.title}
           editing={editing}
+          activeTarget={activeTarget}
+          targets={targets}
           regionMode={regionMode}
           onRegionMode={setRegionMode}
+          onToggleEdit={toggleEditMode}
+          onSelectTarget={selectTarget}
           solo={solo}
           showOutlines={showOutlines}
           onShowOutlines={setShowOutlines}
           outlineCount={outlines.length}
           onClose={onClose}
         />
+        {statusBanner && <div className="bar preview-status-bar" role="status">{statusBanner}</div>}
         <div className="preview-body">
           <PreviewStage
             stageRef={stage}
@@ -253,8 +321,9 @@ function ImagePreviewDialog({ req, toast, onClose }: Props) {
             outlines={outlines}
             editing={editing}
             selected={selected}
-            shown={shown}
-            regionMode={regionMode}
+            shown={displayRects}
+            regionMode={displayMode}
+            stashed={stashedReadOnly}
             first={first}
             imageUrl={(p) => port.media.imageUrl(p)}
             onPointerDown={onPointerDown}

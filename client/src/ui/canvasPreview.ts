@@ -1,15 +1,19 @@
 // 放大预览与「框选修改区域」的请求构造：从画板与能力表拼出弹窗要的标题、绝对路径、图层、
 // 扇出任务的可编辑区域与本次编辑的区域轮廓。纯构造，不碰 React；画布动作把结果交给弹窗状态。
-import { isVideoResult, type Board, type BoardEdge, type BoardNode } from "../core/board";
+import { isVideoResult, type Board, type BoardNode } from "../core/board";
 import { findModel, type CapabilityTable } from "../core/capabilities";
 import type { EdgeRef } from "../core/edit";
 import { firstRegionOfEdge, imagePortIndex } from "../core/graph";
 import { producerOf } from "../core/iterate";
 import { dirname, joinPath, resolveFromRoot } from "../core/paths";
 import { coordinateRegionAvailable, effectiveRegionRender } from "../core/region";
+import { REGION_UNSUPPORTED_TEXT, regionTargetKeyOf, type RegionTargetStatus } from "../core/regionEntry";
+import { LOCKED_HINT } from "../core/iterate";
 import type { SnapshotImage } from "../core/submission";
-import { REGION_TEXT } from "./boardText";
+import { ARCHIVE_TEXT, REGION_TEXT } from "./boardText";
 import type { PreviewRequest, RegionTarget } from "./PreviewDialog";
+
+const EMPTY_LOCKED: ReadonlySet<string> = new Set();
 
 /** 画板上能放大预览的节点：参考图与结果。 */
 export type ImageNode = Extract<BoardNode, { type: "reference" | "result" }>;
@@ -22,36 +26,47 @@ export function imageNodeOf(board: Board, nodeId: string): ImageNode | undefined
   return board.nodes.find((n): n is ImageNode => n.id === nodeId && isImageNode(n));
 }
 
-/** 一条图片线上的可编辑区域目标；不是图片端口、目标不是任务、模型不支持区域指示的线不给目标。 */
-function regionTargetOfEdge(board: Board, table: CapabilityTable, nodeId: string, e: BoardEdge): RegionTarget | null {
-  if (e.from[0] !== nodeId || imagePortIndex(e.to[1]) === null) return null;
-  const task = board.nodes.find((n) => n.id === e.to[0]);
-  if (task?.type !== "task") return null;
-  const model = findModel(table, task.model);
-  const render = effectiveRegionRender(model);
-  if (!render) return null;
-  const port = imagePortIndex(e.to[1])! + 1;
-  const modelName = model?.display_name ?? task.model;
-  const firstRegion = firstRegionOfEdge(board, task.id, e.to[1]);
-  return {
-    label: REGION_TEXT.targetLabel(modelName, port),
-    edgeRef: { from: e.from, to: e.to },
-    rects: e.region?.rects ?? [],
-    render: e.region?.render ?? render,
-    coordinateKind: e.region?.coordinate_kind,
-    coordinateAvailable: coordinateRegionAvailable(model),
-    firstRegion,
-  };
-}
-
-/**
- * 参考图 / 结果节点扇出到「支持区域指示」任务的图片线，作为弹窗里可编辑区域的目标。
- * 一条线一个目标，顺序与画板里的连线顺序一致；没有可编辑区域时为空。
- */
-export function regionTargetsOf(board: Board, table: CapabilityTable, nodeId: string): RegionTarget[] {
+/** 全量下游图片连线目标（含锁定与不支持模型态，供预览顶栏切换与只读回显）。 */
+export function allRegionTargetsOf(
+  board: Board,
+  table: CapabilityTable,
+  nodeId: string,
+  locked: ReadonlySet<string> = EMPTY_LOCKED,
+  readOnly = false,
+): RegionTarget[] {
   return board.edges.flatMap((e): RegionTarget[] => {
-    const target = regionTargetOfEdge(board, table, nodeId, e);
-    return target ? [target] : [];
+    if (e.from[0] !== nodeId || imagePortIndex(e.to[1]) === null) return [];
+    const task = board.nodes.find((n) => n.id === e.to[0]);
+    if (task?.type !== "task") return [];
+    const model = findModel(table, task.model);
+    const render = effectiveRegionRender(model);
+    const port = imagePortIndex(e.to[1])! + 1;
+    const modelName = model?.display_name ?? task.model;
+    const firstRegion = firstRegionOfEdge(board, task.id, e.to[1]);
+    let status: RegionTargetStatus = "editable";
+    let disabledReason: string | null = null;
+    if (readOnly) {
+      status = "locked";
+      disabledReason = ARCHIVE_TEXT.readOnly;
+    } else if (render === null) {
+      status = "unsupported";
+      disabledReason = REGION_UNSUPPORTED_TEXT;
+    } else if (locked.has(task.id)) {
+      status = "locked";
+      disabledReason = LOCKED_HINT;
+    }
+    return [{
+      key: regionTargetKeyOf({ from: e.from, to: e.to }),
+      label: REGION_TEXT.targetLabel(modelName, port),
+      edgeRef: { from: e.from, to: e.to },
+      rects: e.region?.rects ?? [],
+      render: e.region?.render ?? render ?? "highlight_overlay",
+      coordinateKind: e.region?.coordinate_kind,
+      coordinateAvailable: render !== null && coordinateRegionAvailable(model),
+      firstRegion,
+      status,
+      disabledReason,
+    }];
   });
 }
 
@@ -60,7 +75,14 @@ export function regionTargetsOf(board: Board, table: CapabilityTable, nodeId: st
  * 结果节点带上图层侧栏要的记录与绝对路径、resultId（可「加为参考图 / 以此继续编辑」），
  * 以及本次编辑用到的区域轮廓（产出任务的提交快照；任务已删 / 快照无区域 = 没有可回显的轮廓）。
  */
-export function nodePreviewRequest(board: Board, table: CapabilityTable, userRoot: string, nodeId: string): PreviewRequest | null {
+export function nodePreviewRequest(
+  board: Board,
+  table: CapabilityTable,
+  userRoot: string,
+  nodeId: string,
+  locked: ReadonlySet<string> = EMPTY_LOCKED,
+  readOnly = false,
+): PreviewRequest | null {
   const node = imageNodeOf(board, nodeId);
   if (!node) return null;
   const abs = resolveFromRoot(userRoot, node.path);
@@ -94,7 +116,7 @@ export function nodePreviewRequest(board: Board, table: CapabilityTable, userRoo
     absPath: abs,
     layers: recordLayers.map((record) => ({ record, absPath: joinPath(dirname(abs), record.file) })),
     resultId: node.type === "result" ? node.id : undefined,
-    regionTargets: regionTargetsOf(board, table, nodeId),
+    regionTargets: allRegionTargetsOf(board, table, nodeId, locked, readOnly),
     regionOutlines,
   };
 }
@@ -110,9 +132,17 @@ export type RegionEditResult = { kind: "preview"; req: PreviewRequest } | { kind
  * 「框选修改区域」的请求：任务端口行要编辑的那条连线。
  * 判定顺序与拆分前一致：先找目标（找不到 = 拒绝），再看源节点（不是图片节点 = 静默）。
  */
-export function regionEditRequest(board: Board, table: CapabilityTable, userRoot: string, taskId: string, ref: EdgeRef): RegionEditResult {
-  const target = regionTargetsOf(board, table, ref.from[0]).find((t) => t.edgeRef.to[0] === taskId && t.edgeRef.to[1] === ref.to[1]);
-  if (!target) return { kind: "refuse" };
+export function regionEditRequest(
+  board: Board,
+  table: CapabilityTable,
+  userRoot: string,
+  taskId: string,
+  ref: EdgeRef,
+  locked: ReadonlySet<string> = EMPTY_LOCKED,
+): RegionEditResult {
+  const allTargets = allRegionTargetsOf(board, table, ref.from[0], locked);
+  const target = allTargets.find((t) => t.edgeRef.to[0] === taskId && t.edgeRef.to[1] === ref.to[1]);
+  if (!target || target.status === "unsupported") return { kind: "refuse" };
   const src = imageNodeOf(board, ref.from[0]);
   if (!src || (src.type === "result" && isVideoResult(src))) return { kind: "ignore" };
   const name = src.type === "reference" ? src.display_name : src.file;
@@ -121,8 +151,8 @@ export function regionEditRequest(board: Board, table: CapabilityTable, userRoot
     req: {
       title: REGION_TEXT.previewTitle(name),
       absPath: resolveFromRoot(userRoot, src.path),
-      edit: target,
-      regionTargets: [target],
+      edit: target.status === "editable" ? target : undefined,
+      regionTargets: allTargets,
     },
   };
 }

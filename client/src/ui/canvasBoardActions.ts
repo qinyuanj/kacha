@@ -3,15 +3,16 @@
 // 与写入入口接进来；行为、文案与日志字段与拆分前逐字一致。
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { isVideoResult, type Board } from "../core/board";
-import type { CapabilityTable } from "../core/capabilities";
-import { continueEditingChange, type BoardChange, type EditResult } from "../core/edit";
+import { findModel, type CapabilityTable } from "../core/capabilities";
+import { continueEditingChange, regionAutoCreateChange, type BoardChange, type EditResult } from "../core/edit";
 import { modelSwitchConflict, videoModeSwitchConflict, type EdgeSwitchConflict } from "../core/videoSwitch";
 import { errorText } from "../core/errors";
 import type { ExpandOverrides } from "../core/expand";
 import { LOCKED_HINT, producerOf } from "../core/iterate";
 import { basename, dirname, joinPath, resolveFromRoot, toRootRelative } from "../core/paths";
+import { REGION_NO_AUTO_MODEL_TEXT, regionEntryState } from "../core/regionEntry";
 import { findReferenceFile, findResultFile } from "../core/relocate";
-import { availableModels, type Discovery } from "../core/settings";
+import { availableModels, defaultEditModel, type Discovery } from "../core/settings";
 import type { ImageInfo, ShellPort } from "../shell/port";
 import { RELOCATE_TEXT, REGION_TEXT, VARIANT_TEXT } from "./boardText";
 import { imageNodeOf, nodePreviewRequest, regionEditRequest, type ImageNode } from "./canvasPreview";
@@ -58,6 +59,9 @@ export interface CanvasBoardActionsDeps {
   performRef: MutableRefObject<BoardActions["perform"]>;
   /** 壳端口：选文件、上传参考图、读图片信息、在数据根里找文件与日志。 */
   port: ShellPort;
+  readOnly?: boolean;
+  missingRef?: MutableRefObject<ReadonlySet<string>>;
+  onRegionSaved?: (taskId: string) => void;
 }
 
 /** 「以此继续编辑」：新建的提示词选中并取一次性聚焦，新建的任务节点（新提示词接的那个）也默认展开。 */
@@ -96,7 +100,7 @@ function takePromptFocusAction(deps: CanvasBoardActionsDeps): BoardActions["take
 /** 放大预览：参考图 / 结果节点才有请求，其余静默不弹。 */
 function previewNodeAction(deps: CanvasBoardActionsDeps): BoardActions["previewNode"] {
   return (nodeId) => {
-    const req = nodePreviewRequest(deps.boardRef.current, deps.table, deps.userRoot, nodeId);
+    const req = nodePreviewRequest(deps.boardRef.current, deps.table, deps.userRoot, nodeId, deps.lockedRef.current, Boolean(deps.readOnly));
     if (!req) return;
     deps.showPreview(req);
   };
@@ -109,13 +113,60 @@ function previewNodeAction(deps: CanvasBoardActionsDeps): BoardActions["previewN
 function editRegionAction(deps: CanvasBoardActionsDeps): BoardActions["editRegion"] {
   return (taskId, ref) => {
     if (deps.lockedRef.current.has(taskId)) return deps.toast(LOCKED_HINT);
-    const result = regionEditRequest(deps.boardRef.current, deps.table, deps.userRoot, taskId, ref);
-    if (result.kind === "refuse") return deps.toast(REGION_TEXT.unsupported);
+    const board = deps.boardRef.current;
+    const result = regionEditRequest(board, deps.table, deps.userRoot, taskId, ref, deps.lockedRef.current);
+    if (result.kind === "refuse") {
+      const edge = board.edges.find((e) => e.from[0] === ref.from[0] && e.from[1] === ref.from[1] && e.to[0] === ref.to[0] && e.to[1] === ref.to[1]);
+      const stashed = edge?.region?.rects.length ?? 0;
+      return deps.toast(stashed > 0 ? `${REGION_TEXT.unsupported}（已保留的 ${stashed} 个区域不会丢失，切回支持模型即可恢复）` : REGION_TEXT.unsupported);
+    }
     if (result.kind === "ignore") return;
     deps.showPreview(result.req);
   };
 }
 
+/** 图片节点区域入口：严格按单一状态解析器处理 7 种前置状态。 */
+function startRegionEditAction(deps: CanvasBoardActionsDeps): BoardActions["startRegionEdit"] {
+  return (nodeId) => {
+    const board = deps.boardRef.current;
+    const state = regionEntryState(board, deps.table, deps.discovery, deps.lockedRef.current, nodeId, {
+      readOnly: deps.readOnly,
+      missing: deps.missingRef?.current.has(nodeId),
+    });
+    if (state.kind === "hidden") return;
+    if (state.kind === "locked") return deps.toast(state.reason);
+    if (state.kind === "unsupported") {
+      const msg = state.stashedCount > 0
+        ? `${state.modelName} 不支持框选修改区域（已保留 ${state.stashedCount} 个暂存区域，切回支持模型即可恢复）`
+        : `${state.modelName} 不支持框选修改区域`;
+      return deps.toast(msg);
+    }
+    if (state.kind === "unconnected") {
+      if (!state.canAutoCreate) return deps.toast(REGION_NO_AUTO_MODEL_TEXT);
+      const prevDefault = defaultEditModel(deps.table, deps.discovery, board.last_model)?.model_id ?? null;
+      const r = deps.apply(regionAutoCreateChange(nodeId));
+      const promptId = r?.step && r.selection?.[0];
+      if (!promptId) return;
+      const taskId = r.board.edges.find((e) => e.from[0] === promptId && e.to[1] === "positive")?.to[0];
+      const imgEdge = taskId ? r.board.edges.find((e) => e.from[0] === nodeId && e.to[0] === taskId) : undefined;
+      if (!taskId || !imgEdge) return;
+      deps.setExpandOverrides((o) => new Map([...o, [taskId, true]]));
+      const taskNode = r.board.nodes.find((n) => n.id === taskId);
+      if (taskNode?.type === "task" && prevDefault && taskNode.model !== prevDefault) {
+        const chosenName = findModel(deps.table, taskNode.model)?.display_name ?? taskNode.model;
+        deps.toast(`默认模型不支持框选区域，已自动选用 ${chosenName}`);
+      }
+      const opened = regionEditRequest(r.board, deps.table, deps.userRoot, taskId, { from: imgEdge.from, to: imgEdge.to }, deps.lockedRef.current);
+      if (opened.kind === "preview") deps.showPreview(opened.req);
+      return;
+    }
+    const pickKey = state.kind === "single_editable" ? state.targetKey : state.defaultTargetKey;
+    const edge = board.edges.find((e) => `${e.from.join(":")}->${e.to.join(":")}` === pickKey);
+    if (!edge) return;
+    const opened = regionEditRequest(board, deps.table, deps.userRoot, edge.to[0], { from: edge.from, to: edge.to }, deps.lockedRef.current);
+    if (opened.kind === "preview") deps.showPreview(opened.req);
+  };
+}
 /** 生成变体：按结果节点的父任务目录重跑；父任务已删除时提示（与菜单置灰原因不同，这里可能刚被撤销掉）。 */
 function generateVariantAction(deps: CanvasBoardActionsDeps): BoardActions["generateVariant"] {
   return (resultId) => {
@@ -307,7 +358,7 @@ export function canvasBoardActions(deps: CanvasBoardActionsDeps): BoardActions {
     userRoot: deps.userRoot,
     availableModels: availableModels(deps.table, deps.discovery),
     concurrency: deps.concurrency,
-    apply: (change) => void deps.apply(change),
+    apply: (change) => deps.apply(change),
     switchModel: switchModelAction(deps),
     switchVideoMode: switchVideoModeAction(deps),
     continueEditing: continueEditingAction(deps),
@@ -316,6 +367,8 @@ export function canvasBoardActions(deps: CanvasBoardActionsDeps): BoardActions {
     addAsReference: (resultId, sourceLayer = null) => void deps.apply({ kind: "addAsReference", resultId, selected: [...deps.selectedRef.current], sourceLayer }),
     previewNode: previewNodeAction(deps),
     editRegion: editRegionAction(deps),
+    startRegionEdit: startRegionEditAction(deps),
+    onRegionSaved: deps.onRegionSaved,
     generateVariant: generateVariantAction(deps),
     relocate: relocateAction(deps),
   };

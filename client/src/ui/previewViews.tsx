@@ -5,8 +5,8 @@ import { videoDurationLabel } from "../core/video";
 import type { ImageInfo } from "../shell/port";
 import type { RegionTarget, VideoPreviewMeta } from "./PreviewDialog";
 import {
-  alphaBadgeText, baseImageAlt, baseImagePath, exportOneLabel, layerName, layerOcrStyles,
-  layerOcrText, layerStyleOf, overRegionLimit, pickedLayerIndex, targetLabel,
+  alphaBadgeText, baseImageAlt, baseImagePath, exportOneLabel, isTargetEditable, layerName, layerOcrStyles,
+  layerOcrText, layerStyleOf, overRegionLimit, pickedLayerIndex, targetKeyOf, targetLabel,
   type Rect01, type RegionMode,
 } from "./previewLogic";
 
@@ -51,20 +51,61 @@ function OutlineToggle({ checked, onChange }: { checked: boolean; onChange(show:
 }
 
 export function PreviewHeader(props: {
-  title: string; editing: RegionTarget | null; regionMode: RegionMode; onRegionMode(mode: RegionMode): void;
+  title: string; editing: RegionTarget | null; activeTarget: RegionTarget | null; targets: RegionTarget[];
+  regionMode: RegionMode; onRegionMode(mode: RegionMode): void;
+  onToggleEdit(): void; onSelectTarget(target: RegionTarget): void;
   solo: number | null; showOutlines: boolean; onShowOutlines(show: boolean): void; outlineCount: number; onClose(): void;
 }) {
-  const { editing, regionMode, solo, showOutlines, outlineCount } = props;
+  const { editing, activeTarget, targets, regionMode, solo, showOutlines, outlineCount } = props;
   const showOutlineControl = outlineCount > 0 && !editing;
+  const canEdit = editing !== null || (activeTarget !== null && isTargetEditable(activeTarget)) || targets.some(isTargetEditable);
+  const activeKey = activeTarget ? targetKeyOf(activeTarget) : null;
   return (
-    <div className="modal-head">
-      <h2>{props.title}</h2>
-      {editing && <span className="badge">编辑区域：{editing.label}</span>}
-      {editing?.coordinateAvailable && <RegionModeSelect value={regionMode} onChange={props.onRegionMode} />}
-      {solo !== null && <span className="badge">单层：图层{solo + 1}</span>}
-      {showOutlineControl && <OutlineToggle checked={showOutlines} onChange={props.onShowOutlines} />}
-      <button className="link" onClick={props.onClose}>关闭</button>
-    </div>
+    <>
+      <div className="modal-head">
+        <h2>{props.title}</h2>
+        {editing && <span className="badge">编辑区域：{editing.label}</span>}
+        {editing?.coordinateAvailable && <RegionModeSelect value={regionMode} onChange={props.onRegionMode} />}
+        {solo !== null && <span className="badge">单层：图层{solo + 1}</span>}
+        {showOutlineControl && <OutlineToggle checked={showOutlines} onChange={props.onShowOutlines} />}
+        {targets.length > 0 && (
+          <button
+            type="button"
+            className="primary preview-edit-toggle"
+            disabled={!canEdit}
+            title={!canEdit ? (activeTarget?.disabledReason ?? "当前目标不可编辑区域") : undefined}
+            onClick={props.onToggleEdit}
+          >
+            {editing ? "完成框选" : "开始框选区域"}
+          </button>
+        )}
+        <button className="link" onClick={props.onClose}>关闭</button>
+      </div>
+      {targets.length > 1 && (
+        <div className="preview-target-bar" role="tablist" aria-label="下游任务切换">
+          {targets.map((t) => {
+            const key = targetKeyOf(t);
+            const isActive = key === activeKey;
+            const status = t.status ?? "editable";
+            const badge = status === "locked" ? "已锁定" : status === "unsupported" ? "不支持" : null;
+            return (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                className={`preview-target-tab ${isActive ? "preview-target-tab-active" : ""} ${status !== "editable" ? "preview-target-tab-disabled" : ""}`}
+                title={t.disabledReason ?? targetLabel(t)}
+                onClick={() => props.onSelectTarget(t)}
+              >
+                <span>{targetLabel(t)}</span>
+                {badge && <span className="preview-target-badge">{badge}</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -73,7 +114,7 @@ export function PreviewFooter(props: {
   regionMode: RegionMode; first: number;
   onRemove(): void; onClear(): void; onSave(): void; onClose(): void; onStartEdit(target: RegionTarget): void;
 }) {
-  const { editing, targets, rects, selected, regionMode, first } = props;
+  const { editing, rects, selected, regionMode, first } = props;
   return (
     <div className="modal-foot">
       {editing ? (
@@ -88,9 +129,7 @@ export function PreviewFooter(props: {
         </>
       ) : (
         <>
-          <span className="muted modal-foot-note">
-            {targets.length > 0 && (<>框选修改区域：{targets.map((t) => <button key={`${t.edgeRef.from.join(":")}->${t.edgeRef.to.join(":")}`} className="link" onClick={() => props.onStartEdit(t)}>{targetLabel(t)}</button>)}</>)}
-          </span>
+          <span className="muted modal-foot-note" />
           <button onClick={props.onClose}>关闭</button>
         </>
       )}
@@ -106,12 +145,12 @@ function PreviewOutlines({ outlines }: { outlines: Rect01[] }) {
   return <>{outlines.map((r, i) => <div key={`outline-${i}`} className="preview-outline" style={{ left: `${r[0] * 100}%`, top: `${r[1] * 100}%`, width: `${(r[2] - r[0]) * 100}%`, height: `${(r[3] - r[1]) * 100}%` }} />)}</>;
 }
 
-function PreviewRect({ rect: r, index: i, selected, editing, regionMode, first }: { rect: Rect01; index: number; selected: boolean; editing: boolean; regionMode: RegionMode; first: number }) {
+function PreviewRect({ rect: r, index: i, selected, editing, regionMode, stashed, first }: { rect: Rect01; index: number; selected: boolean; editing: boolean; regionMode: RegionMode; stashed: boolean; first: number }) {
   return (
     <div
-      className={`preview-rect ${editing && selected ? "preview-rect-selected" : ""}`}
+      className={`preview-rect ${editing && selected ? "preview-rect-selected" : ""} ${!editing ? "preview-rect-readonly" : ""} ${stashed ? "preview-rect-stashed" : ""}`}
       data-rect-index={editing ? i : undefined}
-      style={{ left: `${r[0] * 100}%`, top: `${r[1] * 100}%`, width: `${(r[2] - r[0]) * 100}%`, height: `${(r[3] - r[1]) * 100}%`, background: regionMode === "overlay" ? regionCss(first + i, 0.5) : "transparent", borderColor: regionCss(first + i, 0.9) }}
+      style={{ left: `${r[0] * 100}%`, top: `${r[1] * 100}%`, width: `${(r[2] - r[0]) * 100}%`, height: `${(r[3] - r[1]) * 100}%`, background: stashed ? "transparent" : regionMode === "overlay" ? regionCss(first + i, editing ? 0.5 : 0.3) : "transparent", borderColor: regionCss(first + i, 0.9) }}
     >
       <span className="preview-rect-label" style={{ background: regionCss(first + i, 0.9) }}>区域{first + i + 1}</span>
       {editing && selected && CORNERS.map((c) => <span key={c} className={`preview-handle preview-handle-${c}`} data-rect-index={i} data-corner={c} />)}
@@ -123,10 +162,10 @@ export function PreviewStage(props: {
   stageRef: React.RefObject<HTMLImageElement | null>; absPath: string; title: string;
   layers: { record: { file: string }; absPath: string }[]; baseInfo: ImageInfo | null | undefined;
   checked: ReadonlySet<number>; solo: number | null; showOutlines: boolean; outlines: Rect01[];
-  editing: unknown; selected: number | null; shown: Rect01[]; regionMode: RegionMode; first: number;
+  editing: unknown; selected: number | null; shown: Rect01[]; regionMode: RegionMode; stashed?: boolean; first: number;
   imageUrl(path: string): string; onPointerDown(e: React.PointerEvent): void;
 }) {
-  const { layers, checked, solo, showOutlines, outlines, editing, selected, shown, regionMode, first } = props;
+  const { layers, checked, solo, showOutlines, outlines, editing, selected, shown, regionMode, stashed = false, first } = props;
   const isEditing = editing !== null;
   return (
     <div className="preview-stage nodrag" onPointerDown={props.onPointerDown}>
@@ -134,7 +173,7 @@ export function PreviewStage(props: {
         <img ref={props.stageRef} className="preview-base-image" src={props.imageUrl(baseImagePath({ absPath: props.absPath }, layers as never, solo))} alt={baseImageAlt({ title: props.title }, layers as never, solo)} draggable={false} />
         {solo === null && <PreviewLayers layers={layers} checked={checked} baseInfo={props.baseInfo} imageUrl={props.imageUrl} />}
         {solo === null && showOutlines && <PreviewOutlines outlines={outlines} />}
-        {solo === null && shown.map((r, i) => <PreviewRect key={i} rect={r} index={i} selected={selected === i} editing={isEditing} regionMode={regionMode} first={first} />)}
+        {solo === null && shown.map((r, i) => <PreviewRect key={i} rect={r} index={i} selected={selected === i} editing={isEditing} regionMode={regionMode} stashed={stashed} first={first} />)}
       </div>
     </div>
   );

@@ -63,7 +63,7 @@ export function canvasEdges(input: CanvasEdgeInput): Edge[] {
     deletable: !e.system,
     selectable: !e.system,
     className: edgeClassName(e, { lineage: input.lineageEdges.has(e), selecting: input.selectedNodes.size > 0, dragging: input.dragging }),
-    data: { hover: edgeHoverInfo(e) },
+    data: { hover: edgeHoverInfo(e), edgeRef: { from: e.from, to: e.to } },
   }));
 }
 

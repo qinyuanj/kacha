@@ -21,6 +21,7 @@ import { modalOpenOf, uiStateOf, uiStateText } from "./ui/appHelpers";
 import { AppOverlays } from "./ui/appDialogs";
 import { createDataRootActions } from "./ui/dataRootMove";
 import { AppShell } from "./ui/appShell";
+import { renameBlockedNotice } from "./ui/tabView";
 import { useAppState, useRestoreTabs, useStartupReads, useToastTimer, useUiStateWriter, useVersionNotice } from "./ui/useAppState";
 import {
   appView,
@@ -80,6 +81,7 @@ export function App({ version }: AppProps) {
   const [table, setTable] = useState<CapabilityTable>(BUILTIN_TABLE);
   const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [renameRequest, setRenameRequest] = useState<{ key: string; nonce: number } | null>(null);
   const envRef = useRef({ table, discovery: settings.discovery });
   envRef.current = { table, discovery: settings.discovery };
   const runnerRef = useRef<Runner | null>(null);
@@ -319,11 +321,56 @@ export function App({ version }: AppProps) {
     confirmOpen: state.confirm !== null, sendTextOpen: state.sendText !== null, packDialogOpen: pack.dialog !== null,
     packMenuOpen: state.packMenu !== null, feedbackOpen,
   });
+
+  const closeOtherTabs = useCallback(
+    (keepKey: string) => {
+      const others = sessions.filter((s) => s.key !== keepKey).map((s) => s.key);
+      void (async () => {
+        for (const k of others) await closeOne(k);
+      })();
+    },
+    [sessions, closeOne],
+  );
+  const sessionPathOf = useCallback((key: string) => sessions.find((s) => s.key === key)?.path ?? null, [sessions]);
+  const copyTab = useCallback((key: string) => {
+    const p = sessionPathOf(key);
+    if (p) void archivedAction(p, boards.copyAsNewBoard, toast);
+  }, [sessionPathOf, boards.copyAsNewBoard, toast]);
+  const archiveTab = useCallback((key: string) => {
+    const p = sessionPathOf(key);
+    if (p) void archiveBoardAtPath(p).catch((e) => toast(errorText(e)));
+  }, [sessionPathOf, archiveBoardAtPath, toast]);
+  const unarchiveTab = useCallback((key: string) => {
+    const p = sessionPathOf(key);
+    if (p) void archivedAction(p, boards.unarchiveBoard, toast);
+  }, [sessionPathOf, boards.unarchiveBoard, toast]);
+
+  const f2Ref = useRef({ active: view.active, archived: view.activeArchived, modalOpen });
+  f2Ref.current = { active: view.active, archived: view.activeArchived, modalOpen };
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "F2" || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      const { active, archived, modalOpen: modal } = f2Ref.current;
+      if (!active || modal || port.ui.isEditableTarget(e.target)) return;
+      if (document.querySelector('[role="dialog"], [role="menu"]')) return;
+      e.preventDefault();
+      const blocked = renameBlockedNotice(active, archived);
+      if (blocked) {
+        toast(blocked);
+        return;
+      }
+      setRenameRequest((prev) => ({ key: active.key, nonce: (prev?.nonce ?? 0) + 1 }));
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [port.ui, toast]);
+
   const activeRun = runState.board(orEmpty(activeKey));
   return (
     <>
       <AppShell
         view={view} sessions={sessions} activeKey={activeKey} userRoot={userRoot} ready={ready}
+        renameRequest={renameRequest}
         version={versionOrEmpty(version)} updateNotice={updateNotice} packMenu={state.packMenu}
         boardListOpen={state.boardListOpen} manageBoards={state.manageBoards}
         settingsLoaded={settingsEnabled(settings.loaded, userRoot)} tableError={state.tableError}
@@ -346,13 +393,15 @@ export function App({ version }: AppProps) {
           toolbarSlot, theme: theme.effective, readOnly: view.activeArchived, modalOpen, focus: focusFor(state.focus, view.active),
         }}
         onActivate={(key) => activateBoard(boards.setActiveKey, () => store.setFocus(null), key)}
-        onCloseTab={(key) => void closeOne(key)} onRename={(key, title) => void boards.renameBoard(key, title)}
+        onCloseTab={(key) => void closeOne(key)} onCloseOtherTabs={closeOtherTabs}
+        onRename={(key, title) => void boards.renameBoard(key, title)}
         onCreate={() => void createOne()} onOpenList={() => openBoardList(boards.flushAll, store.setBoardListOpen)}
         onExportPack={(key) => void pack.prepareExport(key)} onOpenChangelog={openChangelog}
+        onCopyTab={copyTab} onArchiveTab={archiveTab} onUnarchiveTab={unarchiveTab} onNotify={toast}
         onCloseUpdateNotice={() => store.setLastSeenVersion(versionOrUndefined(version))}
         onOpenListItem={(path) => openFromList(openPath, toast, path)}
         onCloseBoardList={() => { closeBoardList(store.setBoardListOpen, store.setManageBoards); usageLimit.refresh(); }}
-        onDeleteBoard={deleteBoardAt} onArchiveBoard={archiveBoardAtPath}
+        onDeleteBoard={deleteBoardAt} onRenameBoard={boards.renameBoardAt} onArchiveBoard={archiveBoardAtPath}
         onUnarchiveBoard={boards.unarchiveBoard} onCopyBoard={boards.copyAsNewBoard}
         onExportBoard={(path) => void exportBoardAt(path).catch((e) => toast(errorText(e)))}
         onTogglePackMenu={(at) => store.setPackMenu(togglePackMenu(state.packMenu, at))}

@@ -5,6 +5,7 @@ import { findModel, isRetiredModel, isSupported, isVideoModel, type CapabilityTa
 import { canConnect, connect, IMAGE_PORT_PREFIX, imageEdges, nextImageTargetHandle, sourceLayerRecord, syncImagePorts, type Verdict } from "./graph";
 import { COLUMN_GAP, placeNear, PROMPT_NODE_SIZE, ROW_GAP, TASK_NODE_SIZE } from "./layout";
 import { defaultEditModel, type Discovery } from "./settings";
+import { effectiveRegionRender, regionEditModel } from "./region";
 import { defaultSizeSpec, type SizeSpec } from "./size";
 
 export type Outcome = { ok: true; board: Board } | Extract<Verdict, { ok: false }>;
@@ -69,11 +70,14 @@ function resolveEditConfig(
   trigger: ImageSourceNode,
   producer: TaskNode | undefined,
   sourceCount: number,
+  requireRegion = false,
 ): { ok: true; modelId: string; model: ModelCapability | null; retired: boolean; size_spec: SizeSpec } | Extract<Verdict, { ok: false }> {
   const inherited = inheritedEditSpec(trigger, producer);
   const retired = inherited !== null && isRetiredModel(inherited.model);
   const inheritedModel = inherited ? findModel(table, inherited.model) : undefined;
-  const model = retired ? null : canInheritEditModel(inheritedModel) ? inheritedModel : defaultEditModel(table, discovery, board.last_model);
+  const chosen = retired ? null : canInheritEditModel(inheritedModel) ? inheritedModel : defaultEditModel(table, discovery, board.last_model);
+  const model = !retired && requireRegion && effectiveRegionRender(chosen ?? undefined) === null ? regionEditModel(table, discovery) : chosen;
+  if (requireRegion && !retired && (model === null || effectiveRegionRender(model) === null)) return { ok: false, reason: "上架清单中没有支持框选修改区域的图片模型" };
   if (!model && !retired) return { ok: false, reason: "上架清单中没有支持图片编辑的模型" };
   const limit = model?.workflows.image_edit.max_references;
   if (limit !== undefined && sourceCount > limit) return { ok: false, reason: `${model!.display_name} 最多接 ${limit} 张参考图，选中了 ${sourceCount} 张` };
@@ -106,6 +110,7 @@ export function continueEditing(
   ids: { taskId: string; promptId: string },
   sourceLayers: ReadonlyMap<string, number> | null = null,
   taskAt: [number, number] | null = null,
+  requireRegion = false,
 ): Outcome {
   const sources = sourceIds.map((id) => board.nodes.find((n) => n.id === id)).filter(isImageNode);
   if (!sources.length) return { ok: false, reason: "先选中结果或参考图节点" };
@@ -114,7 +119,7 @@ export function continueEditing(
 
   const trigger = sources.find((n) => n.id === triggerId) ?? sources[0];
   const producer = trigger.type === "result" ? producerOf(board, trigger.id) : undefined;
-  const resolved = resolveEditConfig(board, table, discovery, trigger, producer, sources.length);
+  const resolved = resolveEditConfig(board, table, discovery, trigger, producer, sources.length, requireRegion);
   if (!resolved.ok) return resolved;
 
   const right = Math.max(...sources.map((n) => n.pos[0] + n.size[0]));

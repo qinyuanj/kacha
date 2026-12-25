@@ -24,6 +24,7 @@ import { renderedImageSize } from "../core/nodeSize";
 import { resolveFromRoot } from "../core/paths";
 import { nodeClassName, promptPortKind, type DragState } from "../core/ports";
 import { effectiveRegionRender, type PortSlot } from "../core/region";
+import { regionMarksOf } from "../core/regionEntry";
 import type { TaskStatus } from "../core/run";
 import { nodeCopyDetail, nodeSummary, summaryTone, type NodeRunState } from "../core/runner";
 import { defaultTaskModel, type Discovery } from "../core/settings";
@@ -64,6 +65,12 @@ export interface CanvasNodeInput {
   expanded: ReadonlySet<string>;
   /** 排队 / 执行中的任务节点：参数与连线锁定。 */
   locked: ReadonlySet<string>;
+  /** 归档画板只读：图片节点隐藏编辑浮条。 */
+  readOnly?: boolean;
+  /** 是否正在拖拽节点：拖拽时隐藏图片节点浮动动作条。 */
+  draggingNode?: boolean;
+  /** 刚保存区域的目标任务 id：驱动关联提示词的「区域N」芯片脉冲提示。 */
+  regionPulseTaskId?: string | null;
   runStateOf: (taskId: string) => NodeRunState | undefined;
   statusOf: (taskId: string) => TaskStatus | null;
   /** 菜单事实（运行按钮与上下文菜单同一条目、同一置灰原因）。 */
@@ -101,7 +108,15 @@ function guideImagesOf(input: IndexedCanvasInput, taskId: string): PromptReferen
   }
   return imageEdges(input.board, taskId).flatMap((imageEdge, index) => {
     const info = labelOf(input, imageEdge.from[0]);
-    return info.absPath ? [{ port: index + 1, label: info.label, absPath: info.absPath, rects: imageEdge.region?.rects ?? [] }] : [];
+    return info.absPath
+      ? [{
+          port: index + 1,
+          label: info.label,
+          absPath: info.absPath,
+          rects: imageEdge.region?.rects ?? [],
+          firstRegion: firstRegionOfEdge(input.board, taskId, imageEdge.to[1]),
+        }]
+      : [];
   });
 }
 
@@ -114,9 +129,17 @@ function promptGuidesOf(input: IndexedCanvasInput, promptId: string): PromptRefe
     const task = input.nodeById.get(promptEdge.to[0]);
     if (task?.type !== "task" || taskIds.has(task.id)) continue;
     taskIds.add(task.id);
-    const modelName = findModel(input.table, task.model)?.display_name ?? task.model;
+    const model = findModel(input.table, task.model);
+    const modelName = model?.display_name ?? task.model;
     const images = guideImagesOf(input, task.id);
-    if (images.length > 0) groups.push({ taskId: task.id, label: modelName, images });
+    if (images.length > 0) {
+      groups.push({
+        taskId: task.id,
+        label: modelName,
+        images,
+        regionActive: effectiveRegionRender(model) !== null,
+      });
+    }
   }
   return groups;
 }
@@ -159,23 +182,45 @@ function promptNodeOf(input: IndexedCanvasInput, n: PromptNode): Node {
       draft: input.promptDrafts.get(n.id) ?? null,
       portKind: promptPortKind(input.board, n.id),
       guides: promptGuidesOf(input, n.id),
+      pulseTaskId: input.regionPulseTaskId ?? null,
     },
   };
 }
 
 /** 结果节点：结果回灌到任务上才按下游模型规则提示；没接任务不提示。 */
 function resultNodeOf(input: IndexedCanvasInput, n: ResultNode): Node {
+  const singleSelected = input.selected.size === 1 && input.selected.has(n.id) && !input.draggingNode && input.drag === null;
   return {
     ...baseNodeOf(input, n),
     ...imageBox(input, n),
     type: "result",
-    data: { node: n, rules: rulesOf(input, n.id), missing: input.missing.has(n.id) },
+    data: {
+      node: n,
+      rules: rulesOf(input, n.id),
+      missing: input.missing.has(n.id),
+      singleSelected,
+      readOnly: Boolean(input.readOnly),
+      regionMarks: regionMarksOf(input.board, n.id),
+    },
   };
 }
 
 /** 参考图节点：没接任务时按新建任务会用的默认模型提示。 */
 function referenceNodeOf(input: IndexedCanvasInput, n: ReferenceNode): Node {
-  return { ...baseNodeOf(input, n), ...imageBox(input, n), type: "reference", data: { node: n, rules: rulesOf(input, n.id), missing: input.missing.has(n.id) } };
+  const singleSelected = input.selected.size === 1 && input.selected.has(n.id) && !input.draggingNode && input.drag === null;
+  return {
+    ...baseNodeOf(input, n),
+    ...imageBox(input, n),
+    type: "reference",
+    data: {
+      node: n,
+      rules: rulesOf(input, n.id),
+      missing: input.missing.has(n.id),
+      singleSelected,
+      readOnly: Boolean(input.readOnly),
+      regionMarks: regionMarksOf(input.board, n.id),
+    },
+  };
 }
 
 /** 端口行：图片槽带来源标签与区域事实，叠加锁定行从属原图、没有自己的连线。 */

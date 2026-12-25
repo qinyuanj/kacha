@@ -110,6 +110,10 @@ export const removeSelected = (rects: Rect01[], selected: number | null): Rect01
 export const clearRects = (): Rect01[] => [];
 export const regionChange = (edge: RegionTarget["edgeRef"], rects: Rect01[], mode: RegionMode) => ({ kind: "setRegion" as const, edge, region: regionSetting(rects, mode) });
 export const targetLabel = (t: RegionTarget): string => (t.rects.length > 0 ? `${t.label}（${t.rects.length} 区域）` : t.label);
+export const targetKeyOf = (t: RegionTarget): string => t.key ?? `${t.edgeRef.from.join(":")}->${t.edgeRef.to.join(":")}`;
+export const isTargetEditable = (t: RegionTarget): boolean => (t.status ?? "editable") === "editable";
+export const rectsEqual = (a: readonly Rect01[], b: readonly Rect01[]): boolean =>
+  a.length === b.length && a.every((r, i) => r[0] === b[i][0] && r[1] === b[i][1] && r[2] === b[i][2] && r[3] === b[i][3]);
 export const pickedLayerIndex = (pickSource: number, layerCount: number): number | null => (pickSource <= 0 || pickSource > layerCount ? null : pickSource);
 export const previewLayers = (layers: { record: LayerRecord; absPath: string }[] | undefined) => layers ?? [];
 export const previewTargets = (targets: RegionTarget[] | undefined) => targets ?? [];

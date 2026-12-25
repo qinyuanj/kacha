@@ -66,15 +66,17 @@ export interface PromptReferenceGuideItem {
   label: string;
   absPath: string | null;
   rects: Rect01[];
+  firstRegion?: number;
 }
 export interface PromptReferenceGuideTask {
   taskId: string;
   label: string;
   images: PromptReferenceGuideItem[];
+  regionActive?: boolean;
 }
-export type PromptFlowNode = Node<{ node: PromptModel; recorded: boolean; autoFocus: boolean; draft: string | null; portKind: PortKind; guides: PromptReferenceGuideTask[] }, "prompt">;
-export type ReferenceFlowNode = Node<{ node: ReferenceModel; rules: InputImageRule[]; missing: boolean }, "reference">;
-export type ResultFlowNode = Node<{ node: ResultModel; rules: InputImageRule[]; missing: boolean }, "result">;
+export type PromptFlowNode = Node<{ node: PromptModel; recorded: boolean; autoFocus: boolean; draft: string | null; portKind: PortKind; guides: PromptReferenceGuideTask[]; pulseTaskId?: string | null }, "prompt">;
+export type ReferenceFlowNode = Node<{ node: ReferenceModel; rules: InputImageRule[]; missing: boolean; singleSelected?: boolean; readOnly?: boolean; regionMarks?: number[] }, "reference">;
+export type ResultFlowNode = Node<{ node: ResultModel; rules: InputImageRule[]; missing: boolean; singleSelected?: boolean; readOnly?: boolean; regionMarks?: number[] }, "result">;
 export interface ImagePortInfo {
   label: string;
   absPath: string | null;
@@ -191,6 +193,9 @@ export function ImageNode({
   name,
   missing,
   selected,
+  singleSelected = false,
+  readOnly = false,
+  regionMarks = [],
   width,
   height,
   className = "",
@@ -203,6 +208,9 @@ export function ImageNode({
   name: string;
   missing: boolean;
   selected: boolean;
+  singleSelected?: boolean;
+  readOnly?: boolean;
+  regionMarks?: number[];
   width: number | undefined;
   height: number | undefined;
   className?: string;
@@ -210,10 +218,26 @@ export function ImageNode({
   hover: ReturnType<typeof useHover>;
   children: ReactNode;
 }) {
-  const { previewNode } = useBoardActions();
+  const { previewNode, startRegionEdit, continueEditing } = useBoardActions();
   const aspect = width && height ? height / width : null;
+  const showToolbar = singleSelected && !missing && !readOnly;
+  const showMarks = !selected && !missing && regionMarks.length > 0;
   return (
     <div className={`node node-image ${className}`} {...hover}>
+      {showToolbar && (
+        <div className="image-node-toolbar nodrag nopan" role="toolbar" aria-label="图片快捷操作" onPointerDown={(e) => e.stopPropagation()}>
+          <button type="button" className="image-node-action" onClick={() => startRegionEdit(id)}>
+            <RegionIcon size={12} />
+            <span>框选修改区域</span>
+          </button>
+          <button type="button" className="image-node-action" onClick={() => previewNode(id)}>
+            放大预览
+          </button>
+          <button type="button" className="image-node-action" onClick={() => continueEditing(id)}>
+            以此继续编辑
+          </button>
+        </div>
+      )}
       {aspect !== null && !missing && <NodeResizer isVisible={selected} keepAspectRatio {...imageMinSize(aspect)} />}
       {missing ? <MissingImage nodeId={id} name={name} /> : <Thumb absPath={absPath} alt={name} onOpen={() => previewNode(id)} />}
       {badges.length > 0 && (
@@ -225,6 +249,14 @@ export function ImageNode({
           ))}
         </div>
       )}
+      {showMarks && (
+        <div className="image-region-marks" aria-label={`已框选 ${regionMarks.length} 个区域`}>
+          {regionMarks.slice(0, 3).map((idx, k) => (
+            <span key={`${idx}-${k}`} className="image-region-dot" style={{ background: regionCss(idx, 0.95) }} />
+          ))}
+          <span className="image-region-count">{regionMarks.length}</span>
+        </div>
+      )}
       {children}
     </div>
   );
@@ -233,7 +265,7 @@ export function ImageNode({
 export const PromptNodeView = memo(function PromptNodeView({ data, width, height }: NodeProps<PromptFlowNode>) {
   const port = useShell();
   const { apply, setPromptDraft, takePromptFocus } = useBoardActions();
-  const { node, recorded, autoFocus, draft: pending, portKind, guides } = data;
+  const { node, recorded, autoFocus, draft: pending, portKind, guides, pulseTaskId = null } = data;
   const textarea = useRef<HTMLTextAreaElement>(null);
   const shown = !!width && !!height;
   useEffect(() => {
@@ -241,6 +273,7 @@ export const PromptNodeView = memo(function PromptNodeView({ data, width, height
   }, [autoFocus, shown, node.id, takePromptFocus]);
   const setPending = (text: string | null) => setPromptDraft(node.id, text);
   const [keep, setKeep] = useState(false);
+  const [hoveredRegion, setHoveredRegion] = useState<string | null>(null);
   const source = pending ?? node.text;
   const [typedText, setTypedText] = useState<string | null>(null);
   useEffect(() => {
@@ -279,14 +312,16 @@ export const PromptNodeView = memo(function PromptNodeView({ data, width, height
     if (text !== source) change(text);
     else setTypedText(null);
   };
-  const insertReference = (port: number) => {
+  const insertText = (tag: string) => {
     const el = textarea.current;
     const current = typedText ?? source;
     const start = el?.selectionStart ?? current.length;
     const end = el?.selectionEnd ?? start;
-    const tag = `@图${port}`;
     change(current.slice(0, start) + tag + current.slice(end), start + tag.length);
   };
+  const insertReference = (port: number) => insertText(`@图${port}`);
+  const currentPrompt = typedText ?? source;
+  const mentionsAnyRegion = /区域\s*\d+|region\s*\d+/i.test(currentPrompt);
   return (
     <Shell kind="prompt" title={portKind === "negative" ? "负向提示词" : "提示词"}>
       <textarea
@@ -322,27 +357,78 @@ export const PromptNodeView = memo(function PromptNodeView({ data, width, height
       {guides.length > 0 && (
         <div className="reference-guide nodrag">
           {guides.length > 1 && <div className="muted small">此提示词供多个任务使用，图片编号按各任务的连接分别解释。</div>}
-          {guides.map((guide) => (
-            <div key={guide.taskId} className="reference-guide-task">
-              {guides.length > 1 && <div className="reference-guide-task-label">{guide.label}</div>}
-              <div className="reference-guide-help">点击参考图，将引用插入提示词。</div>
-              <div className="reference-guide-thumbs">
-                {guide.images.map((image) => (
-                  <button key={`${guide.taskId}:${image.port}`} type="button" className="reference-guide-thumb" title={image.label} onMouseDown={holdFocus} onClick={() => insertReference(image.port)}>
-                    {image.absPath && (
-                      <>
-                        <img {...LAZY_IMAGE} src={port.media.thumbUrl(image.absPath)} alt="" draggable={false} />
-                        {image.rects.map((r, k) => (
-                          <span key={k} className="reference-guide-rect" style={{ left: `${r[0] * 100}%`, top: `${r[1] * 100}%`, width: `${(r[2] - r[0]) * 100}%`, height: `${(r[3] - r[1]) * 100}%` }} />
-                        ))}
-                      </>
-                    )}
-                    <span className="reference-guide-port">图{image.port}</span>
-                  </button>
-                ))}
+          {guides.map((guide) => {
+            const activeRegions = guide.regionActive !== false
+              ? guide.images.flatMap((image) =>
+                  image.rects.map((_, k) => ({
+                    key: `${guide.taskId}:${image.port}:${k}`,
+                    index: (image.firstRegion ?? 0) + k,
+                    label: `区域${(image.firstRegion ?? 0) + k + 1}`,
+                  })),
+                )
+              : [];
+            const isPulsing = pulseTaskId !== null && pulseTaskId === guide.taskId;
+            return (
+              <div key={guide.taskId} className="reference-guide-task">
+                {guides.length > 1 && <div className="reference-guide-task-label">{guide.label}</div>}
+                <div className="reference-guide-help">点击参考图或区域芯片，将引用插入提示词。</div>
+                <div className="reference-guide-thumbs">
+                  {guide.images.map((image) => (
+                    <button key={`${guide.taskId}:${image.port}`} type="button" className="reference-guide-thumb" title={image.label} onMouseDown={holdFocus} onClick={() => insertReference(image.port)}>
+                      {image.absPath && (
+                        <span className="reference-guide-thumb-box">
+                          <img {...LAZY_IMAGE} src={port.media.thumbUrl(image.absPath)} alt="" draggable={false} />
+                          {image.rects.map((r, k) => {
+                            const regionIdx = (image.firstRegion ?? 0) + k;
+                            const rKey = `${guide.taskId}:${image.port}:${k}`;
+                            const highlighted = hoveredRegion === rKey;
+                            return (
+                              <span
+                                key={k}
+                                className={`reference-guide-rect ${highlighted ? "reference-guide-rect-active" : ""}`}
+                                style={{
+                                  left: `${r[0] * 100}%`,
+                                  top: `${r[1] * 100}%`,
+                                  width: `${(r[2] - r[0]) * 100}%`,
+                                  height: `${(r[3] - r[1]) * 100}%`,
+                                  borderColor: regionCss(regionIdx, 0.95),
+                                  background: regionCss(regionIdx, highlighted ? 0.55 : 0.3),
+                                }}
+                              />
+                            );
+                          })}
+                        </span>
+                      )}
+                      <span className="reference-guide-port">图{image.port}</span>
+                    </button>
+                  ))}
+                </div>
+                {activeRegions.length > 0 && (
+                  <div className={`reference-guide-chips ${isPulsing ? "reference-guide-chips-pulse" : ""}`}>
+                    {activeRegions.map((chip) => (
+                      <button
+                        key={chip.key}
+                        type="button"
+                        className="reference-guide-chip"
+                        onMouseDown={holdFocus}
+                        onMouseEnter={() => setHoveredRegion(chip.key)}
+                        onMouseLeave={() => setHoveredRegion((cur) => (cur === chip.key ? null : cur))}
+                        onClick={() => insertText(chip.label)}
+                      >
+                        <span className="reference-guide-chip-dot" style={{ background: regionCss(chip.index, 0.95) }} />
+                        <span>{chip.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {activeRegions.length > 0 && !mentionsAnyRegion && (
+                  <div className="reference-guide-unmentioned" role="note">
+                    尚未提及{activeRegions.map((r) => r.label).join(" / ")}，点击上方芯片即可插入
+                  </div>
+                )}
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
       {pending !== null && (
@@ -366,7 +452,7 @@ export const PromptNodeView = memo(function PromptNodeView({ data, width, height
 
 export const ReferenceNodeView = memo(function ReferenceNodeView({ data, selected, width, height }: NodeProps<ReferenceFlowNode>) {
   const { userRoot } = useBoardActions();
-  const { node, rules, missing } = data;
+  const { node, rules, missing, singleSelected, readOnly, regionMarks } = data;
   const abs = resolveFromRoot(userRoot, node.path);
   const info = useImageInfo(abs);
   const { warnings, notes } = inputImageAdviceAll(info, rules);
@@ -378,6 +464,9 @@ export const ReferenceNodeView = memo(function ReferenceNodeView({ data, selecte
       name={node.display_name}
       missing={missing}
       selected={selected}
+      singleSelected={singleSelected}
+      readOnly={readOnly}
+      regionMarks={regionMarks}
       width={width}
       height={height}
       className={warnings.length ? "node-warn" : ""}
@@ -478,7 +567,7 @@ function VideoResultNode({
 
 export const ResultNodeView = memo(function ResultNodeView({ data, selected, width, height }: NodeProps<ResultFlowNode>) {
   const { userRoot, table } = useBoardActions();
-  const { node, rules, missing } = data;
+  const { node, rules, missing, singleSelected, readOnly, regionMarks } = data;
   const video = isVideoResult(node);
   const abs = resolveFromRoot(userRoot, node.path);
   const info = useImageInfo(video ? null : abs);
@@ -500,6 +589,9 @@ export const ResultNodeView = memo(function ResultNodeView({ data, selected, wid
       name={node.file}
       missing={missing}
       selected={selected}
+      singleSelected={singleSelected}
+      readOnly={readOnly}
+      regionMarks={regionMarks}
       width={width}
       height={height}
       className={warnings.length ? "node-warn" : ""}
@@ -1274,7 +1366,25 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
             );
           }
           const i = slot.handleIndex!;
-          const canRegion = !!slot.edgeRef && regionRender !== null && !locked;
+          const unsupportedRegion = regionRender === null;
+          const pillLabel = unsupportedRegion
+            ? slot.rects.length > 0
+              ? `已暂存(${slot.rects.length})`
+              : "不支持框选"
+            : locked
+              ? "已锁定"
+              : slot.rects.length > 0
+                ? `${slot.rects.length} 区域`
+                : "框选";
+          const pillHint = unsupportedRegion
+            ? slot.rects.length > 0
+              ? `当前模型不支持框选修改区域；已暂存 ${slot.rects.length} 个区域，切回支持模型即可恢复`
+              : "当前模型不支持框选修改区域"
+            : locked
+              ? "任务排队 / 执行中，不能修改区域"
+              : slot.rects.length > 0
+                ? `已框选 ${slot.rects.length} 个修改区域，点击修改`
+                : "在放大预览里框出希望模型修改的位置";
           return (
             <PortRow
               key={`image-${i}`}
@@ -1294,10 +1404,10 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
               {slot.absPath && (
                 <HoverButton
                   className="port-thumb nodrag"
-                  aria-label={canRegion ? "框选修改区域" : "放大预览"}
-                  info={portThumbHoverInfo(slot.label, canRegion ? "在放大预览里框出希望模型修改的位置" : "放大预览")}
+                  aria-label="放大预览"
+                  info={portThumbHoverInfo(slot.label, "放大预览")}
                   onPointerDown={(e) => e.stopPropagation()}
-                  onClick={() => (canRegion ? editRegion(node.id, slot.edgeRef!) : slot.edgeRef && previewNode(slot.edgeRef.from[0]))}
+                  onClick={() => slot.edgeRef && previewNode(slot.edgeRef.from[0])}
                 >
                   <img {...LAZY_IMAGE} src={port.media.thumbUrl(slot.absPath)} alt={slot.label} draggable={false} />
                   {slot.rects.map((r, k) => (
@@ -1310,16 +1420,25 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
                   ))}
                 </HoverButton>
               )}
-              {slot.edgeRef && regionRender !== null && (
+              {slot.edgeRef && (
                 <HoverButton
-                  className="icon port-region"
-                  aria-label="框选修改区域"
-                  disabled={locked}
-                  info={textHoverInfo(locked ? "任务排队 / 执行中，不能改区域" : slot.rects.length > 0 ? `已框选 ${slot.rects.length} 个修改区域，点击修改` : "在放大预览里框出希望模型修改的位置")}
+                  className={`port-region port-region-pill ${unsupportedRegion ? "port-region-unsupported" : ""} ${locked && !unsupportedRegion ? "port-region-locked" : ""}`}
+                  aria-label={unsupportedRegion ? pillLabel : "框选修改区域"}
+                  disabled={locked && !unsupportedRegion}
+                  info={textHoverInfo(pillHint)}
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={() => editRegion(node.id, slot.edgeRef!)}
                 >
-                  <RegionIcon />{slot.rects.length > 0 && <span className="port-region-count">{slot.rects.length}</span>}
+                  {!unsupportedRegion && !locked && slot.rects.length > 0 ? (
+                    <span className="port-region-dots">
+                      {slot.rects.slice(0, 3).map((_, k) => (
+                        <span key={k} className="port-region-dot" style={{ background: regionCss(slot.firstRegion + k, 0.95) }} />
+                      ))}
+                    </span>
+                  ) : (
+                    <RegionIcon size={12} />
+                  )}
+                  <span>{pillLabel}</span>
                 </HoverButton>
               )}
               {!locked && (

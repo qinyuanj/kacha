@@ -175,6 +175,7 @@ describe("nodes 节点组件契约", () => {
       relocate,
       previewNode,
       editRegion: vi.fn(),
+      startRegionEdit: vi.fn(),
       perform: vi.fn(),
       setPromptDraft: vi.fn(),
       takePromptFocus: vi.fn(() => false),

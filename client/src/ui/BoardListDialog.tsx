@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { BoardListEntry, BoardListing } from "../shell/port";
 import { errorText } from "../core/errors";
 import { useShell } from "./shell";
+import { ActionMenu, type ActionMenuItem } from "./actionMenu";
 import { CloseIcon } from "./icons";
 import { ARCHIVE_TEXT, MANAGE_BOARDS_TEXT, OVER_SLOTS_TEXT, slotsUsageText } from "./boardText";
 import { boardGroups, boardRow, listDescription, listTitle, overSlots, slotsFull } from "./boardListView";
@@ -12,6 +13,7 @@ interface Props {
   openPaths: string[];
   onOpen(path: string): void;
   onDelete(path: string): Promise<void>;
+  onRename?(path: string, title: string): Promise<string | null>;
   onExport(path: string): void;
   onClose(): void;
   onArchive(path: string): Promise<void>;
@@ -69,6 +71,7 @@ function BoardGroup({
   entries,
   listing,
   openPaths,
+  editingPath,
   onOpen,
   onClose,
   actions,
@@ -76,6 +79,7 @@ function BoardGroup({
   entries: BoardListEntry[];
   listing: BoardListing | null;
   openPaths: string[];
+  editingPath: string | null;
   onOpen(path: string): void;
   onClose(): void;
   actions: RowActions;
@@ -84,7 +88,7 @@ function BoardGroup({
   return (
     <ul className="board-list">
       {entries.map((entry) => (
-        <BoardRow key={entry.path} entry={entry} openPaths={openPaths} listing={listing} onOpen={onOpen} onClose={onClose} actions={actions} />
+        <BoardRow key={entry.path} entry={entry} openPaths={openPaths} listing={listing} editing={editingPath === entry.path} onOpen={onOpen} onClose={onClose} actions={actions} />
       ))}
     </ul>
   );
@@ -95,6 +99,7 @@ function BoardListBody({
   error,
   manage,
   openPaths,
+  editingPath,
   onOpen,
   onClose,
   actions,
@@ -103,6 +108,7 @@ function BoardListBody({
   error: string | null;
   manage: boolean;
   openPaths: string[];
+  editingPath: string | null;
   onOpen(path: string): void;
   onClose(): void;
   actions: RowActions;
@@ -117,13 +123,13 @@ function BoardListBody({
         <div>还没有画板</div>
       ) : (
         <>
-          <BoardGroup entries={groups.editable} listing={listing} openPaths={openPaths} onOpen={onOpen} onClose={onClose} actions={actions} />
+          <BoardGroup entries={groups.editable} listing={listing} openPaths={openPaths} editingPath={editingPath} onOpen={onOpen} onClose={onClose} actions={actions} />
           {groups.archived.length > 0 && (
             <>
               <div className="board-list-group muted">{ARCHIVE_TEXT.group}</div>
               <ul className="board-list board-list-archived">
                 {groups.archived.map((entry) => (
-                  <BoardRow key={entry.path} entry={entry} openPaths={openPaths} listing={listing} onOpen={onOpen} onClose={onClose} actions={actions} />
+                  <BoardRow key={entry.path} entry={entry} openPaths={openPaths} listing={listing} editing={false} onOpen={onOpen} onClose={onClose} actions={actions} />
                 ))}
               </ul>
             </>
@@ -189,11 +195,33 @@ function useBoardConfirm(refresh: () => void) {
   };
 }
 
-export function BoardListDialog({ openPaths, onOpen, onDelete, onExport, onClose, onArchive, onUnarchive, onCopy, manage = false, at, trigger }: Props) {
+type RowMenuAction = "open" | "rename" | "archive" | "unarchive" | "copy" | "delete";
+
+function rowMenuItems(entry: BoardListEntry): ActionMenuItem<RowMenuAction>[] {
+  if (entry.archived) {
+    return [
+      { action: "open", label: "打开", disabledReason: null },
+      { action: "unarchive", label: ARCHIVE_TEXT.unarchive, disabledReason: null, separatorBefore: true },
+      { action: "copy", label: ARCHIVE_TEXT.copy, disabledReason: null },
+      { action: "delete", label: "删除", disabledReason: null, separatorBefore: true },
+    ];
+  }
+  return [
+    { action: "open", label: "打开", disabledReason: null },
+    { action: "rename", label: "重命名", disabledReason: null },
+    { action: "archive", label: ARCHIVE_TEXT.action, disabledReason: null, separatorBefore: true },
+    { action: "delete", label: "删除", disabledReason: null, separatorBefore: true },
+  ];
+}
+
+export function BoardListDialog({ openPaths, onOpen, onDelete, onRename, onExport, onClose, onArchive, onUnarchive, onCopy, manage = false, at, trigger }: Props) {
   const { listing, error, refresh } = useBoardListing();
   const confirm = useBoardConfirm(refresh);
   const { deleting, setDeleting, archiving, setArchiving } = confirm;
   const [actionError, setActionError] = useState<string | null>(null);
+  const [editingPath, setEditingPath] = useState<string | null>(null);
+  const [rowMenu, setRowMenu] = useState<{ entry: BoardListEntry; at: { x: number; y: number } } | null>(null);
+  const closeRowMenu = useCallback(() => setRowMenu(null), []);
 
   const runArchived = async (action: (path: string) => Promise<string | null>, entry: BoardListEntry) => {
     setActionError(null);
@@ -202,14 +230,43 @@ export function BoardListDialog({ openPaths, onOpen, onDelete, onExport, onClose
     refresh();
   };
 
+  const commitRename = async (entry: BoardListEntry, title: string) => {
+    setEditingPath(null);
+    if (!onRename) return;
+    setActionError(null);
+    try {
+      const err = await onRename(entry.path, title);
+      if (err) setActionError(err);
+    } catch (e) {
+      setActionError(errorText(e));
+    }
+    refresh();
+  };
+
   const actions: RowActions = {
+    startRename: (entry) => { if (!entry.archived) setEditingPath(entry.path); },
+    commitRename: (entry, title) => void commitRename(entry, title),
+    cancelRename: () => setEditingPath(null),
     archive: (entry) => setArchiving({ entry, busy: false, error: null }),
     unarchive: (entry) => void runArchived(onUnarchive, entry),
     copy: (entry) => void runArchived(onCopy, entry),
     remove: (entry) => setDeleting({ entry, busy: false, error: null }),
+    menu: (entry, pos) => setRowMenu({ entry, at: pos }),
   };
+
+  const pickRowMenu = (entry: BoardListEntry, action: RowMenuAction) => {
+    switch (action) {
+      case "open": onOpen(entry.path); onClose(); break;
+      case "rename": actions.startRename(entry); break;
+      case "archive": actions.archive(entry); break;
+      case "unarchive": actions.unarchive(entry); break;
+      case "copy": actions.copy(entry); break;
+      case "delete": actions.remove(entry); break;
+    }
+  };
+
   const title = listTitle(manage, MANAGE_BOARDS_TEXT);
-  const popoverRef = usePopoverDismiss(deleting === null && archiving === null, onClose, trigger ?? null);
+  const popoverRef = usePopoverDismiss(deleting === null && archiving === null && editingPath === null && rowMenu === null, onClose, trigger ?? null);
   return (
     <>
       <div ref={popoverRef} className="board-list-popover" role="dialog" aria-label={title} style={popoverStyleOf(at)}>
@@ -220,9 +277,17 @@ export function BoardListDialog({ openPaths, onOpen, onDelete, onExport, onClose
         <p className="muted">{listDescription(manage)}</p>
         {error && <div className="bar bar-error">读取画板列表失败：{error}</div>}
         {actionError && <div className="bar bar-error" role="alert"><span>{actionError}</span><button className="link" onClick={() => setActionError(null)}>知道了</button></div>}
-        <BoardListBody listing={listing} error={error} manage={manage} openPaths={openPaths} onOpen={onOpen} onClose={onClose} actions={actions} />
+        <BoardListBody listing={listing} error={error} manage={manage} openPaths={openPaths} editingPath={editingPath} onOpen={onOpen} onClose={onClose} actions={actions} />
         <div className="modal-foot"><button onClick={refresh}>刷新</button><button onClick={onClose}>关闭</button></div>
       </div>
+      {rowMenu && (
+        <ActionMenu
+          at={rowMenu.at}
+          items={rowMenuItems(rowMenu.entry)}
+          onPick={(action) => pickRowMenu(rowMenu.entry, action)}
+          onClose={closeRowMenu}
+        />
+      )}
       {deleting && (
         <ConfirmModal label="删除画板" heading={`删除画板「${boardRow(deleting.entry, openPaths, listing).title}」？`} busy={deleting.busy} error={deleting.error} errorPrefix="删除失败" confirmClass="danger" confirmLabel={deleting.busy ? "正在删除…" : "删除"} onExport={() => onExport(deleting.entry.path)} onConfirm={() => void confirm.confirmDelete(onDelete)} onCancel={() => setDeleting(null)}>
           <ul className="delete-notes"><li>画板里的生成结果仍保留在任务目录中，删除画板不会删除图片。</li><li>删除后不能在客户端撤销，请先备份数据根。</li></ul>
