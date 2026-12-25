@@ -13,6 +13,7 @@ import { TabBar } from "./TabBar";
 import { ThemeSwitch } from "./ThemeSwitch";
 import { UpdateToolbarControl } from "./UpdateToolbarControl";
 import type { UpdateStatusView } from "./updateView";
+import { useUpdateNoticeTimer } from "./useAppState";
 import type { Session } from "./useBoardSessions";
 import type { ThemeControl } from "./useTheme";
 import type { UpdateControl } from "./useUpdate";
@@ -23,13 +24,20 @@ function AppTopBar(props: {
   onCreate(): void; onExportPack(key: string): void;
   updateNotice: string | null; onOpenChangelog(): void; onCloseUpdateNotice(): void;
 }) {
+  const [noticeFocused, setNoticeFocused] = useState(false);
+  useUpdateNoticeTimer(props.updateNotice, props.onCloseUpdateNotice, noticeFocused);
   return (
     <>
       <div className="topbar">
         <TabBar sessions={props.sessions} activeKey={props.activeKey} onActivate={props.onActivate} onClose={props.onClose} onRename={props.onRename} onCreate={props.onCreate} onExportPack={props.onExportPack} />
       </div>
       {props.updateNotice && (
-        <div className="bar update-notice" role="status">
+        <div
+          className="bar update-notice"
+          role="status"
+          onFocus={() => setNoticeFocused(true)}
+          onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setNoticeFocused(false); }}
+        >
           <span>已更新到 {props.updateNotice}</span>
           <button onClick={props.onOpenChangelog}>看看改了什么</button>
           <button className="link" onClick={props.onCloseUpdateNotice} aria-label="关闭更新提示">关闭</button>

@@ -45,7 +45,6 @@ export function UpdateToolbarControl({
       >
         {version}
       </button>
-      {view.statusText && <span className="topbar-update-status">{view.statusText}</span>}
       {view.showInstall && (
         <button
           className="topbar-button topbar-update-install"

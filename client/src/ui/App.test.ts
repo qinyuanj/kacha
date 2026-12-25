@@ -105,6 +105,47 @@ describe("App 工作台集成", () => {
     expect(writes.some((w) => w.includes('"dark"'))).toBe(true);
   });
 
+  it("更新横幅 8 秒自动消失并把当前版本持久化到 uiState，同版本重新挂载不再弹出", async () => {
+    vi.useFakeTimers();
+    try {
+      const bPath = "/~/画板/已读测试.ugcboard.json";
+      const port = createFakePort({
+        boards: [{ path: bPath, main: serializeBoard(newBoard("已读测试")), version: "v1" }],
+      });
+      port.meta.readUiState = async () => JSON.stringify({ open_boards: [bPath], active_board: bPath, last_seen_version: "1.0.0" });
+      port.board.list = async () => listing([{ name: "已读测试.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
+
+      const renderVersioned = (p: FakePort) =>
+        act(async () => root.render(createElement(ShellProvider, { port: p, children: createElement(App, { version: "9.9.9" }) })));
+      await renderVersioned(port);
+      const banner = container.querySelector(".update-notice");
+      expect(banner).not.toBeNull();
+      expect(banner?.textContent).toContain("已更新到 9.9.9");
+
+      await act(async () => { vi.advanceTimersByTime(7999); });
+      expect(container.querySelector(".update-notice")).not.toBeNull();
+      await act(async () => { vi.advanceTimersByTime(1); });
+      await act(async () => { await Promise.resolve(); });
+
+      expect(container.querySelector(".update-notice")).toBeNull();
+      const persisted = port.calls.uiStateWrites.at(-1);
+      expect(persisted).toBeTruthy();
+      expect(JSON.parse(persisted!).last_seen_version).toBe("9.9.9");
+
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      const relaunchedPort = createFakePort({
+        boards: [{ path: bPath, main: serializeBoard(newBoard("已读测试")), version: "v1" }],
+      });
+      relaunchedPort.meta.readUiState = async () => persisted!;
+      relaunchedPort.board.list = async () => listing([{ name: "已读测试.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
+      await renderVersioned(relaunchedPort);
+      expect(container.querySelector(".update-notice")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("冷启动自动续查未完成异步视频任务（不重复 POST）并打通工作台视频结果生成变体入口", async () => {
     const userRoot = "/~";
     const bPath = "/~/画板/视频续查.ugcboard.json";

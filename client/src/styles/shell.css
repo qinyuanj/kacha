@@ -46,7 +46,6 @@
 .topbar-update { display: inline-flex; align-items: center; gap: 6px; }
 .topbar-update .topbar-update-install { border-color: var(--accent); color: var(--accent); }
 .topbar-update-btn.topbar-update-action { border-color: var(--accent); color: var(--accent); font-weight: 600; }
-.topbar-update-status { font-size: 12px; color: var(--text-2); }
 .topbar-update-error { font-size: 12px; color: var(--text-2); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .run-indicator { position: relative; margin: 4px 0 4px 8px; }
 .run-indicator > button { height: 100%; }
