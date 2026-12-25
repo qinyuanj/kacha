@@ -1,4 +1,4 @@
-"""发行仓路径只在三处声明，测试守住它们一致。"""
+"""发行仓路径只在两处声明，测试守住它们一致。"""
 
 import re
 import unittest
@@ -8,7 +8,6 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCES = (
     ("desktop/internal/updateservice/service.go", r'OwnerRepo\s*=\s*"([^"]+)"'),
     ("packaging/publish_release.py", r'OWNER_REPO\s*=\s*"([^"]+)"'),
-    ("tools/signrelease/main.go", r'ownerRepo\s*=\s*"([^"]+)"'),
 )
 
 

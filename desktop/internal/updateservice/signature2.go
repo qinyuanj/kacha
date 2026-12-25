@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/qinyuanj/kacha/internal/releaseasset"
 )
 
 // signature2 声明字段与 MyGo internal/update.File.Statement 同形（mygo-update-file-2）。
@@ -14,12 +16,17 @@ import (
 const (
 	statementApp    = "app.kacha.desktop"
 	statementKind   = "archive"
-	statementTarget = "windows-amd64"
+	statementTarget = releaseasset.Target
 )
 
 func archiveStatement(version string, digest []byte) []byte {
 	return fmt.Appendf(nil, "mygo-update-file-2\napp %s\nkind %s\ntarget %s\nversion %s\nfrom %s\nsha256 %x\n",
 		statementApp, statementKind, statementTarget, version, "", digest)
+}
+
+// VerifySignature2 用发布者公钥核对归档摘要的 mygo-update-file-2 签名（客户端与发布验签共用同一实现）。
+func VerifySignature2(key ed25519.PublicKey, version string, digest []byte, signature2 string) error {
+	return verifySignature2(key, version, digest, signature2)
 }
 
 // verifySignature2 用内置发布者公钥对 mygo-update-file-2 声明字节做 Ed25519 验签。
@@ -28,8 +35,9 @@ func verifySignature2(key ed25519.PublicKey, version string, digest []byte, sign
 	if len(key) != ed25519.PublicKeySize || len(digest) != sha256.Size || version == "" {
 		return ErrBadSignature
 	}
-	sig, err := base64.StdEncoding.DecodeString(signature2)
-	if err != nil || len(sig) != ed25519.SignatureSize {
+	// 与发布门禁一致使用 canonical base64：拒绝首尾空白、内嵌换行或非零填充位。
+	sig, err := base64.StdEncoding.Strict().DecodeString(signature2)
+	if err != nil || len(sig) != ed25519.SignatureSize || base64.StdEncoding.EncodeToString(sig) != signature2 {
 		return ErrBadSignature
 	}
 	if !ed25519.Verify(key, archiveStatement(version, digest), sig) {

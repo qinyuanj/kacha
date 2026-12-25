@@ -82,6 +82,8 @@ func TestVerifyArchiveFileAcceptsRealEd25519Signature2AndRejectsTampering(t *tes
 		{"empty_signature2", "", "1.6.0"},
 		{"garbage_base64_signature2", "!!!not-base64!!!", "1.6.0"},
 		{"short_signature_bytes", base64.StdEncoding.EncodeToString([]byte("too short")), "1.6.0"},
+		{"trailing_newline_in_signature2", goodSig + "\n", "1.6.0"},
+		{"leading_space_in_signature2", " " + goodSig, "1.6.0"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

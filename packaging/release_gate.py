@@ -4,7 +4,22 @@
 from pathlib import Path
 import base64
 import re
+import subprocess
+import tempfile
 from urllib.parse import urlsplit
+
+TARGET = "windows-amd64"
+DESCRIPTOR = f"update-{TARGET}.json"
+CHECKSUMS = "SHA256SUMS"
+VERIFY_RELEASE_TOOL = ("go", "run", "./desktop/cmd/verifyrelease")
+FORMAL_VERSION_RE = re.compile(r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$")
+
+
+def ensure_formal_version(version: str) -> str:
+    """在组装任何资产路径或请求 tag 前校验正式版本号 X.Y.Z。"""
+    if not isinstance(version, str) or not FORMAL_VERSION_RE.fullmatch(version):
+        raise SystemExit(f"正式版本号必须是 X.Y.Z 格式（无 v 前缀与预发布后缀），当前是 {version!r}")
+    return version
 
 CHANGELOG = Path("docs") / "release" / "changelog.md"
 CHANGELOG_GROUPS = ("新增", "改进", "修复")
@@ -338,22 +353,117 @@ def prepare_updater_changelog(root: Path, version: str | None = None) -> Path:
     return target
 
 
-def validate_release_assets(manifest: dict[str, object], expected_version: str) -> None:
-    """发布前核对唯一版本、目标平台、包 URL、发布者签名与更新描述一致。
+def archive_name(version: str) -> str:
+    return f"kacha-{version}-{TARGET}.tar.gz"
 
-    只检查可公开核对的清单字段；私钥不参与校验，也不能从哈希推导签名。
+
+def installer_name(version: str) -> str:
+    return f"kacha-setup-{version}-amd64.exe"
+
+
+def installer_sig_name(version: str) -> str:
+    return installer_name(version) + ".sig"
+
+
+def five_release_asset_names(version: str) -> tuple[str, ...]:
+    """五件套发布资产文件名（update-windows-amd64.json 严格位于最后，对齐上传顺序）。"""
+    return (archive_name(version), installer_name(version), installer_sig_name(version), CHECKSUMS, DESCRIPTOR)
+
+
+MAX_DESCRIPTOR_BYTES = 1 << 20
+MAX_PACKAGE_BYTES = 512 << 20
+MAX_CHECKSUMS_BYTES = 64 << 10
+
+
+def verify_release_signatures(
+    staged_dir: Path,
+    version: str,
+    *,
+    repo_root: Path,
+    changelog_path: Path,
+) -> None:
+    """唯一事实校验：调用 desktop/cmd/verifyrelease 用内置公钥验证五件套双签名、SHA256SUMS 与派生说明。
+
+    不在 Python 侧复写验签、哈希或 JSON 规则，保证门禁与客户端语义只有一份。
     """
-    version = manifest.get("version")
-    if version != expected_version or not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        raise SystemExit(f"发布资产版本必须等于 mygo.config.ts 的 {expected_version}，当前是 {version!r}")
-    if manifest.get("platform") != "windows-amd64":
-        raise SystemExit(f"发布资产的平台必须是 windows-amd64，当前是 {manifest.get('platform')!r}")
-    url = manifest.get("url")
-    if not isinstance(url, str) or f"/v{version}/" not in url or "://" not in url:
-        raise SystemExit(f"发布包 URL 必须指向 v{version} 的 Gitea Release 附件")
-    signature = manifest.get("signature")
-    if not isinstance(signature, str) or not signature.strip():
-        raise SystemExit("发布资产缺少发布者签名：哈希不能替代更新签名")
-    notes = manifest.get("notes")
-    if not isinstance(notes, str) or not re.search(rf"^#\s+{re.escape(version)}\s*$", notes, re.MULTILINE):
-        raise SystemExit(f"更新描述缺少当前版本 {version} 的一级标题")
+    command = [
+        *VERIFY_RELEASE_TOOL,
+        "-dir",
+        str(staged_dir),
+        "-version",
+        version,
+        "-changelog",
+        str(changelog_path),
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except OSError as error:
+        raise SystemExit(f"运行发布验签失败（需要 Go 工具链）：{error}") from error
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise SystemExit("发布签名验证失败：" + (detail or "五件套签名与内置发布者公钥对不上"))
+
+
+def _read_snapshot_file(path: Path, max_bytes: int) -> bytes:
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(max_bytes + 1)
+    except OSError as error:
+        raise SystemExit(f"读取发布资产失败 {path.name}：{error}") from error
+    if not data:
+        raise SystemExit(f"发布五件套资产为空：{path.name}；完整资产就绪前不发布")
+    if len(data) > max_bytes:
+        raise SystemExit(f"发布资产 {path.name} 大小超过上限（最大 {max_bytes} 字节）")
+    return data
+
+
+def verify_release_bundle(
+    release_dir: Path,
+    version: str,
+    *,
+    repo_root: Path,
+) -> dict[str, bytes]:
+    """冻结五件套字节快照，并在隔离暂存目录调用 Go verifyrelease 统一核验。
+
+    返回字典的顺序即上传顺序（update-windows-amd64.json 严格最后）。调用方上传与读回核对只能用这份快照，
+    不得再重读磁盘文件（防预检后替换文件的 TOCTOU）。所有哈希、签名、JSON 与说明校验由 Go verifyrelease 完成。
+    """
+    version = ensure_formal_version(version)
+    names = five_release_asset_names(version)
+    limits = {
+        archive_name(version): MAX_PACKAGE_BYTES,
+        installer_name(version): MAX_PACKAGE_BYTES,
+        installer_sig_name(version): MAX_CHECKSUMS_BYTES,
+        CHECKSUMS: MAX_CHECKSUMS_BYTES,
+        DESCRIPTOR: MAX_DESCRIPTOR_BYTES,
+    }
+    snapshot: dict[str, bytes] = {}
+    for name in names:
+        path = release_dir / name
+        if not path.is_file():
+            raise SystemExit(f"发布五件套资产不齐：缺少 {name}；完整资产就绪前不发布")
+        snapshot[name] = _read_snapshot_file(path, limits[name])
+
+    try:
+        raw_changelog = (repo_root / CHANGELOG).read_text(encoding="utf-8")
+    except OSError as error:
+        raise SystemExit(f"读取唯一更新说明 {repo_root / CHANGELOG} 失败：{error}") from error
+    derived_text = derive_updater_changelog(raw_changelog, version)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        staged = Path(tmp) / "staged"
+        staged.mkdir()
+        for name, data in snapshot.items():
+            (staged / name).write_bytes(data)
+        derived_file = Path(tmp) / "updater-changelog.md"
+        derived_file.write_bytes(derived_text.encode("utf-8"))
+        verify_release_signatures(staged, version, repo_root=repo_root, changelog_path=derived_file)
+
+    return snapshot

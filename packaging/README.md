@@ -19,10 +19,13 @@ python packaging\build_desktop.py --debug --skip-install
 正式交付才构建 release：
 
 ~~~powershell
+# 开发机无私钥构建（验证程序与当前用户 NSIS 安装器）：
 python packaging\build_desktop.py
+# 发布环境正式签名构建（构建前预检私钥配对，构建后断言框架归档与 MyGo 更新描述非空）：
+python packaging\build_desktop.py --require-signing
 ~~~
 
-输出为 `build/windows-amd64/Kacha.exe`、MyGo 当前用户 NSIS 安装器 `kacha-setup-<版本>-amd64.exe` 与 `build-info.json`。debug 仍用 `-skip-installer`，不生成安装器。发布构建不上传 Release；签名密钥配对检查、Gitea 发布与更新描述门禁见 [安装器与发布链](RELEASE_163.md) 和 [可信自动更新与安全重启安装](RELEASE_164.md)。`build-info.json` 记录应用版本、profile、MyGo / Go / WebView2 版本、安装器与产物路径。WebView2 Runtime 版本读不到时记 null。
+输出为 `build/windows-amd64/Kacha.exe`、MyGo 当前用户 NSIS 安装器 `kacha-setup-<版本>-amd64.exe` 与 `build-info.json`；使用 `--require-signing` 且注入 `MYGO_UPDATER_PRIVATE_KEY` 时，还会产出框架自动更新归档 `kacha-<版本>-windows-amd64.tar.gz` 与 MyGo 更新描述 `update-windows-amd64.json`（含 `signature2`），再经 `tools/signrelease` 补齐 `.exe.sig` 与 `SHA256SUMS` 组成五件套。debug 仍用 `-skip-installer`，不生成安装器，且不能与 `--require-signing` 同用。发布构建不上传 Release；私钥配对预检、五件套双验签、Gitea `draft` 原子翻正与撤回约束见 [安装器与发布链](RELEASE_163.md)、[可信自动更新与安全重启安装](RELEASE_164.md) 和 [ADR 0032](../docs/adr/0032-native-mygo-updater-and-five-asset-release.md)。`build-info.json` 记录应用版本、profile、MyGo / Go / WebView2 版本、安装器与产物路径。WebView2 Runtime 版本读不到时记 null。
 
 两个 profile 都先检查版本、更新说明与 `mygo.config.ts` 的 `updates` 段：`mygo.config.ts` 是唯一产品版本源，`updates.publicKey` 必须与 `desktop/internal/updateservice/publisher_key.txt` 逐字一致，`updates.url` 为 HTTPS 目录占位地址、`deltas: 0`、`updates.changelog` 指向 `build/derived/updater-changelog.md`（由 `build_desktop.py` 在构建前从唯一事实源 `docs/release/changelog.md` 派生生成）；`docs/release/changelog.md` 必须包含与它同号的一级标题，且该节「新增 / 改进 / 修复」至少一组下有条目。当前版本在最前，历史版本可查并保留当时语境，历史恢复来源见 `docs/release/changelog-sources.md`；完整索引与弹窗可见范围由前端守护测试检查。检查失败即退出，不运行构建命令。MyGo CLI 随后执行配置中的前端 `buildCommand`，再将 `client/dist` 嵌入程序；Go 模块位于仓库根，源码入口为 `./desktop`。
 
@@ -43,7 +46,7 @@ python packaging\build_desktop.py
 授权 scope 包含 `read:user read:repository write:issue`：桌面用 token 调 `/api/v1/user` 解析用户 ID 与自定义名称（`full_name` 为空时回退 `login`），在授权状态与预览中展示，并作为 `- 提交者：<名称>（ID: <id>）` 写入 issue，不再匿名；解析不到用户身份时不建单，旧的无 `read:user` 授权可在失败回执中重新授权。
 access token 有效期约 1 小时，过期后 Go 服务用同一受保护存储中的 refresh token 自动续期并轮换凭据；旧版只存 access token 且已过期、或 refresh token 被拒绝时，授权状态回到未授权/已失效，界面可直接重新一键授权，发送遇到 401/403 的回执页也提供「重新授权 Gitea」入口。
 
-debug/release 都不再构建 `feedbackrelay.exe`，发布资产只包含桌面安装器、更新签名、更新描述与 `SHA256SUMS`。中继部署脚本、nssm 环境与中继地址设置已移除；旧设置中的 `feedback_relay_url` 在读取时丢弃。真实 token、密码、凭据文件不写入仓库、更新说明、测试夹具或客户端产物。
+debug/release 都不再构建 `feedbackrelay.exe`，正式签名发布资产为五件套（框架更新归档 `.tar.gz`、框架更新描述 `update-windows-amd64.json`、NSIS 安装器 `.exe`、安装器签名 `.exe.sig` 与 `SHA256SUMS`）。中继部署脚本、nssm 环境与中继地址设置已移除；旧设置中的 `feedback_relay_url` 在读取时丢弃。真实 token、密码、凭据文件不写入仓库、更新说明、测试夹具或客户端产物。
 
 ## 本机数据与迁入
 

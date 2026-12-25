@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 from pathlib import Path
@@ -30,6 +31,7 @@ CONFIG = (
 )
 
 VALID_CHANGELOG = "# 0.1.0\n\n## 新增\n\n- 一条。\n"
+VALID_SIG2 = base64.b64encode(bytes(range(64))).decode("ascii")
 
 
 def write_stub(tools: Path, name: str, body: str) -> None:
@@ -78,10 +80,36 @@ def make_repo(
         tools,
         "go",
         "import os, sys\n"
+        "import subprocess\n"
         "from pathlib import Path\n"
         f"open({log!r}, 'a').write('env GOOS=' + os.environ.get('GOOS', '') + ' GOARCH=' + os.environ.get('GOARCH', '') + ' CGO_ENABLED=' + os.environ.get('CGO_ENABLED', '') + '\\n')\n"
         f"open({log!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
         "args = sys.argv[1:]\n"
+        "if args[:1] == ['run'] and 'verifyrelease' in ' '.join(args):\n"
+        "    if '-check-descriptor' in args:\n"
+        "        real = os.environ.get('REAL_VERIFYRELEASE_EXE', '')\n"
+        "        if not real:\n"
+        "            sys.stderr.write('REAL_VERIFYRELEASE_EXE not set for -check-descriptor\\n')\n"
+        "            sys.exit(2)\n"
+        "        idx = next(i for i, a in enumerate(args) if a.endswith('verifyrelease'))\n"
+        "        done = subprocess.run([real, *args[idx + 1:]], capture_output=True, text=True, encoding='utf-8', errors='replace')\n"
+        "        sys.stdout.write(done.stdout)\n"
+        "        sys.stderr.write(done.stderr)\n"
+        "        sys.exit(done.returncode)\n"
+        "    if '-check-private-key' in args and os.environ.get('REAL_PRECHECK') == '1':\n"
+        "        real = os.environ.get('REAL_VERIFYRELEASE_EXE', '')\n"
+        "        if not real:\n"
+        "            sys.stderr.write('REAL_VERIFYRELEASE_EXE not set for -check-private-key\\n')\n"
+        "            sys.exit(2)\n"
+        "        idx = next(i for i, a in enumerate(args) if a.endswith('verifyrelease'))\n"
+        "        done = subprocess.run([real, *args[idx + 1:]], capture_output=True, text=True, encoding='utf-8', errors='replace')\n"
+        "        sys.stdout.write(done.stdout)\n"
+        "        sys.stderr.write(done.stderr)\n"
+        "        sys.exit(done.returncode)\n"
+        "    if os.environ.get('STUB_PRECHECK_FAIL') == '1':\n"
+        "        sys.stderr.write('precheck failed (stub)\\n')\n"
+        "        sys.exit(1)\n"
+        "    sys.exit(0)\n"
         "if args[:1] == ['version']:\n"
         "    print('go version go1.27.3 windows/amd64')\n"
         "elif args[:3] == ['tool', 'mygo', 'version']:\n"
@@ -444,6 +472,161 @@ class BuildDesktopTest(unittest.TestCase):
                     self.assertNotIn("tool mygo build", calls, f"CLI 输出 {cli_output!r} 不得启动 mygo build")
                     self.assertNotIn("npm ", calls, f"CLI 输出 {cli_output!r} 不得先执行 npm ci")
                     self.assertFalse((root / "build" / "debug" / "windows-amd64" / "Kacha.exe").exists())
+
+
+class RequireSigningTest(unittest.TestCase):
+    """#317 AC1：--require-signing 构建前预检私钥配对，构建后强制要求更新归档与 MyGo 描述有效。"""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._verifyrelease_tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._verifyrelease_tmp.cleanup)
+        cls.verifyrelease_exe = str(
+            Path(cls._verifyrelease_tmp.name) / ("verifyrelease.exe" if os.name == "nt" else "verifyrelease")
+        )
+        subprocess.run(
+            ["go", "build", "-o", cls.verifyrelease_exe, "./desktop/cmd/verifyrelease"],
+            cwd=REPO_ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    def _signed_env(self, root: Path) -> dict[str, str]:
+        env = make_repo(root)
+        env["REAL_VERIFYRELEASE_EXE"] = self.verifyrelease_exe
+        return env
+
+    def _enable_updater_assets(self, root: Path, *, archive: str = "ok", manifest: str = "ok") -> None:
+        go_py = root / "tools" / "go.py"
+        lines = []
+        if archive == "ok":
+            lines.append("        (out / 'kacha-0.1.0-windows-amd64.tar.gz').write_bytes(b'archive')")
+        elif archive == "empty":
+            lines.append("        (out / 'kacha-0.1.0-windows-amd64.tar.gz').write_bytes(b'')")
+        if manifest == "ok":
+            lines.append(
+                "        (out / 'update-windows-amd64.json').write_bytes("
+                f"b'{{\"version\":\"0.1.0\",\"url\":\"https://updates.kacha.invalid/updates/kacha-0.1.0-windows-amd64.tar.gz\",\"size\":7,\"signature2\":\"{VALID_SIG2}\"}}')"
+            )
+        elif manifest == "empty":
+            lines.append("        (out / 'update-windows-amd64.json').write_bytes(b'')")
+        elif manifest == "legacy":
+            lines.append(
+                "        (out / 'update-windows-amd64.json').write_bytes("
+                "b'{\"version\":\"0.1.0\",\"platform\":\"windows-amd64\",\"url\":\"http://lzxsvn:3000/qinyuanj/kacha-cd/releases/download/v0.1.0/kacha-setup-0.1.0-amd64.exe\",\"size\":7,\"signature\":\"old\"}')"
+            )
+        elif manifest == "invalid_json":
+            lines.append("        (out / 'update-windows-amd64.json').write_bytes(b'{\"version\":')")
+        elif manifest == "no_sig2":
+            lines.append(
+                "        (out / 'update-windows-amd64.json').write_bytes("
+                "b'{\"version\":\"0.1.0\",\"url\":\"https://updates.kacha.invalid/updates/kacha-0.1.0-windows-amd64.tar.gz\",\"size\":7}')"
+            )
+        elif manifest == "short_sig2":
+            lines.append(
+                "        (out / 'update-windows-amd64.json').write_bytes("
+                "b'{\"version\":\"0.1.0\",\"url\":\"https://updates.kacha.invalid/updates/kacha-0.1.0-windows-amd64.tar.gz\",\"size\":7,\"signature2\":\"c2ln\"}')"
+            )
+        elif manifest == "whitespace_sig2":
+            lines.append(
+                "        (out / 'update-windows-amd64.json').write_bytes("
+                f"b'{{\"version\":\"0.1.0\",\"url\":\"https://updates.kacha.invalid/updates/kacha-0.1.0-windows-amd64.tar.gz\",\"size\":7,\"signature2\":\"{VALID_SIG2} \"}}')"
+            )
+        replacement = "\n".join(lines) + "\n" if lines else ""
+        go_py.write_text(
+            go_py.read_text(encoding="utf-8").replace(
+                "        (out / 'kacha-setup-0.1.0-amd64.exe').write_bytes(b'installer')\n",
+                "        (out / 'kacha-setup-0.1.0-amd64.exe').write_bytes(b'installer')\n" + replacement,
+            ),
+            encoding="utf-8",
+        )
+
+    def test_precheck_failure_stops_before_build_or_npm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = make_repo(root)
+            self._enable_updater_assets(root)
+            env["STUB_PRECHECK_FAIL"] = "1"
+            result = run_build(root, env, "--require-signing")
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            calls = (root / "calls.log").read_text(encoding="utf-8") if (root / "calls.log").exists() else ""
+            self.assertIn("./desktop/cmd/verifyrelease -check-private-key", calls)
+            self.assertNotIn("tool mygo build", calls)
+            self.assertNotIn("npm ", calls)
+
+    def test_precheck_runs_before_build_and_valid_bundle_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = self._signed_env(root)
+            self._enable_updater_assets(root)
+            result = run_build(root, env, "--require-signing", "--skip-install")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            calls = (root / "calls.log").read_text(encoding="utf-8")
+            precheck = calls.index("run ./desktop/cmd/verifyrelease -check-private-key")
+            build = calls.index("tool mygo build")
+            descriptor_check = calls.index("-check-descriptor")
+            self.assertLess(precheck, build, "私钥预检必须发生在 mygo build 之前")
+            self.assertLess(build, descriptor_check, "MyGo 描述格式检查必须发生在 mygo build 之后")
+
+    def test_missing_empty_or_non_mygo_updater_assets_fail_after_build(self):
+        for archive, manifest, expected in (
+            ("missing", "ok", "kacha-0.1.0-windows-amd64.tar.gz"),
+            ("empty", "ok", "kacha-0.1.0-windows-amd64.tar.gz"),
+            ("ok", "missing", "update-windows-amd64.json"),
+            ("ok", "empty", "update-windows-amd64.json"),
+            ("ok", "legacy", "更新描述"),
+            ("ok", "invalid_json", "更新描述"),
+            ("ok", "no_sig2", "signature2"),
+            ("ok", "short_sig2", "signature2"),
+            ("ok", "whitespace_sig2", "signature2"),
+        ):
+            with self.subTest(archive=archive, manifest=manifest), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                env = self._signed_env(root)
+                self._enable_updater_assets(root, archive=archive, manifest=manifest)
+                result = run_build(root, env, "--require-signing", "--skip-install")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(expected, result.stderr)
+                if manifest in ("legacy", "invalid_json", "no_sig2", "short_sig2", "whitespace_sig2"):
+                    self.assertIn("更新描述", result.stderr)
+                    self.assertIn("-check-descriptor", (root / "calls.log").read_text(encoding="utf-8"))
+
+    def test_corrupted_private_key_rejected_by_real_precheck_before_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = self._signed_env(root)
+            self._enable_updater_assets(root)
+            bad_key = bytearray(os.urandom(64))
+            bad_key[-1] ^= 0xFF
+            env["MYGO_UPDATER_PRIVATE_KEY"] = base64.b64encode(bytes(bad_key)).decode("ascii")
+            env["REAL_PRECHECK"] = "1"
+            result = run_build(root, env, "--require-signing", "--skip-install")
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("私钥预检失败", result.stderr)
+            self.assertNotIn(env["MYGO_UPDATER_PRIVATE_KEY"], result.stderr)
+            calls = (root / "calls.log").read_text(encoding="utf-8")
+            self.assertIn("-check-private-key", calls)
+            self.assertNotIn("tool mygo build", calls)
+            self.assertNotIn("npm ", calls)
+
+    def test_default_build_without_key_or_updater_outputs_still_succeeds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = make_repo(root)
+            env.pop("MYGO_UPDATER_PRIVATE_KEY", None)
+            result = run_build(root, env, "--skip-install")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            calls = (root / "calls.log").read_text(encoding="utf-8")
+            self.assertNotIn("check-private-key", calls)
+
+    def test_require_signing_rejects_debug_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = run_build(root, make_repo(root), "--debug", "--require-signing")
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertFalse((root / "calls.log").exists())
 
 
 class PrintedExeAssertionTest(unittest.TestCase):

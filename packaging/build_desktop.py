@@ -14,7 +14,15 @@ import shutil
 import subprocess
 import sys
 
-from release_gate import desktop_version, prepare_updater_changelog, updater_config_problems
+from release_gate import (
+    DESCRIPTOR,
+    VERIFY_RELEASE_TOOL,
+    archive_name,
+    desktop_version,
+    installer_name,
+    prepare_updater_changelog,
+    updater_config_problems,
+)
 
 MYGO_VERSION = "1.0.0-beta.15"
 """固定的 MyGo 版本：go.mod 的 tool 指令也钉在同一版本，升级要单独验证（ADR 0023）。"""
@@ -24,6 +32,12 @@ PLATFORM = "windows/amd64"
 
 OUT = Path("build") / "windows-amd64"
 """MyGo 的产物目录，相对仓库根（mygo.config.ts 的 out 是 build）。"""
+
+PRIVATE_KEY_PRECHECK = (*VERIFY_RELEASE_TOOL, "-check-private-key")
+"""构建前私钥配对预检命令（只读，不落盘不打印私钥）。"""
+
+VERIFY_DESCRIPTOR = (*VERIFY_RELEASE_TOOL, "-check-descriptor")
+"""构建后更新描述格式检查命令（复用 verifyrelease 同源描述校验函数）。"""
 
 WEBVIEW2_KEY = r"HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 """WebView2 Runtime 的注册表位置；MyGo 也从这些渠道找运行时。"""
@@ -77,11 +91,75 @@ def webview2_version() -> str | None:
     return parse_webview2_version(capture(["reg", "query", WEBVIEW2_KEY, "/v", "pv"], Path.cwd()))
 
 
+def check_private_key(root: Path) -> None:
+    """正式签名构建前调用 verifyrelease 核对发布私钥与内置公钥配对，失败即停止构建。"""
+    executable = shutil.which(PRIVATE_KEY_PRECHECK[0])
+    if executable is None:
+        raise SystemExit(f"找不到命令：{PRIVATE_KEY_PRECHECK[0]}")
+    done = subprocess.run(
+        [executable, *PRIVATE_KEY_PRECHECK[1:]],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if done.returncode != 0:
+        detail = (done.stderr or done.stdout).strip()
+        raise SystemExit(detail or "私钥配对预检失败：请先配置与内置公钥配对的 MYGO_UPDATER_PRIVATE_KEY")
+
+
+def require_signed_updater_outputs(repo_root: Path, out_dir: Path, version: str) -> None:
+    """--require-signing 构建后断言框架归档非空，且更新描述通过同源 MyGo 格式检查。
+
+    文件名复用 release_gate 的唯一定义；描述格式复用 verifyrelease -check-descriptor（与发布验签同一函数），
+    不在 Python 另写一套 JSON 规则；双签名与 SHA256SUMS 的完整验签仍由发布门禁统一执行。
+    """
+    archive = out_dir / archive_name(version)
+    if not archive.is_file() or archive.stat().st_size <= 0:
+        raise SystemExit(
+            f"正式签名构建没有产出非空更新归档 {archive.name}：请确认 MYGO_UPDATER_PRIVATE_KEY 已配置且 MyGo 完成签名"
+        )
+    descriptor = out_dir / DESCRIPTOR
+    if not descriptor.is_file() or descriptor.stat().st_size <= 0:
+        raise SystemExit(
+            f"正式签名构建没有产出非空更新描述 {descriptor.name}：请确认 MYGO_UPDATER_PRIVATE_KEY 已配置且 MyGo 完成签名"
+        )
+    command = [
+        *VERIFY_DESCRIPTOR,
+        "-dir",
+        str(out_dir),
+        "-version",
+        version,
+    ]
+    executable = shutil.which(command[0])
+    if executable is None:
+        raise SystemExit(f"找不到命令：{command[0]}，无法校验更新描述 MyGo 格式")
+    done = subprocess.run(
+        [executable, *command[1:]],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if done.returncode != 0:
+        detail = (done.stderr or done.stdout).strip()
+        raise SystemExit("正式签名构建的更新描述未通过同源 MyGo 格式检查：" + (detail or "verifyrelease -check-descriptor 失败"))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="构建 Kacha Windows 桌面客户端到 build/windows-amd64")
     parser.add_argument("--skip-install", action="store_true", help="沿用已按 package-lock.json 安装的前端依赖")
     parser.add_argument("--debug", action="store_true", help="验证用 debug 构建，输出到 build/debug/windows-amd64")
+    parser.add_argument(
+        "--require-signing",
+        action="store_true",
+        help="正式签名发行模式：构建前预检私钥配对，构建后断言框架归档非空且更新描述符合 MyGo 格式",
+    )
     args = parser.parse_args()
+    if args.debug and args.require_signing:
+        raise SystemExit("--require-signing 仅用于正式构建，不能与 --debug 同用")
     root = Path(__file__).resolve().parent.parent
     # 产品版本只来自桌面配置；门禁失败时不运行构建。
     version = desktop_version(root)
@@ -98,6 +176,9 @@ def main() -> int:
     if mygo != MYGO_VERSION:
         raise SystemExit(f"CLI 版本是 {mygo}，本切片固定在 {MYGO_VERSION}：检查 go.mod 的 tool 指令")
 
+    if args.require_signing:
+        check_private_key(root)
+
     if not args.skip_install:
         run(["npm", "ci"], root / "client")
 
@@ -111,9 +192,11 @@ def main() -> int:
     exe = root / output / "Kacha.exe"
     if not exe.exists():
         raise SystemExit(f"构建没有产出 {exe}")
-    installer = root / output / f"kacha-setup-{version}-amd64.exe"
+    installer = root / output / installer_name(version)
     if not args.debug and not installer.exists():
         raise SystemExit(f"正式构建没有产出当前用户安装器 {installer}")
+    if args.require_signing:
+        require_signed_updater_outputs(root, root / output, version)
 
     info = {
         "app": "Kacha",
