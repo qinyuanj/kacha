@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"regexp"
 	"strings"
 	"sync"
 
@@ -28,8 +27,6 @@ const (
 func ReleaseURL(base, ownerRepo, version string) string {
 	return strings.TrimRight(base, "/") + "/" + ownerRepo + "/releases/tag/v" + version
 }
-
-var releaseVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
 // ArchiveName 是版本 version 的应用归档文件名（kacha-<版本>-windows-amd64.tar.gz）。
 func ArchiveName(version string) string {
@@ -105,7 +102,7 @@ func (s *giteaSource) Manifest(ctx context.Context, prereleases bool) (io.ReadCl
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, fmt.Errorf("解析更新清单失败：%w", err)
 	}
-	if !releaseVersionPattern.MatchString(m.Version) {
+	if !releaseasset.IsFormalVersion(m.Version) {
 		return nil, errors.New("更新清单版本不是正式的 X.Y.Z 版本")
 	}
 	if strings.TrimSpace(m.URL) == "" {

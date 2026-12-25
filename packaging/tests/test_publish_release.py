@@ -14,7 +14,7 @@ import threading
 import unittest
 from pathlib import Path
 from unittest import mock
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
 import sys
 
@@ -596,6 +596,250 @@ class DefaultReleaseDirTest(RepoFixture):
         self.assertEqual(self.gitea.names(release["id"]), sorted(expected))
 
 
+class PublishProcessLockTest(RepoFixture):
+    """AC5 / Standards：同一 (origin, repo, tag) 的本机跨进程发布排他锁。"""
+
+    _CHILD_HOLDER_CODE = "\n".join([
+        "import sys",
+        "from pathlib import Path",
+        "sys.path.insert(0, sys.argv[1])",
+        "import publish_release",
+        "origin, repo, version, lock_dir = sys.argv[2], sys.argv[3], sys.argv[4], Path(sys.argv[5])",
+        "snapshot = {'archive.bin': b'x', publish_release.DESCRIPTOR: b'desc'}",
+        "class BlockingApi:",
+        "    def release_for_tag(self, tag):",
+        "        print('ENTERED', flush=True)",
+        "        sys.stdin.readline()",
+        "        return None",
+        "    def tag_exists(self, tag):",
+        "        return False",
+        "    def create_release(self, tag, name, body, *, draft=True, prerelease=False):",
+        "        return {'id': 101}",
+        "    def upload_asset(self, release_id, filename, data):",
+        "        pass",
+        "    def list_assets(self, release_id):",
+        "        return [{'name': n, 'browser_download_url': 'http://stub/' + n} for n in snapshot]",
+        "    def download_asset(self, url):",
+        "        return snapshot[url.rsplit('/', 1)[-1]]",
+        "    def update_release(self, release_id, name, body, *, draft=None, prerelease=None):",
+        "        pass",
+        "publish_release.publish(",
+        "    BlockingApi(), version, 'body', snapshot,",
+        "    lock_scope=(origin, repo), lock_dir=lock_dir,",
+        ")",
+        "print('FINISHED', flush=True)",
+    ])
+
+    def setUp(self):
+        super().setUp()
+        self.signature_ok.start()
+        self.addCleanup(self.signature_ok.stop)
+        self.lock_dir = self.root / "locks"
+
+    @staticmethod
+    def _readline_timeout(stream, timeout: float = 20.0) -> str:
+        lines: list[str] = []
+
+        def read():
+            lines.append(stream.readline())
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        reader.join(timeout)
+        if reader.is_alive() or not lines:
+            raise AssertionError("子进程未在预期时间内输出 ENTERED")
+        return lines[0]
+
+    def _start_child_holding_publish(self, version: str = VERSION) -> subprocess.Popen:
+        pkg_dir = str(Path(publish_release.__file__).resolve().parent)
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                self._CHILD_HOLDER_CODE,
+                pkg_dir,
+                BASE_URL,
+                REPO,
+                version,
+                str(self.lock_dir),
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+
+        def cleanup():
+            if proc.poll() is None:
+                try:
+                    if proc.stdin is not None:
+                        proc.stdin.write("abort\n")
+                        proc.stdin.flush()
+                except (OSError, ValueError):
+                    pass
+                try:
+                    proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=10)
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()
+
+        self.addCleanup(cleanup)
+        first = self._readline_timeout(proc.stdout)
+        if first.strip() != "ENTERED":
+            detail = proc.stderr.read() if proc.stderr else ""
+            raise AssertionError(f"子进程未进入持锁发布：{first!r} stderr={detail}")
+        return proc
+
+    def _release_child(self, proc: subprocess.Popen) -> str:
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write("release\n")
+        proc.stdin.flush()
+        rest = proc.stdout.read()
+        self.assertEqual(proc.wait(timeout=20), 0, f"子进程持锁发布应正常完成，剩余输出：{rest}")
+        self.assertIn("FINISHED", rest)
+        return rest
+
+    def run_main_with_gitea(self, gitea: FakeGitea):
+        env = dict(os.environ)
+        env["GITEA_TOKEN"] = "token"
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            try:
+                return publish_release.main(
+                    ["--release-dir", str(self.release_dir), "--base-url", BASE_URL, "--repo", REPO],
+                    repo_root=self.root,
+                    client_factory=gitea.factory,
+                    lock_dir=self.lock_dir,
+                )
+            except SystemExit as error:
+                return str(error)
+
+    def test_cross_process_lock_blocks_same_tag_with_zero_remote_calls(self):
+        self.write_five_assets()
+        child = self._start_child_holding_publish()
+
+        # 1. 主进程直接调用 publish 同一 (origin, repo, tag)：在首次远端 API 调用前失败。
+        direct_api = FakeGitea()
+        with self.assertRaises(SystemExit) as direct_err:
+            publish_release.publish(
+                direct_api,
+                VERSION,
+                "body",
+                {DESCRIPTOR: b"desc", ARCHIVE: b"archive"},
+                lock_scope=(BASE_URL, REPO),
+                lock_dir=self.lock_dir,
+            )
+        self.assertIn("发布进程", str(direct_err.exception))
+        self.assertEqual(direct_api.calls, [], "锁冲突时直接 publish 必须零远端 API 调用")
+
+        # 2. 主进程经 publish_release.main 发布同一 (origin, repo, tag)：零远端读/写请求失败退出。
+        main_gitea = FakeGitea()
+        main_result = self.run_main_with_gitea(main_gitea)
+        self.assertNotEqual(main_result, 0)
+        self.assertIn("发布进程", str(main_result))
+        remote_calls = [c for c in main_gitea.calls if c[0] != "factory"]
+        self.assertEqual(remote_calls, [], f"锁冲突时 main 必须零远端请求，实际：{remote_calls}")
+
+        # 3. 子进程仍持有 v1.5.0 锁时，发布不同 tag 不受阻塞。
+        other_tag_api = FakeGitea()
+        publish_release.publish(
+            other_tag_api,
+            "1.5.1",
+            "body",
+            {DESCRIPTOR: b"desc-151", ARCHIVE: b"archive-151"},
+            lock_scope=(BASE_URL, REPO),
+            lock_dir=self.lock_dir,
+        )
+        self.assertIn("v1.5.1", other_tag_api.releases)
+        self.assertFalse(other_tag_api.releases["v1.5.1"]["draft"])
+
+        # 4. 子进程释放锁后，同一标签可正常再次获取并发布成功。
+        self._release_child(child)
+        after_gitea = FakeGitea()
+        self.assertEqual(self.run_main_with_gitea(after_gitea), 0)
+        self.assertFalse(after_gitea.releases[TAG]["draft"])
+
+    def test_in_process_lock_rejects_reentry_and_normalizes_scope(self):
+        key1 = publish_release.publish_lock_key("HTTP://GITEA.TEST/api", "QinYuanJ/Kacha-CD/", TAG)
+        key2 = publish_release.publish_lock_key("http://gitea.test", "qinyuanj/kacha-cd", TAG)
+        self.assertEqual(key1, key2, "origin 大小写与 repo 前后斜杠/大小写差异应规范化为同一锁键")
+        with publish_release.acquire_publish_lock(key1, lock_dir=self.lock_dir) as lock_path:
+            self.assertTrue(lock_path.is_file())
+            self.assertEqual(lock_path.parent, self.lock_dir)
+            self.assertTrue(lock_path.name.startswith("kacha-publish-"))
+            with self.assertRaises(SystemExit):
+                with publish_release.acquire_publish_lock(key2, lock_dir=self.lock_dir):
+                    pass
+        # 退出上下文后同键可立即重入。
+        with publish_release.acquire_publish_lock(key2, lock_dir=self.lock_dir):
+            pass
+
+    def test_concurrent_publish_during_promotion_never_deletes_promoted_assets(self):
+        expected = self.write_five_assets()
+        # 预置从未公开的草稿（含旧描述附件），走「重试草稿」分支会触发 delete_asset 替换。
+        gitea = FakeGitea()
+        gitea.releases[TAG] = {
+            "id": 50,
+            "tag_name": TAG,
+            "name": VERSION,
+            "body": "old draft",
+            "draft": True,
+            "prerelease": False,
+        }
+        gitea.assets[50] = {
+            901: {"id": 901, "name": DESCRIPTOR, "browser_download_url": "http://gitea.test/old-desc"},
+        }
+        gitea.blobs["http://gitea.test/old-desc"] = b'{"stale":true}'
+
+        original_update = gitea.update_release
+        inner_errors: list[str] = []
+        inner_remote_calls: list[tuple] = []
+
+        def update_with_concurrent_attempt(release_id, name, body, *, draft=None, prerelease=None):
+            # 外层即将翻正但尚未翻正窗口内，另一同键发布并发进入：必须立即被拒且零远端调用。
+            before = len(gitea.calls)
+            try:
+                publish_release.publish(
+                    gitea,
+                    VERSION,
+                    "concurrent-body",
+                    expected,
+                    lock_scope=(BASE_URL, REPO),
+                    lock_dir=self.lock_dir,
+                )
+            except SystemExit as error:
+                inner_errors.append(str(error))
+            inner_remote_calls.extend(gitea.calls[before:])
+            return original_update(release_id, name, body, draft=draft, prerelease=prerelease)
+
+        gitea.update_release = update_with_concurrent_attempt
+        code = self.run_main_with_gitea(gitea)
+        self.assertEqual(code, 0)
+        self.assertTrue(inner_errors, "外层持锁期间内层同键 publish 必须被锁拒绝")
+        self.assertEqual(inner_remote_calls, [], "被拒的内层并发 publish 不得产生任何远端读/写调用")
+
+        release = gitea.releases[TAG]
+        self.assertFalse(release["draft"])
+        self.assertEqual(gitea.names(release["id"]), sorted(expected))
+        for name, content in expected.items():
+            self.assertEqual(gitea.data(release["id"], name), content)
+
+        # 已翻正后再次尝试发布：拒绝且绝不删除已翻正附件。
+        gitea.calls.clear()
+        after_code = self.run_main_with_gitea(gitea)
+        self.assertNotEqual(after_code, 0)
+        self.assertEqual([c for c in gitea.calls if c[0] == "delete_asset"], [])
+        self.assertEqual(gitea.names(release["id"]), sorted(expected))
+        for name, content in expected.items():
+            self.assertEqual(gitea.data(release["id"], name), content)
+
+
 class GiteaClientTransportAndTagTest(unittest.TestCase):
     """纯本地 HTTP 桩验证 GiteaClient 的 Gitea 28.4.0 行为、直连、防重定向凭据泄漏策略。"""
 
@@ -712,9 +956,36 @@ class GiteaClientTransportAndTagTest(unittest.TestCase):
 
     def test_main_aborts_with_zero_writes_when_gitea_tag_or_release_returns_204(self):
         # 端到端回归：release_for_tag 或 tag_exists 遇 204 绝不能被误判后发起 create_release。
-        for mode in ("release_204", "tag_204"):
+        release_path = f"/api/v1/repos/{REPO}/releases/tags/{TAG}"
+        tag_path = f"/api/v1/repos/{REPO}/tags/{TAG}"
+        draft_release_body = json.dumps({"id": 11, "tag_name": TAG, "draft": True}).encode("utf-8")
+        cases = {
+            "release_204": ((204, b""), (200, draft_release_body), [release_path]),
+            "tag_204_no_release": ((404, b""), (204, b""), [release_path, tag_path]),
+            "existing_draft_tag_204": (
+                (200, draft_release_body),
+                (204, b""),
+                [release_path, tag_path],
+            ),
+            "release_duplicate_draft_key": (
+                (200, b'{"id":11,"tag_name":"v1.5.0","draft":false,"draft":true}'),
+                (404, b""),
+                [release_path],
+            ),
+            "existing_draft_tag_nan_constant": (
+                (200, draft_release_body),
+                (200, b'{"name":"v1.5.0","extra":NaN}'),
+                [release_path, tag_path],
+            ),
+            "existing_draft_tag_duplicate_key": (
+                (200, draft_release_body),
+                (200, b'{"name":"v1.5.0","name":"v1.5.0"}'),
+                [release_path, tag_path],
+            ),
+        }
+        for mode, (release_resp, tag_resp, expected_gets) in cases.items():
             with self.subTest(mode=mode):
-                methods_seen: list[tuple[str, str]] = []
+                requests_seen: list[tuple[str, str]] = []
 
                 class Handler(http.server.BaseHTTPRequestHandler):
                     def log_message(self, format, *args):  # noqa: A002
@@ -722,20 +993,37 @@ class GiteaClientTransportAndTagTest(unittest.TestCase):
 
                     def do_GET(self):  # noqa: N802
                         path = urlsplit(self.path).path
-                        methods_seen.append(("GET", path))
-                        if path == f"/api/v1/repos/{REPO}/releases/tags/{TAG}":
-                            self.send_response(204 if mode == "release_204" else 404)
+                        requests_seen.append(("GET", path))
+                        if path in (release_path, tag_path):
+                            status, body = release_resp if path == release_path else tag_resp
+                            self.send_response(status)
+                            if body:
+                                self.send_header("Content-Type", "application/json")
+                                self.send_header("Content-Length", str(len(body)))
                             self.end_headers()
-                            return
-                        if path == f"/api/v1/repos/{REPO}/tags/{TAG}":
-                            self.send_response(204)
-                            self.end_headers()
+                            if body:
+                                self.wfile.write(body)
                             return
                         self.send_response(500)
                         self.end_headers()
 
                     def do_POST(self):  # noqa: N802
-                        methods_seen.append(("POST", urlsplit(self.path).path))
+                        requests_seen.append(("POST", urlsplit(self.path).path))
+                        self.send_response(500)
+                        self.end_headers()
+
+                    def do_DELETE(self):  # noqa: N802
+                        requests_seen.append(("DELETE", urlsplit(self.path).path))
+                        self.send_response(500)
+                        self.end_headers()
+
+                    def do_PATCH(self):  # noqa: N802
+                        requests_seen.append(("PATCH", urlsplit(self.path).path))
+                        self.send_response(500)
+                        self.end_headers()
+
+                    def do_PUT(self):  # noqa: N802
+                        requests_seen.append(("PUT", urlsplit(self.path).path))
                         self.send_response(500)
                         self.end_headers()
 
@@ -767,8 +1055,118 @@ class GiteaClientTransportAndTagTest(unittest.TestCase):
                                 ["--release-dir", str(release_dir), "--base-url", base, "--repo", REPO],
                                 repo_root=root,
                             )
-                self.assertIn("204", str(caught.exception))
-                self.assertEqual([m for m in methods_seen if m[0] != "GET"], [], f"{mode} 绝不能发起任何写请求")
+                self.assertIn("状态不明", str(caught.exception))
+                if "204" in mode:
+                    self.assertIn("204", str(caught.exception))
+                actual_gets = [path for method, path in requests_seen if method == "GET"]
+                self.assertEqual(actual_gets, expected_gets, f"{mode} 的精确 GET 查询序列不符")
+                writes = [entry for entry in requests_seen if entry[0] != "GET"]
+                self.assertEqual(writes, [], f"{mode} 绝不能发起 POST/DELETE/PATCH/PUT 任何写请求")
+
+    def test_status_queries_reject_duplicate_keys_and_non_finite_json_constants(self):
+        # 顶层与任意嵌套对象的重复键、NaN / Infinity / -Infinity 都必须视为状态不明并抛 GiteaError。
+        release_bad = [
+            b'{"id":1,"tag_name":"v1.5.0","draft":false,"draft":true}',
+            b'{"id":1,"tag_name":"v1.5.0","draft":true,"meta":{"k":1,"k":2}}',
+            b'{"id":1,"tag_name":"v1.5.0","draft":true,"score":NaN}',
+            b'{"id":1,"tag_name":"v1.5.0","draft":true,"score":Infinity}',
+            b'{"id":1,"tag_name":"v1.5.0","draft":true,"score":-Infinity}',
+        ]
+        tag_bad = [
+            b'{"name":"v1.5.0","name":"v1.5.0"}',
+            b'{"name":"v1.5.0","meta":{"k":1,"k":2}}',
+            b'{"name":"v1.5.0","score":NaN}',
+            b'{"name":"v1.5.0","score":Infinity}',
+            b'{"name":"v1.5.0","score":-Infinity}',
+        ]
+        payloads = release_bad + tag_bad
+        seen: list[str] = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_GET(self):  # noqa: N802
+                path = urlsplit(self.path).path
+                seen.append(path)
+                body = payloads.pop(0)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        _, base = self.start_server(Handler)
+        client = publish_release.GiteaClient(base, self.SYNTHETIC_TOKEN, REPO)
+        for index in range(len(release_bad)):
+            with self.subTest(method="release_for_tag", index=index), self.assertRaises(publish_release.GiteaError) as caught:
+                client.release_for_tag(TAG)
+            self.assertIn("状态不明", str(caught.exception))
+        for index in range(len(tag_bad)):
+            with self.subTest(method="tag_exists", index=index), self.assertRaises(publish_release.GiteaError) as caught:
+                client.tag_exists(TAG)
+            self.assertIn("状态不明", str(caught.exception))
+        self.assertEqual(
+            seen,
+            [f"/api/v1/repos/{REPO}/releases/tags/{TAG}"] * len(release_bad)
+            + [f"/api/v1/repos/{REPO}/tags/{TAG}"] * len(tag_bad),
+        )
+
+    def test_create_release_and_list_assets_reject_malformed_response_shapes(self):
+        create_bodies = [
+            b"[]",
+            b"null",
+            b"{}",
+            b'{"id":0}',
+            b'{"id":-3}',
+            b'{"id":true}',
+            b'{"id":"9"}',
+            b'{"id":9.5}',
+        ]
+        list_bodies = [
+            b"{}",
+            b"null",
+            b'"not-a-list"',
+            b"[1]",
+            b"[null]",
+            b'["asset"]',
+            b'[{"name":"ok","id":1}, 2]',
+        ]
+        next_body: list[bytes] = [b""]
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def _reply(self):  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                if length > 0:
+                    self.rfile.read(length)
+                body = next_body[0]
+                self.send_response(201 if self.command == "POST" else 200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_POST = _reply  # noqa: N815
+            do_GET = _reply  # noqa: N815
+
+        _, base = self.start_server(Handler)
+        client = publish_release.GiteaClient(base, self.SYNTHETIC_TOKEN, REPO)
+        for index, body in enumerate(create_bodies):
+            next_body[0] = body
+            with self.subTest(method="create_release", index=index), self.assertRaises(publish_release.GiteaError):
+                client.create_release(TAG, VERSION, "body")
+        next_body[0] = b'{"id":9,"tag_name":"v1.5.0","draft":true}'
+        self.assertEqual(client.create_release(TAG, VERSION, "body")["id"], 9)
+
+        for index, body in enumerate(list_bodies):
+            next_body[0] = body
+            with self.subTest(method="list_assets", index=index), self.assertRaises(publish_release.GiteaError):
+                client.list_assets(7)
+        next_body[0] = b'[{"name":"ok","id":3}]'
+        self.assertEqual(client.list_assets(7), [{"name": "ok", "id": 3}])
 
     def test_api_requests_refuse_same_origin_and_cross_origin_redirects(self):
         hits_b: list[str] = []
@@ -1002,7 +1400,8 @@ class BuiltInKeyGateTest(RepoFixture):
         return verify_bin, sigs
 
     def test_real_main_accepts_valid_signed_bundle_and_rejects_isolated_signature2_or_installer_sig_tampering(self):
-        with tempfile.TemporaryDirectory() as tool_tmp:
+        # Windows Defender 可能在刚执行完 verifyrelease.exe 后短暂持锁扫描，清理临时目录时忽略瞬时文件占用。
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tool_tmp:
             verify_bin, sigs = self._generate_test_signatures_and_overlay_binary(Path(tool_tmp))
 
             def run_main_with_real_binary(

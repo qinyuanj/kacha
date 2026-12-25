@@ -429,7 +429,6 @@ def verify_release_bundle(
     version: str,
     *,
     repo_root: Path,
-    changelog_root: Path | None = None,
 ) -> dict[str, bytes]:
     """冻结五件套字节快照，并在隔离暂存目录调用 Go verifyrelease 统一核验。
 
@@ -452,11 +451,10 @@ def verify_release_bundle(
             raise SystemExit(f"发布五件套资产不齐：缺少 {name}；完整资产就绪前不发布")
         snapshot[name] = _read_snapshot_file(path, limits[name])
 
-    notes_root = repo_root if changelog_root is None else changelog_root
     try:
-        raw_changelog = (notes_root / CHANGELOG).read_text(encoding="utf-8")
+        raw_changelog = (repo_root / CHANGELOG).read_text(encoding="utf-8")
     except OSError as error:
-        raise SystemExit(f"读取唯一更新说明 {notes_root / CHANGELOG} 失败：{error}") from error
+        raise SystemExit(f"读取唯一更新说明 {repo_root / CHANGELOG} 失败：{error}") from error
     derived_text = derive_updater_changelog(raw_changelog, version)
 
     with tempfile.TemporaryDirectory() as tmp:

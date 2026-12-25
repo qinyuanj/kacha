@@ -31,9 +31,8 @@ const (
 )
 
 var (
-	formalVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
-	sha256HexPattern     = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	h1LinePattern        = regexp.MustCompile(`(?m)^#\s+\S`)
+	sha256HexPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	h1LinePattern    = regexp.MustCompile(`(?m)^#\s+\S`)
 )
 
 // manifest 字段名与 MyGo internal/update.Manifest 的 JSON tag 完全一致。
@@ -230,7 +229,7 @@ func verifyDescriptorFile(dir, expectedVersion string) (manifest, []byte, error)
 	if err := validateManifestShape(m); err != nil {
 		return m, nil, err
 	}
-	if !formalVersionPattern.MatchString(m.Version) {
+	if !releaseasset.IsFormalVersion(m.Version) {
 		return m, nil, fmt.Errorf("更新描述格式不合法：版本 %q 不是 X.Y.Z 形式的正式版本", m.Version)
 	}
 	if expectedVersion != "" && m.Version != expectedVersion {

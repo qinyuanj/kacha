@@ -55,6 +55,7 @@ python packaging\publish_release.py
 
 - **草稿中途失败重试**：若第 5 步中途网络或上传报错，远端停留在 `draft: true` 且对应 `v<版本>` tag 尚未生成；直接重跑同一条 `publish_release.py` 命令即可（按 Gitea 28.4.0 写权限 token 直查原草稿并确认 tag 明确 404 不存在，先撤下旧 `update-windows-amd64.json`，替换其余四项资产，最后重传描述并在读回全部 5 份核对通过后单次 `PATCH` 翻正）。
 - **禁止静默换包与 tag 不可变**：对已翻正的正式发行（`draft: false`）、远端已存在 `v<版本>` tag（含既有 tag 无 release、或曾公开后撤回转回 `draft: true` 的版本），`publish_release.py` 一律在任何远端写操作前报错退出；查询 tag 返回非 404 异常（状态不明）也拒绝写入。
+- **本机跨进程发布锁与单写入者前提**：`publish_release.py` 在任何远端 API 调用前按规范化 `(origin, repo, tag)` 获取本机跨进程非阻塞排他锁，并持有至远端五件套读回核对与 `draft: false` 翻正完成（或异常退出）后才释放；同标签锁冲突立即失败退出且零远端请求。跨机器或 Gitea Web 手工修改发行须遵循单写入者运维前提，不与发布脚本同时操作同一标签。
 - **撤回问题版本**：统一将对应 Gitea Release 修改为 `prerelease: true` 或 `draft: true`（撤回后的版本号/tag 不可再次发布），**严禁单独删除 `update-windows-amd64.json` 附件来撤包**（单删清单会让 `latest` 指向残缺正式版，导致客户端持续报错且手动安装器与元信息不一致）；修复后必须使用新版本号重新发版。
 
 发布顺序只有四个门槛：更新说明审查、完整验证、私钥配对、五件套双验签。任何一步失败都停止，不直接上传，也不另写一份发布说明。

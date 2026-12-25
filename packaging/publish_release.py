@@ -6,6 +6,7 @@
 后续所有上传与读回核对只用这份内存快照，不重读磁盘文件。
 新建发行先以 draft=true 创建（仅当 tag 明确 404 不存在），最后上传 update-windows-amd64.json，
 读回核对全部 5 份远端资产一致后单次 PATCH 翻正。已存在 tag 或状态不明一律零远端写拒绝。
+本机按规范化 (origin, repo, tag) 持有跨进程排他锁直至翻正完成或异常退出；跨机器或 Gitea Web 手工操作须遵循单写入者运维前提。
 HTTP 客户端直连（不走代理）；API 禁止跟随重定向；下载仅在首跳同源请求带 token，跳转后一律无凭据。
 不对已转正的正式发行做静默换包；撤包应使用 prerelease=true 或 draft=true，严禁单删更新描述。
 """
@@ -13,18 +14,27 @@ HTTP 客户端直连（不走代理）；API 禁止跟随重定向；下载仅�
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
 import sys
+import tempfile
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections.abc import Iterator
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -44,10 +54,80 @@ DEFAULT_BASE_URL = "http://lzxsvn:3000"
 OWNER_REPO = "qinyuanj/kacha-cd"
 _REDIRECT_CODES = (301, 302, 303, 307, 308)
 _MAX_DOWNLOAD_REDIRECTS = 5
+_PUBLISH_LOCK_GUARD = threading.Lock()
+_PUBLISH_LOCKS_HELD: set[str] = set()
 
 
 class GiteaError(RuntimeError):
     """Gitea API 或资产下载失败。"""
+
+
+def _normalized_origin(origin_or_base_url: str) -> str:
+    text = origin_or_base_url.strip()
+    parts = urlsplit(text)
+    if parts.scheme and parts.netloc:
+        return f"{parts.scheme.lower()}://{parts.netloc.lower()}"
+    return text.lower()
+
+
+def publish_lock_key(origin_or_base_url: str, repo: str, tag: str) -> str:
+    """规范化 (origin, repo, tag) 为本机跨进程发布锁键。"""
+    return f"{_normalized_origin(origin_or_base_url)}\n{repo.strip('/').lower()}\n{tag}"
+
+
+@contextlib.contextmanager
+def acquire_publish_lock(lock_key: str, *, lock_dir: Path | None = None) -> Iterator[Path]:
+    """按 lock_key 持有本机跨进程排他锁；拿不到锁立即抛 SystemExit，绝不阻塞等待。
+
+    Windows 用 msvcrt.locking(LK_NBLCK)（先确保文件至少 1 字节并 seek(0)），
+    POSIX/Linux 用 fcntl.flock(LOCK_EX | LOCK_NB)；同时用进程内 active key 集合防同进程重入。
+    默认锁文件位于系统临时目录 kacha-publish-locks/ 下，不写入仓库。
+    """
+    digest = hashlib.sha256(lock_key.encode("utf-8")).hexdigest()[:32]
+    base_dir = Path(tempfile.gettempdir()) / "kacha-publish-locks" if lock_dir is None else Path(lock_dir)
+    lock_path = base_dir / f"kacha-publish-{digest}.lock"
+
+    with _PUBLISH_LOCK_GUARD:
+        if lock_key in _PUBLISH_LOCKS_HELD:
+            raise SystemExit(f"本进程已有另一发布线程正在执行同一目标（{lock_key}），拒绝并发发布；本次调用零远端请求")
+        _PUBLISH_LOCKS_HELD.add(lock_key)
+
+    fd: int | None = None
+    locked = False
+    try:
+        base_dir.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+        if os.fstat(fd).st_size == 0:
+            os.write(fd, b"\0")
+            os.fsync(fd)
+        os.lseek(fd, 0, os.SEEK_SET)
+        try:
+            if os.name == "nt":
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            locked = True
+        except OSError as error:
+            raise SystemExit(
+                f"同一目标（{lock_key}）已有另一发布进程正在执行，拒绝并发发布；本次调用零远端请求（锁文件 {lock_path}）：{error}"
+            ) from error
+        yield lock_path
+    finally:
+        try:
+            if fd is not None:
+                if locked:
+                    try:
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        if os.name == "nt":
+                            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                        else:
+                            fcntl.flock(fd, fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+                os.close(fd)
+        finally:
+            with _PUBLISH_LOCK_GUARD:
+                _PUBLISH_LOCKS_HELD.discard(lock_key)
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -95,9 +175,15 @@ class GiteaClient:
     def __init__(self, base_url: str, token: str, owner_repo: str) -> None:
         self._base = base_url.rstrip("/")
         self._origin = _origin_of(self._base)
+        self._owner_repo = owner_repo
         self._api = f"{self._base}/api/v1/repos/{owner_repo}"
         self._token = token
         self._api_opener = _direct_opener()
+
+    @property
+    def lock_scope(self) -> tuple[str, str]:
+        """本机发布锁作用域：(base_url, owner_repo)。"""
+        return self._base, self._owner_repo
 
     def _request(
         self,
@@ -139,11 +225,26 @@ class GiteaClient:
 
     @staticmethod
     def _parse_json_object(raw: bytes, context: str) -> dict:
+        def unique_object(pairs: list[tuple[str, object]]) -> dict:
+            obj: dict[str, object] = {}
+            for key, value in pairs:
+                if key in obj:
+                    raise ValueError(f"JSON 对象存在重复键 {key!r}")
+                obj[key] = value
+            return obj
+
+        def reject_constant(value: str) -> object:
+            raise ValueError(f"JSON 不允许非有限常量 {value}")
+
         if not raw.strip():
             raise GiteaError(f"Gitea 返回的{context}响应为空，状态不明")
         try:
-            parsed = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            parsed = json.loads(
+                raw.decode("utf-8"),
+                object_pairs_hook=unique_object,
+                parse_constant=reject_constant,
+            )
+        except (UnicodeDecodeError, ValueError) as error:
             raise GiteaError(f"Gitea 返回的{context}不是有效 JSON，状态不明：{error}") from error
         if not isinstance(parsed, dict):
             raise GiteaError(f"Gitea 返回的{context}不是 JSON 对象，状态不明")
@@ -204,8 +305,8 @@ class GiteaClient:
                 "prerelease": prerelease,
             },
         )
-        if not isinstance(release, dict):
-            raise GiteaError(f"创建发行 {tag} 返回格式异常")
+        if not isinstance(release, dict) or type(release.get("id")) is not int or release["id"] <= 0:
+            raise GiteaError(f"创建发行 {tag} 返回格式异常（不是带正整数 id 的 JSON 对象），状态不明")
         return release
 
     def update_release(
@@ -226,7 +327,9 @@ class GiteaClient:
 
     def list_assets(self, release_id: int) -> list[dict]:
         _, assets = self._json("GET", f"/releases/{release_id}/assets")
-        return assets  # type: ignore[return-value]
+        if not isinstance(assets, list) or not all(isinstance(item, dict) for item in assets):
+            raise GiteaError(f"查询发行 {release_id} 附件列表返回格式异常（期望对象数组）")
+        return assets
 
     def delete_asset(self, release_id: int, asset_id: int) -> None:
         self._request("DELETE", f"/releases/{release_id}/assets/{asset_id}")
@@ -324,58 +427,75 @@ def verify_remote_assets(api: ReleaseApi, release_id: int, expected: Mapping[str
             raise SystemExit(f"远端草稿附件 {name} 读回哈希与本地文件不一致；拒绝翻正（保持 draft）")
 
 
-def publish(api: ReleaseApi, version: str, body: str, snapshot: Mapping[str, bytes]) -> None:
+def publish(
+    api: ReleaseApi,
+    version: str,
+    body: str,
+    snapshot: Mapping[str, bytes],
+    *,
+    lock_scope: tuple[str, str] | None = None,
+    lock_dir: Path | None = None,
+) -> None:
     version = ensure_formal_version(version)
     tag = f"v{version}"
-    existing = api.release_for_tag(tag)
-    if existing is not None and existing.get("draft") is not True:
-        raise SystemExit(
-            f"发行 {tag} 已是正式发布或状态不明（draft 非 True），禁止静默换包；"
-            f"如需撤回，请将原发行设为 prerelease: true 或 draft: true（严禁单独删除 {DESCRIPTOR}），"
-            "再以新版本号重新发版"
-        )
-
-    # draft=true 不能证明从未公开：以远端 tag 存在性区分「从未公开的草稿」与「曾公开后转回 draft 的版本」。
-    # 只有明确 404（tag_exists 返回 False）才可继续；已存在 tag 或查询异常/状态不明一律在任何远端写操作前拒绝。
-    tag_present = api.tag_exists(tag)
-    if tag_present is True:
-        raise SystemExit(
-            f"发行标签 {tag} 在远端仓库已存在：无论是既有 tag 无 release，还是曾公开后撤回为草稿，"
-            f"均禁止在 {tag} 上修改附件或静默创建发布；请以新版本号重新发版"
-        )
-    if tag_present is not False:
-        raise SystemExit(f"发行标签 {tag} 状态不明（返回 {tag_present!r}）；拒绝发起任何远端写操作")
-
-    if existing is None:
-        release = api.create_release(tag, version, body, draft=True, prerelease=False)
-        release_id = int(release["id"])
-        is_retry_draft = False
-    else:
-        release_id = int(existing["id"])
-        is_retry_draft = True
-
-    if is_retry_draft:
-        # 从未公开的草稿重试：先撤下远端旧更新描述，避免半套替换期间残留旧清单。
-        for asset in api.list_assets(release_id):
-            if asset["name"] == DESCRIPTOR:
-                api.delete_asset(release_id, int(asset["id"]))
-
-    local_bytes = dict(snapshot)
-    non_descriptor = [name for name in local_bytes if name != DESCRIPTOR]
-    for name in non_descriptor:
-        if is_retry_draft:
-            upload_replace(api, release_id, name, local_bytes[name])
+    scope = lock_scope
+    if scope is None:
+        api_scope = getattr(api, "lock_scope", None)
+        if isinstance(api_scope, tuple) and len(api_scope) == 2:
+            scope = (str(api_scope[0]), str(api_scope[1]))
         else:
-            api.upload_asset(release_id, name, local_bytes[name])
+            scope = ("default", "default")
+    lock_key = publish_lock_key(scope[0], scope[1], tag)
+    with acquire_publish_lock(lock_key, lock_dir=lock_dir):
+        existing = api.release_for_tag(tag)
+        if existing is not None and existing.get("draft") is not True:
+            raise SystemExit(
+                f"发行 {tag} 已是正式发布或状态不明（draft 非 True），禁止静默换包；"
+                f"如需撤回，请将原发行设为 prerelease: true 或 draft: true（严禁单独删除 {DESCRIPTOR}），"
+                "再以新版本号重新发版"
+            )
 
-    # 更新描述严格最后上传，随后读回核对全部五件套一致，再单次 PATCH 原子翻正。
-    if is_retry_draft:
-        upload_replace(api, release_id, DESCRIPTOR, local_bytes[DESCRIPTOR])
-    else:
-        api.upload_asset(release_id, DESCRIPTOR, local_bytes[DESCRIPTOR])
+        # draft=true 不能证明从未公开：以远端 tag 存在性区分「从未公开的草稿」与「曾公开后转回 draft 的版本」。
+        # 只有明确 404（tag_exists 返回 False）才可继续；已存在 tag 或查询异常/状态不明一律在任何远端写操作前拒绝。
+        tag_present = api.tag_exists(tag)
+        if tag_present is True:
+            raise SystemExit(
+                f"发行标签 {tag} 在远端仓库已存在：无论是既有 tag 无 release，还是曾公开后撤回为草稿，"
+                f"均禁止在 {tag} 上修改附件或静默创建发布；请以新版本号重新发版"
+            )
+        if tag_present is not False:
+            raise SystemExit(f"发行标签 {tag} 状态不明（返回 {tag_present!r}）；拒绝发起任何远端写操作")
 
-    verify_remote_assets(api, release_id, local_bytes)
-    api.update_release(release_id, version, body, draft=False, prerelease=False)
+        if existing is None:
+            release = api.create_release(tag, version, body, draft=True, prerelease=False)
+            release_id = int(release["id"])
+            is_retry_draft = False
+        else:
+            release_id = int(existing["id"])
+            is_retry_draft = True
+
+        if is_retry_draft:
+            # 从未公开的草稿重试：先撤下远端旧更新描述，避免半套替换期间残留旧清单。
+            for asset in api.list_assets(release_id):
+                if asset["name"] == DESCRIPTOR:
+                    api.delete_asset(release_id, int(asset["id"]))
+
+        local_bytes = dict(snapshot)
+        non_descriptor = [name for name in local_bytes if name != DESCRIPTOR]
+        for name in non_descriptor:
+            if is_retry_draft:
+                upload_replace(api, release_id, name, local_bytes[name])
+            else:
+                api.upload_asset(release_id, name, local_bytes[name])
+
+        # 更新描述严格最后上传，随后读回核对全部五件套一致，再单次 PATCH 原子翻正。
+        if is_retry_draft:
+            upload_replace(api, release_id, DESCRIPTOR, local_bytes[DESCRIPTOR])
+        else:
+            api.upload_asset(release_id, DESCRIPTOR, local_bytes[DESCRIPTOR])
+
+        verify_remote_assets(api, release_id, local_bytes)
+        api.update_release(release_id, version, body, draft=False, prerelease=False)
 
 
 def main(
@@ -383,6 +503,7 @@ def main(
     *,
     repo_root: Path = REPO_ROOT,
     client_factory: type[ReleaseApi] | object = GiteaClient,
+    lock_dir: Path | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(description="把完整 Windows 五件套发布资产上传到 Gitea Release")
     parser.add_argument(
@@ -403,7 +524,7 @@ def main(
     body = release_body(repo_root, version)
     api = client_factory(args.base_url, token, args.repo)  # type: ignore[operator]
     try:
-        publish(api, version, body, snapshot)
+        publish(api, version, body, snapshot, lock_scope=(args.base_url, args.repo), lock_dir=lock_dir)
     except GiteaError as error:
         raise SystemExit(str(error)) from error
     print(f"发布完成：{args.base_url.rstrip('/')}/{args.repo}/releases/tag/v{version}")

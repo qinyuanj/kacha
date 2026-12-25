@@ -25,7 +25,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -36,8 +35,6 @@ type frameworkDescriptor struct {
 	Version    string `json:"version"`
 	Signature2 string `json:"signature2"`
 }
-
-var formalVersion = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
 func main() {
 	installer := flag.String("installer", "", "安装器路径（必填）")
@@ -54,7 +51,7 @@ func run(installer, version, out string) error {
 	if installer == "" || version == "" {
 		return fmt.Errorf("-installer 与 -version 都是必填")
 	}
-	if !formalVersion.MatchString(version) {
+	if !releaseasset.IsFormalVersion(version) {
 		return fmt.Errorf("版本 %q 不是 X.Y.Z 形式的正式版本", version)
 	}
 	key, err := signingKey()
