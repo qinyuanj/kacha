@@ -63,6 +63,70 @@ function editSizeSpec(
   return defaultSizeSpec(model!.workflows.image_edit.size_rule, inherited?.size_spec.tier ?? null);
 }
 
+type EditTarget = { model: string; size_spec: SizeSpec };
+
+function chooseEditModel(
+  board: Board,
+  table: CapabilityTable,
+  discovery: Discovery,
+  inherited: EditTarget | null,
+  retired: boolean,
+): ModelCapability | null {
+  if (retired) return null;
+  const inheritedModel = inherited ? findModel(table, inherited.model) : undefined;
+  return canInheritEditModel(inheritedModel) ? inheritedModel : defaultEditModel(table, discovery, board.last_model);
+}
+
+function resolveEditModel(
+  board: Board,
+  table: CapabilityTable,
+  discovery: Discovery,
+  inherited: EditTarget | null,
+  retired: boolean,
+  requireRegion: boolean,
+): ModelCapability | null {
+  const chosen = chooseEditModel(board, table, discovery, inherited, retired);
+  if (!retired && requireRegion && effectiveRegionRender(chosen ?? undefined) === null) return regionEditModel(table, discovery);
+  return chosen;
+}
+
+function regionEditBlocker(model: ModelCapability | null, retired: boolean, requireRegion: boolean): string | null {
+  if (!requireRegion || retired || (model !== null && effectiveRegionRender(model) !== null)) return null;
+  return "上架清单中没有支持框选修改区域的图片模型";
+}
+
+function missingEditModelBlocker(model: ModelCapability | null, retired: boolean): string | null {
+  if (!model && !retired) return "上架清单中没有支持图片编辑的模型";
+  return null;
+}
+
+function referenceLimitBlocker(model: ModelCapability | null, sourceCount: number): string | null {
+  const limit = model?.workflows.image_edit.max_references;
+  if (limit !== undefined && sourceCount > limit) return `${model!.display_name} 最多接 ${limit} 张参考图，选中了 ${sourceCount} 张`;
+  return null;
+}
+
+function editConfigRejection(
+  model: ModelCapability | null,
+  retired: boolean,
+  requireRegion: boolean,
+  sourceCount: number,
+): string | null {
+  const regionReason = regionEditBlocker(model, retired, requireRegion);
+  if (regionReason !== null) return regionReason;
+  const missingReason = missingEditModelBlocker(model, retired);
+  if (missingReason !== null) return missingReason;
+  return referenceLimitBlocker(model, sourceCount);
+}
+
+interface ResolvedEditConfig {
+  ok: true;
+  modelId: string;
+  model: ModelCapability | null;
+  retired: boolean;
+  size_spec: SizeSpec;
+}
+
 function resolveEditConfig(
   board: Board,
   table: CapabilityTable,
@@ -71,16 +135,12 @@ function resolveEditConfig(
   producer: TaskNode | undefined,
   sourceCount: number,
   requireRegion = false,
-): { ok: true; modelId: string; model: ModelCapability | null; retired: boolean; size_spec: SizeSpec } | Extract<Verdict, { ok: false }> {
+): ResolvedEditConfig | Extract<Verdict, { ok: false }> {
   const inherited = inheritedEditSpec(trigger, producer);
   const retired = inherited !== null && isRetiredModel(inherited.model);
-  const inheritedModel = inherited ? findModel(table, inherited.model) : undefined;
-  const chosen = retired ? null : canInheritEditModel(inheritedModel) ? inheritedModel : defaultEditModel(table, discovery, board.last_model);
-  const model = !retired && requireRegion && effectiveRegionRender(chosen ?? undefined) === null ? regionEditModel(table, discovery) : chosen;
-  if (requireRegion && !retired && (model === null || effectiveRegionRender(model) === null)) return { ok: false, reason: "上架清单中没有支持框选修改区域的图片模型" };
-  if (!model && !retired) return { ok: false, reason: "上架清单中没有支持图片编辑的模型" };
-  const limit = model?.workflows.image_edit.max_references;
-  if (limit !== undefined && sourceCount > limit) return { ok: false, reason: `${model!.display_name} 最多接 ${limit} 张参考图，选中了 ${sourceCount} 张` };
+  const model = resolveEditModel(board, table, discovery, inherited, retired, requireRegion);
+  const rejection = editConfigRejection(model, retired, requireRegion, sourceCount);
+  if (rejection !== null) return { ok: false, reason: rejection };
   return { ok: true, modelId: retired ? inherited!.model : model!.model_id, model, retired, size_spec: editSizeSpec(inherited, model, retired) };
 }
 

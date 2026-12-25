@@ -11,6 +11,7 @@ import { emptySnapshot, type UpdatePhase } from "../core/update";
 import { IDLE_AUTO_VIEW } from "../core/updateAutoInstall";
 import type { BoardListing } from "../shell/port";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
+import { ActionMenu, nextIndex, type ActionMenuItem } from "./actionMenu";
 import { BoardListDialog } from "./BoardListDialog";
 import { BoardPackDialog, type PackDialogState } from "./BoardPackDialog";
 import { BoardToolbar } from "./BoardToolbar";
@@ -422,5 +423,77 @@ describe("工作台列表、标签栏、工具栏、主题与更新入口", () =
     expect(container.textContent).toContain("2026-12-12/t1");
     await act(async () => container.querySelector("button.primary")!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("ActionMenu 键盘导航（方向键/Home/End/回车/空格/Esc）、全禁用项与外部点击关闭", async () => {
+    const items: ActionMenuItem<"a" | "b" | "c" | "d">[] = [
+      { action: "a", label: "项A", disabledReason: "不可用A" },
+      { action: "b", label: "项B", disabledReason: null },
+      { action: "c", label: "项C", disabledReason: "不可用C", separatorBefore: true },
+      { action: "d", label: "项D", disabledReason: null },
+    ];
+    expect(nextIndex(items, -1, "ArrowDown")).toBe(1);
+    expect(nextIndex(items, -1, "ArrowUp")).toBe(3);
+    expect(nextIndex(items, 1, "ArrowDown")).toBe(3);
+    expect(nextIndex(items, 3, "ArrowDown")).toBe(1);
+    expect(nextIndex(items, 1, "ArrowUp")).toBe(3);
+    expect(nextIndex(items, 3, "Home")).toBe(1);
+    expect(nextIndex(items, 1, "End")).toBe(3);
+    expect(nextIndex([{ action: "a", label: "禁用", disabledReason: "x" }], -1, "ArrowDown")).toBeNull();
+
+    const opener = document.createElement("button");
+    document.body.appendChild(opener);
+    opener.focus();
+
+    const onPick = vi.fn();
+    const onClose = vi.fn();
+    await renderIn(createFakePort(), createElement(ActionMenu, { at: { x: 10, y: 10 }, items, onPick, onClose }));
+    const buttons = () => [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    expect(buttons()[1].getAttribute("aria-current")).toBe("true");
+
+    // ArrowDown 跳过禁用项落到项D；End/Home 与 ArrowUp 正常切换；回车触发并归还焦点
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+    expect(buttons()[3].getAttribute("aria-current")).toBe("true");
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })); });
+    expect(buttons()[1].getAttribute("aria-current")).toBe("true");
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })); });
+    expect(buttons()[3].getAttribute("aria-current")).toBe("true");
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    expect(onPick).toHaveBeenCalledWith("d");
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(opener);
+
+    // 空格执行当前项；Escape 关闭不触发 onPick；外部 pointerdown 关闭
+    onPick.mockClear();
+    onClose.mockClear();
+    await renderIn(createFakePort(), createElement(ActionMenu, { key: "m2", at: { x: 10, y: 10 }, items, onPick, onClose }));
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })); });
+    expect(onPick).toHaveBeenCalledWith("b");
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    onPick.mockClear();
+    onClose.mockClear();
+    await renderIn(createFakePort(), createElement(ActionMenu, { key: "m3", at: { x: 10, y: 10 }, items, onPick, onClose }));
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(onPick).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    onClose.mockClear();
+    await renderIn(createFakePort(), createElement(ActionMenu, { key: "m4", at: { x: 10, y: 10 }, items, onPick, onClose }));
+    await act(async () => { document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })); });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // 全禁用菜单下方向键与回车不触发 onPick
+    onPick.mockClear();
+    const allDisabled: ActionMenuItem<"x">[] = [{ action: "x", label: "禁用", disabledReason: "锁定" }];
+    await renderIn(createFakePort(), createElement(ActionMenu, { key: "m5", at: { x: 10, y: 10 }, items: allDisabled, onPick, onClose: vi.fn() }));
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", bubbles: true }));
+    });
+    expect(onPick).not.toHaveBeenCalled();
+
+    opener.remove();
   });
 });

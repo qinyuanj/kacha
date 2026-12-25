@@ -97,4 +97,45 @@ describe("regionEntry 7 种前置状态解析器与未连线自动建模", () =>
     expect(task?.type).toBe("task");
     if (task?.type === "task") expect(task.model).toBe(FLASH);
   });
+
+  it("缺失节点与非图片节点返回 hidden", () => {
+    const board: Board = { ...newBoard("t"), nodes: [refNode("r1"), taskNode("t1", FLASH)], edges: [] };
+    expect(regionEntryState(board, BUILTIN_TABLE, DISCOVERY, new Set(), "missing")).toEqual({ kind: "hidden" });
+    expect(regionEntryState(board, BUILTIN_TABLE, DISCOVERY, new Set(), "t1")).toEqual({ kind: "hidden" });
+  });
+
+  it("上架清单没有可用区域编辑模型时未连线入口不可自动创建", () => {
+    const board: Board = { ...newBoard("t"), nodes: [refNode("r1")], edges: [] };
+    const empty = { format_version: BUILTIN_TABLE.format_version, models: [] };
+    expect(regionEntryState(board, empty, DISCOVERY, new Set(), "r1")).toEqual({ kind: "unconnected", canAutoCreate: false });
+  });
+
+  it("多下游均可编辑时扇出默认目标取首个可编辑下游", () => {
+    const QWEN = "qwen-image-3.0-pro";
+    const board: Board = {
+      ...newBoard("t"),
+      nodes: [refNode("r1"), taskNode("t1", FLASH), taskNode("t2", QWEN)],
+      edges: [
+        { from: ["r1", "out"], to: ["t1", "image:0"], source_layer: null, region: null, system: false, extra: {} },
+        { from: ["r1", "out"], to: ["t2", "image:0"], source_layer: null, region: { rects: [[0.1, 0.1, 0.2, 0.2]], render: "highlight_overlay" }, system: false, extra: {} },
+      ],
+    };
+    expect(regionEntryState(board, BUILTIN_TABLE, DISCOVERY, new Set(), "r1")).toEqual({
+      kind: "fanout",
+      targets: [
+        { key: "r1:out->t1:image:0", label: "Seedream 5.0 Flash 的图1", rectCount: 0, status: "editable", disabledReason: null },
+        { key: "r1:out->t2:image:0", label: "qwen-image-3.0-pro 的图1", rectCount: 1, status: "editable", disabledReason: null },
+      ],
+      defaultTargetKey: "r1:out->t1:image:0",
+    });
+  });
+
+  it("全不支持且目标模型不在能力表时回落到任务模型 id 并汇总暂存区域数", () => {
+    const board: Board = {
+      ...newBoard("t"),
+      nodes: [refNode("r1"), taskNode("t1", "ghost-model")],
+      edges: [{ from: ["r1", "out"], to: ["t1", "image:0"], source_layer: null, region: { rects: [[0.1, 0.1, 0.2, 0.2], [0.2, 0.2, 0.3, 0.3]], render: "highlight_overlay" }, system: false, extra: {} }],
+    };
+    expect(regionEntryState(board, BUILTIN_TABLE, DISCOVERY, new Set(), "r1")).toEqual({ kind: "unsupported", modelName: "ghost-model", stashedCount: 2 });
+  });
 });

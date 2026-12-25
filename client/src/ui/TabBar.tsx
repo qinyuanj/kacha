@@ -22,6 +22,36 @@ interface Props {
   onNotify?: (message: string) => void;
 }
 
+type MenuState = { key: string; at: { x: number; y: number } };
+
+interface MenuActions {
+  beginRename(s: Session): void;
+  copy?: (key: string) => void;
+  exportPack(key: string): void;
+  archive?: (key: string) => void;
+  unarchive?: (key: string) => void;
+  close(key: string): void;
+  closeOthers?: (key: string) => void;
+}
+
+const optionalAction = (action: ((key: string) => void) | undefined, key: string): void => {
+  if (action) action(key);
+};
+
+const MENU_RUN: Record<TabMenuAction, (s: Session, m: MenuActions) => void> = {
+  rename: (s, m) => m.beginRename(s),
+  copy: (s, m) => optionalAction(m.copy, s.key),
+  exportPack: (s, m) => m.exportPack(s.key),
+  archive: (s, m) => optionalAction(m.archive, s.key),
+  unarchive: (s, m) => optionalAction(m.unarchive, s.key),
+  close: (s, m) => m.close(s.key),
+  closeOthers: (s, m) => optionalAction(m.closeOthers, s.key),
+};
+
+function runMenuAction(s: Session, action: TabMenuAction, actions: MenuActions): void {
+  MENU_RUN[action](s, actions);
+}
+
 function TabItem(props: {
   session: Session;
   activeKey: string | null;
@@ -88,6 +118,61 @@ function TabMenu(props: {
   );
 }
 
+function beginRenameGuarded(
+  s: Session,
+  userRoot: string | null,
+  setEditing: (key: string) => void,
+  onNotify?: (message: string) => void,
+): void {
+  const blocked = renameBlockedNotice(s, isTabArchived(s, userRoot));
+  if (blocked) {
+    onNotify?.(blocked);
+    return;
+  }
+  setEditing(s.key);
+}
+
+function useTabRename(
+  sessions: Session[],
+  userRoot: string | null,
+  renameRequest: { key: string; nonce: number } | null,
+  onNotify?: (message: string) => void,
+) {
+  const [editing, setEditing] = useState<string | null>(null);
+  const beginRename = useCallback(
+    (s: Session) => beginRenameGuarded(s, userRoot, setEditing, onNotify),
+    [userRoot, onNotify],
+  );
+  useEffect(() => {
+    if (!renameRequest) return;
+    const target = sessions.find((s) => s.key === renameRequest.key);
+    if (target) beginRename(target);
+  }, [renameRequest]);
+  return { editing, setEditing, beginRename };
+}
+
+function TabBarMenuOverlay(props: {
+  menu: MenuState | null;
+  session: Session | undefined;
+  sessionsCount: number;
+  userRoot: string | null;
+  actions: MenuActions;
+  onClose(): void;
+}) {
+  const { menu, session } = props;
+  if (!menu || !session) return null;
+  return (
+    <TabMenu
+      session={session}
+      archived={isTabArchived(session, props.userRoot)}
+      hasOthers={props.sessionsCount > 1}
+      at={menu.at}
+      onPick={(action) => runMenuAction(session, action, props.actions)}
+      onClose={props.onClose}
+    />
+  );
+}
+
 export function TabBar({
   sessions,
   activeKey,
@@ -104,58 +189,24 @@ export function TabBar({
   onUnarchive,
   onNotify,
 }: Props) {
-  const [editing, setEditing] = useState<string | null>(null);
-  const [menu, setMenu] = useState<{ key: string; at: { x: number; y: number } } | null>(null);
+  const [menu, setMenu] = useState<MenuState | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
+  const { editing, setEditing, beginRename } = useTabRename(sessions, userRoot, renameRequest, onNotify);
   const menuSession = menu && sessions.find((s) => s.key === menu.key);
-
-  const beginRename = useCallback(
-    (s: Session) => {
-      const blocked = renameBlockedNotice(s, isTabArchived(s, userRoot));
-      if (blocked) {
-        onNotify?.(blocked);
-        return;
-      }
-      setEditing(s.key);
-    },
-    [userRoot, onNotify],
-  );
-
-  useEffect(() => {
-    if (!renameRequest) return;
-    const target = sessions.find((s) => s.key === renameRequest.key);
-    if (target) beginRename(target);
-  }, [renameRequest]);
 
   const commit = (key: string, title: string) => {
     setEditing(null);
     onRename(key, title);
   };
 
-  const handleMenuPick = (s: Session, action: TabMenuAction) => {
-    switch (action) {
-      case "rename":
-        beginRename(s);
-        break;
-      case "copy":
-        onCopy?.(s.key);
-        break;
-      case "exportPack":
-        onExportPack(s.key);
-        break;
-      case "archive":
-        onArchive?.(s.key);
-        break;
-      case "unarchive":
-        onUnarchive?.(s.key);
-        break;
-      case "close":
-        onClose(s.key);
-        break;
-      case "closeOthers":
-        onCloseOthers?.(s.key);
-        break;
-    }
+  const actions: MenuActions = {
+    beginRename,
+    copy: onCopy,
+    exportPack: onExportPack,
+    archive: onArchive,
+    unarchive: onUnarchive,
+    close: onClose,
+    closeOthers: onCloseOthers,
   };
 
   return (
@@ -177,16 +228,14 @@ export function TabBar({
       <button className="tab-new" title="新建画板" onClick={onCreate}>
         <PlusIcon />
       </button>
-      {menuSession && menu && (
-        <TabMenu
-          session={menuSession}
-          archived={isTabArchived(menuSession, userRoot)}
-          hasOthers={sessions.length > 1}
-          at={menu.at}
-          onPick={(action) => handleMenuPick(menuSession, action)}
-          onClose={closeMenu}
-        />
-      )}
+      <TabBarMenuOverlay
+        menu={menu}
+        session={menuSession ?? undefined}
+        sessionsCount={sessions.length}
+        userRoot={userRoot}
+        actions={actions}
+        onClose={closeMenu}
+      />
     </nav>
   );
 }

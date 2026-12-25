@@ -1,6 +1,6 @@
 // 区域指示入口的单一状态解析器：节点浮条、右键菜单、端口胶囊、连线徽标与预览顶栏共用同一份判定，
 // 消除各入口各自判断导致的静默失效（#337）。纯函数，只读画板 / 能力表 / 锁定集与界面事实。
-import { isVideoResult, type Board, type BoardEdge, type PortRef } from "./board";
+import { isVideoResult, type Board, type BoardEdge, type BoardNode, type PortRef } from "./board";
 import { findModel, type CapabilityTable } from "./capabilities";
 import { imageEdges, imagePortIndex } from "./graph";
 import { LOCKED_HINT } from "./iterate";
@@ -73,6 +73,44 @@ export interface RegionEntryFacts {
   missing?: boolean;
 }
 
+function isRegionEntryNode(node: BoardNode | undefined): node is Extract<BoardNode, { type: "reference" | "result" }> {
+  return node?.type === "reference" || node?.type === "result";
+}
+
+function regionEntryHidden(node: BoardNode | undefined, facts: RegionEntryFacts): boolean {
+  if (!isRegionEntryNode(node)) return true;
+  if (node.type === "result" && isVideoResult(node)) return true;
+  return !!(facts.readOnly || facts.missing);
+}
+
+function unconnectedEntry(table: CapabilityTable, discovery: Discovery | undefined): RegionEntryState {
+  const fallback = regionEditModel(table, discovery);
+  return fallback ? { kind: "unconnected", canAutoCreate: true, fallbackModelId: fallback.model_id } : { kind: "unconnected", canAutoCreate: false };
+}
+
+function editableEntry(views: RegionTargetView[]): RegionEntryState | null {
+  const editable = views.filter((v) => v.status === "editable");
+  if (editable.length === 0) return null;
+  if (views.length === 1) return { kind: "single_editable", targetKey: editable[0].key };
+  return { kind: "fanout", targets: views, defaultTargetKey: editable[0].key };
+}
+
+function lockedEntry(views: RegionTargetView[]): RegionEntryState | null {
+  const lockedViews = views.filter((v) => v.status === "locked");
+  return lockedViews.length > 0 ? { kind: "locked", reason: LOCKED_HINT } : null;
+}
+
+function unsupportedEntry(board: Board, table: CapabilityTable, views: RegionTargetView[], nodeId: string): RegionEntryState {
+  const withRects = views.filter((v) => v.rectCount > 0);
+  const first = withRects[0] ?? views[0];
+  const edge = downstreamImageEdges(board, nodeId).find((e) => regionTargetKeyOf({ from: e.from, to: e.to }) === first.key);
+  const task = edge ? board.nodes.find((n) => n.id === edge.to[0]) : undefined;
+  const model = task?.type === "task" ? findModel(table, task.model) : undefined;
+  const modelName = model?.display_name ?? (task?.type === "task" ? task.model : first.label);
+  const stashedCount = views.reduce((n, v) => n + v.rectCount, 0);
+  return { kind: "unsupported", modelName, stashedCount };
+}
+
 /** 图片节点的区域入口前置状态：所有入口（浮条 / 右键 / 胶囊 / 徽标）都读这一份结论。 */
 export function regionEntryState(
   board: Board,
@@ -83,32 +121,10 @@ export function regionEntryState(
   facts: RegionEntryFacts = {},
 ): RegionEntryState {
   const node = board.nodes.find((n) => n.id === nodeId);
-  if (!node || (node.type !== "reference" && node.type !== "result")) return { kind: "hidden" };
-  if (node.type === "result" && isVideoResult(node)) return { kind: "hidden" };
-  if (facts.readOnly || facts.missing) return { kind: "hidden" };
-
+  if (regionEntryHidden(node, facts)) return { kind: "hidden" };
   const views = regionTargetViewsOf(board, table, locked, nodeId);
-  if (views.length === 0) {
-    const fallback = regionEditModel(table, discovery);
-    return fallback ? { kind: "unconnected", canAutoCreate: true, fallbackModelId: fallback.model_id } : { kind: "unconnected", canAutoCreate: false };
-  }
-
-  const editable = views.filter((v) => v.status === "editable");
-  if (editable.length > 0) {
-    if (views.length === 1) return { kind: "single_editable", targetKey: editable[0].key };
-    return { kind: "fanout", targets: views, defaultTargetKey: editable[0].key };
-  }
-  const lockedViews = views.filter((v) => v.status === "locked");
-  if (lockedViews.length > 0) return { kind: "locked", reason: LOCKED_HINT };
-
-  const withRects = views.filter((v) => v.rectCount > 0);
-  const first = withRects[0] ?? views[0];
-  const edge = downstreamImageEdges(board, nodeId).find((e) => regionTargetKeyOf({ from: e.from, to: e.to }) === first.key);
-  const task = edge ? board.nodes.find((n) => n.id === edge.to[0]) : undefined;
-  const model = task?.type === "task" ? findModel(table, task.model) : undefined;
-  const modelName = model?.display_name ?? (task?.type === "task" ? task.model : first.label);
-  const stashedCount = views.reduce((n, v) => n + v.rectCount, 0);
-  return { kind: "unsupported", modelName, stashedCount };
+  if (views.length === 0) return unconnectedEntry(table, discovery);
+  return editableEntry(views) ?? lockedEntry(views) ?? unsupportedEntry(board, table, views, nodeId);
 }
 
 /** 图片节点已有的区域编号（0 起，按任务内连线顺序累加），用于未选中时的极简分色点徽标。 */

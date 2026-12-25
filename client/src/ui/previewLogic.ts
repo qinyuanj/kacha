@@ -1,7 +1,10 @@
 import { toggled } from "../core/collections";
+import type { RegionRender } from "../core/board";
+import type { EditResult } from "../core/edit";
 import { errorText } from "../core/errors";
 import type { TextRunStyle } from "../core/gateway";
-import { MAX_REGIONS } from "../core/overlay";
+import { MAX_REGIONS, regionCss } from "../core/overlay";
+import type { RegionTargetStatus } from "../core/regionEntry";
 import type { LayerRecord } from "../core/taskDir";
 import type { ImageInfo, SaveCopyOutcome } from "../shell/port";
 import type { RegionTarget } from "./PreviewDialog";
@@ -153,3 +156,126 @@ export const exportOneImage = (port: PreviewExportPort, toast: (m: string) => vo
 
 export const exportAllImages = (port: PreviewExportPort, toast: (m: string) => void, setBusy: (b: boolean) => void, absPath: string) =>
   runExport(toast, setBusy, async () => ((await port.downloadImage(absPath)).kind === "cancelled" ? null : "已保存：底图、全部图层与图层清单（zip）"));
+
+// ---- 预览弹窗的派生状态与展示 helper（拆出大组件，逐项可单测）----
+
+/** 保存区域时 apply 的返回是否可继续落账：null 拒绝；未产生撤销步且带提示也视为拒绝。 */
+export function regionSaveAccepted(result: EditResult | null | undefined): boolean {
+  if (result === null) return false;
+  if (!result) return true;
+  return Boolean(result.step) || !result.hint;
+}
+
+function savedRegionTarget(target: RegionTarget, rects: Rect01[], mode: RegionMode): RegionTarget {
+  const render: RegionRender = mode === "overlay" ? "highlight_overlay" : "bbox_tag";
+  return { ...target, rects: rects.map((r) => [...r] as Rect01), render, coordinateKind: mode === "overlay" ? undefined : mode };
+}
+
+/** 保存成功后同步目标列表里的旧框与表达方式（不修改原对象 / 原数组）。 */
+export function targetsAfterSave(prev: readonly RegionTarget[], savedKey: string, rects: Rect01[], mode: RegionMode): RegionTarget[] {
+  return prev.map((t) => (targetKeyOf(t) === savedKey ? savedRegionTarget(t, rects, mode) : t));
+}
+
+function isStashedTarget(target: RegionTarget | null): boolean {
+  return target !== null && target.status === "unsupported" && target.rects.length > 0;
+}
+
+export const stashedReadOnlyOf = (editing: RegionTarget | null, active: RegionTarget | null): boolean =>
+  editing === null && isStashedTarget(active);
+
+function stashedRegionText(target: RegionTarget): string {
+  return `${target.label}：当前模型不支持框选修改区域，已暂存 ${target.rects.length} 个区域，切回支持模型即可恢复`;
+}
+
+function readonlyRegionText(target: RegionTarget): string {
+  return `${target.label}：${target.disabledReason ?? "当前为只读模式"}`;
+}
+
+export function statusBannerOf(editing: RegionTarget | null, active: RegionTarget | null): string | null {
+  if (editing !== null || active === null) return null;
+  if (isTargetEditable(active)) return null;
+  return isStashedTarget(active) ? stashedRegionText(active) : readonlyRegionText(active);
+}
+
+export const displayRectsOf = (editing: RegionTarget | null, shown: Rect01[], active: RegionTarget | null): Rect01[] =>
+  editing ? shown : (active?.rects ?? []);
+
+export const displayModeOf = (editing: RegionTarget | null, mode: RegionMode, active: RegionTarget | null): RegionMode =>
+  editing ? mode : active ? regionModeOf(active) : "overlay";
+
+export const primaryRegionOf = (editing: RegionTarget | null, active: RegionTarget | null): number =>
+  editing ? editing.firstRegion : (active?.firstRegion ?? 0);
+
+/** 初始激活目标：编辑目标优先，其次第一个已有区域的，再退回第一个。 */
+export function initialTargetKey(list: readonly RegionTarget[], edit?: RegionTarget): string | null {
+  if (edit) return targetKeyOf(edit);
+  const withRects = list.find((t) => t.rects.length > 0);
+  if (withRects) return targetKeyOf(withRects);
+  return list[0] ? targetKeyOf(list[0]) : null;
+}
+
+export const resolveActiveTarget = (
+  editing: RegionTarget | null,
+  targets: readonly RegionTarget[],
+  activeKey: string | null,
+): RegionTarget | null => editing ?? targets.find((t) => targetKeyOf(t) === activeKey) ?? targets[0] ?? null;
+
+export const dirtyEditOf = (editing: RegionTarget, rects: readonly Rect01[], mode: RegionMode): boolean =>
+  !rectsEqual(rects, editing.rects) || mode !== regionModeOf(editing);
+
+export function canEditRegion(editing: RegionTarget | null, active: RegionTarget | null, targets: readonly RegionTarget[]): boolean {
+  if (editing !== null) return true;
+  if (active !== null && isTargetEditable(active)) return true;
+  return targets.some(isTargetEditable);
+}
+
+export function firstEditableOf(active: RegionTarget | null, targets: readonly RegionTarget[]): RegionTarget | null {
+  if (active !== null && isTargetEditable(active)) return active;
+  return targets.find(isTargetEditable) ?? null;
+}
+
+export function targetStatusBadge(status: RegionTargetStatus): "已锁定" | "不支持" | null {
+  if (status === "locked") return "已锁定";
+  if (status === "unsupported") return "不支持";
+  return null;
+}
+
+export function targetTabClassName(active: boolean, status: RegionTargetStatus): string {
+  const activeClass = active ? "preview-target-tab-active" : "";
+  const disabledClass = status !== "editable" ? "preview-target-tab-disabled" : "";
+  return `preview-target-tab ${activeClass} ${disabledClass}`;
+}
+
+export function previewRectClassName(editing: boolean, selected: boolean, stashed: boolean): string {
+  const chosen = editing && selected ? "preview-rect-selected" : "";
+  const readonly = !editing ? "preview-rect-readonly" : "";
+  const stashedClass = stashed ? "preview-rect-stashed" : "";
+  return `preview-rect ${chosen} ${readonly} ${stashedClass}`;
+}
+
+export function rectBackground(mode: RegionMode, editing: boolean, stashed: boolean, colorIndex: number): string {
+  if (stashed) return "transparent";
+  if (mode !== "overlay") return "transparent";
+  return regionCss(colorIndex, editing ? 0.5 : 0.3);
+}
+
+interface RectStyle { left: string; top: string; width: string; height: string; background: string; borderColor: string }
+
+export function previewRectStyle(rect: Rect01, mode: RegionMode, editing: boolean, stashed: boolean, colorIndex: number): RectStyle {
+  return {
+    left: `${rect[0] * 100}%`,
+    top: `${rect[1] * 100}%`,
+    width: `${(rect[2] - rect[0]) * 100}%`,
+    height: `${(rect[3] - rect[1]) * 100}%`,
+    background: rectBackground(mode, editing, stashed, colorIndex),
+    borderColor: regionCss(colorIndex, 0.9),
+  };
+}
+
+/** 顶栏框选主按钮的文案：编辑态显示「完成框选」，查看态显示「开始框选区域」。 */
+export const editToggleText = (editing: RegionTarget | null): string => (editing ? "完成框选" : "开始框选区域");
+
+/** 顶栏框选主按钮的置灰原因：可编辑时为 undefined，否则给当前目标的禁用原因。 */
+export function editToggleTitle(canEdit: boolean, activeTarget: RegionTarget | null): string | undefined {
+  return canEdit ? undefined : (activeTarget?.disabledReason ?? "当前目标不可编辑区域");
+}

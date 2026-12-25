@@ -2,7 +2,7 @@
 // 预览、区域编辑、变体与重新定位。每个动作一个模块顶层工厂函数，画布组件只把 ref、本地状态 setter
 // 与写入入口接进来；行为、文案与日志字段与拆分前逐字一致。
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
-import { isVideoResult, type Board } from "../core/board";
+import { isVideoResult, type Board, type BoardEdge } from "../core/board";
 import { findModel, type CapabilityTable } from "../core/capabilities";
 import { continueEditingChange, regionAutoCreateChange, type BoardChange, type EditResult } from "../core/edit";
 import { modelSwitchConflict, videoModeSwitchConflict, type EdgeSwitchConflict } from "../core/videoSwitch";
@@ -10,7 +10,7 @@ import { errorText } from "../core/errors";
 import type { ExpandOverrides } from "../core/expand";
 import { LOCKED_HINT, producerOf } from "../core/iterate";
 import { basename, dirname, joinPath, resolveFromRoot, toRootRelative } from "../core/paths";
-import { REGION_NO_AUTO_MODEL_TEXT, regionEntryState } from "../core/regionEntry";
+import { REGION_NO_AUTO_MODEL_TEXT, regionEntryState, type RegionEntryState } from "../core/regionEntry";
 import { findReferenceFile, findResultFile } from "../core/relocate";
 import { availableModels, defaultEditModel, type Discovery } from "../core/settings";
 import type { ImageInfo, ShellPort } from "../shell/port";
@@ -125,6 +125,17 @@ function editRegionAction(deps: CanvasBoardActionsDeps): BoardActions["editRegio
   };
 }
 
+/** 区域入口里可直达预览的两种已连线状态。 */
+type ConnectedRegionState = Extract<RegionEntryState, { kind: "single_editable" | "fanout" }>;
+type UnconnectedRegionState = Extract<RegionEntryState, { kind: "unconnected" }>;
+type UnsupportedRegionState = Extract<RegionEntryState, { kind: "unsupported" }>;
+
+interface AutoCreatedRegion {
+  board: Board;
+  taskId: string;
+  edge: BoardEdge;
+}
+
 /** 图片节点区域入口：严格按单一状态解析器处理 7 种前置状态。 */
 function startRegionEditAction(deps: CanvasBoardActionsDeps): BoardActions["startRegionEdit"] {
   return (nodeId) => {
@@ -133,40 +144,110 @@ function startRegionEditAction(deps: CanvasBoardActionsDeps): BoardActions["star
       readOnly: deps.readOnly,
       missing: deps.missingRef?.current.has(nodeId),
     });
-    if (state.kind === "hidden") return;
-    if (state.kind === "locked") return deps.toast(state.reason);
-    if (state.kind === "unsupported") {
-      const msg = state.stashedCount > 0
-        ? `${state.modelName} 不支持框选修改区域（已保留 ${state.stashedCount} 个暂存区域，切回支持模型即可恢复）`
-        : `${state.modelName} 不支持框选修改区域`;
-      return deps.toast(msg);
-    }
-    if (state.kind === "unconnected") {
-      if (!state.canAutoCreate) return deps.toast(REGION_NO_AUTO_MODEL_TEXT);
-      const prevDefault = defaultEditModel(deps.table, deps.discovery, board.last_model)?.model_id ?? null;
-      const r = deps.apply(regionAutoCreateChange(nodeId));
-      const promptId = r?.step && r.selection?.[0];
-      if (!promptId) return;
-      const taskId = r.board.edges.find((e) => e.from[0] === promptId && e.to[1] === "positive")?.to[0];
-      const imgEdge = taskId ? r.board.edges.find((e) => e.from[0] === nodeId && e.to[0] === taskId) : undefined;
-      if (!taskId || !imgEdge) return;
-      deps.setExpandOverrides((o) => new Map([...o, [taskId, true]]));
-      const taskNode = r.board.nodes.find((n) => n.id === taskId);
-      if (taskNode?.type === "task" && prevDefault && taskNode.model !== prevDefault) {
-        const chosenName = findModel(deps.table, taskNode.model)?.display_name ?? taskNode.model;
-        deps.toast(`默认模型不支持框选区域，已自动选用 ${chosenName}`);
-      }
-      const opened = regionEditRequest(r.board, deps.table, deps.userRoot, taskId, { from: imgEdge.from, to: imgEdge.to }, deps.lockedRef.current);
-      if (opened.kind === "preview") deps.showPreview(opened.req);
-      return;
-    }
-    const pickKey = state.kind === "single_editable" ? state.targetKey : state.defaultTargetKey;
-    const edge = board.edges.find((e) => `${e.from.join(":")}->${e.to.join(":")}` === pickKey);
-    if (!edge) return;
-    const opened = regionEditRequest(board, deps.table, deps.userRoot, edge.to[0], { from: edge.from, to: edge.to }, deps.lockedRef.current);
-    if (opened.kind === "preview") deps.showPreview(opened.req);
+    handleRegionEntry(deps, board, nodeId, state);
   };
 }
+
+/** 锁定与不支持态只给提示；其余状态返回 null。 */
+function regionNoticeText(state: RegionEntryState): string | null {
+  switch (state.kind) {
+    case "locked":
+      return state.reason;
+    case "unsupported":
+      return unsupportedRegionText(state);
+    default:
+      return null;
+  }
+}
+
+/** 按入口状态分派；静默态与不可直达的状态不产生副作用。 */
+function handleRegionEntry(deps: CanvasBoardActionsDeps, board: Board, nodeId: string, state: RegionEntryState): void {
+  const notice = regionNoticeText(state);
+  if (notice !== null) {
+    deps.toast(notice);
+    return;
+  }
+  if (state.kind === "unconnected") {
+    handleUnconnectedRegion(deps, board, nodeId, state);
+    return;
+  }
+  if (state.kind === "single_editable" || state.kind === "fanout") {
+    openRegionByKey(deps, board, connectedPickKey(state));
+  }
+}
+
+function unsupportedRegionText(state: UnsupportedRegionState): string {
+  if (state.stashedCount > 0) {
+    return `${state.modelName} 不支持框选修改区域（已保留 ${state.stashedCount} 个暂存区域，切回支持模型即可恢复）`;
+  }
+  return `${state.modelName} 不支持框选修改区域`;
+}
+
+function connectedPickKey(state: ConnectedRegionState): string | null {
+  return state.kind === "single_editable" ? state.targetKey : state.defaultTargetKey;
+}
+
+function handleUnconnectedRegion(deps: CanvasBoardActionsDeps, board: Board, nodeId: string, state: UnconnectedRegionState): void {
+  if (!state.canAutoCreate) {
+    deps.toast(REGION_NO_AUTO_MODEL_TEXT);
+    return;
+  }
+  autoCreateRegionAndPreview(deps, board, nodeId);
+}
+
+function appliedPromptId(result: EditResult | null): string | undefined {
+  if (!result || !result.step) return undefined;
+  return result.selection?.[0];
+}
+
+/** 自动创建的新任务：正向提示词连线与新任务图片连线都存在时才算成功。 */
+function autoCreatedLink(board: Board, nodeId: string, promptId: string): { taskId: string; edge: BoardEdge } | null {
+  const positive = board.edges.find((e) => e.from[0] === promptId && e.to[1] === "positive");
+  const taskId = positive?.to[0];
+  if (!taskId) return null;
+  const edge = board.edges.find((e) => e.from[0] === nodeId && e.to[0] === taskId);
+  if (!edge) return null;
+  return { taskId, edge };
+}
+
+function applyAutoCreatedRegion(deps: CanvasBoardActionsDeps, nodeId: string): AutoCreatedRegion | null {
+  const result = deps.apply(regionAutoCreateChange(nodeId));
+  const promptId = appliedPromptId(result);
+  if (!result || !promptId) return null;
+  const link = autoCreatedLink(result.board, nodeId, promptId);
+  if (!link) return null;
+  return { board: result.board, taskId: link.taskId, edge: link.edge };
+}
+
+/** 默认编辑模型与自动新建任务的模型不同时，返回自动选用的模型显示名；否则为 null。 */
+function autoSwitchedModelName(table: CapabilityTable, board: Board, taskId: string, prevDefault: string | null): string | null {
+  const task = board.nodes.find((n) => n.id === taskId);
+  if (!prevDefault || !task || task.type !== "task" || task.model === prevDefault) return null;
+  const chosen = findModel(table, task.model);
+  return chosen ? chosen.display_name : task.model;
+}
+
+function autoCreateRegionAndPreview(deps: CanvasBoardActionsDeps, board: Board, nodeId: string): void {
+  const prevDefault = defaultEditModel(deps.table, deps.discovery, board.last_model)?.model_id ?? null;
+  const created = applyAutoCreatedRegion(deps, nodeId);
+  if (!created) return;
+  deps.setExpandOverrides((o) => new Map([...o, [created.taskId, true]]));
+  const switchedTo = autoSwitchedModelName(deps.table, created.board, created.taskId, prevDefault);
+  if (switchedTo) deps.toast(`默认模型不支持框选区域，已自动选用 ${switchedTo}`);
+  openRegionPreview(deps, created.board, created.taskId, created.edge);
+}
+
+function openRegionByKey(deps: CanvasBoardActionsDeps, board: Board, pickKey: string | null): void {
+  const edge = board.edges.find((e) => `${e.from.join(":")}->${e.to.join(":")}` === pickKey);
+  if (!edge) return;
+  openRegionPreview(deps, board, edge.to[0], edge);
+}
+
+function openRegionPreview(deps: CanvasBoardActionsDeps, board: Board, taskId: string, edge: BoardEdge): void {
+  const opened = regionEditRequest(board, deps.table, deps.userRoot, taskId, { from: edge.from, to: edge.to }, deps.lockedRef.current);
+  if (opened.kind === "preview") deps.showPreview(opened.req);
+}
+
 /** 生成变体：按结果节点的父任务目录重跑；父任务已删除时提示（与菜单置灰原因不同，这里可能刚被撤销掉）。 */
 function generateVariantAction(deps: CanvasBoardActionsDeps): BoardActions["generateVariant"] {
   return (resultId) => {

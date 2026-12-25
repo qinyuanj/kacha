@@ -15,19 +15,18 @@ export const renameDraftOf = (s: Session): string | null => (s.status === "ok" ?
 export const normalizeTitle = (raw: string): string => raw.trim() || DEFAULT_BOARD_TITLE;
 export const renameKeyOf = (key: string): "commit" | "cancel" | null => (key === "Enter" ? "commit" : key === "Escape" ? "cancel" : null);
 
-/** 右键菜单里「重命名」的置灰原因：归档只读优先，其次画板打不开。 */
-export const renameDisabledReason = (s: Session, archived: boolean): string | null => {
-  if (archived) return ARCHIVE_TEXT.banner;
+/** 改名入口被拦的原因：归档只读优先（按调用场景给菜单或提示文案），其次画板打不开。 */
+const renameBlocked = (s: Session, archived: boolean, archivedText: string): string | null => {
+  if (archived) return archivedText;
   if (s.status !== "ok") return "画板无法打开，不能重命名";
   return null;
 };
 
+/** 右键菜单里「重命名」的置灰原因：归档只读优先，其次画板打不开。 */
+export const renameDisabledReason = (s: Session, archived: boolean): string | null => renameBlocked(s, archived, ARCHIVE_TEXT.banner);
+
 /** 前置拦阻（双击 / F2）时给用户的提示：归档说只读，打不开说原因；可改名为 null。 */
-export const renameBlockedNotice = (s: Session, archived: boolean): string | null => {
-  if (archived) return ARCHIVE_TEXT.readOnly;
-  if (s.status !== "ok") return "画板无法打开，不能重命名";
-  return null;
-};
+export const renameBlockedNotice = (s: Session, archived: boolean): string | null => renameBlocked(s, archived, ARCHIVE_TEXT.readOnly);
 
 export const tabPackMenu = (s: Session): { label: string; disabledReason: string | null }[] => [
   { label: "导出画板包…", disabledReason: s.status === "ok" ? null : "画板无法打开，不能导出" },

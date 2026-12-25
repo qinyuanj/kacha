@@ -187,6 +187,87 @@ function MissingImage({ nodeId, name }: { nodeId: string; name: string }) {
   return <MissingAsset nodeId={nodeId} name={name} title="图片缺失" searchHint="在数据根中快速查找对应原图" />;
 }
 
+function imageAspect(width: number | undefined, height: number | undefined): number | null {
+  return width && height ? height / width : null;
+}
+
+function showImageToolbar(singleSelected: boolean, missing: boolean, readOnly: boolean): boolean {
+  return singleSelected && !missing && !readOnly;
+}
+
+function showRegionMarks(selected: boolean, missing: boolean, marks: number[]): boolean {
+  return !selected && !missing && marks.length > 0;
+}
+
+function ImageNodeToolbar({ id, visible }: { id: string; visible: boolean }) {
+  const { previewNode, startRegionEdit, continueEditing } = useBoardActions();
+  if (!visible) return null;
+  return (
+    <div className="image-node-toolbar nodrag nopan" role="toolbar" aria-label="图片快捷操作" onPointerDown={(e) => e.stopPropagation()}>
+      <button type="button" className="image-node-action" onClick={() => startRegionEdit(id)}>
+        <RegionIcon size={12} />
+        <span>框选修改区域</span>
+      </button>
+      <button type="button" className="image-node-action" onClick={() => previewNode(id)}>
+        放大预览
+      </button>
+      <button type="button" className="image-node-action" onClick={() => continueEditing(id)}>
+        以此继续编辑
+      </button>
+    </div>
+  );
+}
+
+function ImageNodeBody({
+  id,
+  absPath,
+  name,
+  missing,
+  selected,
+  aspect,
+}: {
+  id: string;
+  absPath: string;
+  name: string;
+  missing: boolean;
+  selected: boolean;
+  aspect: number | null;
+}) {
+  const { previewNode } = useBoardActions();
+  if (missing) return <MissingImage nodeId={id} name={name} />;
+  return (
+    <>
+      {aspect !== null && <NodeResizer isVisible={selected} keepAspectRatio {...imageMinSize(aspect)} />}
+      <Thumb absPath={absPath} alt={name} onOpen={() => previewNode(id)} />
+    </>
+  );
+}
+
+function ImageBadges({ badges }: { badges: string[] }) {
+  if (badges.length === 0) return null;
+  return (
+    <div className="image-badges">
+      {badges.map((b) => (
+        <span key={b} className="badge">
+          {b}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function ImageRegionMarks({ marks }: { marks: number[] }) {
+  if (marks.length === 0) return null;
+  return (
+    <div className="image-region-marks" aria-label={`已框选 ${marks.length} 个区域`}>
+      {marks.slice(0, 3).map((idx, k) => (
+        <span key={`${idx}-${k}`} className="image-region-dot" style={{ background: regionCss(idx, 0.95) }} />
+      ))}
+      <span className="image-region-count">{marks.length}</span>
+    </div>
+  );
+}
+
 export function ImageNode({
   id,
   absPath,
@@ -218,45 +299,13 @@ export function ImageNode({
   hover: ReturnType<typeof useHover>;
   children: ReactNode;
 }) {
-  const { previewNode, startRegionEdit, continueEditing } = useBoardActions();
-  const aspect = width && height ? height / width : null;
-  const showToolbar = singleSelected && !missing && !readOnly;
-  const showMarks = !selected && !missing && regionMarks.length > 0;
+  const aspect = imageAspect(width, height);
   return (
     <div className={`node node-image ${className}`} {...hover}>
-      {showToolbar && (
-        <div className="image-node-toolbar nodrag nopan" role="toolbar" aria-label="图片快捷操作" onPointerDown={(e) => e.stopPropagation()}>
-          <button type="button" className="image-node-action" onClick={() => startRegionEdit(id)}>
-            <RegionIcon size={12} />
-            <span>框选修改区域</span>
-          </button>
-          <button type="button" className="image-node-action" onClick={() => previewNode(id)}>
-            放大预览
-          </button>
-          <button type="button" className="image-node-action" onClick={() => continueEditing(id)}>
-            以此继续编辑
-          </button>
-        </div>
-      )}
-      {aspect !== null && !missing && <NodeResizer isVisible={selected} keepAspectRatio {...imageMinSize(aspect)} />}
-      {missing ? <MissingImage nodeId={id} name={name} /> : <Thumb absPath={absPath} alt={name} onOpen={() => previewNode(id)} />}
-      {badges.length > 0 && (
-        <div className="image-badges">
-          {badges.map((b) => (
-            <span key={b} className="badge">
-              {b}
-            </span>
-          ))}
-        </div>
-      )}
-      {showMarks && (
-        <div className="image-region-marks" aria-label={`已框选 ${regionMarks.length} 个区域`}>
-          {regionMarks.slice(0, 3).map((idx, k) => (
-            <span key={`${idx}-${k}`} className="image-region-dot" style={{ background: regionCss(idx, 0.95) }} />
-          ))}
-          <span className="image-region-count">{regionMarks.length}</span>
-        </div>
-      )}
+      <ImageNodeToolbar id={id} visible={showImageToolbar(singleSelected, missing, readOnly)} />
+      <ImageNodeBody id={id} absPath={absPath} name={name} missing={missing} selected={selected} aspect={aspect} />
+      <ImageBadges badges={badges} />
+      <ImageRegionMarks marks={showRegionMarks(selected, missing, regionMarks) ? regionMarks : []} />
       {children}
     </div>
   );

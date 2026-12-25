@@ -189,29 +189,21 @@ function promptNodeOf(input: IndexedCanvasInput, n: PromptNode): Node {
 
 /** 结果节点：结果回灌到任务上才按下游模型规则提示；没接任务不提示。 */
 function resultNodeOf(input: IndexedCanvasInput, n: ResultNode): Node {
-  const singleSelected = input.selected.size === 1 && input.selected.has(n.id) && !input.draggingNode && input.drag === null;
-  return {
-    ...baseNodeOf(input, n),
-    ...imageBox(input, n),
-    type: "result",
-    data: {
-      node: n,
-      rules: rulesOf(input, n.id),
-      missing: input.missing.has(n.id),
-      singleSelected,
-      readOnly: Boolean(input.readOnly),
-      regionMarks: regionMarksOf(input.board, n.id),
-    },
-  };
+  return imageFlowNode(input, n, "result");
 }
 
 /** 参考图节点：没接任务时按新建任务会用的默认模型提示。 */
 function referenceNodeOf(input: IndexedCanvasInput, n: ReferenceNode): Node {
+  return imageFlowNode(input, n, "reference");
+}
+
+/** 图片节点共用的 React Flow 数据：选区、折叠拖拽态、只读、缺图与区域点徽标。 */
+function imageFlowNode(input: IndexedCanvasInput, n: ReferenceNode | ResultNode, type: "reference" | "result"): Node {
   const singleSelected = input.selected.size === 1 && input.selected.has(n.id) && !input.draggingNode && input.drag === null;
   return {
     ...baseNodeOf(input, n),
     ...imageBox(input, n),
-    type: "reference",
+    type,
     data: {
       node: n,
       rules: rulesOf(input, n.id),

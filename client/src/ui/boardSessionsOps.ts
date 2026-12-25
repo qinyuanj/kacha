@@ -1,7 +1,7 @@
 // 多画板会话的各个操作（#137）：从 ui/useBoardSessions.ts 拆出的模块级函数。
 // crapper 按函数各自计复杂度：操作都放这里，hook 里就只剩接线。
 import { archiveDir } from "../core/archive";
-import { BOARD_EXTENSION, DEFAULT_BOARD_TITLE, newBoard, openBoard, serializeBoard, uniqueBoardFileName, type Board } from "../core/board";
+import { BOARD_EXTENSION, DEFAULT_BOARD_TITLE, newBoard, openBoard, serializeBoard, uniqueBoardFileName, type Board, type OpenedBoard } from "../core/board";
 import { editBoard, type BoardChange, type EditEnv, type EditResult } from "../core/edit";
 import { newId } from "../core/ids";
 import { emptyHistory, recordChange, type History } from "../core/history";
@@ -35,6 +35,74 @@ export interface SessionStore {
   setSessions(next: Session[]): void;
   patch(key: string, fn: (s: OkSession) => OkSession): void;
   sessionOf(key: string): Session | undefined;
+}
+
+type SessionOutcome = { ok: true } | { ok: false; error: string };
+type BlockedState = { missing: boolean; conflicted: boolean; saveError: string };
+type OpenFailure = Exclude<OpenedBoard, { kind: "ok" }>;
+
+/** 是否为可编辑的 ok 会话。 */
+function isOkSession(session: Session | undefined): session is OkSession {
+  return session?.status === "ok";
+}
+
+/** 标题为空（或全空白）时落回默认标题。 */
+const normalizedTitle = (rawTitle: string) => rawTitle.trim() || DEFAULT_BOARD_TITLE;
+
+/** 画板格式版本高于本应用的统一说明。 */
+const newerVersionText = (version: number) => `画板格式版本 ${version} 高于本应用`;
+
+/** 打开失败（更新版本 / 损坏）的说明。 */
+function openFailureText(opened: OpenFailure): string {
+  return opened.kind === "newer" ? newerVersionText(opened.version) : opened.reason;
+}
+
+/** 给会话贴一条提示。 */
+function noticePatch(store: SessionStore, key: string, notice: string): void {
+  store.patch(key, (x) => ({ ...x, notice }));
+}
+
+/** 已打开的 ok 会话才带版本；其余状态不带。 */
+function versionOf(session: Session | undefined): string | undefined {
+  return isOkSession(session) ? (session.version ?? undefined) : undefined;
+}
+
+/** 删除 / 归档前的保存阻断文案；未打开或没有保存失败时为 null。 */
+function saveBlockedText(session: Session | undefined, text: (state: BlockedState) => string): string | null {
+  if (session?.status !== "ok" || !session.saveError) return null;
+  return text({ missing: session.missing, conflicted: session.conflicted, saveError: session.saveError });
+}
+
+/** 询问画板位是否还放得下 1 块；读不到列表时不拦。 */
+async function slotsRefusalOf(ports: SessionPorts): Promise<string | null> {
+  const slots = await ports.board.list().then((l) => l.slots, () => null);
+  return slots ? slotsRefusal(slots, 1) : null;
+}
+
+/** 带画板位拒绝的端口调用：位满时返回统一文案，其余错误照抛。 */
+async function withSlotsRefusal(op: () => Promise<void>): Promise<string | null> {
+  try {
+    await op();
+    return null;
+  } catch (e) {
+    if (isSlotsFull(e)) return errorText(e);
+    throw e;
+  }
+}
+
+/** 目录里磁盘上的画板文件名；读不到时当作空。 */
+async function namesOnDisk(ports: SessionPorts, dir: string): Promise<string[]> {
+  return ports.board.listNames(dir).catch(() => [] as string[]);
+}
+
+/** 本页已打开的、位于该目录的画板文件名（可排除某个会话自身）。 */
+function openNamesIn(store: SessionStore, dir: string, skipKey?: string): string[] {
+  return store.sessionsRef.current.filter((x) => x.key !== skipKey && samePath(dirname(x.path), dir)).map((x) => basename(x.path));
+}
+
+/** 本页已打开该路径的会话 key；没打开为 undefined。 */
+function sessionKeyAt(store: SessionStore, path: string): string | undefined {
+  return store.sessionsRef.current.find((x) => samePath(x.path, path))?.key;
 }
 
 /** 会话是否可编辑（ok 状态且不在归档目录、也没在搬动中）。 */
@@ -163,12 +231,11 @@ export async function createBoardSession(
 ): Promise<string | null> {
   if (!userRoot) return null;
   // 读不到列表时不拦：本机存储仍会检查。
-  const slots = await ports.board.list().then((l) => l.slots, () => null);
-  const refusal = slots ? slotsRefusal(slots, 1) : null;
+  const refusal = await slotsRefusalOf(ports);
   if (refusal) return refusal;
   const dir = boardsDir(userRoot);
-  const onDisk = await ports.board.listNames(dir).catch(() => [] as string[]);
-  const openHere = store.sessionsRef.current.filter((s) => samePath(dirname(s.path), dir)).map((s) => basename(s.path));
+  const onDisk = await namesOnDisk(ports, dir);
+  const openHere = openNamesIn(store, dir);
   const path = joinPath(dir, uniqueBoardFileName(DEFAULT_BOARD_TITLE, [...onDisk, ...openHere]));
   const board = newBoard();
   const text = serializeBoard(board);
@@ -190,9 +257,15 @@ export async function createBoardSession(
 /** 目标目录里不与磁盘上、本页已开的画板重名的路径：文件名沿用原名，重名加 (2)。 */
 export async function freePathIn(store: SessionStore, ports: SessionPorts, dir: string, path: string, title?: string): Promise<string> {
   const onDisk = await ports.board.listNames(dir);
-  const openHere = store.sessionsRef.current.filter((x) => samePath(dirname(x.path), dir)).map((x) => basename(x.path));
+  const openHere = openNamesIn(store, dir);
   const stem = title ?? basename(path).slice(0, -BOARD_EXTENSION.length);
   return joinPath(dir, uniqueBoardFileName(stem, [...onDisk, ...openHere]));
+}
+
+/** 删除失败的会话标记：已不存在标 missing，冲突标 conflicted，其余不动。 */
+function applyDeleteFailure(store: SessionStore, key: string, e: unknown): void {
+  const state = deleteFailureState(e);
+  if (state.saveError) store.patch(key, (x) => ({ ...x, ...state }));
 }
 
 /** 删除本页已打开的画板：先保存未保存的改动，再带最新版本删除。 */
@@ -206,13 +279,13 @@ export async function deleteBoardSession(
   await flush(key);
   const session = store.sessionOf(key);
   if (!session) return;
-  if (session.status === "ok" && session.saveError) throw new Error(deleteBlockedText({ missing: session.missing, conflicted: session.conflicted, saveError: session.saveError }));
+  const blocked = saveBlockedText(session, deleteBlockedText);
+  if (blocked) throw new Error(blocked);
   try {
-    await ports.board.remove(session.path, session.status === "ok" ? (session.version ?? undefined) : undefined);
+    await ports.board.remove(session.path, versionOf(session));
   } catch (e) {
     // 已不存在：与保存时同样处理（导出画板包或关闭）；内容已变：等用户重新载入。标签页都不关。
-    const state = deleteFailureState(e);
-    if (state.saveError) store.patch(key, (x) => ({ ...x, ...state }));
+    applyDeleteFailure(store, key, e);
     throw e;
   }
   dropSession(key);
@@ -232,14 +305,18 @@ export async function archiveBoardSession(
   path: string,
 ): Promise<void> {
   if (!userRoot) return;
-  const key = store.sessionsRef.current.find((x) => samePath(x.path, path))?.key;
-  if (key && moving.has(key)) return;
-  if (key) moving.add(key);
+  const key = sessionKeyAt(store, path);
+  if (!key) {
+    await archiveMove(store, ports, userRoot, movedTo, path, undefined);
+    return;
+  }
+  if (moving.has(key)) return;
+  moving.add(key);
   try {
-    if (key) await flush(key);
+    await flush(key);
     await archiveMove(store, ports, userRoot, movedTo, path, key);
   } finally {
-    if (key) moving.delete(key);
+    moving.delete(key);
   }
 }
 
@@ -253,9 +330,10 @@ async function archiveMove(
   key: string | undefined,
 ): Promise<void> {
   const session = key ? store.sessionOf(key) : undefined;
-  if (session?.status === "ok" && session.saveError) throw new Error(archiveBlockedText({ missing: session.missing, conflicted: session.conflicted, saveError: session.saveError }));
+  const blocked = saveBlockedText(session, archiveBlockedText);
+  if (blocked) throw new Error(blocked);
   const to = await freePathIn(store, ports, archiveDir(userRoot), path);
-  await ports.board.archive(path, to, session?.status === "ok" ? (session.version ?? undefined) : undefined);
+  await ports.board.archive(path, to, versionOf(session));
   movedTo(path, to);
 }
 
@@ -268,16 +346,11 @@ export async function unarchiveBoardSession(
   path: string,
 ): Promise<string | null> {
   if (!userRoot) return null;
-  const slots = await ports.board.list().then((l) => l.slots, () => null);
-  const refusal = slots ? slotsRefusal(slots, 1) : null;
+  const refusal = await slotsRefusalOf(ports);
   if (refusal) return refusal;
   const to = await freePathIn(store, ports, boardsDir(userRoot), path);
-  try {
-    await ports.board.unarchive(path, to);
-  } catch (e) {
-    if (isSlotsFull(e)) return errorText(e);
-    throw e;
-  }
+  const opError = await withSlotsRefusal(() => ports.board.unarchive(path, to));
+  if (opError) return opError;
   movedTo(path, to);
   return null;
 }
@@ -292,16 +365,11 @@ export async function copyAsNewBoardSession(
 ): Promise<string | null> {
   if (!userRoot) return null;
   const board = await boardForCopy(store, ports, path);
-  const slots = await ports.board.list().then((l) => l.slots, () => null);
-  const refusal = slots ? slotsRefusal(slots, 1) : null;
+  const refusal = await slotsRefusalOf(ports);
   if (refusal) return refusal;
   const to = await freePathIn(store, ports, boardsDir(userRoot), path, board.title);
-  try {
-    await ports.board.write(to, serializeBoard(board), { createOnly: true });
-  } catch (e) {
-    if (isSlotsFull(e)) return errorText(e);
-    throw e;
-  }
+  const opError = await withSlotsRefusal(() => ports.board.write(to, serializeBoard(board), { createOnly: true }));
+  if (opError) return opError;
   await openPath(to, true);
   return null;
 }
@@ -312,7 +380,7 @@ async function boardForCopy(store: SessionStore, ports: SessionPorts, path: stri
   if (open?.status === "ok") return open.board;
   const texts = await ports.board.read(path);
   const opened = openBoard(texts.main, texts.bak);
-  if (opened.kind !== "ok") throw new Error(opened.kind === "newer" ? `画板格式版本 ${opened.version} 高于本应用` : opened.reason);
+  if (opened.kind !== "ok") throw new Error(opened.kind === "newer" ? newerVersionText(opened.version) : opened.reason);
   return opened.board;
 }
 
@@ -323,21 +391,58 @@ async function performRename(
   movedTo: (from: string, to: string) => void,
   key: string,
   title: string,
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<SessionOutcome> {
   await flush(key);
   const latest = store.sessionOf(key);
-  if (!latest || latest.status !== "ok") return { ok: false, error: "画板无法打开，不能重命名" };
+  if (!isOkSession(latest)) return { ok: false, error: "画板无法打开，不能重命名" };
   if (latest.saveError) return { ok: false, error: latest.saveError };
   const nextPath = await renamedPath(store, ports, latest.path, title, key);
-  try {
-    if (nextPath !== latest.path) await ports.board.rename(latest.path, nextPath, latest.version ?? undefined);
-  } catch (e) {
-    const reason = `重命名失败：${errorText(e)}`;
-    store.patch(key, (x) => ({ ...x, notice: reason }));
-    return { ok: false, error: reason };
-  }
+  const error = await renameFile(store, ports, key, latest.path, nextPath, latest.version);
+  if (error) return { ok: false, error };
   movedTo(latest.path, nextPath);
   return { ok: true };
+}
+
+/** 落盘改名；失败时写入会话提示并返回原因，成功为 null。 */
+async function renameFile(store: SessionStore, ports: SessionPorts, key: string, from: string, to: string, version: string | null): Promise<string | null> {
+  try {
+    if (from !== to) await ports.board.rename(from, to, version ?? undefined);
+    return null;
+  } catch (e) {
+    const reason = `重命名失败：${errorText(e)}`;
+    noticePatch(store, key, reason);
+    return reason;
+  }
+}
+
+/** 只读画板的改名拒绝：会话上留下提示并返回同一文案。 */
+function refuseReadOnlyRename(store: SessionStore, key: string): string {
+  store.patch(key, (x) => ({ ...x, notice: ARCHIVE_TEXT.readOnly }));
+  return ARCHIVE_TEXT.readOnly;
+}
+
+/** 占住 moving 标记后改名落盘，改完应用标题并再保存一次。 */
+async function renameLocked(
+  store: SessionStore,
+  ports: SessionPorts,
+  flush: (key: string) => Promise<void>,
+  apply: (key: string, change: BoardChange) => EditResult | null,
+  movedTo: (from: string, to: string) => void,
+  moving: Set<string>,
+  key: string,
+  title: string,
+): Promise<string | null> {
+  moving.add(key);
+  let outcome: SessionOutcome = { ok: false, error: "重命名失败" };
+  try {
+    outcome = await performRename(store, ports, flush, movedTo, key, title);
+  } finally {
+    moving.delete(key);
+  }
+  if (!outcome.ok) return outcome.error;
+  apply(key, { kind: "title", title });
+  await flush(key);
+  return null;
 }
 
 /** 改标题：文件名由标题派生，重名加 (2)，连同 .bak 一起改名。 */
@@ -353,24 +458,28 @@ export async function renameBoardSession(
   rawTitle: string,
 ): Promise<string | null> {
   const session = store.sessionOf(key);
-  if (!session || session.status !== "ok") return "画板无法打开，不能重命名";
+  if (!isOkSession(session)) return "画板无法打开，不能重命名";
   if (moving.has(key)) return null;
-  const title = rawTitle.trim() || DEFAULT_BOARD_TITLE;
+  const title = normalizedTitle(rawTitle);
   if (title === session.board.title) return null;
-  if (readOnlyPath(session.path)) {
-    store.patch(key, (x) => ({ ...x, notice: ARCHIVE_TEXT.readOnly }));
-    return ARCHIVE_TEXT.readOnly;
-  }
-  moving.add(key);
-  let outcome: { ok: true } | { ok: false; error: string } = { ok: false, error: "重命名失败" };
-  try {
-    outcome = await performRename(store, ports, flush, movedTo, key, title);
-  } finally {
-    moving.delete(key);
-  }
-  if (!outcome.ok) return outcome.error;
-  apply(key, { kind: "title", title });
-  await flush(key);
+  if (readOnlyPath(session.path)) return refuseReadOnlyRename(store, key);
+  return renameLocked(store, ports, flush, apply, movedTo, moving, key, title);
+}
+
+/** 未打开画板（更新版本 / 损坏）不能改名的说明。 */
+function renameOpenError(opened: OpenFailure): string {
+  return opened.kind === "newer" ? `${newerVersionText(opened.version)}，不能重命名` : `画板文件已损坏，不能重命名：${opened.reason}`;
+}
+
+/** 未打开画板改名：安全读盘、校验版本、改标题、搬文件并写回。 */
+async function renameClosedBoard(store: SessionStore, ports: SessionPorts, path: string, title: string): Promise<string | null> {
+  const texts = await ports.board.read(path);
+  const opened = openBoard(texts.main, texts.bak);
+  if (opened.kind !== "ok") return renameOpenError(opened);
+  if (opened.board.title === title) return null;
+  const nextPath = await renamedPath(store, ports, path, title, "");
+  if (nextPath !== path) await ports.board.rename(path, nextPath, texts.version ?? undefined);
+  await ports.board.write(nextPath, serializeBoard({ ...opened.board, title }));
   return null;
 }
 
@@ -389,18 +498,8 @@ export async function renameBoardAtPath(
   const open = store.sessionsRef.current.find((s) => samePath(s.path, path));
   if (open) return renameBoardSession(store, ports, flush, apply, movedTo, readOnlyPath, moving, open.key, rawTitle);
   if (readOnlyPath(path)) return ARCHIVE_TEXT.readOnly;
-  const title = rawTitle.trim() || DEFAULT_BOARD_TITLE;
   try {
-    const texts = await ports.board.read(path);
-    const opened = openBoard(texts.main, texts.bak);
-    if (opened.kind !== "ok") {
-      return opened.kind === "newer" ? `画板格式版本 ${opened.version} 高于本应用，不能重命名` : `画板文件已损坏，不能重命名：${opened.reason}`;
-    }
-    if (opened.board.title === title) return null;
-    const nextPath = await renamedPath(store, ports, path, title, "");
-    if (nextPath !== path) await ports.board.rename(path, nextPath, texts.version ?? undefined);
-    await ports.board.write(nextPath, serializeBoard({ ...opened.board, title }));
-    return null;
+    return await renameClosedBoard(store, ports, path, normalizedTitle(rawTitle));
   } catch (e) {
     return `重命名失败：${errorText(e)}`;
   }
@@ -410,9 +509,14 @@ export async function renameBoardAtPath(
 export async function renamedPath(store: SessionStore, ports: SessionPorts, path: string, title: string, key: string): Promise<string> {
   const dir = dirname(path);
   const self = basename(path);
-  const onDisk = await ports.board.listNames(dir).catch(() => [] as string[]);
-  const openHere = store.sessionsRef.current.filter((x) => x.key !== key && samePath(dirname(x.path), dir)).map((x) => basename(x.path));
+  const onDisk = await namesOnDisk(ports, dir);
+  const openHere = openNamesIn(store, dir, key);
   return joinPath(dir, uniqueBoardFileName(title, [...onDisk, ...openHere], self));
+}
+
+/** 重新载入成功后的会话：新画板、空撤销栈、清掉保存失败的标记与提示。 */
+function reloadedSession(x: OkSession, board: Board, version: string | null): OkSession {
+  return { ...x, board, history: emptyHistory(), version, saveError: null, conflicted: false, missing: false, notice: null };
 }
 
 /** 冲突后由用户显式重新载入本机存储的画板；本页未保存的改动随之放弃（不做自动合并）。 */
@@ -424,18 +528,18 @@ export async function reloadBoardSession(
   key: string,
 ): Promise<void> {
   const session = store.sessionOf(key);
-  if (!session || session.status !== "ok") return;
+  if (!isOkSession(session)) return;
   try {
     const texts = await ports.board.read(session.path);
     const opened = openBoard(texts.main, texts.bak);
     if (opened.kind !== "ok") {
-      store.patch(key, (x) => ({ ...x, notice: `重新载入失败：${opened.kind === "newer" ? `画板格式版本 ${opened.version} 高于本应用` : opened.reason}` }));
+      noticePatch(store, key, `重新载入失败：${openFailureText(opened)}`);
       return;
     }
-    if (userRoot) opened.board = await restoreResultLayers({ readFile: ports.files.readFile }, userRoot, opened.board);
+    const board = userRoot ? await restoreResultLayers({ readFile: ports.files.readFile }, userRoot, opened.board) : opened.board;
     if (moving.has(key)) return;
-    store.patch(key, (x) => ({ ...x, board: opened.board, history: emptyHistory(), version: texts.version ?? null, saveError: null, conflicted: false, missing: false, notice: null }));
+    store.patch(key, (x) => reloadedSession(x, board, texts.version));
   } catch (e) {
-    store.patch(key, (x) => ({ ...x, notice: `重新载入失败：${errorText(e)}` }));
+    noticePatch(store, key, `重新载入失败：${errorText(e)}`);
   }
 }

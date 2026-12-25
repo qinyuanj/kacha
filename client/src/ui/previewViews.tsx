@@ -5,9 +5,9 @@ import { videoDurationLabel } from "../core/video";
 import type { ImageInfo } from "../shell/port";
 import type { RegionTarget, VideoPreviewMeta } from "./PreviewDialog";
 import {
-  alphaBadgeText, baseImageAlt, baseImagePath, exportOneLabel, isTargetEditable, layerName, layerOcrStyles,
-  layerOcrText, layerStyleOf, overRegionLimit, pickedLayerIndex, targetKeyOf, targetLabel,
-  type Rect01, type RegionMode,
+  alphaBadgeText, baseImageAlt, baseImagePath, canEditRegion, editToggleText, editToggleTitle, exportOneLabel, layerName,
+  layerOcrStyles, layerOcrText, layerStyleOf, overRegionLimit, pickedLayerIndex, previewRectClassName, previewRectStyle,
+  targetKeyOf, targetLabel, targetStatusBadge, targetTabClassName, type Rect01, type RegionMode,
 } from "./previewLogic";
 
 export interface PreviewLayer { record: LayerRecord; absPath: string }
@@ -50,61 +50,96 @@ function OutlineToggle({ checked, onChange }: { checked: boolean; onChange(show:
   );
 }
 
-export function PreviewHeader(props: {
+interface PreviewHeaderProps {
   title: string; editing: RegionTarget | null; activeTarget: RegionTarget | null; targets: RegionTarget[];
   regionMode: RegionMode; onRegionMode(mode: RegionMode): void;
   onToggleEdit(): void; onSelectTarget(target: RegionTarget): void;
   solo: number | null; showOutlines: boolean; onShowOutlines(show: boolean): void; outlineCount: number; onClose(): void;
+}
+
+function EditRegionBadge({ editing }: { editing: RegionTarget | null }) {
+  if (editing === null) return null;
+  return <span className="badge">编辑区域：{editing.label}</span>;
+}
+
+function SoloBadge({ solo }: { solo: number | null }) {
+  if (solo === null) return null;
+  return <span className="badge">单层：图层{solo + 1}</span>;
+}
+
+function EditOutlineControl({ visible, checked, onChange }: { visible: boolean; checked: boolean; onChange(show: boolean): void }) {
+  if (!visible) return null;
+  return <OutlineToggle checked={checked} onChange={onChange} />;
+}
+
+function EditRegionButton(props: {
+  editing: RegionTarget | null; activeTarget: RegionTarget | null; targets: RegionTarget[]; canEdit: boolean; onToggleEdit(): void;
 }) {
+  if (props.targets.length === 0) return null;
+  return (
+    <button
+      type="button"
+      className="primary preview-edit-toggle"
+      disabled={!props.canEdit}
+      title={editToggleTitle(props.canEdit, props.activeTarget)}
+      onClick={props.onToggleEdit}
+    >
+      {editToggleText(props.editing)}
+    </button>
+  );
+}
+
+function PreviewHeaderBar(props: PreviewHeaderProps) {
   const { editing, activeTarget, targets, regionMode, solo, showOutlines, outlineCount } = props;
-  const showOutlineControl = outlineCount > 0 && !editing;
-  const canEdit = editing !== null || (activeTarget !== null && isTargetEditable(activeTarget)) || targets.some(isTargetEditable);
-  const activeKey = activeTarget ? targetKeyOf(activeTarget) : null;
+  const canEdit = canEditRegion(editing, activeTarget, targets);
+  return (
+    <div className="modal-head">
+      <h2>{props.title}</h2>
+      <EditRegionBadge editing={editing} />
+      {editing?.coordinateAvailable && <RegionModeSelect value={regionMode} onChange={props.onRegionMode} />}
+      <SoloBadge solo={solo} />
+      <EditOutlineControl visible={outlineCount > 0 && !editing} checked={showOutlines} onChange={props.onShowOutlines} />
+      <EditRegionButton editing={editing} activeTarget={activeTarget} targets={targets} canEdit={canEdit} onToggleEdit={props.onToggleEdit} />
+      <button className="link" onClick={props.onClose}>关闭</button>
+    </div>
+  );
+}
+
+function TargetTab({ target, active, onSelect }: { target: RegionTarget; active: boolean; onSelect(target: RegionTarget): void }) {
+  const status = target.status ?? "editable";
+  const badge = targetStatusBadge(status);
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={active}
+      className={targetTabClassName(active, status)}
+      title={target.disabledReason ?? targetLabel(target)}
+      onClick={() => onSelect(target)}
+    >
+      <span>{targetLabel(target)}</span>
+      {badge && <span className="preview-target-badge">{badge}</span>}
+    </button>
+  );
+}
+
+function TargetTabs(props: { targets: RegionTarget[]; activeKey: string | null; onSelectTarget(target: RegionTarget): void }) {
+  if (props.targets.length <= 1) return null;
+  return (
+    <div className="preview-target-bar" role="tablist" aria-label="下游任务切换">
+      {props.targets.map((t) => (
+        <TargetTab key={targetKeyOf(t)} target={t} active={targetKeyOf(t) === props.activeKey} onSelect={props.onSelectTarget} />
+      ))}
+    </div>
+  );
+}
+
+export function PreviewHeader(props: PreviewHeaderProps) {
+  const activeKey = props.activeTarget ? targetKeyOf(props.activeTarget) : null;
   return (
     <>
-      <div className="modal-head">
-        <h2>{props.title}</h2>
-        {editing && <span className="badge">编辑区域：{editing.label}</span>}
-        {editing?.coordinateAvailable && <RegionModeSelect value={regionMode} onChange={props.onRegionMode} />}
-        {solo !== null && <span className="badge">单层：图层{solo + 1}</span>}
-        {showOutlineControl && <OutlineToggle checked={showOutlines} onChange={props.onShowOutlines} />}
-        {targets.length > 0 && (
-          <button
-            type="button"
-            className="primary preview-edit-toggle"
-            disabled={!canEdit}
-            title={!canEdit ? (activeTarget?.disabledReason ?? "当前目标不可编辑区域") : undefined}
-            onClick={props.onToggleEdit}
-          >
-            {editing ? "完成框选" : "开始框选区域"}
-          </button>
-        )}
-        <button className="link" onClick={props.onClose}>关闭</button>
-      </div>
-      {targets.length > 1 && (
-        <div className="preview-target-bar" role="tablist" aria-label="下游任务切换">
-          {targets.map((t) => {
-            const key = targetKeyOf(t);
-            const isActive = key === activeKey;
-            const status = t.status ?? "editable";
-            const badge = status === "locked" ? "已锁定" : status === "unsupported" ? "不支持" : null;
-            return (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                className={`preview-target-tab ${isActive ? "preview-target-tab-active" : ""} ${status !== "editable" ? "preview-target-tab-disabled" : ""}`}
-                title={t.disabledReason ?? targetLabel(t)}
-                onClick={() => props.onSelectTarget(t)}
-              >
-                <span>{targetLabel(t)}</span>
-                {badge && <span className="preview-target-badge">{badge}</span>}
-              </button>
-            );
-          })}
-        </div>
-      )}
+      <PreviewHeaderBar {...props} />
+      <TargetTabs targets={props.targets} activeKey={activeKey} onSelectTarget={props.onSelectTarget} />
     </>
   );
 }
@@ -148,9 +183,9 @@ function PreviewOutlines({ outlines }: { outlines: Rect01[] }) {
 function PreviewRect({ rect: r, index: i, selected, editing, regionMode, stashed, first }: { rect: Rect01; index: number; selected: boolean; editing: boolean; regionMode: RegionMode; stashed: boolean; first: number }) {
   return (
     <div
-      className={`preview-rect ${editing && selected ? "preview-rect-selected" : ""} ${!editing ? "preview-rect-readonly" : ""} ${stashed ? "preview-rect-stashed" : ""}`}
+      className={previewRectClassName(editing, selected, stashed)}
       data-rect-index={editing ? i : undefined}
-      style={{ left: `${r[0] * 100}%`, top: `${r[1] * 100}%`, width: `${(r[2] - r[0]) * 100}%`, height: `${(r[3] - r[1]) * 100}%`, background: stashed ? "transparent" : regionMode === "overlay" ? regionCss(first + i, editing ? 0.5 : 0.3) : "transparent", borderColor: regionCss(first + i, 0.9) }}
+      style={previewRectStyle(r, regionMode, editing, stashed, first + i)}
     >
       <span className="preview-rect-label" style={{ background: regionCss(first + i, 0.9) }}>区域{first + i + 1}</span>
       {editing && selected && CORNERS.map((c) => <span key={c} className={`preview-handle preview-handle-${c}`} data-rect-index={i} data-corner={c} />)}
