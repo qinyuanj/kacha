@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 from urllib.parse import urlsplit
@@ -84,7 +85,8 @@ def format_checksums(files: dict[str, bytes]) -> bytes:
 class FakeGitea:
     """内存 ReleaseApi 替身：记录每一次远端读/写操作及 draft/prerelease 状态。"""
 
-    def __init__(self):
+    def __init__(self, base_url: str = BASE_URL, owner_repo: str = REPO):
+        self._lock_scope = (base_url, owner_repo)
         self.releases: dict[str, dict] = {}
         self.assets: dict[int, dict[int, dict]] = {}
         self.blobs: dict[str, bytes] = {}
@@ -96,7 +98,13 @@ class FakeGitea:
         self.corrupt_download_filename: str | None = None
         self.fail_tag_query: bool = False
 
+    @property
+    def lock_scope(self) -> tuple[str, str]:
+        """与 GiteaClient 同形：锁作用域取自本替身实际目标。"""
+        return self._lock_scope
+
     def factory(self, base_url, token, owner_repo):
+        self._lock_scope = (base_url, owner_repo)
         self.calls.append(("factory", base_url, token, owner_repo))
         return self
 
@@ -194,6 +202,7 @@ class RepoFixture(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        self.lock_namespace = f"test-{uuid.uuid4().hex}"
         self.release_dir = self.root / "release"
         self.release_dir.mkdir()
         (self.root / "mygo.config.ts").write_text('export default {\n  version: "1.5.0",\n};\n', encoding="utf-8")
@@ -246,6 +255,7 @@ class FiveAssetPreflightGateTest(RepoFixture):
                     ["--release-dir", str(self.release_dir), "--base-url", BASE_URL, "--repo", REPO],
                     repo_root=self.root,
                     client_factory=self.gitea.factory,
+                    _lock_namespace=self.lock_namespace,
                 )
             except SystemExit as error:
                 result = str(error)
@@ -269,7 +279,7 @@ class FiveAssetPreflightGateTest(RepoFixture):
                 # 直接调用 publish 也必须在任何 api 方法调用前拒绝。
                 fake_api = FakeGitea()
                 with self.assertRaises(SystemExit) as caught:
-                    publish_release.publish(fake_api, bad_version, "body", {})
+                    publish_release.publish(fake_api, bad_version, "body", {}, _lock_namespace=self.lock_namespace)
                 self.assertIn("正式版本号必须", str(caught.exception))
                 self.assertEqual(fake_api.calls, [])
 
@@ -350,6 +360,7 @@ class FiveAssetPreflightGateTest(RepoFixture):
                     ["--release-dir", str(self.release_dir), "--base-url", BASE_URL, "--repo", REPO],
                     repo_root=self.root,
                     client_factory=gitea.factory,
+                    _lock_namespace=self.lock_namespace,
                 )
         self.assertIn("SHA256SUMS", str(caught.exception))
         self.assertEqual(gitea.calls, [])
@@ -402,6 +413,7 @@ class AtomicDraftPublishAndRecoveryTest(RepoFixture):
                     ["--release-dir", str(self.release_dir), "--base-url", BASE_URL, "--repo", REPO],
                     repo_root=self.root,
                     client_factory=self.gitea.factory,
+                    _lock_namespace=self.lock_namespace,
                 )
             except SystemExit as error:
                 result = str(error)
@@ -579,6 +591,7 @@ class DefaultReleaseDirTest(RepoFixture):
                     ["--base-url", BASE_URL, "--repo", REPO],
                     repo_root=self.root,
                     client_factory=self.gitea.factory,
+                    _lock_namespace=self.lock_namespace,
                 )
             except SystemExit as error:
                 return str(error)
@@ -599,42 +612,126 @@ class DefaultReleaseDirTest(RepoFixture):
 class PublishProcessLockTest(RepoFixture):
     """AC5 / Standards：同一 (origin, repo, tag) 的本机跨进程发布排他锁。"""
 
-    _CHILD_HOLDER_CODE = "\n".join([
+    _CHILD_REAL_MAIN_CODE = "\n".join([
+        "import contextlib",
+        "import io",
+        "import os",
         "import sys",
         "from pathlib import Path",
+        "from unittest import mock",
         "sys.path.insert(0, sys.argv[1])",
         "import publish_release",
-        "origin, repo, version, lock_dir = sys.argv[2], sys.argv[3], sys.argv[4], Path(sys.argv[5])",
-        "snapshot = {'archive.bin': b'x', publish_release.DESCRIPTOR: b'desc'}",
-        "class BlockingApi:",
+        "import release_gate",
+        "repo_root, release_dir, base_url, repo = Path(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]",
+        "os.environ['GITEA_TOKEN'] = 'synthetic-lock-token'",
+        "with mock.patch.object(release_gate, 'verify_release_signatures', lambda *a, **k: None):",
+        "    with contextlib.redirect_stdout(io.StringIO()):",
+        "        try:",
+        "            rc = publish_release.main(",
+        "                ['--release-dir', release_dir, '--base-url', base_url, '--repo', repo],",
+        "                repo_root=repo_root,",
+        "            )",
+        "        except SystemExit as err:",
+        "            print(str(err), file=sys.stderr, flush=True)",
+        "            raise SystemExit(1)",
+        "raise SystemExit(rc)",
+    ])
+
+    _CHILD_STUB_MAIN_CODE = "\n".join([
+        "import contextlib",
+        "import io",
+        "import os",
+        "import sys",
+        "from pathlib import Path",
+        "from unittest import mock",
+        "sys.path.insert(0, sys.argv[1])",
+        "import publish_release",
+        "import release_gate",
+        "repo_root, release_dir, base_url, repo, mode = Path(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6]",
+        "os.environ['GITEA_TOKEN'] = 'synthetic-lock-token'",
+        "calls = []",
+        "class StubApi:",
+        "    def __init__(self, b, t, r):",
+        "        self._lock_scope = (b, r)",
+        "        self._assets = {}",
+        "    @property",
+        "    def lock_scope(self):",
+        "        return self._lock_scope",
         "    def release_for_tag(self, tag):",
-        "        print('ENTERED', flush=True)",
-        "        sys.stdin.readline()",
+        "        calls.append(('release_for_tag', tag))",
+        "        if mode == 'hold':",
+        "            print('ENTERED', file=sys.__stdout__, flush=True)",
+        "            sys.stdin.readline()",
         "        return None",
         "    def tag_exists(self, tag):",
+        "        calls.append(('tag_exists', tag))",
         "        return False",
         "    def create_release(self, tag, name, body, *, draft=True, prerelease=False):",
+        "        calls.append(('create_release', tag))",
         "        return {'id': 101}",
         "    def upload_asset(self, release_id, filename, data):",
-        "        pass",
+        "        calls.append(('upload_asset', filename))",
+        "        self._assets[filename] = data",
         "    def list_assets(self, release_id):",
-        "        return [{'name': n, 'browser_download_url': 'http://stub/' + n} for n in snapshot]",
+        "        calls.append(('list_assets', release_id))",
+        "        return [{'name': n, 'browser_download_url': 'http://stub.invalid/' + n} for n in self._assets]",
         "    def download_asset(self, url):",
-        "        return snapshot[url.rsplit('/', 1)[-1]]",
+        "        calls.append(('download_asset', url))",
+        "        return self._assets[url.rsplit('/', 1)[-1]]",
         "    def update_release(self, release_id, name, body, *, draft=None, prerelease=None):",
-        "        pass",
-        "publish_release.publish(",
-        "    BlockingApi(), version, 'body', snapshot,",
-        "    lock_scope=(origin, repo), lock_dir=lock_dir,",
-        ")",
-        "print('FINISHED', flush=True)",
+        "        calls.append(('update_release', release_id, draft, prerelease))",
+        "with mock.patch.object(release_gate, 'verify_release_signatures', lambda *a, **k: None):",
+        "    with contextlib.redirect_stdout(io.StringIO()):",
+        "        try:",
+        "            rc = publish_release.main(",
+        "                ['--release-dir', release_dir, '--base-url', base_url, '--repo', repo],",
+        "                repo_root=repo_root,",
+        "                client_factory=StubApi,",
+        "            )",
+        "        except SystemExit as err:",
+        "            print(f'CALLS={len(calls)}', file=sys.stderr)",
+        "            print(str(err), file=sys.stderr, flush=True)",
+        "            raise SystemExit(1)",
+        "print(f'FINISHED CALLS={len(calls)}', flush=True)",
+        "raise SystemExit(rc)",
     ])
 
     def setUp(self):
         super().setUp()
         self.signature_ok.start()
         self.addCleanup(self.signature_ok.stop)
-        self.lock_dir = self.root / "locks"
+
+    def _make_isolated_env(self, label: str) -> dict[str, str]:
+        """为每个子进程构造完全独立的 TEMP/TMP/TMPDIR，验证默认锁不取自进程临时目录。"""
+        tmp_dir = self.root / f"proc-tmp-{label}"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        for key in ("TEMP", "TMP", "TMPDIR"):
+            env[key] = str(tmp_dir)
+        return env
+
+    def _prepare_repo_for_version(self, label: str, version: str) -> tuple[Path, Path]:
+        repo_root = self.root / f"repo-{label}"
+        release_dir = repo_root / "release"
+        release_dir.mkdir(parents=True)
+        (repo_root / "mygo.config.ts").write_text(f'export default {{\n  version: "{version}",\n}};\n', encoding="utf-8")
+        changelog = repo_root / "docs" / "release"
+        changelog.mkdir(parents=True)
+        (changelog / "changelog.md").write_text(f"# {version}\n\n## 改进\n\n- 一条。\n", encoding="utf-8")
+        archive = f"kacha-{version}-windows-amd64.tar.gz"
+        installer = f"kacha-setup-{version}-amd64.exe"
+        installer_sig = installer + ".sig"
+        manifest = descriptor(version=version, url=f"https://updates.kacha.invalid/updates/{archive}")
+        files = {
+            archive: ARCHIVE_BYTES,
+            installer: INSTALLER_BYTES,
+            installer_sig: (SIGNATURE + "\n").encode("utf-8"),
+            DESCRIPTOR: (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+        }
+        for name, data in files.items():
+            (release_dir / name).write_bytes(data)
+        (release_dir / CHECKSUMS).write_bytes(format_checksums(files))
+        return repo_root, release_dir
 
     @staticmethod
     def _readline_timeout(stream, timeout: float = 20.0) -> str:
@@ -650,58 +747,60 @@ class PublishProcessLockTest(RepoFixture):
             raise AssertionError("子进程未在预期时间内输出 ENTERED")
         return lines[0]
 
-    def _start_child_holding_publish(self, version: str = VERSION) -> subprocess.Popen:
+    def _cleanup_proc(self, proc: subprocess.Popen) -> None:
+        if proc.poll() is None:
+            try:
+                if proc.stdin is not None:
+                    proc.stdin.write("abort\n")
+                    proc.stdin.flush()
+            except (OSError, ValueError):
+                pass
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None:
+                stream.close()
+
+    def _run_stub_main_child(
+        self,
+        *,
+        label: str,
+        base_url: str,
+        repo: str,
+        mode: str,
+        repo_root: Path | None = None,
+        release_dir: Path | None = None,
+    ) -> subprocess.Popen:
         pkg_dir = str(Path(publish_release.__file__).resolve().parent)
         proc = subprocess.Popen(
             [
                 sys.executable,
                 "-c",
-                self._CHILD_HOLDER_CODE,
+                self._CHILD_STUB_MAIN_CODE,
                 pkg_dir,
-                BASE_URL,
-                REPO,
-                version,
-                str(self.lock_dir),
+                str(self.root if repo_root is None else repo_root),
+                str(self.release_dir if release_dir is None else release_dir),
+                base_url,
+                repo,
+                mode,
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
+            env=self._make_isolated_env(label),
         )
-
-        def cleanup():
-            if proc.poll() is None:
-                try:
-                    if proc.stdin is not None:
-                        proc.stdin.write("abort\n")
-                        proc.stdin.flush()
-                except (OSError, ValueError):
-                    pass
-                try:
-                    proc.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=10)
-            for stream in (proc.stdin, proc.stdout, proc.stderr):
-                if stream is not None:
-                    stream.close()
-
-        self.addCleanup(cleanup)
-        first = self._readline_timeout(proc.stdout)
-        if first.strip() != "ENTERED":
-            detail = proc.stderr.read() if proc.stderr else ""
-            raise AssertionError(f"子进程未进入持锁发布：{first!r} stderr={detail}")
+        self.addCleanup(self._cleanup_proc, proc)
+        if mode == "hold":
+            first = self._readline_timeout(proc.stdout)
+            if first.strip() != "ENTERED":
+                detail = proc.stderr.read() if proc.stderr else ""
+                raise AssertionError(f"子进程未进入持锁发布：{first!r} stderr={detail}")
         return proc
-
-    def _release_child(self, proc: subprocess.Popen) -> str:
-        assert proc.stdin is not None and proc.stdout is not None
-        proc.stdin.write("release\n")
-        proc.stdin.flush()
-        rest = proc.stdout.read()
-        self.assertEqual(proc.wait(timeout=20), 0, f"子进程持锁发布应正常完成，剩余输出：{rest}")
-        self.assertIn("FINISHED", rest)
-        return rest
 
     def run_main_with_gitea(self, gitea: FakeGitea):
         env = dict(os.environ)
@@ -715,69 +814,378 @@ class PublishProcessLockTest(RepoFixture):
                     ["--release-dir", str(self.release_dir), "--base-url", BASE_URL, "--repo", REPO],
                     repo_root=self.root,
                     client_factory=gitea.factory,
-                    lock_dir=self.lock_dir,
+                    _lock_namespace=self.lock_namespace,
                 )
             except SystemExit as error:
                 return str(error)
 
-    def test_cross_process_lock_blocks_same_tag_with_zero_remote_calls(self):
-        self.write_five_assets()
-        child = self._start_child_holding_publish()
+    def test_default_cross_process_lock_blocks_equivalent_origins_across_distinct_temp_dirs_via_real_http_main(self):
+        # 公共入口回归：不传 _lock_namespace，穿过真正的默认跨进程锁；两进程使用不同 TEMP/TMP/TMPDIR
+        # 与等价 origin（带前导零端口与 repo 大小写/首尾斜杠差异），经真实 GiteaClient + 纯本地 HTTP 桩验证。
+        repo_150, dir_150 = self._prepare_repo_for_version("v150", VERSION)
+        repo_151, dir_151 = self._prepare_repo_for_version("v151", "1.5.1")
+        lock = threading.Lock()
+        v150_entered = threading.Event()
+        v150_allow_finish = threading.Event()
+        v150_fail_first = [True]
+        requests_log: list[tuple[str, str]] = []
+        releases: dict[str, dict] = {}
+        assets: dict[int, list[dict]] = {}
+        blobs: dict[str, bytes] = {}
+        next_id = [1]
 
-        # 1. 主进程直接调用 publish 同一 (origin, repo, tag)：在首次远端 API 调用前失败。
-        direct_api = FakeGitea()
-        with self.assertRaises(SystemExit) as direct_err:
-            publish_release.publish(
-                direct_api,
+        class LocalGiteaStub(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def _read_body(self) -> bytes:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                return self.rfile.read(length) if length > 0 else b""
+
+            def _send_json(self, status: int, obj: object) -> None:
+                raw = json.dumps(obj).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):  # noqa: N802
+                path = urlsplit(self.path).path
+                with lock:
+                    requests_log.append(("GET", path))
+                if path.lower().endswith(f"/releases/tags/{TAG}"):
+                    if v150_fail_first[0]:
+                        v150_entered.set()
+                        v150_allow_finish.wait(timeout=20)
+                        v150_fail_first[0] = False
+                        self._send_json(500, {"message": "simulated transient failure"})
+                        return
+                    with lock:
+                        existing_rel = releases.get(TAG)
+                    if existing_rel is not None:
+                        self._send_json(200, existing_rel)
+                        return
+                    self._send_json(404, {"message": "not found"})
+                    return
+                if path.lower().endswith("/releases/tags/v1.5.1") or "/tags/" in path.lower():
+                    self._send_json(404, {"message": "not found"})
+                    return
+                if path.endswith("/assets"):
+                    rid = int(path.rsplit("/", 2)[-2])
+                    with lock:
+                        items = list(assets.get(rid, []))
+                    self._send_json(200, items)
+                    return
+                if path.startswith("/blobs/"):
+                    with lock:
+                        data = blobs[path]
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self):  # noqa: N802
+                path = urlsplit(self.path).path
+                body = self._read_body()
+                with lock:
+                    requests_log.append(("POST", path))
+                if path.endswith("/releases"):
+                    payload = json.loads(body.decode("utf-8"))
+                    with lock:
+                        rid = next_id[0]
+                        next_id[0] += 1
+                        rel = {"id": rid, **payload}
+                        releases[payload["tag_name"]] = rel
+                        assets[rid] = []
+                    self._send_json(201, rel)
+                    return
+                if path.endswith("/assets"):
+                    rid = int(path.rsplit("/", 2)[-2])
+                    # 从 multipart 中提取 filename 与载荷字节
+                    header_part, rest = body.split(b"\r\n\r\n", 1)
+                    content = rest.rsplit(b"\r\n--", 1)[0]
+                    marker = b'filename="'
+                    start = header_part.index(marker) + len(marker)
+                    filename = header_part[start : header_part.index(b'"', start)].decode("utf-8")
+                    blob_path = f"/blobs/{rid}/{filename}"
+                    with lock:
+                        blobs[blob_path] = content
+                        assets[rid].append({
+                            "id": len(assets[rid]) + 1,
+                            "name": filename,
+                            "browser_download_url": f"http://127.0.0.1:{server.server_port}{blob_path}",
+                        })
+                    self._send_json(201, {"name": filename})
+                    return
+                self.send_response(500)
+                self.end_headers()
+
+            def do_PATCH(self):  # noqa: N802
+                path = urlsplit(self.path).path
+                body = self._read_body()
+                payload = json.loads(body.decode("utf-8"))
+                with lock:
+                    requests_log.append(("PATCH", path))
+                    rid = int(path.rsplit("/", 1)[-1])
+                    for rel in releases.values():
+                        if rel["id"] == rid:
+                            rel.update(payload)
+                self._send_json(200, payload)
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), LocalGiteaStub)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(v150_allow_finish.set)
+
+        pkg_dir = str(Path(publish_release.__file__).resolve().parent)
+        port = server.server_port
+        canonical_base = f"http://127.0.0.1:{port}"
+        equivalent_base = f"http://127.0.0.1:0{port}/"
+
+        # 1. 子进程 1 持默认锁进入远端 GET（使用独立 TEMP/TMP/TMPDIR A）。
+        holder = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                self._CHILD_REAL_MAIN_CODE,
+                pkg_dir,
+                str(repo_150),
+                str(dir_150),
+                canonical_base,
+                "QinYuanJ/Kacha-CD/",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            env=self._make_isolated_env("http-holder"),
+        )
+        self.addCleanup(self._cleanup_proc, holder)
+        self.assertTrue(v150_entered.wait(timeout=20), "子进程 1 未在超时内持锁进入远端查询")
+
+        # 2. 子进程 2 使用完全不同的 TEMP/TMP/TMPDIR B + 等价前导零端口与 repo 大小写差异：零远端请求立即失败。
+        with lock:
+            count_before = len(requests_log)
+        rival = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                self._CHILD_REAL_MAIN_CODE,
+                pkg_dir,
+                str(repo_150),
+                str(dir_150),
+                equivalent_base,
+                "/qinyuanj/kacha-cd",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=self._make_isolated_env("http-rival"),
+            timeout=20,
+        )
+        with lock:
+            requests_during_rival = requests_log[count_before:]
+        self.assertNotEqual(rival.returncode, 0, f"等价 origin 跨进程同标签必须被默认锁拒绝，stderr={rival.stderr}")
+        self.assertIn("发布进程", rival.stderr)
+        self.assertEqual(requests_during_rival, [], f"锁冲突时绝不能产生任何远端 HTTP 请求：{requests_during_rival}")
+
+        # 3. 子进程 1 仍持有 v1.5.0 默认锁期间，不同 tag（v1.5.1）使用等价 origin 与另一 TEMP 目录可独立发布成功。
+        other_tag = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                self._CHILD_REAL_MAIN_CODE,
+                pkg_dir,
+                str(repo_151),
+                str(dir_151),
+                equivalent_base,
+                "qinyuanj/kacha-cd",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=self._make_isolated_env("http-other-tag"),
+            timeout=20,
+        )
+        self.assertEqual(other_tag.returncode, 0, f"异标签应独立放行，stderr={other_tag.stderr}")
+        self.assertFalse(releases["v1.5.1"]["draft"])
+
+        # 4. 放行子进程 1 让其遇 HTTP 500 异常退出：默认锁必须自动释放，后续进程可正常获取并完成发布。
+        v150_allow_finish.set()
+        holder_rc = holder.wait(timeout=20)
+        self.assertNotEqual(holder_rc, 0, "子进程 1 遇到模拟 HTTP 500 应非零退出")
+
+        after = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                self._CHILD_REAL_MAIN_CODE,
+                pkg_dir,
+                str(repo_150),
+                str(dir_150),
+                equivalent_base,
+                "qinyuanj/kacha-cd",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=self._make_isolated_env("http-after"),
+            timeout=20,
+        )
+        self.assertEqual(after.returncode, 0, f"异常退出释放默认锁后应能重新发布，stderr={after.stderr}")
+        self.assertFalse(releases[TAG]["draft"])
+
+        # 5. 验证正常完成同样释放默认锁：再次调用不再报锁冲突，而是进入远端检查并按「已是正式发布」拒绝。
+        post_publish = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                self._CHILD_REAL_MAIN_CODE,
+                pkg_dir,
+                str(repo_150),
+                str(dir_150),
+                canonical_base,
+                "qinyuanj/kacha-cd",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=self._make_isolated_env("http-post-publish"),
+            timeout=20,
+        )
+        self.assertNotEqual(post_publish.returncode, 0)
+        self.assertNotIn("发布进程", post_publish.stderr, "正常退出后默认锁必须已释放，不应残留锁冲突")
+        self.assertIn("已是正式发布", post_publish.stderr)
+
+    def test_default_cross_process_lock_normalizes_default_ports_and_recovers_after_crash(self):
+        # 公共入口回归：穿过默认锁机制，验证隐式/显式默认端口及前导零（http://host vs :80 vs :080/）
+        # 在不同 TEMP/TMP/TMPDIR 进程间互斥，且持锁进程被强杀后内核自动清理、下一进程可正常接管。
+        self.write_five_assets()
+        host = f"lock-{uuid.uuid4().hex[:12]}.invalid"
+        holder = self._run_stub_main_child(
+            label="default-port-holder",
+            base_url=f"http://{host}",
+            repo="qinyuanj/kacha-cd",
+            mode="hold",
+        )
+
+        for idx, equiv_url in enumerate((f"http://{host.upper()}:80", f"http://{host}:080/", f"http://{host}:")):
+            with self.subTest(equiv_url=equiv_url):
+                rival = self._run_stub_main_child(
+                    label=f"default-port-rival-{idx}",
+                    base_url=equiv_url,
+                    repo="/QinYuanJ/Kacha-CD/",
+                    mode="run",
+                )
+                stdout, stderr = rival.communicate(timeout=20)
+                self.assertNotEqual(rival.returncode, 0, f"{equiv_url} 必须命中同一默认锁，stdout={stdout}")
+                self.assertIn("发布进程", stderr)
+                self.assertIn("CALLS=0", stderr, f"锁冲突时必须零远端 API 调用，实际 stderr={stderr}")
+
+        # 强杀持锁进程（模拟崩溃未跑 finally）：内核自动清理锁，不同 TEMP 目录的下一进程立即成功。
+        holder.kill()
+        holder.wait(timeout=15)
+
+        recovered = self._run_stub_main_child(
+            label="default-port-recovered",
+            base_url=f"http://{host}:080/",
+            repo="qinyuanj/kacha-cd",
+            mode="run",
+        )
+        stdout, stderr = recovered.communicate(timeout=20)
+        self.assertEqual(recovered.returncode, 0, f"持锁进程崩溃后默认锁应自动恢复，stderr={stderr}")
+        self.assertIn("FINISHED", stdout)
+
+    def test_origin_normalization_client_lock_scope_and_in_process_reentry(self):
+        # 复用 _origin_of 归一 scheme/host/numeric port（含默认端口显式/隐式、前导零与 IPv6）。
+        http_equivalents = (
+            "http://gitea.test",
+            "http://gitea.test:80",
+            "http://GITEA.TEST:080/",
+            "http://gitea.test:00080/api",
+            "http://gitea.test:",
+        )
+        http_keys = {publish_release.publish_lock_key(url, "QinYuanJ/Kacha-CD/", TAG) for url in http_equivalents}
+        self.assertEqual(len(http_keys), 1, f"等价 HTTP origin 必须归一为同一锁键：{http_keys}")
+
+        https_keys = {
+            publish_release.publish_lock_key(url, "qinyuanj/kacha-cd", TAG)
+            for url in ("https://gitea.test", "https://gitea.test:443", "https://GITEA.TEST:0443/")
+        }
+        self.assertEqual(len(https_keys), 1, f"等价 HTTPS origin 必须归一为同一锁键：{https_keys}")
+
+        port3000_keys = {
+            publish_release.publish_lock_key(url, "qinyuanj/kacha-cd", TAG)
+            for url in ("http://lzxsvn:3000", "http://LZXSVN:03000/")
+        }
+        self.assertEqual(len(port3000_keys), 1)
+
+        ipv6_keys = {
+            publish_release.publish_lock_key(url, "qinyuanj/kacha-cd", TAG)
+            for url in ("http://[::1]", "http://[::1]:80", "http://[::1]:080/")
+        }
+        self.assertEqual(len(ipv6_keys), 1)
+
+        self.assertNotEqual(next(iter(http_keys)), next(iter(https_keys)))
+        self.assertNotEqual(next(iter(http_keys)), next(iter(port3000_keys)))
+
+        for bad_url in (
+            "http://gitea.test:99999",
+            "http://gitea.test:0",
+            "http://gitea.test:00000",
+            "ftp://gitea.test",
+            "ftp://gitea.test:80",
+            "gitea.test",
+            "http://",
+        ):
+            with self.subTest(bad_url=bad_url), self.assertRaises(SystemExit):
+                publish_release.publish_lock_key(bad_url, REPO, TAG)
+            with self.subTest(client_bad_url=bad_url), self.assertRaises(publish_release.GiteaError):
+                publish_release.GiteaClient(bad_url, "tok", REPO)
+
+        # 真实 GiteaClient.lock_scope 严格取自网络目标，且 publish 不再接受可漂移的独立 lock_scope 参数。
+        client_a = publish_release.GiteaClient("http://gitea.test", "tok", "QinYuanJ/Kacha-CD/")
+        client_b = publish_release.GiteaClient("http://GITEA.TEST:080/", "tok", "/qinyuanj/kacha-cd")
+        self.assertEqual(client_a.lock_scope, client_b.lock_scope)
+        self.assertEqual(
+            publish_release.publish_lock_key(*client_a.lock_scope, TAG),
+            next(iter(http_keys)),
+        )
+        with self.assertRaises(TypeError):
+            publish_release.publish(  # type: ignore[call-arg]
+                FakeGitea(),
                 VERSION,
                 "body",
-                {DESCRIPTOR: b"desc", ARCHIVE: b"archive"},
-                lock_scope=(BASE_URL, REPO),
-                lock_dir=self.lock_dir,
+                {},
+                lock_scope=("http://other.invalid", "other/repo"),
             )
-        self.assertIn("发布进程", str(direct_err.exception))
-        self.assertEqual(direct_api.calls, [], "锁冲突时直接 publish 必须零远端 API 调用")
 
-        # 2. 主进程经 publish_release.main 发布同一 (origin, repo, tag)：零远端读/写请求失败退出。
-        main_gitea = FakeGitea()
-        main_result = self.run_main_with_gitea(main_gitea)
-        self.assertNotEqual(main_result, 0)
-        self.assertIn("发布进程", str(main_result))
-        remote_calls = [c for c in main_gitea.calls if c[0] != "factory"]
-        self.assertEqual(remote_calls, [], f"锁冲突时 main 必须零远端请求，实际：{remote_calls}")
+        class MissingScopeApi:
+            def release_for_tag(self, tag):
+                raise AssertionError("缺少 lock_scope 时不得发起远端调用")
 
-        # 3. 子进程仍持有 v1.5.0 锁时，发布不同 tag 不受阻塞。
-        other_tag_api = FakeGitea()
-        publish_release.publish(
-            other_tag_api,
-            "1.5.1",
-            "body",
-            {DESCRIPTOR: b"desc-151", ARCHIVE: b"archive-151"},
-            lock_scope=(BASE_URL, REPO),
-            lock_dir=self.lock_dir,
-        )
-        self.assertIn("v1.5.1", other_tag_api.releases)
-        self.assertFalse(other_tag_api.releases["v1.5.1"]["draft"])
+        with self.assertRaises(SystemExit):
+            publish_release.publish(MissingScopeApi(), VERSION, "body", {}, _lock_namespace=self.lock_namespace)
 
-        # 4. 子进程释放锁后，同一标签可正常再次获取并发布成功。
-        self._release_child(child)
-        after_gitea = FakeGitea()
-        self.assertEqual(self.run_main_with_gitea(after_gitea), 0)
-        self.assertFalse(after_gitea.releases[TAG]["draft"])
-
-    def test_in_process_lock_rejects_reentry_and_normalizes_scope(self):
-        key1 = publish_release.publish_lock_key("HTTP://GITEA.TEST/api", "QinYuanJ/Kacha-CD/", TAG)
-        key2 = publish_release.publish_lock_key("http://gitea.test", "qinyuanj/kacha-cd", TAG)
-        self.assertEqual(key1, key2, "origin 大小写与 repo 前后斜杠/大小写差异应规范化为同一锁键")
-        with publish_release.acquire_publish_lock(key1, lock_dir=self.lock_dir) as lock_path:
-            self.assertTrue(lock_path.is_file())
-            self.assertEqual(lock_path.parent, self.lock_dir)
-            self.assertTrue(lock_path.name.startswith("kacha-publish-"))
+        # 同进程重入拒绝 + 不同测试命名空间互不阻塞 + 异常退出后可重新获取。
+        key1 = next(iter(http_keys))
+        other_ns = f"test-{uuid.uuid4().hex}"
+        with publish_release.acquire_publish_lock(key1, _lock_namespace=self.lock_namespace) as lock_id:
+            self.assertTrue(lock_id)
             with self.assertRaises(SystemExit):
-                with publish_release.acquire_publish_lock(key2, lock_dir=self.lock_dir):
+                with publish_release.acquire_publish_lock(key1, _lock_namespace=self.lock_namespace):
                     pass
+            with publish_release.acquire_publish_lock(key1, _lock_namespace=other_ns):
+                pass
         # 退出上下文后同键可立即重入。
-        with publish_release.acquire_publish_lock(key2, lock_dir=self.lock_dir):
+        with publish_release.acquire_publish_lock(key1, _lock_namespace=self.lock_namespace):
             pass
 
     def test_concurrent_publish_during_promotion_never_deletes_promoted_assets(self):
@@ -810,8 +1218,7 @@ class PublishProcessLockTest(RepoFixture):
                     VERSION,
                     "concurrent-body",
                     expected,
-                    lock_scope=(BASE_URL, REPO),
-                    lock_dir=self.lock_dir,
+                    _lock_namespace=self.lock_namespace,
                 )
             except SystemExit as error:
                 inner_errors.append(str(error))
@@ -1054,6 +1461,7 @@ class GiteaClientTransportAndTagTest(unittest.TestCase):
                             publish_release.main(
                                 ["--release-dir", str(release_dir), "--base-url", base, "--repo", REPO],
                                 repo_root=root,
+                                _lock_namespace=f"test-{uuid.uuid4().hex}",
                             )
                 self.assertIn("状态不明", str(caught.exception))
                 if "204" in mode:
@@ -1122,6 +1530,11 @@ class GiteaClientTransportAndTagTest(unittest.TestCase):
             b'{"id":true}',
             b'{"id":"9"}',
             b'{"id":9.5}',
+            b'{"id":9,"id":10}',
+            b'{"id":9,"meta":{"x":1,"x":2}}',
+            b'{"id":9,"extra":NaN}',
+            b'{"id":9,"extra":Infinity}',
+            b'{"id":9,"extra":-Infinity}',
         ]
         list_bodies = [
             b"{}",
@@ -1131,6 +1544,9 @@ class GiteaClientTransportAndTagTest(unittest.TestCase):
             b"[null]",
             b'["asset"]',
             b'[{"name":"ok","id":1}, 2]',
+            b'[{"name":"ok","name":"other"}]',
+            b'[{"name":"ok","size":NaN}]',
+            b'[{"name":"ok","size":Infinity}]',
         ]
         next_body: list[bytes] = [b""]
 
@@ -1426,6 +1842,7 @@ class BuiltInKeyGateTest(RepoFixture):
                             ["--release-dir", str(self.release_dir), "--base-url", BASE_URL, "--repo", REPO],
                             repo_root=self.root,
                             client_factory=gitea.factory,
+                            _lock_namespace=self.lock_namespace,
                         )
                     except SystemExit as err:
                         res = str(err)
@@ -1488,6 +1905,7 @@ class BuiltInKeyGateTest(RepoFixture):
                     ["--release-dir", str(self.release_dir), "--base-url", BASE_URL, "--repo", REPO],
                     repo_root=self.root,
                     client_factory=gitea.factory,
+                    _lock_namespace=self.lock_namespace,
                 )
         self.assertIn("发布者签名", str(caught.exception))
         self.assertEqual(gitea.calls, [], "真实双验签失败时不得发起任何远端写操作")

@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import hashlib
 import json
 import os
+import socket
 import sys
-import tempfile
 import threading
 import urllib.error
 import urllib.parse
@@ -32,9 +33,10 @@ from typing import Protocol
 from urllib.parse import urlsplit
 
 if os.name == "nt":
-    import msvcrt
-else:
+    import ctypes
+elif not sys.platform.startswith("linux"):
     import fcntl
+    import pwd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -56,78 +58,188 @@ _REDIRECT_CODES = (301, 302, 303, 307, 308)
 _MAX_DOWNLOAD_REDIRECTS = 5
 _PUBLISH_LOCK_GUARD = threading.Lock()
 _PUBLISH_LOCKS_HELD: set[str] = set()
+_WIN32_WAIT_OBJECT_0 = 0x00000000
+_WIN32_WAIT_ABANDONED = 0x00000080
+_WIN32_WAIT_TIMEOUT = 0x00000102
+_WIN32_KERNEL32: object | None = None
 
 
 class GiteaError(RuntimeError):
     """Gitea API 或资产下载失败。"""
 
 
+def _origin_of(url: str) -> tuple[str, str, int | None]:
+    parts = urlsplit(url.strip())
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(f"不支持的协议 {scheme!r}，仅支持 http/https")
+    default_port = 443 if scheme == "https" else 80
+    port = parts.port if parts.port is not None else default_port
+    if port < 1 or port > 65535:
+        raise ValueError(f"端口超出有效范围：{port}")
+    return scheme, (parts.hostname or "").lower(), port
+
+
+def _format_origin(origin: tuple[str, str, int | None]) -> str:
+    scheme, host, port = origin
+    host_repr = f"[{host}]" if ":" in host else host
+    return f"{scheme}://{host_repr}:{port}" if port is not None else f"{scheme}://{host_repr}"
+
+
 def _normalized_origin(origin_or_base_url: str) -> str:
-    text = origin_or_base_url.strip()
-    parts = urlsplit(text)
-    if parts.scheme and parts.netloc:
-        return f"{parts.scheme.lower()}://{parts.netloc.lower()}"
-    return text.lower()
+    try:
+        origin = _origin_of(origin_or_base_url)
+    except ValueError as error:
+        raise SystemExit(f"发布目标地址端口无效（{origin_or_base_url!r}）：{error}") from error
+    scheme, host, _ = origin
+    if not scheme or not host:
+        raise SystemExit(f"发布目标地址缺少合法 scheme 或主机名：{origin_or_base_url!r}")
+    return _format_origin(origin)
 
 
 def publish_lock_key(origin_or_base_url: str, repo: str, tag: str) -> str:
-    """规范化 (origin, repo, tag) 为本机跨进程发布锁键。"""
-    return f"{_normalized_origin(origin_or_base_url)}\n{repo.strip('/').lower()}\n{tag}"
+    """规范化 (origin, repo, tag) 为本机跨进程发布锁键（复用 _origin_of 归一 scheme/host/numeric port）。"""
+    normalized_repo = repo.strip().strip("/").lower()
+    if not normalized_repo:
+        raise SystemExit(f"发布仓库名不能为空：{repo!r}")
+    return f"{_normalized_origin(origin_or_base_url)}\n{normalized_repo}\n{tag}"
+
+
+def _lock_digest(lock_key: str, namespace: str | None) -> str:
+    payload = lock_key if not namespace else f"{namespace}\0{lock_key}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+
+
+def _win32_kernel32():  # noqa: ANN202
+    global _WIN32_KERNEL32
+    with _PUBLISH_LOCK_GUARD:
+        if _WIN32_KERNEL32 is None:
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+            k32.CreateMutexW.restype = ctypes.c_void_p
+            k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            k32.WaitForSingleObject.restype = ctypes.c_uint32
+            k32.ReleaseMutex.argtypes = [ctypes.c_void_p]
+            k32.ReleaseMutex.restype = ctypes.c_bool
+            k32.CloseHandle.argtypes = [ctypes.c_void_p]
+            k32.CloseHandle.restype = ctypes.c_bool
+            _WIN32_KERNEL32 = k32
+        return _WIN32_KERNEL32
 
 
 @contextlib.contextmanager
-def acquire_publish_lock(lock_key: str, *, lock_dir: Path | None = None) -> Iterator[Path]:
-    """按 lock_key 持有本机跨进程排他锁；拿不到锁立即抛 SystemExit，绝不阻塞等待。
+def _acquire_win32_mutex(lock_key: str, digest: str) -> Iterator[str]:
+    """Windows 登录会话共享 Win32 Named Mutex：不读取 TEMP/TMP/TMPDIR，崩溃由内核自动清理。"""
+    k32 = _win32_kernel32()
+    mutex_name = f"Local\\kacha-publish-{digest}"
+    handle = k32.CreateMutexW(None, False, mutex_name)
+    if not handle:
+        err = ctypes.get_last_error()
+        raise SystemExit(f"创建本机发布锁失败（{mutex_name}，WinError {err}）；本次调用零远端请求")
+    owned = False
+    try:
+        wait_result = k32.WaitForSingleObject(handle, 0)
+        if wait_result in (_WIN32_WAIT_OBJECT_0, _WIN32_WAIT_ABANDONED):
+            owned = True
+        elif wait_result == _WIN32_WAIT_TIMEOUT:
+            raise SystemExit(
+                f"同一目标（{lock_key}）已有另一发布进程正在执行，拒绝并发发布；本次调用零远端请求（锁 {mutex_name}）"
+            )
+        else:
+            err = ctypes.get_last_error()
+            raise SystemExit(
+                f"获取本机发布锁失败（{mutex_name}，wait={wait_result}，WinError {err}）；本次调用零远端请求"
+            )
+        yield mutex_name
+    finally:
+        if owned:
+            k32.ReleaseMutex(handle)
+        k32.CloseHandle(handle)
 
-    Windows 用 msvcrt.locking(LK_NBLCK)（先确保文件至少 1 字节并 seek(0)），
-    POSIX/Linux 用 fcntl.flock(LOCK_EX | LOCK_NB)；同时用进程内 active key 集合防同进程重入。
-    默认锁文件位于系统临时目录 kacha-publish-locks/ 下，不写入仓库。
-    """
-    digest = hashlib.sha256(lock_key.encode("utf-8")).hexdigest()[:32]
-    base_dir = Path(tempfile.gettempdir()) / "kacha-publish-locks" if lock_dir is None else Path(lock_dir)
+
+@contextlib.contextmanager
+def _acquire_linux_abstract_socket(lock_key: str, digest: str) -> Iterator[str]:
+    """Linux 抽象 Unix Domain Socket：不依赖 TEMP/TMP/TMPDIR/HOME 或磁盘文件，进程退出内核自动回收。"""
+    abstract_name = f"kacha-publish-{digest}"
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        try:
+            sock.bind(b"\x00" + abstract_name.encode("ascii"))
+        except OSError as error:
+            if error.errno == errno.EADDRINUSE:
+                raise SystemExit(
+                    f"同一目标（{lock_key}）已有另一发布进程正在执行，拒绝并发发布；本次调用零远端请求（锁 @{abstract_name}）"
+                ) from error
+            raise SystemExit(f"获取本机发布锁失败（@{abstract_name}）：{error}；本次调用零远端请求") from error
+        yield f"@{abstract_name}"
+    finally:
+        sock.close()
+
+
+@contextlib.contextmanager
+def _acquire_posix_account_flock(lock_key: str, digest: str) -> Iterator[str]:
+    """非 Linux POSIX 回退：基于系统账号固定主目录（经 passwd 查询，忽略 TEMP/TMP/TMPDIR/HOME）的 flock。"""
+    pw_dir = pwd.getpwuid(os.getuid()).pw_dir
+    if not pw_dir:
+        raise SystemExit("无法确定当前系统账号的固定锁目录；本次调用零远端请求")
+    base_dir = Path(pw_dir) / ".kacha-publish-locks"
+    base_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock_path = base_dir / f"kacha-publish-{digest}.lock"
-
-    with _PUBLISH_LOCK_GUARD:
-        if lock_key in _PUBLISH_LOCKS_HELD:
-            raise SystemExit(f"本进程已有另一发布线程正在执行同一目标（{lock_key}），拒绝并发发布；本次调用零远端请求")
-        _PUBLISH_LOCKS_HELD.add(lock_key)
-
     fd: int | None = None
     locked = False
     try:
-        base_dir.mkdir(parents=True, exist_ok=True)
         fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
-        if os.fstat(fd).st_size == 0:
-            os.write(fd, b"\0")
-            os.fsync(fd)
-        os.lseek(fd, 0, os.SEEK_SET)
         try:
-            if os.name == "nt":
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-            else:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             locked = True
         except OSError as error:
-            raise SystemExit(
-                f"同一目标（{lock_key}）已有另一发布进程正在执行，拒绝并发发布；本次调用零远端请求（锁文件 {lock_path}）：{error}"
-            ) from error
-        yield lock_path
+            if error.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+                raise SystemExit(
+                    f"同一目标（{lock_key}）已有另一发布进程正在执行，拒绝并发发布；本次调用零远端请求（锁文件 {lock_path}）：{error}"
+                ) from error
+            raise SystemExit(f"获取本机发布锁失败（锁文件 {lock_path}）：{error}；本次调用零远端请求") from error
+        yield str(lock_path)
     finally:
-        try:
-            if fd is not None:
-                if locked:
-                    try:
-                        os.lseek(fd, 0, os.SEEK_SET)
-                        if os.name == "nt":
-                            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-                        else:
-                            fcntl.flock(fd, fcntl.LOCK_UN)
-                    except OSError:
-                        pass
-                os.close(fd)
-        finally:
-            with _PUBLISH_LOCK_GUARD:
-                _PUBLISH_LOCKS_HELD.discard(lock_key)
+        if fd is not None:
+            if locked:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            os.close(fd)
+
+
+@contextlib.contextmanager
+def acquire_publish_lock(lock_key: str, *, _lock_namespace: str | None = None) -> Iterator[str]:
+    """按 lock_key 持有本机跨进程排他锁；拿不到锁立即抛 SystemExit，绝不阻塞等待。
+
+    默认锁载体不取自进程临时目录（TEMP/TMP/TMPDIR）：
+    - Windows：当前 Windows 登录会话内的 Win32 Named Mutex（Local\\kacha-publish-<hash>）；
+    - Linux：当前主机 network namespace 内的 Abstract Unix Domain Socket（@kacha-publish-<hash>）；
+    - 其他 POSIX：当前系统账号固定主目录下的 .kacha-publish-locks/ 配合 fcntl.flock；
+    同时叠加进程内互斥与 active key 集合防止同进程重入。
+    _lock_namespace 仅限测试隔离边界使用，默认 None 始终走真实操作系统共享锁。
+    """
+    digest = _lock_digest(lock_key, _lock_namespace)
+    held_id = f"{os.name}:{sys.platform}:{digest}"
+
+    with _PUBLISH_LOCK_GUARD:
+        if held_id in _PUBLISH_LOCKS_HELD:
+            raise SystemExit(f"本进程已有另一发布线程正在执行同一目标（{lock_key}），拒绝并发发布；本次调用零远端请求")
+        _PUBLISH_LOCKS_HELD.add(held_id)
+
+    try:
+        if os.name == "nt":
+            backend = _acquire_win32_mutex(lock_key, digest)
+        elif sys.platform.startswith("linux"):
+            backend = _acquire_linux_abstract_socket(lock_key, digest)
+        else:
+            backend = _acquire_posix_account_flock(lock_key, digest)
+        with backend as lock_id:
+            yield lock_id
+    finally:
+        with _PUBLISH_LOCK_GUARD:
+            _PUBLISH_LOCKS_HELD.discard(held_id)
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -142,13 +254,9 @@ def _direct_opener() -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
 
 
-def _origin_of(url: str) -> tuple[str, str, int | None]:
-    parts = urlsplit(url)
-    default_port = 443 if parts.scheme.lower() == "https" else 80 if parts.scheme.lower() == "http" else None
-    return parts.scheme.lower(), (parts.hostname or "").lower(), parts.port if parts.port is not None else default_port
-
-
 class ReleaseApi(Protocol):
+    @property
+    def lock_scope(self) -> tuple[str, str]: ...
     def release_for_tag(self, tag: str) -> dict | None: ...
     def tag_exists(self, tag: str) -> bool: ...
     def create_release(
@@ -173,17 +281,24 @@ class GiteaClient:
     """Gitea Release API 薄封装；404 表示资源不存在，非 404 错误一律报错不猜测状态。"""
 
     def __init__(self, base_url: str, token: str, owner_repo: str) -> None:
-        self._base = base_url.rstrip("/")
-        self._origin = _origin_of(self._base)
-        self._owner_repo = owner_repo
-        self._api = f"{self._base}/api/v1/repos/{owner_repo}"
+        self._base = base_url.strip().rstrip("/")
+        try:
+            self._origin = _origin_of(self._base)
+        except ValueError as error:
+            raise GiteaError(f"Gitea 地址端口无效（{base_url!r}）：{error}") from error
+        if self._origin[0] not in ("http", "https") or not self._origin[1]:
+            raise GiteaError(f"Gitea 地址必须是合法的 http/https 地址：{base_url!r}")
+        self._owner_repo = owner_repo.strip().strip("/")
+        if not self._owner_repo:
+            raise GiteaError(f"Gitea 仓库名不能为空：{owner_repo!r}")
+        self._api = f"{self._base}/api/v1/repos/{self._owner_repo}"
         self._token = token
         self._api_opener = _direct_opener()
 
     @property
     def lock_scope(self) -> tuple[str, str]:
-        """本机发布锁作用域：(base_url, owner_repo)。"""
-        return self._base, self._owner_repo
+        """本机发布锁作用域：直接取自本客户端实际请求目标 (origin, owner_repo)，避免与网络目标漂移。"""
+        return _format_origin(self._origin), self._owner_repo.lower()
 
     def _request(
         self,
@@ -224,7 +339,7 @@ class GiteaClient:
             raise GiteaError(f"无法连接 Gitea（{self._api}{path}）：{error.reason}") from error
 
     @staticmethod
-    def _parse_json_object(raw: bytes, context: str) -> dict:
+    def _parse_json(raw: bytes, context: str) -> object:
         def unique_object(pairs: list[tuple[str, object]]) -> dict:
             obj: dict[str, object] = {}
             for key, value in pairs:
@@ -236,16 +351,20 @@ class GiteaClient:
         def reject_constant(value: str) -> object:
             raise ValueError(f"JSON 不允许非有限常量 {value}")
 
-        if not raw.strip():
-            raise GiteaError(f"Gitea 返回的{context}响应为空，状态不明")
         try:
-            parsed = json.loads(
+            return json.loads(
                 raw.decode("utf-8"),
                 object_pairs_hook=unique_object,
                 parse_constant=reject_constant,
             )
         except (UnicodeDecodeError, ValueError) as error:
-            raise GiteaError(f"Gitea 返回的{context}不是有效 JSON，状态不明：{error}") from error
+            raise GiteaError(f"Gitea 返回的{context}不是有效 JSON：{error}") from error
+
+    @classmethod
+    def _parse_json_object(cls, raw: bytes, context: str) -> dict:
+        if not raw.strip():
+            raise GiteaError(f"Gitea 返回的{context}响应为空，状态不明")
+        parsed = cls._parse_json(raw, f"{context}，状态不明")
         if not isinstance(parsed, dict):
             raise GiteaError(f"Gitea 返回的{context}不是 JSON 对象，状态不明")
         return parsed
@@ -254,10 +373,7 @@ class GiteaClient:
         status, body = self._request(method, path, **kwargs)  # type: ignore[arg-type]
         if not body:
             return status, {}
-        try:
-            return status, json.loads(body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            raise GiteaError(f"Gitea 响应不是有效 JSON（{method} {path}）：{error}") from error
+        return status, self._parse_json(body, f"{method} {path}")
 
     def release_for_tag(self, tag: str) -> dict | None:
         """按 tag 查询发行（含草稿）。
@@ -356,8 +472,13 @@ class GiteaClient:
             if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
                 raise GiteaError(f"拒绝非 http/https 的资产下载地址：{url!r}")
             headers: dict[str, str] = {}
-            if hop == 0 and _origin_of(current) == self._origin:
-                headers["Authorization"] = f"token {self._token}"
+            if hop == 0:
+                try:
+                    current_origin = _origin_of(current)
+                except ValueError as error:
+                    raise GiteaError(f"资产下载地址端口无效（{current!r}）：{error}") from error
+                if current_origin == self._origin:
+                    headers["Authorization"] = f"token {self._token}"
             request = urllib.request.Request(current, method="GET", headers=headers)
             try:
                 with self._api_opener.open(request, timeout=300) as response:
@@ -427,26 +548,26 @@ def verify_remote_assets(api: ReleaseApi, release_id: int, expected: Mapping[str
             raise SystemExit(f"远端草稿附件 {name} 读回哈希与本地文件不一致；拒绝翻正（保持 draft）")
 
 
+def _resolve_lock_scope(api: ReleaseApi) -> tuple[str, str]:
+    scope = getattr(api, "lock_scope", None)
+    if isinstance(scope, tuple) and len(scope) == 2 and all(isinstance(part, str) and part.strip() for part in scope):
+        return scope[0], scope[1]
+    raise SystemExit(f"发布客户端 {type(api).__name__} 缺少有效的 lock_scope=(base_url, owner_repo)，拒绝无锁发布")
+
+
 def publish(
     api: ReleaseApi,
     version: str,
     body: str,
     snapshot: Mapping[str, bytes],
     *,
-    lock_scope: tuple[str, str] | None = None,
-    lock_dir: Path | None = None,
+    _lock_namespace: str | None = None,
 ) -> None:
     version = ensure_formal_version(version)
     tag = f"v{version}"
-    scope = lock_scope
-    if scope is None:
-        api_scope = getattr(api, "lock_scope", None)
-        if isinstance(api_scope, tuple) and len(api_scope) == 2:
-            scope = (str(api_scope[0]), str(api_scope[1]))
-        else:
-            scope = ("default", "default")
-    lock_key = publish_lock_key(scope[0], scope[1], tag)
-    with acquire_publish_lock(lock_key, lock_dir=lock_dir):
+    origin, repo = _resolve_lock_scope(api)
+    lock_key = publish_lock_key(origin, repo, tag)
+    with acquire_publish_lock(lock_key, _lock_namespace=_lock_namespace):
         existing = api.release_for_tag(tag)
         if existing is not None and existing.get("draft") is not True:
             raise SystemExit(
@@ -503,7 +624,7 @@ def main(
     *,
     repo_root: Path = REPO_ROOT,
     client_factory: type[ReleaseApi] | object = GiteaClient,
-    lock_dir: Path | None = None,
+    _lock_namespace: str | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(description="把完整 Windows 五件套发布资产上传到 Gitea Release")
     parser.add_argument(
@@ -522,9 +643,9 @@ def main(
     release_dir = Path(args.release_dir)
     snapshot = collect_assets(release_dir, version, repo_root=repo_root)
     body = release_body(repo_root, version)
-    api = client_factory(args.base_url, token, args.repo)  # type: ignore[operator]
     try:
-        publish(api, version, body, snapshot, lock_scope=(args.base_url, args.repo), lock_dir=lock_dir)
+        api = client_factory(args.base_url, token, args.repo)  # type: ignore[operator]
+        publish(api, version, body, snapshot, _lock_namespace=_lock_namespace)
     except GiteaError as error:
         raise SystemExit(str(error)) from error
     print(f"发布完成：{args.base_url.rstrip('/')}/{args.repo}/releases/tag/v{version}")
