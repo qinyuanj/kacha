@@ -17,8 +17,10 @@ import argparse
 import contextlib
 import errno
 import hashlib
+import ipaddress
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -34,6 +36,7 @@ from urllib.parse import urlsplit
 
 if os.name == "nt":
     import ctypes
+    from ctypes import wintypes
 elif not sys.platform.startswith("linux"):
     import fcntl
     import pwd
@@ -68,32 +71,48 @@ class GiteaError(RuntimeError):
     """Gitea API 或资产下载失败。"""
 
 
-def _origin_of(url: str) -> tuple[str, str, int | None]:
-    parts = urlsplit(url.strip())
+def _origin_of(url: str) -> tuple[str, str, int]:
+    text = url.strip()
+    if any(ord(ch) < 0x20 or ch == "\x7f" for ch in text):
+        raise ValueError(f"地址包含控制字符：{url!r}")
+    try:
+        parts = urlsplit(text)
+    except ValueError as error:
+        raise ValueError(f"无法解析地址 authority：{error}") from error
     scheme = parts.scheme.lower()
     if scheme not in ("http", "https"):
         raise ValueError(f"不支持的协议 {scheme!r}，仅支持 http/https")
+    netloc = parts.netloc
+    if "%" in netloc:
+        raise ValueError(f"authority 不允许 percent-encoding 或 IPv6 scope 标识：{netloc!r}")
+    if "\\" in netloc or "@" in netloc or any(ch.isspace() for ch in netloc):
+        raise ValueError(f"authority 不允许反斜杠、用户信息或空白字符：{netloc!r}")
     default_port = 443 if scheme == "https" else 80
     port = parts.port if parts.port is not None else default_port
     if port < 1 or port > 65535:
         raise ValueError(f"端口超出有效范围：{port}")
-    return scheme, (parts.hostname or "").lower(), port
+    host = (parts.hostname or "").lower()
+    if not host:
+        raise ValueError("缺少主机名")
+    if ":" in host:
+        try:
+            host = ipaddress.IPv6Address(host).compressed
+        except ValueError as error:
+            raise ValueError(f"无效的 IPv6 地址字面量：{host!r}") from error
+    return scheme, host, port
 
 
-def _format_origin(origin: tuple[str, str, int | None]) -> str:
+def _format_origin(origin: tuple[str, str, int]) -> str:
     scheme, host, port = origin
     host_repr = f"[{host}]" if ":" in host else host
-    return f"{scheme}://{host_repr}:{port}" if port is not None else f"{scheme}://{host_repr}"
+    return f"{scheme}://{host_repr}:{port}"
 
 
 def _normalized_origin(origin_or_base_url: str) -> str:
     try:
         origin = _origin_of(origin_or_base_url)
     except ValueError as error:
-        raise SystemExit(f"发布目标地址端口无效（{origin_or_base_url!r}）：{error}") from error
-    scheme, host, _ = origin
-    if not scheme or not host:
-        raise SystemExit(f"发布目标地址缺少合法 scheme 或主机名：{origin_or_base_url!r}")
+        raise SystemExit(f"发布目标地址 origin 无效（{origin_or_base_url!r}）：{error}") from error
     return _format_origin(origin)
 
 
@@ -115,14 +134,14 @@ def _win32_kernel32():  # noqa: ANN202
     with _PUBLISH_LOCK_GUARD:
         if _WIN32_KERNEL32 is None:
             k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            k32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
-            k32.CreateMutexW.restype = ctypes.c_void_p
-            k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-            k32.WaitForSingleObject.restype = ctypes.c_uint32
-            k32.ReleaseMutex.argtypes = [ctypes.c_void_p]
-            k32.ReleaseMutex.restype = ctypes.c_bool
-            k32.CloseHandle.argtypes = [ctypes.c_void_p]
-            k32.CloseHandle.restype = ctypes.c_bool
+            k32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+            k32.CreateMutexW.restype = wintypes.HANDLE
+            k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            k32.WaitForSingleObject.restype = wintypes.DWORD
+            k32.ReleaseMutex.argtypes = [wintypes.HANDLE]
+            k32.ReleaseMutex.restype = wintypes.BOOL
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            k32.CloseHandle.restype = wintypes.BOOL
             _WIN32_KERNEL32 = k32
         return _WIN32_KERNEL32
 
@@ -285,12 +304,14 @@ class GiteaClient:
         try:
             self._origin = _origin_of(self._base)
         except ValueError as error:
-            raise GiteaError(f"Gitea 地址端口无效（{base_url!r}）：{error}") from error
-        if self._origin[0] not in ("http", "https") or not self._origin[1]:
-            raise GiteaError(f"Gitea 地址必须是合法的 http/https 地址：{base_url!r}")
+            raise GiteaError(f"Gitea 地址 origin 无效（{base_url!r}）：{error}") from error
         self._owner_repo = owner_repo.strip().strip("/")
-        if not self._owner_repo:
-            raise GiteaError(f"Gitea 仓库名不能为空：{owner_repo!r}")
+        # 用于构造 API 路径和锁键的两段名称不接受 URL 转义或路径归一化。
+        segments = self._owner_repo.split("/")
+        if len(segments) != 2 or any(
+            s in (".", "..") or not re.fullmatch(r"[A-Za-z0-9_.-]+", s) for s in segments
+        ):
+            raise GiteaError("Gitea 仓库名应为未转义的 owner/repo")
         self._api = f"{self._base}/api/v1/repos/{self._owner_repo}"
         self._token = token
         self._api_opener = _direct_opener()
@@ -468,17 +489,13 @@ class GiteaClient:
         """下载草稿附件：仅首跳同源请求带 token；跳转目标一律以无凭据 http/https GET 跟随。"""
         current = url.strip()
         for hop in range(_MAX_DOWNLOAD_REDIRECTS + 1):
-            parts = urlsplit(current)
-            if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
-                raise GiteaError(f"拒绝非 http/https 的资产下载地址：{url!r}")
+            try:
+                current_origin = _origin_of(current)
+            except ValueError as error:
+                raise GiteaError(f"拒绝非法资产下载地址（{current!r}）：{error}") from error
             headers: dict[str, str] = {}
-            if hop == 0:
-                try:
-                    current_origin = _origin_of(current)
-                except ValueError as error:
-                    raise GiteaError(f"资产下载地址端口无效（{current!r}）：{error}") from error
-                if current_origin == self._origin:
-                    headers["Authorization"] = f"token {self._token}"
+            if hop == 0 and current_origin == self._origin:
+                headers["Authorization"] = f"token {self._token}"
             request = urllib.request.Request(current, method="GET", headers=headers)
             try:
                 with self._api_opener.open(request, timeout=300) as response:

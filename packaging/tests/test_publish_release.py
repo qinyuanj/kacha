@@ -827,6 +827,8 @@ class PublishProcessLockTest(RepoFixture):
         lock = threading.Lock()
         v150_entered = threading.Event()
         v150_allow_finish = threading.Event()
+        patch_applied = threading.Event()
+        allow_patch_response = threading.Event()
         v150_fail_first = [True]
         requests_log: list[tuple[str, str]] = []
         releases: dict[str, dict] = {}
@@ -857,7 +859,9 @@ class PublishProcessLockTest(RepoFixture):
                 if path.lower().endswith(f"/releases/tags/{TAG}"):
                     if v150_fail_first[0]:
                         v150_entered.set()
-                        v150_allow_finish.wait(timeout=20)
+                        if not v150_allow_finish.wait(timeout=70):
+                            self._send_json(504, {"message": "timeout waiting for both competitors"})
+                            return
                         v150_fail_first[0] = False
                         self._send_json(500, {"message": "simulated transient failure"})
                         return
@@ -934,6 +938,11 @@ class PublishProcessLockTest(RepoFixture):
                     for rel in releases.values():
                         if rel["id"] == rid:
                             rel.update(payload)
+                if rid == releases.get(TAG, {}).get("id"):
+                    patch_applied.set()
+                    if not allow_patch_response.wait(timeout=45):
+                        self._send_json(504, {"message": "timeout waiting for rival"})
+                        return
                 self._send_json(200, payload)
 
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), LocalGiteaStub)
@@ -943,6 +952,7 @@ class PublishProcessLockTest(RepoFixture):
         self.addCleanup(thread.join, 5)
         self.addCleanup(server.shutdown)
         self.addCleanup(v150_allow_finish.set)
+        self.addCleanup(allow_patch_response.set)
 
         pkg_dir = str(Path(publish_release.__file__).resolve().parent)
         port = server.server_port
@@ -1016,13 +1026,15 @@ class PublishProcessLockTest(RepoFixture):
         )
         self.assertEqual(other_tag.returncode, 0, f"异标签应独立放行，stderr={other_tag.stderr}")
         self.assertFalse(releases["v1.5.1"]["draft"])
+        self.assertIsNone(holder.poll(), "异标签发布结束前持锁者必须仍在等待")
 
         # 4. 放行子进程 1 让其遇 HTTP 500 异常退出：默认锁必须自动释放，后续进程可正常获取并完成发布。
         v150_allow_finish.set()
-        holder_rc = holder.wait(timeout=20)
-        self.assertNotEqual(holder_rc, 0, "子进程 1 遇到模拟 HTTP 500 应非零退出")
+        _, holder_error = holder.communicate(timeout=20)
+        self.assertNotEqual(holder.returncode, 0, "子进程 1 遇到模拟 HTTP 500 应非零退出")
+        self.assertIn("HTTP 500", holder_error)
 
-        after = subprocess.run(
+        after = subprocess.Popen(
             [
                 sys.executable,
                 "-c",
@@ -1033,14 +1045,32 @@ class PublishProcessLockTest(RepoFixture):
                 equivalent_base,
                 "qinyuanj/kacha-cd",
             ],
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
             env=self._make_isolated_env("http-after"),
-            timeout=20,
         )
-        self.assertEqual(after.returncode, 0, f"异常退出释放默认锁后应能重新发布，stderr={after.stderr}")
+        self.addCleanup(self._cleanup_proc, after)
+        self.assertTrue(patch_applied.wait(timeout=20), "重试进程未到达翻正阶段")
         self.assertFalse(releases[TAG]["draft"])
+        # 远端已翻正，发布者还没收到响应，竞争者仍须在任何 HTTP 请求之前退出。
+        with lock:
+            before_patch_rival = len(requests_log)
+        try:
+            patch_rival = subprocess.run(
+                holder.args, capture_output=True, text=True, encoding="utf-8",
+                env=self._make_isolated_env("http-patch-rival"), timeout=20,
+            )
+            self.assertIsNone(after.poll())
+            self.assertNotEqual(patch_rival.returncode, 0)
+            self.assertIn("发布进程", patch_rival.stderr)
+            with lock:
+                self.assertEqual(requests_log[before_patch_rival:], [])
+        finally:
+            allow_patch_response.set()
+        _, after_error = after.communicate(timeout=20)
+        self.assertEqual(after.returncode, 0, f"异常退出释放默认锁后应能重新发布，stderr={after_error}")
 
         # 5. 验证正常完成同样释放默认锁：再次调用不再报锁冲突，而是进入远端检查并按「已是正式发布」拒绝。
         post_publish = subprocess.run(
@@ -1187,6 +1217,120 @@ class PublishProcessLockTest(RepoFixture):
         # 退出上下文后同键可立即重入。
         with publish_release.acquire_publish_lock(key1, _lock_namespace=self.lock_namespace):
             pass
+
+    def test_default_cross_process_lock_normalizes_ipv6_literal_and_rejects_scopes(self):
+        # 纯本地内存 StubApi 子进程（无真实 HTTP 请求/授权头），穿过真实默认锁：
+        # 同一 IPv6 目标的展开/压缩文本与默认端口共享锁，不同 IPv6 目标与 zone/scope 标识不串锁不串凭据。
+        self.write_five_assets()
+        group = uuid.uuid4().hex[:4]
+        expanded_url = f"http://[2001:0db8:0000:0000:0000:0000:{group}:0042]"
+        holder = self._run_stub_main_child(
+            label="ipv6-holder",
+            base_url=expanded_url,
+            repo="qinyuanj/kacha-cd",
+            mode="hold",
+        )
+
+        rivals = (
+            f"http://[2001:db8::{group}:42]",
+            f"http://[2001:0DB8:0000:0000::{group}:42]:080/",
+        )
+        for idx, rival_url in enumerate(rivals):
+            with self.subTest(rival_url=rival_url):
+                rival = self._run_stub_main_child(
+                    label=f"ipv6-rival-{idx}",
+                    base_url=rival_url,
+                    repo="/QinYuanJ/Kacha-CD/",
+                    mode="run",
+                )
+                stdout, stderr = rival.communicate(timeout=20)
+                self.assertNotEqual(rival.returncode, 0, f"{rival_url} 与展开形式属同一 IPv6 目标，必须被默认锁拒绝：{stdout}")
+                self.assertIn("发布进程", stderr)
+                self.assertIn("CALLS=0", stderr, f"IPv6 默认锁冲突时必须零 API 调用：{stderr}")
+
+        # 不同 IPv6 地址的锁互不影响：持锁期间同进程内不同 IPv6 目标可直接拿锁成功。
+        other_ipv6_key = publish_release.publish_lock_key(f"http://[2001:db8::{group}:43]", REPO, TAG)
+        with publish_release.acquire_publish_lock(other_ipv6_key):
+            pass
+
+        # 持锁进程强杀后内核释放 IPv6 默认锁，压缩写法的新进程可正常接管。
+        holder.kill()
+        holder.wait(timeout=15)
+        recovered = self._run_stub_main_child(
+            label="ipv6-recovered",
+            base_url=f"http://[2001:db8::{group}:42]:80/",
+            repo="qinyuanj/kacha-cd",
+            mode="run",
+        )
+        stdout, stderr = recovered.communicate(timeout=20)
+        self.assertEqual(recovered.returncode, 0, f"释放后压缩 IPv6 地址应能获取默认锁：{stderr}")
+        self.assertIn("FINISHED", stdout)
+
+        # 压缩键一致性单测（不跨地址混同，scope 明确拒绝）。
+        compressed_key = publish_release.publish_lock_key(f"http://[2001:db8::{group}:42]", REPO, TAG)
+        self.assertEqual(compressed_key, publish_release.publish_lock_key(expanded_url, REPO, TAG))
+        self.assertNotEqual(compressed_key, other_ipv6_key)
+        self.assertNotEqual(compressed_key, publish_release.publish_lock_key("http://[0:0:0:0:0:0:0:1]", REPO, TAG))
+        self.assertEqual(
+            publish_release.publish_lock_key("http://[0:0:0:0:0:0:0:1]", REPO, TAG),
+            publish_release.publish_lock_key("http://[::1]:080", REPO, TAG),
+        )
+        self.assertNotEqual(
+            publish_release.publish_lock_key("http://[0:0:0:0:0:0:0:1]", REPO, TAG),
+            publish_release.publish_lock_key("http://127.0.0.1", REPO, TAG),
+            "IPv6 回环与 IPv4 回环文本不得随意合并",
+        )
+        for scoped_url in ("http://[fe80::1%25eth0]", "http://[fe80::1%eth0]", "http://[fe80::1%25eth1]"):
+            with self.subTest(scoped_url=scoped_url), self.assertRaises(SystemExit):
+                publish_release.publish_lock_key(scoped_url, REPO, TAG)
+            with self.subTest(client_scoped_url=scoped_url), self.assertRaises(publish_release.GiteaError):
+                publish_release.GiteaClient(scoped_url, "tok", REPO)
+        with self.assertRaises(SystemExit):
+            publish_release.publish_lock_key("http://[2001:db8:::zz]", REPO, TAG)
+
+    def test_authority_percent_backslash_userinfo_and_control_chars_rejected(self):
+        for repo in ("owner/%72epo", "owner//repo", "owner/./repo", "owner/repo?query", "owner/repo#extra"):
+            with self.subTest(repo=repo), self.assertRaises(publish_release.GiteaError):
+                publish_release.GiteaClient(BASE_URL, "synthetic-lock-token", repo)
+        # 防御性 authority 标准化：拒绝 %（urllib 会解码 host percent-encoding，含 IPv6 zone）、
+        # 反斜杠（WHATWG 与 RFC urlsplit 解析主机漂移）、用户信息 @ 与控制字符/空白（urlsplit 静默剥离漂移）。
+        bad_urls = (
+            "http:///missing-host",
+            "http://gitea%2etest:3000",
+            "http://%67itea.test:3000",
+            "http://gitea.test:%38%30",
+            "http://[fe80::1%25eth0]:3000",
+            "http://[fe80::1%eth0]",
+            "http://gitea.test\\@evil.test/",
+            "http://evil.test\\@gitea.test/",
+            "http://gitea.test\\evil",
+            "http://user@gitea.test:3000",
+            "http://user:pw@gitea.test:3000",
+            "http://gitea.test\t:3000",
+            "http://gitea.test\n:3000",
+            "http://gitea test:3000",
+        )
+        for bad_url in bad_urls:
+            with self.subTest(bad_url=bad_url), self.assertRaises(SystemExit):
+                publish_release.publish_lock_key(bad_url, REPO, TAG)
+            with self.subTest(client_bad_url=bad_url), self.assertRaises(publish_release.GiteaError):
+                publish_release.GiteaClient(bad_url, "synthetic-lock-token", REPO)
+
+        # 公共入口 main 也在发起任何远端请求前拒绝非法 authority（GiteaClient 构造失败直接转 SystemExit）。
+        self.write_five_assets()
+        for bad_url in ("http://gitea%2etest:3000", "http://gitea.test\\@evil.test/"):
+            with self.subTest(main_bad_url=bad_url):
+                env = dict(os.environ, GITEA_TOKEN="synthetic-test-token")
+                with (
+                    mock.patch.dict(os.environ, env, clear=True),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    with self.assertRaises(SystemExit) as caught:
+                        publish_release.main(
+                            ["--release-dir", str(self.release_dir), "--base-url", bad_url, "--repo", REPO],
+                            repo_root=self.root,
+                        )
+                self.assertNotIn("Traceback", str(caught.exception))
 
     def test_concurrent_publish_during_promotion_never_deletes_promoted_assets(self):
         expected = self.write_five_assets()
