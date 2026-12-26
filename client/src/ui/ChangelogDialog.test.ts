@@ -65,9 +65,9 @@ function press(key: string, init: KeyboardEventInit = {}): KeyboardEvent {
 
 describe("mergeThanks 致谢合并", () => {
   it("静态基线在前，实时贡献者按序追加，同名（含大小写与空白归一）只保留一次并保留静态展示原名", () => {
-    expect(changelog.mergeThanks("叶潇彬、Bob、叶潇彬、Alice  Art", [
-      "bob", "小画师", "ALICE", "叶潇彬", "小画师", "Alice Art", "ALICE   ART",
-    ])).toBe("叶潇彬、Bob、Alice  Art、小画师、ALICE");
+    expect(changelog.mergeThanks("林溪画师、Bob、林溪画师、Alice  Art", [
+      "bob", "小画师", "ALICE", "林溪画师", "小画师", "Alice Art", "ALICE   ART",
+    ])).toBe("林溪画师、Bob、Alice  Art、小画师、ALICE");
   });
 
   it("清洗换行、控制字符、零宽字符与首尾分隔符，并限制实时单名长度且不截断静态长名", () => {
@@ -91,7 +91,9 @@ describe("mergeThanks 致谢合并", () => {
 });
 
 describe("可选桌面壳与实时致谢", () => {
-  const STATIC_THANKS_MARKDOWN = `${changelog.THANKS_PREFIX}叶潇彬`;
+  // 静态致谢夹具使用独立虚构贡献者，不复用产品文档中的正式名单。
+  const STATIC_THANKS_NAME = "离线基线画师";
+  const STATIC_THANKS_MARKDOWN = `${changelog.THANKS_PREFIX}${STATIC_THANKS_NAME}`;
 
   it("useOptionalShell 在没有 Provider 时返回 null，在 Provider 内返回注入的端口", async () => {
     const seen: Array<unknown> = [];
@@ -112,15 +114,15 @@ describe("可选桌面壳与实时致谢", () => {
     const port = createFakePort({ feedbackContributors: contributors });
     await showWithPort(port, STATIC_THANKS_MARKDOWN);
 
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬");
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME);
     expect(contributors).toHaveBeenCalledTimes(1);
 
     pending.resolve(["新画师", "ALICE", "小画师"]);
     await flushPromises();
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬、新画师、ALICE、小画师");
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME + "、新画师、ALICE、小画师");
 
     await showWithPort(port, STATIC_THANKS_MARKDOWN, "dev");
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬、新画师、ALICE、小画师");
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME + "、新画师、ALICE、小画师");
     expect(contributors).toHaveBeenCalledTimes(1);
   });
 
@@ -166,22 +168,22 @@ describe("可选桌面壳与实时致谢", () => {
     await showWithPort(portA, STATIC_THANKS_MARKDOWN);
     firstA.resolve(["旧A实时"]);
     await flushPromises();
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬、旧A实时");
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME + "、旧A实时");
 
     // 切换到 B 且保持 B 的请求未完成（不 resolve 也不 reject）。
     await showWithPort(portB, STATIC_THANKS_MARKDOWN);
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬");
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME);
     expect(contributorsB).toHaveBeenCalledTimes(1);
 
     // 使用同一 markdown 切回 A：新生命周期待决时必须显示静态名单，不能复活旧 A 结果。
     await showWithPort(portA, STATIC_THANKS_MARKDOWN);
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬");
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME);
     expect(contributorsA).toHaveBeenCalledTimes(2);
 
     // 本用例只守卫来源生命周期隔离（离线失败回退由独立用例负责）：A 新周期兑现空名单后仍保持静态名单。
     secondA.resolve([]);
     await flushPromises();
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬");
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME);
   });
 
   it("静态名单为空时默认不渲染致谢栏，实时贡献者到达后渲染", async () => {
@@ -202,13 +204,13 @@ describe("可选桌面壳与实时致谢", () => {
     await showWithPort(port, STATIC_THANKS_MARKDOWN);
 
     expect(contributors).toHaveBeenCalledTimes(1);
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬");
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME);
 
     // 底层回调拒绝经 createFakePort 转为 []，与桌面端口失败契约同形；弹窗静默保留静态回退且无错误提示。
     pending.reject(new Error("offline"));
     await flushPromises();
 
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬");
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME);
     expect(container.querySelector(".notice-warn")).toBeNull();
     expect(consoleError).not.toHaveBeenCalled();
   });
@@ -227,11 +229,11 @@ describe("可选桌面壳与实时致谢", () => {
 
     first.resolve(["清理前的旧画师"]);
     await flushPromises();
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬");
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME);
 
     second.resolve(["新画师"]);
     await flushPromises();
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬、新画师");
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME + "、新画师");
   });
 
   it("无 ShellProvider 时同一实例更换 markdown 直接跟随新文档的静态名单与空名单", async () => {
@@ -248,6 +250,7 @@ describe("可选桌面壳与实时致谢", () => {
 
 describe("更新说明弹窗", () => {
   it("加载产品说明，在滚动区上方常驻显示反馈致谢，标出当前版本与注意事项并定位到当前版本", async () => {
+    // 本用例刻意读取实际默认产品文档，不用静态致谢夹具替代或反向约束正式名单。
     await show();
     expect(container.querySelector('[role="dialog"]')?.getAttribute("aria-labelledby")).toBe("changelog-title");
     const thanks = container.querySelector(".changelog-thanks");

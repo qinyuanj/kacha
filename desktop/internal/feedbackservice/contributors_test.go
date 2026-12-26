@@ -16,6 +16,15 @@ import (
 	"time"
 )
 
+// 测试替身与请求期望共用同一仓库标识；期望路径由它独立拼接，刻意不调用生产的
+// issuesPath/apiURL，避免生产路径写错时测试同义反复地跟着通过。
+const (
+	testOwnerRepo   = "org/repo"
+	testRepoAPIPath = "/api/v1/repos/" + testOwnerRepo
+	testIssuesPath  = testRepoAPIPath + "/issues"
+	testLabelsPath  = testRepoAPIPath + "/labels"
+)
+
 type issueFixture struct {
 	Number      int            `json:"number"`
 	State       string         `json:"state,omitempty"`
@@ -60,7 +69,7 @@ func TestContributorsAggregatesAnonymousAuthorsAndCaches(t *testing.T) {
 	var mu sync.Mutex
 	var pages, authHeaders, badQueries []string
 	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/repos/org/repo/issues" {
+		if r.URL.Path != testIssuesPath {
 			http.NotFound(w, r)
 			return
 		}
@@ -85,7 +94,7 @@ func TestContributorsAggregatesAnonymousAuthorsAndCaches(t *testing.T) {
 	}))
 	defer gitea.Close()
 
-	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", HTTPClient: gitea.Client()})
+	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, HTTPClient: gitea.Client()})
 	want := []string{"early", "小画师", "alice", "bob", "叶潇彬", "frank", "Alice Art", strings.Repeat("画", 32), "旧版用户"}
 	got := svc.Contributors()
 	if got == nil {
@@ -131,7 +140,7 @@ func TestContributorsCacheExpiresAfterFiveMinutes(t *testing.T) {
 	defer gitea.Close()
 
 	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
-	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", HTTPClient: gitea.Client()})
+	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, HTTPClient: gitea.Client()})
 	svc.now = func() time.Time { return now }
 	if got := svc.Contributors(); len(got) != 1 || got[0] != "老用户" || requests.Load() != 1 {
 		t.Fatalf("initial Contributors() = %#v, requests = %d", got, requests.Load())
@@ -187,7 +196,7 @@ func TestContributorsEnforcesResponseLimit(t *testing.T) {
 					Request:    req,
 				}, nil
 			})}
-			svc := New(Config{GiteaBase: "http://gitea.test", OwnerRepo: "org/repo", HTTPClient: client})
+			svc := New(Config{GiteaBase: "http://gitea.test", OwnerRepo: testOwnerRepo, HTTPClient: client})
 
 			got := svc.Contributors()
 			if tc.wantAccepted {
@@ -230,7 +239,7 @@ func TestContributorsLiteralEmptyArrayIsCachedSuccess(t *testing.T) {
 			Request:    req,
 		}, nil
 	})}
-	svc := New(Config{GiteaBase: "http://gitea.test", OwnerRepo: "org/repo", HTTPClient: client})
+	svc := New(Config{GiteaBase: "http://gitea.test", OwnerRepo: testOwnerRepo, HTTPClient: client})
 
 	got := svc.Contributors()
 	if got == nil || len(got) != 0 {
@@ -263,7 +272,7 @@ func TestContributorsStopsAtTenPages(t *testing.T) {
 	}))
 	defer gitea.Close()
 
-	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", HTTPClient: gitea.Client()})
+	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, HTTPClient: gitea.Client()})
 	got := svc.Contributors()
 	if len(got) != 500 {
 		t.Fatalf("Contributors() returned %d names, want all 500 distinct names from pages 1..10", len(got))
@@ -310,7 +319,7 @@ func TestContributorsSharesTotalDeadlineAcrossPages(t *testing.T) {
 		mu.Unlock()
 		return base.RoundTrip(req)
 	})
-	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", HTTPClient: client})
+	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, HTTPClient: client})
 	started := time.Now()
 	got := svc.Contributors()
 	if len(got) != 51 {
@@ -362,7 +371,7 @@ func TestContributorsCoalesceConcurrentCalls(t *testing.T) {
 			}, nil
 		})}
 
-		svc := New(Config{GiteaBase: "http://gitea.test", OwnerRepo: "org/repo", HTTPClient: client})
+		svc := New(Config{GiteaBase: "http://gitea.test", OwnerRepo: testOwnerRepo, HTTPClient: client})
 		results := make(chan []string, 8)
 		go func() { results <- svc.Contributors() }()
 		<-started
@@ -397,7 +406,7 @@ func TestSendSuccessInvalidatesCachedContributors(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user":
 			_, _ = w.Write([]byte(`{"id":7,"login":"artist","full_name":"美术"}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/org/repo/issues":
+		case r.Method == http.MethodGet && r.URL.Path == testIssuesPath:
 			mu.Lock()
 			listRequests++
 			listAuth = append(listAuth, r.Header.Get("Authorization"))
@@ -408,9 +417,9 @@ func TestSendSuccessInvalidatesCachedContributors(t *testing.T) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 9, State: "open", User: &giteaUser{Login: "new-artist", FullName: "新用户-美术"}}})
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/labels"):
+		case r.Method == http.MethodGet && r.URL.Path == testLabelsPath:
 			_, _ = w.Write([]byte(`[]`))
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/repos/org/repo/issues":
+		case r.Method == http.MethodPost && r.URL.Path == testIssuesPath:
 			mu.Lock()
 			created = true
 			mu.Unlock()
@@ -423,7 +432,7 @@ func TestSendSuccessInvalidatesCachedContributors(t *testing.T) {
 	defer gitea.Close()
 
 	svc := New(Config{
-		GiteaBase: gitea.URL, OwnerRepo: "org/repo",
+		GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo,
 		Auth: &stubAuth{token: "tok-secret"}, HTTPClient: gitea.Client(),
 	})
 	if got := svc.Contributors(); got == nil || len(got) != 0 {
@@ -474,9 +483,9 @@ func TestCreateIssueInvalidatesContributorsBeforeAttachmentFailure(t *testing.T)
 				switch {
 				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user":
 					_, _ = w.Write([]byte(`{"id":7,"login":"artist","full_name":"美术"}`))
-				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/org/repo/labels":
+				case r.Method == http.MethodGet && r.URL.Path == testLabelsPath:
 					_, _ = w.Write([]byte(`[]`))
-				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/org/repo/issues":
+				case r.Method == http.MethodGet && r.URL.Path == testIssuesPath:
 					mu.Lock()
 					listRequests++
 					hasNewIssue := created
@@ -486,13 +495,13 @@ func TestCreateIssueInvalidatesContributorsBeforeAttachmentFailure(t *testing.T)
 						return
 					}
 					_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 9, State: "open", User: &giteaUser{Login: "new-artist", FullName: "新用户-美术"}}})
-				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/repos/org/repo/issues":
+				case r.Method == http.MethodPost && r.URL.Path == testIssuesPath:
 					mu.Lock()
 					created = true
 					mu.Unlock()
 					w.WriteHeader(http.StatusCreated)
 					_, _ = w.Write([]byte(`{"number":9,"html_url":"http://gitea/issues/9"}`))
-				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/repos/org/repo/issues/9/assets":
+				case r.Method == http.MethodPost && r.URL.Path == testIssuesPath+"/9/assets":
 					mu.Lock()
 					uploads++
 					mu.Unlock()
@@ -503,7 +512,7 @@ func TestCreateIssueInvalidatesContributorsBeforeAttachmentFailure(t *testing.T)
 					if tc.uploadStatus < 300 {
 						_, _ = w.Write([]byte(`{"browser_download_url":"http://gitea/asset/1"}`))
 					}
-				case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/repos/org/repo/issues/9":
+				case r.Method == http.MethodPatch && r.URL.Path == testIssuesPath+"/9":
 					mu.Lock()
 					patches++
 					mu.Unlock()
@@ -519,7 +528,7 @@ func TestCreateIssueInvalidatesContributorsBeforeAttachmentFailure(t *testing.T)
 			}()
 
 			svc := New(Config{
-				GiteaBase: gitea.URL, OwnerRepo: "org/repo",
+				GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo,
 				Auth: &stubAuth{token: "tok-secret"}, HTTPClient: gitea.Client(),
 			})
 			// 先预热旧缓存：建单前名单为空且仍在 TTL 内，后续只有真正失效才会重新拉取。
@@ -595,7 +604,7 @@ func TestSendSuccessDuringContributorsFetchInvalidatesInFlightRead(t *testing.T)
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user":
 			_, _ = w.Write([]byte(`{"id":7,"login":"artist","full_name":"美术"}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/org/repo/issues":
+		case r.Method == http.MethodGet && r.URL.Path == testIssuesPath:
 			mu.Lock()
 			listRequests++
 			requestNo := listRequests
@@ -612,9 +621,9 @@ func TestSendSuccessDuringContributorsFetchInvalidatesInFlightRead(t *testing.T)
 				return
 			}
 			_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 9, State: "open", User: &giteaUser{Login: "new-artist", FullName: "新用户-美术"}}})
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/labels"):
+		case r.Method == http.MethodGet && r.URL.Path == testLabelsPath:
 			_, _ = w.Write([]byte(`[]`))
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/repos/org/repo/issues":
+		case r.Method == http.MethodPost && r.URL.Path == testIssuesPath:
 			mu.Lock()
 			created = true
 			mu.Unlock()
@@ -630,7 +639,7 @@ func TestSendSuccessDuringContributorsFetchInvalidatesInFlightRead(t *testing.T)
 	}()
 
 	svc := New(Config{
-		GiteaBase: gitea.URL, OwnerRepo: "org/repo",
+		GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo,
 		Auth: &stubAuth{token: "tok-secret"}, HTTPClient: gitea.Client(),
 	})
 	oldResult := make(chan []string, 1)
@@ -712,11 +721,11 @@ func TestSendSuccessDuringContributorsFetchOldFinishesWhileNewReadInFlight(t *te
 			switch {
 			case req.Method == http.MethodGet && req.URL.Path == "/api/v1/user":
 				return respond(req, http.StatusOK, []byte(`{"id":7,"login":"artist","full_name":"美术"}`)), nil
-			case req.Method == http.MethodGet && req.URL.Path == "/api/v1/repos/org/repo/labels":
+			case req.Method == http.MethodGet && req.URL.Path == testLabelsPath:
 				return respond(req, http.StatusOK, []byte(`[]`)), nil
-			case req.Method == http.MethodPost && req.URL.Path == "/api/v1/repos/org/repo/issues":
+			case req.Method == http.MethodPost && req.URL.Path == testIssuesPath:
 				return respond(req, http.StatusCreated, []byte(`{"number":9,"html_url":"http://gitea/issues/9"}`)), nil
-			case req.Method == http.MethodGet && req.URL.Path == "/api/v1/repos/org/repo/issues":
+			case req.Method == http.MethodGet && req.URL.Path == testIssuesPath:
 				switch requests.Add(1) {
 				case 1:
 					close(oldStarted)
@@ -736,7 +745,7 @@ func TestSendSuccessDuringContributorsFetchOldFinishesWhileNewReadInFlight(t *te
 		})}
 
 		svc := New(Config{
-			GiteaBase: "http://gitea.test", OwnerRepo: "org/repo",
+			GiteaBase: "http://gitea.test", OwnerRepo: testOwnerRepo,
 			Auth: &stubAuth{token: "tok-secret"}, HTTPClient: client,
 		})
 
@@ -800,7 +809,7 @@ func TestContributorsFailuresReturnNonNilEmptySlice(t *testing.T) {
 			_, _ = w.Write([]byte(`[{"number":1,"state":"open","user":{"login":"leaked-artist","full_name":"不应显示"}}]`))
 		}))
 		defer gitea.Close()
-		svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", HTTPClient: gitea.Client()})
+		svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, HTTPClient: gitea.Client()})
 		got := svc.Contributors()
 		if got == nil || len(got) != 0 {
 			t.Fatalf("Contributors() on non-200 with named body = %#v, want non-nil empty slice", got)
@@ -821,7 +830,7 @@ func TestContributorsFailuresReturnNonNilEmptySlice(t *testing.T) {
 			_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 2, State: "open", User: &giteaUser{Login: "recovered-artist", FullName: "恢复用户"}}})
 		}))
 		defer gitea.Close()
-		svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", HTTPClient: gitea.Client()})
+		svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, HTTPClient: gitea.Client()})
 		got := svc.Contributors()
 		if got == nil || len(got) != 0 {
 			t.Fatalf("Contributors() on malformed JSON = %#v, want non-nil empty slice", got)
@@ -842,7 +851,7 @@ func TestContributorsFailuresReturnNonNilEmptySlice(t *testing.T) {
 		defer gitea.Close()
 		client := gitea.Client()
 		client.Timeout = 20 * time.Millisecond
-		svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", HTTPClient: client})
+		svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, HTTPClient: client})
 		got := svc.Contributors()
 		if got == nil || len(got) != 0 {
 			t.Fatalf("Contributors() on timeout = %#v, want non-nil empty slice", got)
@@ -860,7 +869,7 @@ func TestContributorsFailuresReturnNonNilEmptySlice(t *testing.T) {
 			_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 2, State: "open", User: &giteaUser{Login: "recovered-artist", FullName: "恢复用户"}}})
 		}))
 		defer gitea.Close()
-		svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", HTTPClient: gitea.Client()})
+		svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, HTTPClient: gitea.Client()})
 		got := svc.Contributors()
 		if got == nil || len(got) != 0 {
 			t.Fatalf("Contributors() on 200 null first page = %#v, want non-nil empty slice", got)
@@ -899,7 +908,7 @@ func TestContributorsFailuresReturnNonNilEmptySlice(t *testing.T) {
 			}
 		}))
 		defer gitea.Close()
-		svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", HTTPClient: gitea.Client()})
+		svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, HTTPClient: gitea.Client()})
 		got := svc.Contributors()
 		if got == nil || len(got) != 0 {
 			t.Fatalf("Contributors() when page 2 returns 200 null = %#v, want non-nil empty slice without leaking page 1", got)
@@ -919,7 +928,7 @@ func TestContributorsFailuresReturnNonNilEmptySlice(t *testing.T) {
 		gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 		base := gitea.URL
 		gitea.Close()
-		svc := New(Config{GiteaBase: base, OwnerRepo: "org/repo"})
+		svc := New(Config{GiteaBase: base, OwnerRepo: testOwnerRepo})
 		got := svc.Contributors()
 		if got == nil || len(got) != 0 {
 			t.Fatalf("Contributors() when disconnected = %#v, want non-nil empty slice", got)
