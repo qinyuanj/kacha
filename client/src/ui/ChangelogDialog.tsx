@@ -6,9 +6,9 @@ import { useOptionalShell } from "./shell";
 import { closeOnBackdrop, useModalFocus } from "./useModalFocus";
 
 // 格式错误只让弹窗显示提示，不让整个页面在加载时崩溃；日常验证由守护测试抓。
-function loadChangelog(): { doc: ChangelogDocument; error: string | null } {
+function loadChangelog(markdown: string): { doc: ChangelogDocument; error: string | null } {
   try {
-    return { doc: parseChangelog(changelogText), error: null };
+    return { doc: parseChangelog(markdown), error: null };
   } catch (e) {
     return { doc: { thanks: null, versions: [] }, error: e instanceof Error ? e.message : String(e) };
   }
@@ -50,8 +50,16 @@ function useChangelogThanks(staticThanks: string | null): string | null {
   return thanks;
 }
 
-export function ChangelogDialog({ currentVersion, onClose }: { currentVersion: string; onClose: () => void }) {
-  const { doc, error } = useMemo(loadChangelog, []);
+export function ChangelogDialog({
+  currentVersion,
+  onClose,
+  markdown = changelogText,
+}: {
+  currentVersion: string;
+  onClose: () => void;
+  markdown?: string;
+}) {
+  const { doc, error } = useMemo(() => loadChangelog(markdown), [markdown]);
   const thanks = useChangelogThanks(doc.thanks);
   const contentRef = useRef<HTMLDivElement>(null);
   const thanksRef = useRef<HTMLParagraphElement>(null);

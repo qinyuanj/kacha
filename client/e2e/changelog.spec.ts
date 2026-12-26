@@ -2,25 +2,12 @@
 import { expect, test, type Page } from "@playwright/test";
 import { THANKS_PREFIX } from "../src/core/changelog";
 import {
-  CONTROLLED_CHANGELOG,
   CONTROLLED_CONTRIBUTOR_FIRST,
   CONTROLLED_CONTRIBUTOR_LAST,
   CONTROLLED_RELEASE_COUNT,
   CONTROLLED_RELEASE_MARK,
   CONTROLLED_THANKS_BASELINE,
 } from "./changelogFixture";
-
-// 页面加载时 Vite 会把更新说明作为 ?raw 模块发给浏览器；这里只在这个模块边界换成受控长文案，
-// 让窄窗滚动守卫不受发版文档长度与内容变化影响，也不给生产组件增加测试专用的可配置行为。
-async function serveControlledChangelog(page: Page): Promise<void> {
-  await page.route(/\/docs\/release\/changelog\.md\?[^#]*\braw\b/, async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "text/javascript; charset=utf-8",
-      body: `export default ${JSON.stringify(CONTROLLED_CHANGELOG)};`,
-    });
-  });
-}
 
 async function scrollState(page: Page) {
   return page.evaluate(() => {
@@ -38,10 +25,8 @@ async function scrollState(page: Page) {
 test("窄窗口下长致谢名单与版本正文各自可滚动且可完整查阅", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  await serveControlledChangelog(page);
   await page.setViewportSize({ width: 360, height: 420 });
   await page.goto("/e2e/changelog.html");
-  await page.locator(".topbar-update-btn").click();
 
   const dialog = page.locator(".changelog-dialog");
   const thanks = page.locator(".changelog-thanks");
@@ -79,8 +64,8 @@ test("窄窗口下长致谢名单与版本正文各自可滚动且可完整查�
   expect(layout.releases.top).toBeGreaterThanOrEqual(layout.thanks.bottom);
   expect(layout.releases.bottom).toBeLessThanOrEqual(layout.dialog.bottom + 1);
 
-  // 窄窗焦点顺序保持：关闭 → 致谢 → 版本正文。
-  await expect(dialog.getByRole("button", { name: "关闭", exact: true })).toBeFocused();
+  // 窄窗前向焦点顺序：头部动作按钮 → 致谢栏 → 版本正文。
+  await expect(dialog.locator(".modal-head").getByRole("button")).toBeFocused();
   const initial = await scrollState(page);
   expect(initial.thanksTop).toBe(0);
   expect(initial.releasesTop).toBe(0);

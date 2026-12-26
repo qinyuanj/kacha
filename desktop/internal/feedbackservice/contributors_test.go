@@ -3,6 +3,7 @@ package feedbackservice
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -10,13 +11,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
 type issueFixture struct {
 	Number      int            `json:"number"`
 	State       string         `json:"state,omitempty"`
-	Labels      []any          `json:"labels,omitempty"`
 	PullRequest map[string]any `json:"pull_request,omitempty"`
 	User        *giteaUser     `json:"user"`
 }
@@ -95,6 +96,11 @@ func TestContributorsAggregatesAnonymousAuthorsAndCaches(t *testing.T) {
 	again := svc.Contributors()
 	if strings.Join(again, "\x00") != strings.Join(want, "\x00") {
 		t.Fatalf("cached Contributors() = %#v, want independent copy %#v", again, want)
+	}
+	again[0] = "缓存命中结果被篡改"
+	third := svc.Contributors()
+	if strings.Join(third, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("Contributors() after mutating cache-hit result = %#v, want independent copy %#v", third, want)
 	}
 
 	mu.Lock()
@@ -222,36 +228,50 @@ func TestContributorsSharesTotalDeadlineAcrossPages(t *testing.T) {
 }
 
 func TestContributorsCoalesceConcurrentCalls(t *testing.T) {
-	var requests atomic.Int32
-	started := make(chan struct{})
-	release := make(chan struct{})
-	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		close(started)
-		<-release
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 1, State: "open", User: &giteaUser{Login: "artist", FullName: "并发用户"}}})
-	}))
-	defer gitea.Close()
-
-	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", HTTPClient: gitea.Client()})
-	results := make(chan []string, 8)
-	go func() { results <- svc.Contributors() }()
-	<-started
-	for i := 1; i < 8; i++ {
-		go func() { results <- svc.Contributors() }()
-	}
-	time.Sleep(30 * time.Millisecond)
-	close(release)
-	for i := 0; i < 8; i++ {
-		got := <-results
-		if len(got) != 1 || got[0] != "并发用户" {
-			t.Fatalf("concurrent Contributors() = %#v", got)
+	synctest.Test(t, func(t *testing.T) {
+		var requests atomic.Int32
+		started := make(chan struct{})
+		var startedOnce sync.Once
+		release := make(chan struct{})
+		rawBody, err := json.Marshal([]issueFixture{{Number: 1, State: "open", User: &giteaUser{Login: "artist", FullName: "并发用户"}}})
+		if err != nil {
+			t.Fatalf("marshal fixture: %v", err)
 		}
-	}
-	if requests.Load() != 1 {
-		t.Fatalf("concurrent requests = %d, want one in-flight fetch", requests.Load())
-	}
+		client := &http.Client{Transport: feedbackRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			requests.Add(1)
+			startedOnce.Do(func() { close(started) })
+			<-release
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(string(rawBody))),
+				Request:    req,
+			}, nil
+		})}
+
+		svc := New(Config{GiteaBase: "http://gitea.test", OwnerRepo: "org/repo", HTTPClient: client})
+		results := make(chan []string, 8)
+		go func() { results <- svc.Contributors() }()
+		<-started
+		for i := 1; i < 8; i++ {
+			go func() { results <- svc.Contributors() }()
+		}
+		synctest.Wait()
+		close(release)
+		for i := 0; i < 8; i++ {
+			got := <-results
+			if len(got) != 1 || got[0] != "并发用户" {
+				t.Fatalf("concurrent Contributors() #%d = %#v", i, got)
+			}
+			got[0] = "并发调用方篡改"
+		}
+		if cached := svc.Contributors(); len(cached) != 1 || cached[0] != "并发用户" {
+			t.Fatalf("Contributors() after mutating concurrent results = %#v, want independent cached copy", cached)
+		}
+		if requests.Load() != 1 {
+			t.Fatalf("concurrent requests = %d, want one in-flight fetch", requests.Load())
+		}
+	})
 }
 
 func TestSendSuccessInvalidatesCachedContributors(t *testing.T) {
@@ -598,6 +618,72 @@ func TestContributorsFailuresReturnNonNilEmptySlice(t *testing.T) {
 		got := svc.Contributors()
 		if got == nil || len(got) != 0 {
 			t.Fatalf("Contributors() on timeout = %#v, want non-nil empty slice", got)
+		}
+	})
+
+	t.Run("null-first-page", func(t *testing.T) {
+		var requests atomic.Int32
+		gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if requests.Add(1) == 1 {
+				_, _ = w.Write([]byte(`null`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 2, State: "open", User: &giteaUser{Login: "recovered-artist", FullName: "恢复用户"}}})
+		}))
+		defer gitea.Close()
+		svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", HTTPClient: gitea.Client()})
+		got := svc.Contributors()
+		if got == nil || len(got) != 0 {
+			t.Fatalf("Contributors() on 200 null first page = %#v, want non-nil empty slice", got)
+		}
+		recovered := svc.Contributors()
+		if len(recovered) != 1 || recovered[0] != "恢复用户" {
+			t.Fatalf("Contributors() after 200 null first page = %#v, want uncached retry to return [\"恢复用户\"]", recovered)
+		}
+		if requests.Load() != 2 {
+			t.Fatalf("requests after 200 null first page = %d, want 2", requests.Load())
+		}
+	})
+
+	t.Run("null-second-page", func(t *testing.T) {
+		pageOne := make([]issueFixture, 50)
+		for i := range pageOne {
+			pageOne[i] = issueFixture{Number: 100 + i, State: "open", User: &giteaUser{Login: "first-page-artist", FullName: "第一页画师"}}
+		}
+		pageTwo := []issueFixture{{Number: 200, State: "open", User: &giteaUser{Login: "second-page-artist", FullName: "第二页画师"}}}
+		var healthy atomic.Bool
+		var requests atomic.Int32
+		gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Query().Get("page") {
+			case "1":
+				_ = json.NewEncoder(w).Encode(pageOne)
+			case "2":
+				if !healthy.Load() {
+					_, _ = w.Write([]byte(`null`))
+					return
+				}
+				_ = json.NewEncoder(w).Encode(pageTwo)
+			default:
+				_, _ = w.Write([]byte(`[]`))
+			}
+		}))
+		defer gitea.Close()
+		svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", HTTPClient: gitea.Client()})
+		got := svc.Contributors()
+		if got == nil || len(got) != 0 {
+			t.Fatalf("Contributors() when page 2 returns 200 null = %#v, want non-nil empty slice without leaking page 1", got)
+		}
+		healthy.Store(true)
+		recovered := svc.Contributors()
+		want := []string{"第一页画师", "第二页画师"}
+		if strings.Join(recovered, "\x00") != strings.Join(want, "\x00") {
+			t.Fatalf("Contributors() after page 2 recovers = %#v, want %#v", recovered, want)
+		}
+		if requests.Load() != 4 {
+			t.Fatalf("requests across failed 2-page fetch and recovered 2-page retry = %d, want 4", requests.Load())
 		}
 	})
 

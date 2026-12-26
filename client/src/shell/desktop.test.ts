@@ -59,23 +59,41 @@ describe("port / bridge / boot", () => {
 
   it("feedback 授权状态桥接保持透传，authReset 真正触发底层桥的复位", async () => {
     const bridge = makeBridge();
+    const authStatusValue = {
+      authorized: false,
+      pending: true,
+      message: "等待浏览器完成授权",
+      user_id: 42,
+      user_name: "测试画师",
+    };
+    const authStartValue = {
+      ok: false,
+      url: "http://lzxsvn:3000/login/oauth/authorize?state=passthrough",
+      message: "回调端口暂时不可用",
+    };
+    vi.mocked(bridge.feedback.authStatus).mockResolvedValueOnce(authStatusValue);
+    vi.mocked(bridge.feedback.authStart).mockResolvedValueOnce(authStartValue);
     let resets = 0;
     const authReset = vi.fn(async () => { resets += 1; });
     bridge.feedback.authReset = authReset;
     const { port } = await createDesktopPort(bridge);
-    expect((await port.feedback.authStatus()).authorized).toBe(true);
-    expect((await port.feedback.authStart()).ok).toBe(true);
+    expect(await port.feedback.authStatus()).toEqual(authStatusValue);
+    expect(await port.feedback.authStart()).toEqual(authStartValue);
+    expect(bridge.feedback.authStatus).toHaveBeenCalledTimes(1);
+    expect(bridge.feedback.authStart).toHaveBeenCalledTimes(1);
     expect(resets).toBe(0);
     await port.feedback.authReset();
     expect(resets).toBe(1);
     expect(authReset).toHaveBeenCalledTimes(1);
   });
 
-  it("feedback.contributors 在 RPC 返回非法值时静默回退空数组", async () => {
+  it("feedback.contributors 在 RPC 返回非法值时静默过滤或回退空数组", async () => {
     const bridge = makeBridge();
     const { port } = await createDesktopPort(bridge);
     vi.mocked(bridge.feedback.contributors).mockResolvedValueOnce(null as unknown as string[]);
     expect(await port.feedback.contributors()).toEqual([]);
+    vi.mocked(bridge.feedback.contributors).mockResolvedValueOnce(["有效画师", 42, null] as unknown as string[]);
+    expect(await port.feedback.contributors()).toEqual(["有效画师"]);
   });
 
   it("desktopBoot 缺少 MyGo 时拒绝，就绪后缓存端口", async () => {

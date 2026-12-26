@@ -4,6 +4,7 @@ import { THANKS_PREFIX } from "../src/core/changelog";
 export const CONTROLLED_THANKS_BASELINE = "可控基线画师";
 export const CONTROLLED_RELEASE_MARK = "受控版本长文案";
 export const CONTROLLED_RELEASE_COUNT = 6;
+export const CONTROLLED_CURRENT_VERSION = `0.0.${CONTROLLED_RELEASE_COUNT}`;
 export const CONTROLLED_CONTRIBUTORS = Array.from(
   { length: 48 },
   (_, index) => `反馈画师${String(index + 1).padStart(2, "0")}`,
@@ -24,7 +25,7 @@ function controlledRelease(index: number): string {
   return lines.join("\n");
 }
 
-// 版本号全部低于产品线且按新在前排列；它们只用于撑开窄窗口正文。
+// 受控版本按新在前排列，直接通过 ChangelogDialog 的 markdown 参数注入。
 export const CONTROLLED_CHANGELOG = [
   `${THANKS_PREFIX}${CONTROLLED_THANKS_BASELINE}`,
   "",

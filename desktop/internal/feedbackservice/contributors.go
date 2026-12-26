@@ -69,9 +69,6 @@ func (s *Service) Contributors() []string {
 	cache.mu.Unlock()
 
 	names, ok := s.fetchContributors()
-	if names == nil {
-		names = []string{}
-	}
 
 	cache.mu.Lock()
 	if ok && cache.gen == startGen {
@@ -143,6 +140,9 @@ func (s *Service) fetchContributorPage(ctx context.Context, page int) ([]contrib
 	}
 	var rows []contributorIssue
 	if err := json.Unmarshal(data, &rows); err != nil {
+		return nil, false
+	}
+	if rows == nil {
 		return nil, false
 	}
 	return rows, true
