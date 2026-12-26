@@ -4,6 +4,7 @@ import type { VideoParams } from "./board";
 import { isSupported, isVideoModel, type ModelCapability, type VideoCapability } from "./capabilities";
 import { gatewayEndpoint, GatewayError, type FetchResponse, type GatewayConfig, type GatewayErrorCategory } from "./gateway";
 import { HAPPYWAN_REQUEST_SHAPE, happywanProtocol } from "./happywanProtocol";
+import { registerCompatibleRequestShape } from "./modelSources";
 import type { RemoteTaskRecord } from "./remoteTask";
 
 export type VideoReferenceRole = "first_frame" | "last_frame" | "reference_image";
@@ -120,8 +121,12 @@ function helpersForConfig(config: GatewayConfig): VideoProtocolHelpers {
 export const videoProtocols = {
   register(requestShape: string, protocol: VideoGatewayProtocol): () => void {
     protocols.set(requestShape, protocol);
+    const unregisterShape = registerCompatibleRequestShape(requestShape);
     return () => {
-      if (protocols.get(requestShape) === protocol) protocols.delete(requestShape);
+      if (protocols.get(requestShape) === protocol) {
+        protocols.delete(requestShape);
+        unregisterShape();
+      }
     };
   },
   has(requestShape: string, override?: VideoGatewayProtocol): boolean {

@@ -90,7 +90,7 @@ describe("UI 视图与纯逻辑合集", () => {
     expect(settingsFileProblem("newer")).toContain("更新版本");
     expect(settingsFileProblem("corrupt", 0, "bad")).toContain("bad");
     expect(settingsFileProblem("unreadable")).toContain("无法读取");
-    const builtinDraft = { key: "d1", prefix: "lzxsvn", base_url: "http://127.0.0.1:8080", apiKeyDraft: "k", originalPrefix: "lzxsvn" };
+    const builtinDraft = { key: "d1", prefix: "lzxsvn", base_url: "http://127.0.0.1:8080", protocol: "openai-compatible" as const, apiKeyDraft: "k", originalPrefix: "lzxsvn" };
     expect(sourceDraftView({ draft: builtinDraft, sources: DEFAULT_SETTINGS.model_sources, keyConfigured: true, testing: false, saving: false })).toMatchObject({ plainHttp: true, canTest: true, canDelete: false });
     expect(sourcesDraftValid({ drafts: [builtinDraft], sources: DEFAULT_SETTINGS.model_sources, keyConfigured: { lzxsvn: true }, testing: false, saving: false })).toBe(true);
     expect(concurrencyOnBlur("99", 3)).toBe("10");

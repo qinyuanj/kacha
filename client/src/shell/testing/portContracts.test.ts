@@ -58,6 +58,10 @@ function desktopHarness() {
       hasApiKey: async () => true,
       writeApiKeyForSource: async () => undefined,
       deleteApiKeyForSource: async () => undefined,
+      applySourceSettings: async (req) => ({
+        settings_written: req.write_settings,
+        configured: Object.fromEntries(req.prefixes.map((p) => [p, true])),
+      }),
     },
   })).then(({ port }) => ({
     port,

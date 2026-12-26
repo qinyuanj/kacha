@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import fixture from "../../../contracts/source-http-hosts.json" with { type: "json" };
 import { BUILTIN_TABLE, findModel, isRetiredModel, speedVariantPair } from "./capabilities";
 import { newBoard, type Board, type ResultNode } from "./board";
 import { newTask } from "./dragCreate";
@@ -6,6 +7,8 @@ import { continueEditing } from "./iterate";
 import {
   DEFAULT_SOURCE_PREFIX,
   canonicalSourceModel,
+  inferSourceProtocol,
+  isTrustedHttpHost,
   normalizeSourceBaseUrl,
   parseSourceModel,
   qualifySourceModel,
@@ -40,26 +43,18 @@ describe("来源模型标识", () => {
     expect(validateSourcePrefix("lzxsvn")).toBeNull();
   });
 
-  it("公网来源必须 HTTPS，HTTP 仅允许回环、私网和单标签 LAN 主机", () => {
+  it("公网来源必须 HTTPS；与 Go 共享 contracts/source-http-hosts.json 的可信 HTTP 主机契约", () => {
     expect(normalizeSourceBaseUrl("  https://api.openai.com/v1/// ")).toBe("https://api.openai.com/v1");
     expect(validateSourceBaseUrl("https://api.openai.com/v1")).toBeNull();
-    for (const allowed of [
-      "http://localhost:8080/v1",
-      "http://127.0.0.1:8080",
-      "http://10.0.0.8:3000",
-      "http://172.16.3.2:3000",
-      "http://192.168.1.9:3000",
-      "http://lzxsvn:3001",
-      "http://gateway:3001/v1",
-      "http://[::1]:3001",
-      "http://[fd00::1]:3001",
-      "http://gateway.local:3001",
-      "http://foo.localhost:3000",
-      "http://169.254.1.1:3000",
-      "http://100.64.0.1:3000",
-      "http://172.31.255.255:3000",
-      "http://[fe80::1]:3001",
-    ]) expect(validateSourceBaseUrl(allowed), allowed).toBeNull();
+    expect(validateSourceBaseUrl("https://[::ffff:8.8.8.8]/v1")).toBeNull();
+    expect(validateSourceBaseUrl("https://api.openai.com.:8443/v1")).toBeNull();
+    expect(fixture.cases.some((c) => c.trusted)).toBe(true);
+    expect(fixture.cases.some((c) => !c.trusted)).toBe(true);
+    for (const sample of fixture.cases) {
+      expect(isTrustedHttpHost(sample.host), `${sample.name} (host=${sample.host})`).toBe(sample.trusted);
+      expect(validateSourceBaseUrl(sample.url) === null, `${sample.name} (url=${sample.url})`).toBe(sample.trusted);
+    }
+
     for (const rejected of [
       "http://api.openai.com/v1",
       "http://8.8.8.8/v1",
@@ -76,10 +71,25 @@ describe("来源模型标识", () => {
       "not a url",
       "",
     ]) expect(validateSourceBaseUrl(rejected), rejected).not.toBeNull();
+  });
+
+  it("协议族显式白名单：官方标准仅图片 2.6 形态，兼容协议不盲放行未知形态，并可从官方域名识别建议协议", () => {
     expect(supportsRequestShape({ protocol: "openai-standard" }, "gpt_image_2_6")).toBe(true);
     expect(supportsRequestShape({ protocol: "openai-standard" }, "moss_images_generations")).toBe(false);
+    expect(supportsRequestShape({ protocol: "openai-standard" }, "happywan_openai_video")).toBe(false);
     expect(supportsRequestShape({ protocol: "openai-compatible" }, "moss_images_generations")).toBe(true);
+    expect(supportsRequestShape({ protocol: "openai-compatible" }, "gpt_image_2_6")).toBe(true);
+    expect(supportsRequestShape({ protocol: "openai-compatible" }, "happywan_openai_video")).toBe(true);
+    expect(supportsRequestShape({ protocol: "openai-compatible" }, "unknown_future_shape")).toBe(false);
     expect(supportsRequestShape({ protocol: "other" as never }, "gpt_image_2_6")).toBe(false);
+    expect(supportsRequestShape({ protocol: "other" as never }, "moss_images_generations")).toBe(false);
+
+    expect(inferSourceProtocol("https://api.openai.com/v1")).toBe("openai-standard");
+    expect(inferSourceProtocol(" https://API.OPENAI.COM/v1/ ")).toBe("openai-standard");
+    expect(inferSourceProtocol("https://api.openai.com.evil.example/v1")).toBe("openai-compatible");
+    expect(inferSourceProtocol("https://relay.example/v1")).toBe("openai-compatible");
+    expect(inferSourceProtocol("http://api.openai.com/v1")).toBe("openai-compatible");
+    expect(inferSourceProtocol("not a url")).toBe("openai-compatible");
   });
 
   it("来源路由：配置来源按前缀/密钥/原地址校验，旧单来源只放行 lzxsvn，非法模型明确失败", () => {
@@ -103,6 +113,22 @@ describe("来源模型标识", () => {
     expect(resolveSourceRoute(legacy, "lzxsvn/gpt-image-2.6-flare", { base_url: "https://legacy.example/v1" })).toMatchObject({ ok: true });
     expect(resolveSourceRoute(legacy, "openai/gpt-image-2.6-flare")).toMatchObject({ ok: false, reason: expect.stringContaining("未配置") });
     expect(resolveSourceRoute(legacy, "lzxsvn/gpt-image-2.6-flare", { base_url: "https://other.example/v1" })).toMatchObject({ ok: false, reason: expect.stringContaining("地址已变更") });
+  });
+
+  it("导出画板包的 base_url_redacted 明确拒绝续查，即使本机保留了同前缀来源或忽略密钥检查", () => {
+    const sources = [
+      { prefix: "lzxsvn", base_url: "https://team.example/v1/", protocol: "openai-compatible" as const },
+      { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-compatible" as const },
+    ];
+    const configured = { baseUrl: "https://legacy.invalid", apiKey: "legacy-secret", sources, sourceKeys: { lzxsvn: true, openai: true } };
+    const legacy = { baseUrl: "https://legacy.example/v1/", apiKey: "legacy-secret" };
+    const redacted = { source_prefix: "openai", base_url_redacted: true };
+    const refused = { ok: false, code: "redacted_base_url", reason: "该异步任务来自导出的画板包，原来源地址已脱敏，无法跨机续查" };
+    expect(resolveSourceRoute(configured, "openai/gpt-image-2.6-sunburst", redacted)).toEqual(refused);
+    expect(resolveSourceRoute(configured, "openai/gpt-image-2.6-sunburst", redacted, { requireKey: false })).toEqual(refused);
+    expect(resolveSourceRoute(legacy, "lzxsvn/gpt-image-2.6-flare", { source_prefix: "lzxsvn", base_url_redacted: true })).toEqual(refused);
+    expect(resolveSourceRoute(configured, "openai/gpt-image-2.6-sunburst", { source_prefix: "openai", base_url: "https://api.openai.com/v1", base_url_redacted: false })).toMatchObject({ ok: true });
+    expect(resolveSourceRoute(legacy, "lzxsvn/gpt-image-2.6-flare")).toMatchObject({ ok: true });
   });
 });
 

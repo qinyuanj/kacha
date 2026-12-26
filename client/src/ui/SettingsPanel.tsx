@@ -1,15 +1,36 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { DEFAULT_SETTINGS, MAX_CONCURRENCY, MIN_CONCURRENCY, normalizeSourceBaseUrl, parseConcurrency, validateModelSources, type ModelSource, type Settings, type SourceKeyChange, type SourceState } from "../core/settings";
+import {
+  DEFAULT_SETTINGS,
+  MAX_CONCURRENCY,
+  MIN_CONCURRENCY,
+  inferSourceProtocol,
+  mayOverwriteSettings,
+  normalizeSourceBaseUrl,
+  parseConcurrency,
+  validateModelSources,
+  type ModelSource,
+  type ModelSourceProtocol,
+  type Settings,
+  type SourceKeyChange,
+  type SourceState,
+} from "../core/settings";
 import { DataRootSection } from "./DataRootSection";
 import type { DataRootActions } from "./dataRootMove";
 import { DiagnosticsSection } from "./DiagnosticsSection";
 import { CloseIcon } from "./icons";
-import { concurrencyOnBlur, connectionText, discoveryText, sourceDraftView, sourcesDraftValid, type SourceDraft } from "./settingsPanelView";
+import {
+  SOURCE_PROTOCOL_OPTIONS,
+  concurrencyOnBlur,
+  connectionText,
+  discoveryText,
+  sourceDraftView,
+  sourcesDraftValid,
+  type SourceDraft,
+} from "./settingsPanelView";
 import { useShell } from "./shell";
 import { UsageSection } from "./UsageSection";
 import { closeOnBackdrop, useModalFocus } from "./useModalFocus";
 import type { ConnectionResult, useSettings } from "./useSettings";
-import { mayOverwriteSettings } from "../core/settings";
 
 interface Props { settings: ReturnType<typeof useSettings>; onClose: () => void; dataRoot?: DataRootActions }
 
@@ -17,7 +38,15 @@ let draftSeq = 0;
 const nextKey = () => `source-draft-${++draftSeq}`;
 
 function DraftFromState(state: SourceState): SourceDraft {
-  return { key: nextKey(), prefix: state.source.prefix, base_url: state.source.base_url, apiKeyDraft: "", originalPrefix: state.source.prefix };
+  return {
+    key: nextKey(),
+    prefix: state.source.prefix,
+    base_url: state.source.base_url,
+    protocol: state.source.protocol,
+    protocolTouched: true,
+    apiKeyDraft: "",
+    originalPrefix: state.source.prefix,
+  };
 }
 
 // ---- 草稿与来源的纯变换：组件/hook 只负责接线与状态 ----
@@ -30,14 +59,13 @@ function findSourceState(states: readonly SourceState[], prefix: string): Source
   return states.find((state) => state.source.prefix === prefix);
 }
 
-function sourceFromDraft(draft: SourceDraft, states: readonly SourceState[]): ModelSource {
+function sourceFromDraft(draft: SourceDraft): ModelSource {
   const prefix = draftPrefix(draft);
-  const existing = findSourceState(states, prefix);
-  return { prefix, base_url: normalizeSourceBaseUrl(draft.base_url), protocol: existing?.source.protocol ?? "openai-compatible" };
+  return { prefix, base_url: normalizeSourceBaseUrl(draft.base_url), protocol: draft.protocol };
 }
 
-function buildSavedSources(drafts: readonly SourceDraft[], states: readonly SourceState[]): ModelSource[] {
-  return drafts.map((draft) => sourceFromDraft(draft, states));
+function buildSavedSources(drafts: readonly SourceDraft[]): ModelSource[] {
+  return drafts.map((draft) => sourceFromDraft(draft));
 }
 
 function replacementChanges(drafts: readonly SourceDraft[]): SourceKeyChange[] {
@@ -67,11 +95,18 @@ function settingsWithSources(saved: Settings, nextSources: readonly ModelSource[
 }
 
 function patchDraft(drafts: readonly SourceDraft[], key: string, patch: Partial<SourceDraft>): SourceDraft[] {
-  return drafts.map((draft) => draft.key === key ? { ...draft, ...patch } : draft);
+  return drafts.map((draft) => {
+    if (draft.key !== key) return draft;
+    const next: SourceDraft = { ...draft, ...patch };
+    if (patch.base_url !== undefined && patch.protocol === undefined && draft.originalPrefix === null && !draft.protocolTouched) {
+      next.protocol = inferSourceProtocol(patch.base_url);
+    }
+    return next;
+  });
 }
 
 function appendDraft(drafts: readonly SourceDraft[]): SourceDraft[] {
-  return [...drafts, { key: nextKey(), prefix: "", base_url: "", apiKeyDraft: "", originalPrefix: null }];
+  return [...drafts, { key: nextKey(), prefix: "", base_url: "", protocol: "openai-compatible", protocolTouched: false, apiKeyDraft: "", originalPrefix: null }];
 }
 
 function dropDraft(drafts: readonly SourceDraft[], key: string): SourceDraft[] {
@@ -126,7 +161,7 @@ function useSourceTesting(settings: ReturnType<typeof useSettings>): TestingStor
   const [testingKey, setTestingKey] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, ConnectionResult | null>>({});
   const test = async (draft: SourceDraft) => {
-    const candidate = sourceFromDraft(draft, settings.sources);
+    const candidate = sourceFromDraft(draft);
     setTestingKey(draft.key);
     setTestResults((old) => ({ ...old, [draft.key]: null }));
     const result = await settings.testSource(candidate, nonEmptyDraftKey(draft));
@@ -161,7 +196,7 @@ function useSourceSaving(
   };
   const submit = async () => {
     if (readOnly) return;
-    const nextSources = buildSavedSources(drafts, settings.sources);
+    const nextSources = buildSavedSources(drafts);
     const validation = validateModelSources(nextSources);
     if (validation) { setError(validation); return; }
     const nextSettings = settingsWithSources(settings.settings, nextSources, concurrencyDraft);
@@ -245,6 +280,28 @@ function SourceAddressFields(input: { draft: SourceDraft; builtin: boolean; view
   );
 }
 
+function SourceProtocolField(input: { draft: SourceDraft; view: ReturnType<typeof sourceDraftView>; disabled: boolean; onPatch(patch: Partial<SourceDraft>): void }) {
+  const { draft, view, disabled, onPatch } = input;
+  return (
+    <>
+      <label className="form-row">
+        <span className="form-row-label">协议族</span>
+        <select
+          aria-label="协议族"
+          value={draft.protocol}
+          disabled={view.protocolLocked || disabled}
+          onChange={(e) => onPatch({ protocol: e.target.value as ModelSourceProtocol, protocolTouched: true })}
+        >
+          {SOURCE_PROTOCOL_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>{opt.label}</option>
+          ))}
+        </select>
+      </label>
+      {view.protocolError && <div className="form-error">{view.protocolError}</div>}
+    </>
+  );
+}
+
 function SourceKeyField(input: {
   draft: SourceDraft;
   keyConfigured: boolean;
@@ -321,6 +378,7 @@ function SourceCard(input: {
       <SourceCardHeading draft={draft} builtin={builtin} canDelete={view.canDelete} disabled={disabled} onRemove={onRemove} />
       <SourcePrefixField draft={draft} view={view} disabled={disabled} onPatch={onPatch} />
       <SourceAddressFields draft={draft} builtin={builtin} view={view} disabled={disabled} onPatch={onPatch} />
+      <SourceProtocolField draft={draft} view={view} disabled={disabled} onPatch={onPatch} />
       <SourceKeyField draft={draft} keyConfigured={keyConfigured} view={view} disabled={disabled} readOnly={readOnly} onPatch={onPatch} onClear={onClear} />
       <div className="muted small form-hint">已保存密钥只显示是否配置，不会回读到输入框；输入新值后保存以覆盖。</div>
       <SourceTestActions testing={testing} view={view} testResult={testResult} onTest={onTest} />
@@ -353,7 +411,7 @@ function ModelSourcesHeading(input: { readOnly: boolean; saving: boolean; onAdd(
         <strong>模型来源</strong>
         {!readOnly && <button onClick={onAdd} disabled={saving}>＋ 添加模型来源</button>}
       </div>
-      <div className="muted small form-hint">团队网关固定为内置 lzxsvn 来源；自带来源可添加多个 OpenAI 兼容接口。公网地址必须 HTTPS。</div>
+      <div className="muted small form-hint">团队网关固定为内置 lzxsvn 来源；自带来源可选择 OpenAI 兼容或 OpenAI 官方标准协议族。公网地址必须 HTTPS。</div>
     </div>
   );
 }

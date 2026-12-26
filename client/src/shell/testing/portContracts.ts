@@ -65,6 +65,10 @@ export function makeBridge(overrides: Partial<DesktopBridge> = {}): DesktopBridg
     hasApiKey: vi.fn(async () => true),
     writeApiKeyForSource: vi.fn(async () => undefined),
     deleteApiKeyForSource: vi.fn(async () => undefined),
+    applySourceSettings: vi.fn(async (req) => ({
+      settings_written: req.write_settings,
+      configured: Object.fromEntries(req.prefixes.map((p: string) => [p, true])),
+    })),
   };
   const diagnostics: DesktopDiagnosticsBridge = {
     log: vi.fn(),

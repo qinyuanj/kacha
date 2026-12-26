@@ -1,6 +1,7 @@
 import { base64ToBytes } from "../core/base64";
 import type { FetchLike } from "../core/gateway";
 import type { DownloadToFileLike, DownloadToFileRequest, DownloadToFileResult } from "../core/run";
+import type { ApplySourceSettingsRequest, ApplySourceSettingsResult } from "../core/settings";
 import type { DesktopBridge, DesktopDownloadOutcome, DesktopDownloadRequest } from "./desktop";
 import { localRun } from "./desktopStores";
 import { PortError, type PortFailureKind } from "./port";
@@ -9,6 +10,7 @@ export interface GatewayPorts {
   hasApiKey(sourcePrefix: string): Promise<boolean>;
   writeApiKeyForSource(sourcePrefix: string, key: string): Promise<void>;
   deleteApiKeyForSource(sourcePrefix: string): Promise<void>;
+  applySourceSettings(request: ApplySourceSettingsRequest): Promise<ApplySourceSettingsResult>;
   fetch: FetchLike;
   downloadToFile: DownloadToFileLike;
 }
@@ -99,6 +101,16 @@ export function createGatewayPorts(bridge: DesktopBridge): GatewayPorts {
     hasApiKey: (sourcePrefix) => localRun(() => gateway.hasApiKey(sourcePrefix)),
     writeApiKeyForSource: (sourcePrefix, key) => localRun(() => gateway.writeApiKeyForSource(sourcePrefix, key)),
     deleteApiKeyForSource: (sourcePrefix) => localRun(() => gateway.deleteApiKeyForSource(sourcePrefix)),
+    applySourceSettings: (request) =>
+      localRun(async () => {
+        const res = await gateway.applySourceSettings({
+          write_settings: request.writeSettings,
+          settings_text: request.settingsText,
+          changes: request.changes.map((c) => (c.action === "replace" ? { prefix: c.prefix, action: "replace", key: c.key } : { prefix: c.prefix, action: "delete" })),
+          prefixes: [...request.prefixes],
+        });
+        return { settingsWritten: res.settings_written, configured: res.configured ?? {} };
+      }),
     fetch,
     downloadToFile,
   };

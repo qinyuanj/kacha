@@ -60,6 +60,8 @@ func (s *Service) loadSourceKey(source string) (string, error) {
 	if err := validateSourcePrefix(source); err != nil {
 		return "", err
 	}
+	s.credWriteMu.RLock()
+	defer s.credWriteMu.RUnlock()
 	root, release, err := s.beginRootIO()
 	if err != nil {
 		return "", err
@@ -121,6 +123,8 @@ func (s *Service) DeleteApiKeyForSource(source string) error {
 // It enumerates the legacy key and every protected credential file so
 // diagnostics can redact arbitrary key formats exactly.
 func (s *Service) StoredSecrets() ([]string, error) {
+	s.credWriteMu.RLock()
+	defer s.credWriteMu.RUnlock()
 	root, release, err := s.beginRootIO()
 	if err != nil {
 		return nil, err

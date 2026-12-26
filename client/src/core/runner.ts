@@ -2,10 +2,10 @@
 // 队列跨画板 FIFO；429 自动退避重试，其余错误不重试。任务状态按任务编号记录、按（画板键, 任务节点 id）聚合，只在内存。
 // 时钟、文件、网关、画板写入与日志都经端口注入；运行器不直接调 Date.now() / setTimeout。
 import type { Board, TaskNode } from "./board";
-import { isVideoModel, type CapabilityTable } from "./capabilities";
+import { isVideoModel, type CapabilityTable, type ModelCapability } from "./capabilities";
 import type { BoardChange } from "./edit";
 import { GatewayError, isFlashShape, type FetchLike, type GatewayConfig } from "./gateway";
-import { resolveSourceRoute, type ModelSource } from "./modelSources";
+import { normalizeSourceBaseUrl, resolveSourceRoute, type ModelSource } from "./modelSources";
 import { joinPath } from "./paths";
 import type { RemoteTaskRecord } from "./remoteTask";
 import { CancelledError, executeJob, failureOf, prepareJob, prepareRegenerate, prepareResumeJob, writeJob, type Prepared, type PreparedJob, type RunDeps, type TaskStatus, type WrittenJob } from "./run";
@@ -14,6 +14,8 @@ import { tableDigest, writeOutcome, type TaskOutcome } from "./taskDir";
 import { errorText } from "./errors";
 import { cancelVideoTask } from "./videoGateway";
 import { VIDEO_RESULT_FILE } from "./videoRun";
+import type { SourceState } from "./settings";
+import { sourceStateReasons } from "./taskView";
 
 /** 第 1、2、3 次 429 后的等待；第 4 次按失败。 */
 export const BACKOFF_MS = [30_000, 60_000, 120_000];
@@ -31,6 +33,8 @@ export interface RunTarget {
   sources?: ModelSource[];
   /** 各来源是否已配置密钥。生产 managedCredential 路径只拿布尔值，不拿明文。 */
   sourceKeys?: Record<string, boolean>;
+  /** 由 App 从当前设置快照按来源复制；包含发现/同址缓存、协议与密钥布尔值，绝不携带明文密钥。 */
+  sourceStates?: Record<string, SourceState>;
 }
 
 /** 为一个任务解析冻结来源配置；解析失败是 config 错误，绝不回落到其它来源。 */
@@ -46,7 +50,44 @@ function freezeRunTarget(target: RunTarget): RunTarget {
     ...target,
     ...(target.sources ? { sources: target.sources.map((source) => ({ ...source })) } : {}),
     ...(target.sourceKeys ? { sourceKeys: { ...target.sourceKeys } } : {}),
+    ...(target.sourceStates ? { sourceStates: freezeSourceStates(target.sourceStates) } : {}),
   };
+}
+
+function freezeSourceStates(states: Readonly<Record<string, SourceState>>): Record<string, SourceState> {
+  return Object.fromEntries(
+    Object.entries(states).map(([prefix, state]) => [
+      prefix,
+      {
+        source: { ...state.source },
+        keyConfigured: state.keyConfigured,
+        discovery: state.discovery.source === "none" ? { ...state.discovery } : { ...state.discovery, ids: [...state.discovery.ids] },
+      },
+    ]),
+  );
+}
+
+/**
+ * 付费提交（首次运行、重新生成、生成变体）派发前唯一来源守卫：核验任务记录实际要用的模型、当前冻结的来源/地址、
+ * 最近发现或同址缓存、密钥布尔值与协议。续查已有远端任务不走这里，不会因来源后来下架模型而丢失已付费结果。
+ */
+function assertSubmittableSource(target: RunTarget, modelId: string, model: ModelCapability): void {
+  if (!target.sources) return;
+  const resolved = resolveSourceRoute(target, modelId, undefined, { requestShape: model.request_shape });
+  if (!resolved.ok) throw new GatewayError("config", resolved.reason);
+  const prefix = resolved.route.prefix;
+  const state = target.sourceStates?.[prefix];
+  if (!state) throw new GatewayError("config", `来源 ${prefix} 尚未取得模型列表`);
+  const frozenSource = target.sources.find((source) => source.prefix === prefix);
+  if (
+    !frozenSource
+    || state.source.prefix !== prefix
+    || normalizeSourceBaseUrl(state.source.base_url) !== normalizeSourceBaseUrl(frozenSource.base_url)
+  ) {
+    throw new GatewayError("config", `来源 ${prefix} 的模型列表与当前来源地址不匹配`);
+  }
+  const problems = sourceStateReasons(prefix, model, state);
+  if (problems.length) throw new GatewayError("config", problems.map((problem) => problem.text).join("；"));
 }
 
 /** 运行器产出的系统变更：提交记录、运行结果。 */
@@ -736,6 +777,7 @@ class RunnerImpl implements Runner {
     try {
       const prepared = await prepare();
       if (this.dropIfStopped(job, stopped)) return null;
+      assertSubmittableSource(target, prepared.job.plan.model, prepared.job.input.model);
       job.prepared = prepared.job;
       job.lastSubmitted = prepared.lastSubmitted;
       job.phase = "waiting";

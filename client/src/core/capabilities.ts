@@ -111,6 +111,8 @@ export interface LayerSplitRule {
 
 export interface WorkflowCapability {
   supports_negative_prompt: TriState;
+  /** 是否支持通过发送计划将负向提示词内联拼入正向正文（如 GPT Image 2.6 无原生字段但允许工作流内联）。 */
+  inline_negative_prompt?: boolean;
   min_references: number;
   max_references: number;
   size_rule: SizeRule;
@@ -169,6 +171,11 @@ export type ParseResult = { ok: true; table: CapabilityTable } | { ok: false; er
 
 export function isSupported(value: TriState): boolean {
   return value === "supported";
+}
+
+/** 该工作流是否允许接入负向提示词：原生字段支持，或显式声明支持通过发送计划内联。 */
+export function acceptsNegativePrompt(workflow: WorkflowCapability): boolean {
+  return isSupported(workflow.supports_negative_prompt) || workflow.inline_negative_prompt === true;
 }
 
 /** 模型的产出媒体类型；旧条目省略时兼容为 image。 */
@@ -418,6 +425,9 @@ function checkSizeRule(value: unknown, path: string, errors: string[]): void {
 function checkWorkflow(value: unknown, path: string, errors: string[]): void {
   if (!isObject(value)) return void errors.push(`${path} 必须是对象`);
   checkTri(value.supports_negative_prompt, `${path}.supports_negative_prompt`, errors);
+  if (value.inline_negative_prompt !== undefined && typeof value.inline_negative_prompt !== "boolean") {
+    errors.push(`${path}.inline_negative_prompt 必须是布尔值`);
+  }
   checkTri(value.layer_decomposition, `${path}.layer_decomposition`, errors);
   checkTransparentRule(value.transparent_rule, `${path}.transparent_rule`, errors);
   checkLayerMaxImages(value.layer_max_images, `${path}.layer_max_images`, errors);

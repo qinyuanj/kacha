@@ -154,13 +154,13 @@ async function validateLayerReference(deps: RunDeps, bytes: Uint8Array, rule: In
   } finally { decoded.close(); }
 }
 
-async function validateFlashOrdinaryOutput(deps: RunDeps, bytes: Uint8Array): Promise<void> {
-  if (!deps.imageCodec) throw new GatewayError("invalid_response", "Flash 结果需要实际图片解码校验");
+async function validateOrdinaryOutput(deps: RunDeps, bytes: Uint8Array, label: string): Promise<void> {
+  if (!deps.imageCodec) throw new GatewayError("invalid_response", `${label}结果需要实际图片解码校验`);
   let decoded;
   try { decoded = await deps.imageCodec.decode(bytes); }
-  catch { throw new GatewayError("invalid_response", "Flash 结果图片无法解码"); }
+  catch { throw new GatewayError("invalid_response", `${label}结果图片无法解码`); }
   try {
-    if (!validImageDimensions(decoded)) throw new GatewayError("invalid_response", "Flash 结果图片尺寸无效");
+    if (!validImageDimensions(decoded)) throw new GatewayError("invalid_response", `${label}结果图片尺寸无效`);
   } finally { decoded.close(); }
 }
 
@@ -686,6 +686,7 @@ async function validateTransparentResult(deps: RunDeps, bytes: Uint8Array, model
   try { decoded = await deps.imageCodec.decode(bytes); }
   catch { throw new GatewayError("invalid_response", "透明背景结果无法解码"); }
   try {
+    if (!validImageDimensions(decoded)) throw new GatewayError("invalid_response", "透明背景结果尺寸无效");
     if (decoded.hasAlpha() !== true) throw new GatewayError("invalid_response", "透明背景结果未包含透明像素");
   } finally { decoded.close(); }
 }
@@ -702,8 +703,11 @@ function assertGptResultFormat(job: WrittenJob, kind: NonNullable<ReturnType<typ
   if (kind.ext !== expected) throw new GatewayError("invalid_response", "GPT Image 结果格式与输出选项不一致");
 }
 
-function needsFlashOrdinaryValidation(job: WrittenJob): boolean {
-  return isFlashShape(job.input.model) && !job.plan.layerDecomposition && !job.plan.transparentBackground;
+function ordinaryValidationLabel(job: WrittenJob): string | null {
+  if (job.plan.transparentBackground) return null;
+  if (isFlashShape(job.input.model) && !job.plan.layerDecomposition) return "Flash ";
+  if (isGptImageShape(job.input.model)) return "GPT Image ";
+  return null;
 }
 
 async function validateDownloadedImage(deps: RunDeps, job: WrittenJob, image: { layer?: LayerMetadata }, bytes: Uint8Array, baseSize: ImageDimensions | undefined): Promise<ImageDimensions | undefined> {
@@ -713,7 +717,8 @@ async function validateDownloadedImage(deps: RunDeps, job: WrittenJob, image: { 
   assertGptResultFormat(job, kind);
   if (flashLayers) baseSize = await validateResultLayer(deps, job, image, bytes, baseSize);
   if (job.plan.transparentBackground) await validateTransparentResult(deps, bytes, job.input.model);
-  if (needsFlashOrdinaryValidation(job)) await validateFlashOrdinaryOutput(deps, bytes);
+  const ordinaryLabel = ordinaryValidationLabel(job);
+  if (ordinaryLabel !== null) await validateOrdinaryOutput(deps, bytes, ordinaryLabel);
   return baseSize;
 }
 

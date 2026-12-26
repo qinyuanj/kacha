@@ -1,7 +1,7 @@
 // 迭代动作：以此继续编辑、加为参考图；以及谱系高亮与通用复制粘贴。
 // 全部是 Board → Board 的纯函数；「生成变体」只是父任务按该结果的任务目录重跑，见 run.ts。
 import { isVideoResult, type Board, type BoardEdge, type BoardNode, type PromptNode, type ResultNode, type TaskNode } from "./board";
-import { findModel, isRetiredModel, isSupported, isVideoModel, type CapabilityTable, type ModelCapability } from "./capabilities";
+import { acceptsNegativePrompt, findModel, isRetiredModel, isVideoModel, type CapabilityTable, type ModelCapability } from "./capabilities";
 import { canConnect, connect, IMAGE_PORT_PREFIX, imageEdges, nextImageTargetHandle, sourceLayerRecord, syncImagePorts, type Verdict } from "./graph";
 import { COLUMN_GAP, placeNear, PROMPT_NODE_SIZE, ROW_GAP, TASK_NODE_SIZE } from "./layout";
 import { availableSourceModels, defaultEditModel, defaultSourceTaskModel, type Discovery, type SourceState } from "./settings";
@@ -276,7 +276,7 @@ export function continueEditing(
     userEdge(prompt.id, "out", task.id, "positive"),
     ...sources.map((s, i) => ({ ...userEdge(s.id, "out", task.id, `${IMAGE_PORT_PREFIX}${i}`), source_layer: sourceLayers?.get(s.id) ?? null })),
   ];
-  const allowNegative = resolved.retired || (resolved.model !== null && isSupported(resolved.model.workflows.image_edit.supports_negative_prompt));
+  const allowNegative = resolved.retired || (resolved.model !== null && acceptsNegativePrompt(resolved.model.workflows.image_edit));
   appendInheritedNegative(edges, board, producer, task.id, allowNegative);
 
   return { ok: true, board: syncImagePorts({ ...board, nodes: [...board.nodes, prompt, task], edges }) };

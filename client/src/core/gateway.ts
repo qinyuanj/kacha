@@ -240,8 +240,9 @@ export function effectiveOutputOptions(model: ModelCapability | null | undefined
       complexity: parsed.complexity ?? base.complexity!,
     };
   }
-  if (isFlashShape(model)) return parsed;
-  if (isSeedreamShape(model)) return { output_format: parsed.output_format, response_format: "url", watermark: parsed.watermark };
+  const legacyFormat = parsed.output_format === "jpeg" ? "jpeg" : base.output_format;
+  if (isFlashShape(model)) return { output_format: legacyFormat, response_format: parsed.response_format, watermark: parsed.watermark };
+  if (isSeedreamShape(model)) return { output_format: legacyFormat, response_format: "url", watermark: parsed.watermark };
   return { ...base, watermark: parsed.watermark };
 }
 
@@ -552,6 +553,7 @@ function gptImageBody(input: GenerationInput, size: string, options: ReturnType<
   const body: Record<string, unknown> = {
     model: input.model.model_id,
     prompt: input.text,
+    n: 1,
     size,
     output_format: options.output_format,
     quality: options.quality,

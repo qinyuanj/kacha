@@ -13,13 +13,16 @@ import {
   type OutputOptions,
 } from "./gateway";
 import { PNG_1X1 } from "./testing/png";
+import { JPEG_1X1, PNG_1X1_OPAQUE, WEBP_1X1_ALPHA, WEBP_1X1_OPAQUE, realTestImageCodec } from "./testing/imageFixtures";
 import { prepareJob, writeJob, executeJob, type RunDeps } from "./run";
 import { readTaskRecord, taskFilePath } from "./taskDir";
 
 const SUNBURST = "gpt-image-2.6-sunburst";
 const FLARE = "gpt-image-2.6-flare";
 const PNG = PNG_1X1;
-const WEBP = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x0c, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20]);
+const CORRUPT_WEBP = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x0c, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20]);
+const CORRUPT_PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+const CORRUPT_JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
 
 function input(overrides: Partial<GenerationInput> = {}): GenerationInput {
   const model = findModel(BUILTIN_TABLE, SUNBURST)!;
@@ -39,8 +42,8 @@ describe("GPT Image 2.6 能力与请求", () => {
       expect(m.pricing ?? null).toBeNull();
       expect(m.native_mask).toBe("unsupported");
       expect(m.transparent_background).toBe("supported");
-      expect(m.workflows.text_to_image).toMatchObject({ min_references: 0, max_references: 16, transparent_rule: "native", layer_decomposition: "unsupported", supports_negative_prompt: "unsupported" });
-      expect(m.workflows.image_edit).toMatchObject({ min_references: 1, max_references: 16, transparent_rule: "native", layer_decomposition: "unsupported", supports_negative_prompt: "unsupported" });
+      expect(m.workflows.text_to_image).toMatchObject({ min_references: 0, max_references: 16, transparent_rule: "native", layer_decomposition: "unsupported", supports_negative_prompt: "unsupported", inline_negative_prompt: true });
+      expect(m.workflows.image_edit).toMatchObject({ min_references: 1, max_references: 16, transparent_rule: "native", layer_decomposition: "unsupported", supports_negative_prompt: "unsupported", inline_negative_prompt: true });
       expect(m.workflows.text_to_image.size_rule.tiers["1K"]).toMatchObject({ "1:1": [1024, 1024], "3:2": [1536, 1024], "2:3": [1024, 1536] });
       expect(m.workflows.text_to_image.size_rule.custom).toMatchObject({ min_total_pixels: 655360, max_total_pixels: 8294400, min_aspect_ratio: 1 / 3, max_aspect_ratio: 3, max_edge: 3840 });
     }
@@ -51,8 +54,9 @@ describe("GPT Image 2.6 能力与请求", () => {
     const req = buildGenerationRequest(input({ size: { width: 1536, height: 1024 }, transparentBackground: true, chainedEdit: true, chainedOpaqueBackground: true, outputOptions: options }));
     expect(req).toEqual({
       path: "/v1/images/generations",
-      body: { model: SUNBURST, prompt: "一只猫", size: "1536x1024", output_format: "webp", quality: "xhigh", complexity: "medium", background: "transparent" },
+      body: { model: SUNBURST, prompt: "一只猫", n: 1, size: "1536x1024", output_format: "webp", quality: "xhigh", complexity: "medium", background: "transparent" },
     });
+    expect(req.body.n).toBe(1);
     expect(req.body).not.toHaveProperty("response_format");
     expect(req.body).not.toHaveProperty("watermark");
   });
@@ -64,6 +68,7 @@ describe("GPT Image 2.6 能力与请求", () => {
     expect(req.body).toEqual({
       model: SUNBURST,
       prompt: "一只猫",
+      n: 1,
       size: "1024x1536",
       output_format: "png",
       quality: "auto",
@@ -71,6 +76,7 @@ describe("GPT Image 2.6 能力与请求", () => {
       images: refs.map((r) => ({ image_url: `data:${r.mediaType};base64,${Buffer.from(r.bytes).toString("base64")}` })),
       store: false,
     });
+    expect(req.body.n).toBe(1);
     expect(() => buildGenerationRequest(input({ references: refs.slice(0, 1), nativeNegativePrompt: "blur" }))).toThrow(GatewayError);
   });
 
@@ -111,7 +117,6 @@ describe("GPT Image 2.6 能力与请求", () => {
       fetch.mockResolvedValue(response(bad));
       await expect(generate({ baseUrl: "https://api.example.test", apiKey: "k", fetch }, input()), JSON.stringify(bad)).rejects.toMatchObject({ category: "invalid_response" });
     }
-    expect(WEBP[0]).toBe(0x52);
   });
 
   it("画板与 task.json roundtrip 保留 webp、quality、complexity，非法枚举判损坏", async () => {
@@ -155,10 +160,12 @@ describe("GPT Image 2.6 能力与请求", () => {
   });
 
   it.each([
-    ["普通 WebP", "webp", WEBP, false],
-    ["原生透明 WebP", "webp", WEBP, true],
+    ["普通 WebP", "webp", WEBP_1X1_OPAQUE, false],
+    ["普通 PNG", "png", PNG_1X1_OPAQUE, false],
+    ["普通 JPEG", "jpeg", JPEG_1X1, false],
+    ["原生透明 WebP", "webp", WEBP_1X1_ALPHA, true],
     ["原生透明 PNG", "png", PNG, true],
-  ] as const)("%s 经完整 executeJob 落盘，透明通道由实际解码确认", async (_name, format, bytes, transparent) => {
+  ] as const)("%s 经完整 executeJob 真实解码后落盘，透明通道由像素解码确认", async (_name, format, bytes, transparent) => {
     const board: Board = {
       ...newBoard("GPT 输出"),
       nodes: [
@@ -177,15 +184,54 @@ describe("GPT Image 2.6 能力与请求", () => {
       readFile: async (p) => { const b = files.get(p); if (!b) throw new Error("missing"); return b; },
       writeNewFile: async (p, b) => { files.set(p, b); },
       fetch: async () => response({ data: [{ b64_json: Buffer.from(bytes).toString("base64") }] }),
-      imageCodec: { decode: async () => ({ width: 1024, height: 1024, hasAlpha: () => true, encode: async () => bytes, close: () => undefined }) },
+      imageCodec: realTestImageCodec,
       now: () => new Date("2026-12-26T00:00:00Z"),
       schedule: () => () => undefined,
     };
     const prepared = await prepareJob(deps, { board, table: BUILTIN_TABLE, tableSha256: "digest", taskNodeId: "t1", userRoot: "/root" });
     const written = await writeJob(deps, "/root", prepared.job);
     const result = await executeJob(deps, { job: written, userRoot: "/root", baseUrl: "https://api.example.test", apiKey: "k" });
-    expect(result.file).toBe(`result.${format}`);
+    expect(result.file).toBe(`result.${format === "jpeg" ? "jpg" : format}`);
     expect(files.get(`/root/${result.path}`)).toEqual(bytes);
+  });
+
+  it.each([
+    ["普通 WebP 损坏数据（仅合法魔数）", "webp", CORRUPT_WEBP, false, "无法解码"],
+    ["普通 PNG 损坏数据（仅合法魔数）", "png", CORRUPT_PNG, false, "无法解码"],
+    ["普通 JPEG 损坏数据（仅合法魔数）", "jpeg", CORRUPT_JPEG, false, "无法解码"],
+    ["透明 WebP 缺少透明像素", "webp", WEBP_1X1_OPAQUE, true, "未包含透明像素"],
+    ["透明 PNG 缺少透明像素", "png", PNG_1X1_OPAQUE, true, "未包含透明像素"],
+    ["透明 WebP 损坏数据", "webp", CORRUPT_WEBP, true, "无法解码"],
+  ] as const)("GPT 拒绝%s，绝不记成成功或落盘结果", async (_name, format, bytes, transparent, expectedMsg) => {
+    const board: Board = {
+      ...newBoard("GPT 坏位图"),
+      nodes: [
+        { id: "p1", type: "prompt", pos: [0, 0], size: [200, 100], extra: {}, text: "猫" },
+        {
+          id: "t1", type: "task", pos: [300, 0], size: [280, 260], extra: {}, model: SUNBURST,
+          size_spec: { tier: "1K", ratio: "1:1", width: null, height: null }, image_ports: 0,
+          layer_decomposition: false, transparent_background: transparent, last_submitted: null,
+          output_options: { output_format: format, response_format: "url", watermark: false },
+        },
+      ],
+      edges: [{ from: ["p1", "out"], to: ["t1", "positive"], source_layer: null, region: null, system: false, extra: {} }],
+    };
+    const files = new Map<string, Uint8Array>();
+    const deps: RunDeps = {
+      readFile: async (p) => { const b = files.get(p); if (!b) throw new Error("missing"); return b; },
+      writeNewFile: async (p, b) => { files.set(p, b); },
+      fetch: async () => response({ data: [{ b64_json: Buffer.from(bytes).toString("base64") }] }),
+      imageCodec: realTestImageCodec,
+      now: () => new Date("2026-12-26T00:00:00Z"),
+      schedule: () => () => undefined,
+    };
+    const prepared = await prepareJob(deps, { board, table: BUILTIN_TABLE, tableSha256: "digest", taskNodeId: "t1", userRoot: "/root" });
+    const written = await writeJob(deps, "/root", prepared.job);
+    await expect(executeJob(deps, { job: written, userRoot: "/root", baseUrl: "https://api.example.test", apiKey: "k" })).rejects.toMatchObject({
+      category: "invalid_response",
+      message: expect.stringContaining(expectedMsg),
+    });
+    expect([...files.keys()].some((p) => p.includes("/result."))).toBe(false);
   });
 
   it("GPT 拒绝声明格式不符和 GIF/SVG，不把它们当结果落盘", async () => {
@@ -209,7 +255,7 @@ describe("GPT Image 2.6 能力与请求", () => {
         readFile: async (p) => { const b = files.get(p); if (!b) throw new Error("missing"); return b; },
         writeNewFile: async (p, b) => { files.set(p, b); },
         fetch: async () => response({ data: [{ b64_json: Buffer.from(bytes).toString("base64") }] }),
-        imageCodec: { decode: async () => ({ width: 1024, height: 1024, hasAlpha: () => true, encode: async () => bytes, close: () => undefined }) },
+        imageCodec: realTestImageCodec,
         now: () => new Date("2026-12-26T00:00:00Z"),
         schedule: () => () => undefined,
       };

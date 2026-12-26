@@ -1,12 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { newBoard, type Board, type ResultNode, type TaskNode } from "./board";
 import { type CapabilityTable } from "./capabilities";
 import { editBoard, type BoardChange } from "./edit";
 import type { FetchResponse } from "./gateway";
+import { resumeNeedsSourceKey } from "./modelSources";
 import { parseRemoteTask, readRemoteTask, remoteSourcePrefix, writeRemoteTask } from "./remoteTask";
 import { prepareJob, writeJob, type DownloadToFileRequest, type RunDeps } from "./run";
 import { createRunner, type RunTarget } from "./runner";
-import { tableDigest, taskFilePath } from "./taskDir";
+import { storedStatuses } from "./submission";
+import { readOutcome, tableDigest, taskFilePath } from "./taskDir";
 import { tableWithTestVideoModels, TEST_VIDEO_MODEL_ID, TEST_VIDEO_REQUEST_SHAPE } from "./testing/videoCapabilities";
 import { registerTestVideoProtocol, TEST_VIDEO_CREATE_PATH } from "./testing/videoProtocol";
 import { VIDEO_RESULT_FILE, type VideoPollPolicy } from "./videoRun";
@@ -93,14 +95,20 @@ function makeBoard(table: CapabilityTable, model: string) {
 }
 
 function target(table: CapabilityTable, overrides: Partial<RunTarget> = {}): RunTarget {
+  const sources: NonNullable<RunTarget["sources"]> = overrides.sources ?? [
+    { prefix: "lzxsvn", base_url: "https://team.example/v1", protocol: "openai-compatible" },
+    { prefix: "openai", base_url: "https://video.example/v1", protocol: "openai-compatible" },
+  ];
+  const sourceKeys = overrides.sourceKeys ?? { lzxsvn: true, openai: true };
   return {
     boardKey: "b1", boardFile: "video.ugcboard.json", table, userRoot: ROOT,
     baseUrl: "https://legacy.invalid", apiKey: "legacy-secret",
-    sources: [
-      { prefix: "lzxsvn", base_url: "https://team.example/v1", protocol: "openai-compatible" },
-      { prefix: "openai", base_url: "https://video.example/v1", protocol: "openai-compatible" },
-    ],
-    sourceKeys: { lzxsvn: true, openai: true },
+    sources, sourceKeys,
+    sourceStates: Object.fromEntries(sources.map((source) => [source.prefix, {
+      source: { ...source },
+      keyConfigured: sourceKeys[source.prefix] === true,
+      discovery: { source: "live" as const, ids: [TEST_VIDEO_MODEL_ID], fetchedAt: "2026-12-26T08:00:00Z" },
+    }])),
     ...overrides,
   };
 }
@@ -120,6 +128,16 @@ describe("多来源异步视频来源固化与续查", () => {
     expect(parseRemoteTask(new TextEncoder().encode(JSON.stringify(old)))).toEqual(old);
     expect(parseRemoteTask(new TextEncoder().encode(JSON.stringify({ ...old, source_prefix: 7 })))).toBeNull();
     expect(parseRemoteTask(new TextEncoder().encode(JSON.stringify({ ...old, base_url: "" })))).toBeNull();
+
+    const redacted = { remote_task_id: "r-redacted", submitted_at: "2026-12-26T08:00:00.000Z", request_shape: TEST_VIDEO_REQUEST_SHAPE, model: TEST_VIDEO_MODEL_ID, source_prefix: "openai", base_url_redacted: true };
+    await writeRemoteTask(fs, ROOT, "2026-12-26/20261226T080001Z-12345679", redacted);
+    const redactedRaw = JSON.parse(new TextDecoder().decode(fs.files.get(taskFilePath(ROOT, "20261226T080001Z-12345679", "remote.json")!)!));
+    expect(redactedRaw).toEqual(redacted);
+    expect(parseRemoteTask(new TextEncoder().encode(JSON.stringify(redactedRaw)))).toEqual(redacted);
+    expect(await readRemoteTask(fs, ROOT, "20261226T080001Z-12345679")).toEqual(redacted);
+    for (const bad of ["yes", null, 1]) {
+      expect(parseRemoteTask(new TextEncoder().encode(JSON.stringify({ ...redacted, base_url_redacted: bad })))).toBeNull();
+    }
   });
 
   it.each([
@@ -258,6 +276,84 @@ describe("多来源异步视频来源固化与续查", () => {
     await clock.flush();
     expect(harness.results()).toHaveLength(1);
     expect(harness.results()[0].record.model).toBe(OPENAI_MODEL);
+  });
+
+  it("导出画板包的脱敏 remote.json 即使本机同来源同址且已配密钥也直接失败落结局，不轮询/不换源", async () => {
+    const table = tableWithTestVideoModels();
+    const harness = makeBoard(table, OPENAI_MODEL);
+    const fs = makeFs();
+    const clock = makeClock();
+    const baseDeps: RunDeps = { readFile: fs.readFile, writeNewFile: fs.writeNewFile, isFile: fs.isFile, fetch: async () => jsonRes({}), now: clock.now, schedule: clock.schedule };
+    const prepared = await prepareJob(baseDeps, { board: harness.board(), table, tableSha256: await tableDigest(table), userRoot: ROOT, taskNodeId: harness.taskId });
+    const written = await writeJob(baseDeps, ROOT, prepared.job);
+    await writeRemoteTask(fs, ROOT, written.relDir, { remote_task_id: "remote-redacted", submitted_at: "2026-12-26T08:00:00.000Z", request_shape: TEST_VIDEO_REQUEST_SHAPE, model: TEST_VIDEO_MODEL_ID, source_prefix: "openai", base_url_redacted: true });
+    const remote = (await readRemoteTask(fs, ROOT, written.taskId))!;
+    const fetchCalls: string[] = [];
+    const runner = createRunner({
+      deps: { ...baseDeps, fetch: async (url) => { fetchCalls.push(url); return jsonRes({}); }, downloadToFile: async () => { throw new Error("no download"); }, extractVideoPoster: async () => ({ posterBytes: JPG, durationSec: 5, resolution: "1280x720" }) },
+      apply: (_k, change) => harness.apply(change), log: () => undefined, concurrency: 1,
+    });
+    expect(await runner.resume(target(table), harness.board(), [{ taskNodeId: harness.taskId, taskId: written.taskId, remote }])).toEqual([]);
+    await vi.waitFor(async () => expect(await readOutcome(fs, ROOT, written.taskId)).not.toBeNull());
+    expect(fetchCalls).toEqual([]);
+    expect(harness.results()).toHaveLength(0);
+    const outcome = await readOutcome(fs, ROOT, written.taskId);
+    expect(outcome).toMatchObject({ kind: "failed", label: "未配置网关" });
+    expect(outcome?.kind === "failed" ? outcome.detail : "").toContain("原来源地址已脱敏");
+  });
+
+  it("待续查徽标按来源判断：另一来源有密钥时，同址自带来源缺自己的密钥仍显示待续查，来源已删除不在 UI 等待", async () => {
+    const table = tableWithTestVideoModels();
+    const harness = makeBoard(table, OPENAI_MODEL);
+    const fs = makeFs();
+    const clock = makeClock();
+    const baseDeps: RunDeps = { readFile: fs.readFile, writeNewFile: fs.writeNewFile, isFile: fs.isFile, fetch: async () => jsonRes({}), now: clock.now, schedule: clock.schedule };
+    const prepared = await prepareJob(baseDeps, { board: harness.board(), table, tableSha256: await tableDigest(table), userRoot: ROOT, taskNodeId: harness.taskId });
+    const written = await writeJob(baseDeps, ROOT, prepared.job);
+    await writeRemoteTask(fs, ROOT, written.relDir, { remote_task_id: "remote-badge", submitted_at: "2026-12-26T08:00:00.000Z", request_shape: TEST_VIDEO_REQUEST_SHAPE, model: TEST_VIDEO_MODEL_ID, source_prefix: "openai", base_url: "https://video.example/v1" });
+    harness.apply({ kind: "submitted", taskId: harness.taskId, lastSubmitted: prepared.lastSubmitted! });
+    const scan = (t: RunTarget) => storedStatuses(fs, harness.board(), new Set(), ROOT, "video.ugcboard.json", {
+      apiKeyConfigured: true,
+      awaitingResume: (request) => resumeNeedsSourceKey(t, request.remote.model, request.remote, true),
+    });
+    const missingOwnKey = await scan(target(table, { sourceKeys: { lzxsvn: true, openai: false } }));
+    expect(missingOwnKey.statuses.get(harness.taskId)?.copies[0].status).toMatchObject({ kind: "awaiting_resume" });
+    const deletedSource = await scan(target(table, { sources: [{ prefix: "lzxsvn", base_url: "https://team.example/v1", protocol: "openai-compatible" }], sourceKeys: { lzxsvn: true } }));
+    expect(deletedSource.statuses.get(harness.taskId)).toBeUndefined();
+  });
+
+  it.each([
+    ["通用 503", { error: { message: "upstream overloaded" } }],
+    ["自带来源也返回同名保护码", { code: "system_cpu_overloaded", message: "system cpu overloaded" }],
+  ] as const)("自带来源创建遇%s只尝试一次付费 POST，直接失败且不写 remote.json", async (_name, body) => {
+    const table = tableWithTestVideoModels();
+    const harness = makeBoard(table, OPENAI_MODEL);
+    const fs = makeFs();
+    const clock = makeClock();
+    let posts = 0;
+    const polls: string[] = [];
+    const runner = createRunner({
+      deps: {
+        readFile: fs.readFile, writeNewFile: fs.writeNewFile, isFile: fs.isFile,
+        fetch: async (url, init) => {
+          if (init.method === "POST") { posts++; return jsonRes(body, 503); }
+          polls.push(url);
+          return jsonRes({});
+        },
+        downloadToFile: async () => { throw new Error("no download"); },
+        extractVideoPoster: async () => ({ posterBytes: JPG, durationSec: 5, resolution: "1280x720" }),
+        videoPollPolicy: { ...POLICY, transientBackoffMs: [1000] }, now: clock.now, schedule: clock.schedule,
+      },
+      apply: (_k, change) => harness.apply(change), log: () => undefined, concurrency: 1,
+    });
+    expect(await runner.submit(target(table), harness.board(), [harness.taskId], { [harness.taskId]: 1 })).toEqual([]);
+    await clock.drain();
+    const taskId = harness.task().last_submitted?.task_id as string;
+    expect(posts).toBe(1);
+    expect(polls).toEqual([]);
+    expect(harness.results()).toHaveLength(0);
+    expect(fs.files.has(taskFilePath(ROOT, taskId, "remote.json")!)).toBe(false);
+    expect(runner.getSnapshot().board("b1").nodes.get(harness.taskId)?.copies[0].status).toMatchObject({ kind: "failed", label: "服务错误" });
   });
 
   it("用户取消已创建的远端任务时只向原来源发取消请求，不落到团队或旧凭据", async () => {

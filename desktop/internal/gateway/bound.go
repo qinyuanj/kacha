@@ -22,6 +22,10 @@ func (b *Bound) DeleteApiKeyForSource(sourcePrefix string) error {
 	return b.svc.DeleteApiKeyForSource(sourcePrefix)
 }
 
+func (b *Bound) ApplySourceSettings(req SourceSettingsRequest) (SourceSettingsResult, error) {
+	return b.svc.ApplySourceSettings(req)
+}
+
 func (b *Bound) RequestForSource(url, method string, headers map[string]string, body, sourcePrefix, draftApiKey string) (Response, error) {
 	return b.svc.RequestForSource(url, method, headers, body, sourcePrefix, draftApiKey)
 }

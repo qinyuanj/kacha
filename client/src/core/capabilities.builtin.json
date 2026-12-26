@@ -679,6 +679,7 @@
       "workflows": {
         "text_to_image": {
           "supports_negative_prompt": "unsupported",
+          "inline_negative_prompt": true,
           "min_references": 0,
           "max_references": 16,
           "size_rule": {
@@ -692,6 +693,7 @@
         },
         "image_edit": {
           "supports_negative_prompt": "unsupported",
+          "inline_negative_prompt": true,
           "min_references": 1,
           "max_references": 16,
           "size_rule": {
@@ -734,6 +736,7 @@
       "workflows": {
         "text_to_image": {
           "supports_negative_prompt": "unsupported",
+          "inline_negative_prompt": true,
           "min_references": 0,
           "max_references": 16,
           "size_rule": {
@@ -747,6 +750,7 @@
         },
         "image_edit": {
           "supports_negative_prompt": "unsupported",
+          "inline_negative_prompt": true,
           "min_references": 1,
           "max_references": 16,
           "size_rule": {

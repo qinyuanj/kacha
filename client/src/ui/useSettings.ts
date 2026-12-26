@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import {
   normalizeSourceBaseUrl,
+  probeSourceModels,
   refreshSourceModels,
   saveSettingsForSources,
   serializeModelsCaches,
@@ -69,37 +70,34 @@ function applyRefreshedState(runtime: SettingsRuntime, source: ModelSource, refr
   });
 }
 
-async function persistRefreshBook(ports: SettingsPorts, refreshed: Awaited<ReturnType<typeof refreshSourceModels>>, fresh: boolean, cacheRef: { current: ModelsCacheBook }): Promise<void> {
-  // core 的 refreshSourceModels 以其传入的 book 为基线落盘。多个来源并行启动、或同前缀
-  // 新结果先返回时，后完成的旧调用可能覆盖盘上其它桶；这里以合并后的权威 cacheRef 再落一次。
-  if (!refreshed.ok && fresh) return;
-  await ports.writeModelsCache(serializeModelsCaches(cacheRef.current)).catch(() => undefined);
-}
-
 async function commitRefreshed(input: SettingsRuntime & {
   refreshed: Awaited<ReturnType<typeof refreshSourceModels>>;
   fresh: boolean;
   source: ModelSource;
   ports: SettingsPorts;
 }): Promise<RefreshOneResult> {
-  const { refreshed, fresh, source, ports, cacheRef } = input;
-  if (refreshed.ok && fresh) cacheRef.current = withSourceCache(cacheRef.current, source, refreshed.cache);
-  await persistRefreshBook(ports, refreshed, fresh, cacheRef);
+  const { refreshed, fresh, source, ports, cacheRef, stateRef } = input;
   if (!fresh) return { result: connectionResultOf(refreshed), fresh };
+  const stillPresent = stateRef.current.sources.some((state) => sameSourceState(state, source));
+  if (!stillPresent) return { result: connectionResultOf(refreshed), fresh: false };
+  if (refreshed.ok) {
+    cacheRef.current = withSourceCache(cacheRef.current, source, refreshed.cache);
+    await ports.writeModelsCache(serializeModelsCaches(cacheRef.current)).catch(() => undefined);
+  }
   applyRefreshedState(input, source, refreshed);
   return { result: connectionResultOf(refreshed), fresh };
 }
 
+/** 仅刷新已保存来源（不接受草稿密钥），通过版本校验后再合并写盘，杜绝草稿或过期结果污染缓存。 */
 async function performSourceRefresh(input: {
   source: ModelSource;
-  draftApiKey?: string;
   ports: SettingsPorts;
   versions: Record<string, number>;
   runtime: SettingsRuntime;
 }): Promise<RefreshOneResult> {
-  const { source, draftApiKey, ports, versions, runtime } = input;
+  const { source, ports, versions, runtime } = input;
   const version = nextRefreshVersion(versions, source.prefix);
-  const refreshed = await refreshSourceModels(ports, source, draftApiKey, runtime.cacheRef.current);
+  const refreshed = await refreshSourceModels(ports, source, undefined, runtime.cacheRef.current, { persist: false });
   const fresh = versions[source.prefix] === version;
   return commitRefreshed({ ...runtime, refreshed, fresh, source, ports });
 }
@@ -208,7 +206,7 @@ export function useSettings() {
   const runtime: SettingsRuntime = { cacheRef, stateRef, setState };
 
   const refreshOne = useCallback(
-    (source: ModelSource, draftApiKey?: string) => performSourceRefresh({ source, draftApiKey, ports: settingsPorts, versions: versionsRef.current, runtime }),
+    (source: ModelSource) => performSourceRefresh({ source, ports: settingsPorts, versions: versionsRef.current, runtime }),
     [settingsPorts],
   );
 
@@ -224,11 +222,21 @@ export function useSettings() {
     [refreshOne, settingsPorts],
   );
 
-  /** 单源测试连接/刷新：草稿密钥只用于本次，不落盘；结果不改变其它来源。 */
+  /**
+   * 单源测试连接/刷新：
+   * - 传入草稿密钥、或测试未保存的新来源/已改地址草稿时，只做纯探测并把结果留给面板，绝不写正式缓存或修改当前发现态；
+   * - 测试已保存来源（无草稿密钥且地址未变）时，按正式凭据刷新其发现态与缓存。
+   */
   const testSource = useCallback(async (source: ModelSource, draftApiKey?: string): Promise<ConnectionResult> => {
-    const result = await refreshOne({ ...source, base_url: normalizeSourceBaseUrl(source.base_url) }, normalizedDraftKey(draftApiKey));
+    const normalized: ModelSource = { ...source, base_url: normalizeSourceBaseUrl(source.base_url) };
+    const draft = normalizedDraftKey(draftApiKey);
+    const isSavedSource = !draft && stateRef.current.sources.some((state) => sameSourceState(state, normalized));
+    if (!isSavedSource) {
+      return connectionResultOf(await probeSourceModels(settingsPorts, normalized, draft));
+    }
+    const result = await refreshOne(normalized);
     return result.result;
-  }, [refreshOne]);
+  }, [refreshOne, settingsPorts]);
 
   const clearApiKey = useCallback(async (prefix: string): Promise<string | null> => {
     return save(stateRef.current.settings, [{ prefix, action: "delete" }]);

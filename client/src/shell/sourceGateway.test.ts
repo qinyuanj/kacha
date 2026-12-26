@@ -20,12 +20,24 @@ describe("来源感知网关桥接", () => {
     expect(await bridge.gateway.hasApiKey("openai")).toBe(INFO);
     await bridge.gateway.writeApiKeyForSource("openai", "sk-draft");
     await bridge.gateway.deleteApiKeyForSource("openai");
+    await bridge.gateway.applySourceSettings({
+      write_settings: true,
+      settings_text: "{}",
+      changes: [{ prefix: "openai", action: "replace", key: "sk-draft" }],
+      prefixes: ["lzxsvn", "openai"],
+    });
     await bridge.gateway.requestForSource("https://api.openai.com/v1/models", "GET", { Accept: "application/json" }, "", "openai", "sk-draft");
     const calls = runtime.call.mock.calls;
     expect(calls).toEqual(expect.arrayContaining([
       ["Gateway.HasApiKey", "openai"],
       ["Gateway.WriteApiKeyForSource", "openai", "sk-draft"],
       ["Gateway.DeleteApiKeyForSource", "openai"],
+      ["Gateway.ApplySourceSettings", {
+        write_settings: true,
+        settings_text: "{}",
+        changes: [{ prefix: "openai", action: "replace", key: "sk-draft" }],
+        prefixes: ["lzxsvn", "openai"],
+      }],
       ["Gateway.RequestForSource", "https://api.openai.com/v1/models", "GET", { Accept: "application/json" }, "", "openai", "sk-draft"],
     ]));
     expect(calls.map((c) => c[0])).not.toContain("Gateway.ReadApiKey");
@@ -55,6 +67,20 @@ describe("来源感知网关桥接", () => {
     await port.core.settingsPorts.deleteApiKeyForSource?.("openai");
     expect(bridge.gateway.writeApiKeyForSource).toHaveBeenCalledWith("openai", "sk-new");
     expect(bridge.gateway.deleteApiKeyForSource).toHaveBeenCalledWith("openai");
+    vi.mocked(bridge.gateway.applySourceSettings).mockResolvedValueOnce({ settings_written: true, configured: { lzxsvn: true, openai: true } });
+    const committed = await port.core.settingsPorts.applySourceSettings?.({
+      writeSettings: true,
+      settingsText: '{"format_version":1}',
+      changes: [{ prefix: "openai", action: "replace", key: "sk-new" }, { prefix: "gone", action: "delete" }],
+      prefixes: ["lzxsvn", "openai"],
+    });
+    expect(committed).toEqual({ settingsWritten: true, configured: { lzxsvn: true, openai: true } });
+    expect(bridge.gateway.applySourceSettings).toHaveBeenCalledWith({
+      write_settings: true,
+      settings_text: '{"format_version":1}',
+      changes: [{ prefix: "openai", action: "replace", key: "sk-new" }, { prefix: "gone", action: "delete" }],
+      prefixes: ["lzxsvn", "openai"],
+    });
 
     await (port.core.runDeps.downloadToFile as unknown as (req: Record<string, unknown>) => Promise<unknown>)({
       url: "https://api.openai.com/v1/videos/t1/content",

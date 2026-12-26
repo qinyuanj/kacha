@@ -2,6 +2,7 @@ package packexport
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -80,6 +81,7 @@ type Result struct {
 type item struct {
 	entry  string
 	source string
+	data   []byte
 }
 
 func Facts(root string, spec Spec) ([]Fact, *Error) {
@@ -89,6 +91,11 @@ func Facts(root string, spec Spec) ([]Fact, *Error) {
 	}
 	facts := make([]Fact, 0, len(items))
 	for _, it := range items {
+		if it.data != nil {
+			sum := sha256.Sum256(it.data)
+			facts = append(facts, Fact{Entry: it.entry, Size: int64(len(it.data)), Sha256: fmt.Sprintf("%x", sum)})
+			continue
+		}
 		info, err := os.Lstat(it.source)
 		if err != nil || !info.Mode().IsRegular() {
 			return nil, invalidf("包源文件读不出来：%s", it.entry)
@@ -157,7 +164,65 @@ func collect(root string, spec Spec, includeOmitted bool) ([]item, *Error) {
 	if err := checkPaths(items, spec, omitted, includeOmitted); err != nil {
 		return nil, err
 	}
+	for i := range items {
+		prepared, err := prepareItemData(items[i])
+		if err != nil {
+			return nil, err
+		}
+		items[i] = prepared
+	}
 	return items, nil
+}
+
+func isTaskRemoteJSON(entry string) bool {
+	parts := strings.Split(entry, "/")
+	return len(parts) == 3 && taskref.IsTaskDir(parts[0]+"/"+parts[1]) && parts[2] == "remote.json"
+}
+
+// sanitizeRemoteJSON strips source base_url from packaged remote.json copies
+// and marks base_url_redacted=true so imported packs cannot silently resume
+// against a different host. Legacy records without base_url stay verbatim.
+func sanitizeRemoteJSON(raw []byte) ([]byte, bool) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return nil, false
+	}
+	if _, hasBaseURL := fields["base_url"]; !hasBaseURL {
+		return nil, false
+	}
+	delete(fields, "base_url")
+	fields["base_url_redacted"] = json.RawMessage("true")
+	out, err := json.MarshalIndent(fields, "", "  ")
+	if err != nil {
+		return nil, false
+	}
+	return append(out, '\n'), true
+}
+
+func prepareItemData(it item) (item, *Error) {
+	if !isTaskRemoteJSON(it.entry) {
+		return it, nil
+	}
+	info, err := os.Lstat(it.source)
+	if err != nil || !info.Mode().IsRegular() {
+		return item{}, invalidf("包源文件读不出来：%s", it.entry)
+	}
+	raw, err := os.ReadFile(it.source)
+	if err != nil {
+		return item{}, failedf("读包源文件失败：%v", err)
+	}
+	if sanitized, changed := sanitizeRemoteJSON(raw); changed {
+		it.data = sanitized
+		return it, nil
+	}
+	// A task's remote.json must never be copied verbatim unless it is a
+	// readable object with no address field; fail closed on malformed records
+	// so a damaged file cannot leak a literal base_url into a shared pack.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return item{}, invalidf("任务目录的 remote.json 无法解析，不能安全导出：%s", it.entry)
+	}
+	return it, nil
 }
 
 func checkPaths(items []item, spec Spec, omitted map[string]bool, includeOmitted bool) *Error {

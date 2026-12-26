@@ -69,7 +69,7 @@ func TestRealDesktopBinaryBlackBoxStartupAdmission(t *testing.T) {
 			}
 		}
 		for _, method := range []string{
-			"Gateway.HasApiKey", "Gateway.WriteApiKeyForSource", "Gateway.DeleteApiKeyForSource",
+			"Gateway.HasApiKey", "Gateway.WriteApiKeyForSource", "Gateway.DeleteApiKeyForSource", "Gateway.ApplySourceSettings",
 			"Gateway.RequestForSource", "Gateway.Request", "Gateway.DownloadToFile", "Gateway.CancelDownload",
 		} {
 			if !strings.Contains(bindings, `"`+method+`"`) {

@@ -3,9 +3,13 @@ package packexport
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/qinyuanj/kacha/desktop/internal/packimport"
@@ -218,5 +222,200 @@ func TestVideoPackExportDedupProgressCancelAndImportRoundTrip(t *testing.T) {
 	gotBoard, err := os.ReadFile(filepath.Join(newRoot, filepath.FromSlash(rep.Boards[0])))
 	if err != nil || string(gotBoard) != boardText {
 		t.Fatalf("imported board mismatch: err=%v", err)
+	}
+}
+
+func TestPackExportRedactsRemoteBaseURLConsistentlyAcrossFactsExportAndImport(t *testing.T) {
+	root := t.TempDir()
+	tdRedacted := "2026-12-26/20261226T100000Z-aaaa0001"
+	tdLegacy := "2026-12-26/20261226T100500Z-bbbb0002"
+	for _, dir := range []string{tdRedacted, tdLegacy} {
+		if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(dir)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const privateBaseURL = "https://private-byok.internal:8443/v1"
+	rawRemoteWithBase := []byte(`{
+  "remote_task_id": "hw-byok-1",
+  "submitted_at": "2026-12-26T10:00:00Z",
+  "request_shape": "happywan_video",
+  "model": "happywan",
+  "source_prefix": "openai",
+  "base_url": "` + privateBaseURL + `",
+  "poll_path": "/v1/videos/hw-byok-1",
+  "request_id": "req-123"
+}
+`)
+	rawLegacyRemote := []byte(`{"remote_task_id":"hw-legacy-2","submitted_at":"2026-12-26T10:05:00Z","request_shape":"happywan_video","model":"happywan"}`)
+	write := func(rel string, data []byte) {
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(rel)), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(tdRedacted+"/task.json", []byte(`{"task_id":"20261226T100000Z-aaaa0001"}`))
+	write(tdRedacted+"/remote.json", rawRemoteWithBase)
+	write(tdRedacted+"/result.mp4", []byte("VIDEO-1"))
+	write(tdLegacy+"/task.json", []byte(`{"task_id":"20261226T100500Z-bbbb0002"}`))
+	write(tdLegacy+"/remote.json", rawLegacyRemote)
+	write(tdLegacy+"/result.mp4", []byte("VIDEO-2"))
+
+	spec := Spec{
+		Texts: []TextEntry{
+			{Entry: "manifest.json", Text: `{"pack_format_version":2,"app_version":"1.8.6","boards":["画板/b.ugcboard.json"],"duplicates":{}}`},
+			{Entry: "画板/b.ugcboard.json", Text: `{"format_version":2,"title":"b","nodes":[],"edges":[]}`},
+		},
+		TaskDirs: []string{tdRedacted, tdLegacy},
+	}
+
+	facts, perr := Facts(root, spec)
+	if perr != nil {
+		t.Fatalf("Facts: %v", perr)
+	}
+	factByEntry := map[string]Fact{}
+	for _, f := range facts {
+		factByEntry[f.Entry] = f
+	}
+
+	target := filepath.Join(t.TempDir(), "redacted.ugcpack")
+	var lastProgress Progress
+	res, perr := Export(root, target, spec, false, func(p Progress) { lastProgress = p }, nil)
+	if perr != nil {
+		t.Fatalf("Export: %v", perr)
+	}
+	if lastProgress.BytesTotal == 0 || lastProgress.BytesDone != lastProgress.BytesTotal || res.Bytes != lastProgress.BytesTotal {
+		t.Fatalf("progress/result byte mismatch: res=%+v lastProgress=%+v", res, lastProgress)
+	}
+
+	readZipEntry := func(packPath, entryName string) []byte {
+		t.Helper()
+		zr, err := zip.OpenReader(packPath)
+		if err != nil {
+			t.Fatalf("open zip: %v", err)
+		}
+		defer zr.Close()
+		for _, f := range zr.File {
+			if f.Name == entryName {
+				rc, err := f.Open()
+				if err != nil {
+					t.Fatalf("open %s: %v", entryName, err)
+				}
+				defer rc.Close()
+				data, err := io.ReadAll(rc)
+				if err != nil {
+					t.Fatalf("read %s: %v", entryName, err)
+				}
+				return data
+			}
+		}
+		t.Fatalf("entry %s not found in %s", entryName, packPath)
+		return nil
+	}
+
+	packagedRedacted := readZipEntry(target, tdRedacted+"/remote.json")
+	if strings.Contains(string(packagedRedacted), privateBaseURL) {
+		t.Fatalf("导出包 remote.json 仍泄露 base_url: %s", packagedRedacted)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(packagedRedacted, &parsed); err != nil {
+		t.Fatalf("导出包 remote.json 无法解析: %v", err)
+	}
+	if _, exists := parsed["base_url"]; exists {
+		t.Fatalf("导出包 remote.json 仍包含 base_url 字段: %+v", parsed)
+	}
+	if parsed["base_url_redacted"] != true {
+		t.Fatalf("导出包 remote.json 缺少 base_url_redacted=true: %+v", parsed)
+	}
+	for k, want := range map[string]any{
+		"remote_task_id": "hw-byok-1",
+		"submitted_at":   "2026-12-26T10:00:00Z",
+		"request_shape":  "happywan_video",
+		"model":          "happywan",
+		"source_prefix":  "openai",
+		"poll_path":      "/v1/videos/hw-byok-1",
+		"request_id":     "req-123",
+	} {
+		if parsed[k] != want {
+			t.Fatalf("导出包 remote.json 丢失或改动字段 %s = %v, want %v", k, parsed[k], want)
+		}
+	}
+
+	// Facts 的大小与哈希必须与导出包内脱敏字节完全一致。
+	redactedFact := factByEntry[tdRedacted+"/remote.json"]
+	wantSum := fmt.Sprintf("%x", sha256.Sum256(packagedRedacted))
+	if redactedFact.Size != int64(len(packagedRedacted)) || redactedFact.Sha256 != wantSum {
+		t.Fatalf("Facts 与导出字节不一致: fact=%+v wantSize=%d wantSha=%s", redactedFact, len(packagedRedacted), wantSum)
+	}
+
+	// 不含 base_url 的历史 remote.json 原样保留，不注入 base_url_redacted。
+	packagedLegacy := readZipEntry(target, tdLegacy+"/remote.json")
+	if !bytes.Equal(packagedLegacy, rawLegacyRemote) {
+		t.Fatalf("无 base_url 的历史 remote.json 被改动: got %q want %q", packagedLegacy, rawLegacyRemote)
+	}
+
+	// 本地磁盘原文件绝不被改动。
+	diskAfter, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(tdRedacted), "remote.json"))
+	if err != nil || !bytes.Equal(diskAfter, rawRemoteWithBase) {
+		t.Fatalf("导出修改了本地 remote.json: err=%v got=%q", err, diskAfter)
+	}
+
+	// 导入新数据根正常还原脱敏副本；再导出应幂等。
+	newRoot := t.TempDir()
+	rep, err := packimport.New(newRoot).Import(target)
+	if err != nil || rep.Imported != 2 || len(rep.Conflicts) != 0 {
+		t.Fatalf("import to newRoot = %+v, %v", rep, err)
+	}
+	importedRemote, err := os.ReadFile(filepath.Join(newRoot, filepath.FromSlash(tdRedacted), "remote.json"))
+	if err != nil || !bytes.Equal(importedRemote, packagedRedacted) {
+		t.Fatalf("imported remote.json mismatch: err=%v", err)
+	}
+	reExportTarget := filepath.Join(t.TempDir(), "reexport.ugcpack")
+	if _, perr := Export(newRoot, reExportTarget, spec, false, nil, nil); perr != nil {
+		t.Fatalf("re-export from imported root: %v", perr)
+	}
+	if got := readZipEntry(reExportTarget, tdRedacted+"/remote.json"); !bytes.Equal(got, packagedRedacted) {
+		t.Fatalf("二次导出不幂等: got %q want %q", got, packagedRedacted)
+	}
+
+	// 导入回原数据根：因 task.json 相同而跳过，不冲突也不覆盖本地原 remote.json。
+	sameRootRep, err := packimport.New(root).Import(target)
+	if err != nil || len(sameRootRep.Conflicts) != 0 {
+		t.Fatalf("import to same root = %+v, %v", sameRootRep, err)
+	}
+	diskAfterSameImport, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(tdRedacted), "remote.json"))
+	if err != nil || !bytes.Equal(diskAfterSameImport, rawRemoteWithBase) {
+		t.Fatalf("导回原根覆盖了本地 remote.json: err=%v", err)
+	}
+}
+
+func TestPackExportRejectsMalformedTaskRemoteJSON(t *testing.T) {
+	root := t.TempDir()
+	taskDir := "2026-12-26/20261226T101000Z-cccc0003"
+	if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(taskDir)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name string, data []byte) {
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(taskDir), name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("task.json", []byte(`{"task_id":"20261226T101000Z-cccc0003"}`))
+	// Invalid JSON carrying a literal private address: byte-copying it would leak.
+	write("remote.json", []byte(`{"remote_task_id":"hw-bad","base_url":"https://private-byok.invalid/v1"`))
+	spec := Spec{
+		Texts: []TextEntry{
+			{Entry: "manifest.json", Text: `{"pack_format_version":2,"app_version":"1.8.6","boards":[],"duplicates":{}}`},
+		},
+		TaskDirs: []string{taskDir},
+	}
+	if _, perr := Facts(root, spec); perr == nil || !strings.Contains(perr.Error(), "remote.json 无法解析") {
+		t.Fatalf("Facts malformed remote.json = %v, want fail-closed parse error", perr)
+	}
+	target := filepath.Join(t.TempDir(), "must-not-exist.ugcpack")
+	if _, perr := Export(root, target, spec, false, nil, nil); perr == nil || !strings.Contains(perr.Error(), "remote.json 无法解析") {
+		t.Fatalf("Export malformed remote.json = %v, want fail-closed parse error", perr)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("malformed remote.json must not produce a package, stat err = %v", err)
 	}
 }

@@ -37,6 +37,7 @@ describe("port / bridge / boot", () => {
     await b.gateway.hasApiKey("openai");
     await b.gateway.writeApiKeyForSource("openai", "sk-new");
     await b.gateway.deleteApiKeyForSource("openai");
+    await b.gateway.applySourceSettings({ write_settings: true, settings_text: "{}", changes: [], prefixes: ["lzxsvn"] });
     await b.gateway.requestForSource("http://gw/v1/models", "GET", {}, "", "openai", "");
     await b.gateway.downloadToFile({ url: "http://gw/v.mp4", target_path: "C:/data/2026-12-11/t1/result.mp4" });
     await b.gateway.cancelDownload("dl-1");
@@ -48,7 +49,7 @@ describe("port / bridge / boot", () => {
     await b.feedback.authStatus();
     await b.dataRoot.status();
     const names = runtime.call.mock.calls.map((c) => c[0]);
-    expect(names).toEqual(expect.arrayContaining(["Shell.Info", "Shell.SetTheme", "Local.ReadBoard", "Local.PickVideo", "Local.OpenTaskDir", "Clipboard.Read", "Pack.Export", "Gateway.HasApiKey", "Gateway.WriteApiKeyForSource", "Gateway.DeleteApiKeyForSource", "Gateway.RequestForSource", "Gateway.DownloadToFile", "Gateway.CancelDownload", "Usage.Usage", "Update.Check", "Diagnostics.Export", "Diagnostics.Bundle", "Diagnostics.Log", "Feedback.AuthStatus", "Storage.Status"]));
+    expect(names).toEqual(expect.arrayContaining(["Shell.Info", "Shell.SetTheme", "Local.ReadBoard", "Local.PickVideo", "Local.OpenTaskDir", "Clipboard.Read", "Pack.Export", "Gateway.HasApiKey", "Gateway.WriteApiKeyForSource", "Gateway.DeleteApiKeyForSource", "Gateway.ApplySourceSettings", "Gateway.RequestForSource", "Gateway.DownloadToFile", "Gateway.CancelDownload", "Usage.Usage", "Update.Check", "Diagnostics.Export", "Diagnostics.Bundle", "Diagnostics.Log", "Feedback.AuthStatus", "Storage.Status"]));
     expect(names).not.toContain("Gateway.ReadApiKey");
     runtime.call.mockRejectedValueOnce(new Error("ignore"));
     b.diagnostics.log("system", {});

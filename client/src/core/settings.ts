@@ -6,6 +6,7 @@ import { errorText } from "./errors";
 import {
   DEFAULT_SOURCE_PREFIX,
   canonicalSourceModel,
+  isModelSourceProtocol,
   normalizeSourceBaseUrl,
   qualifySourceModel,
   supportsRequestShape,
@@ -16,8 +17,8 @@ import {
 import { DEFAULT_THEME_CHOICE, parseThemeChoice, type ThemeChoice } from "./theme";
 import { videoProtocols } from "./videoGateway";
 
-export { normalizeSourceBaseUrl } from "./modelSources";
-export type { ModelSource } from "./modelSources";
+export { inferSourceProtocol, normalizeSourceBaseUrl } from "./modelSources";
+export type { ModelSource, ModelSourceProtocol } from "./modelSources";
 
 export const SETTINGS_FORMAT_VERSION = 1;
 export const MIN_CONCURRENCY = 1;
@@ -88,7 +89,7 @@ function validateSourceEntry(source: ModelSource, seen: Set<string>): string | n
   const key = source.prefix.toLowerCase();
   if (seen.has(key)) return `模型来源前缀重复（不区分大小写）：${source.prefix}`;
   seen.add(key);
-  if (source.protocol !== "openai-compatible" && source.protocol !== "openai-standard") return `来源 ${source.prefix} 的协议族不受支持`;
+  if (!isModelSourceProtocol(source.protocol)) return `来源 ${source.prefix} 的协议族不受支持`;
   const urlError = validateSourceBaseUrl(source.base_url);
   if (urlError) return `来源 ${source.prefix}：${urlError}`;
   return null;
@@ -421,6 +422,18 @@ export function defaultEditModel(table: CapabilityTable, discovery: Discovery, l
 
 // ---- 载入 / 保存 / 模型刷新：无明文回读，密钥按来源独立 ----
 
+export interface ApplySourceSettingsRequest {
+  writeSettings: boolean;
+  settingsText: string;
+  changes: readonly SourceKeyChange[];
+  prefixes: readonly string[];
+}
+
+export interface ApplySourceSettingsResult {
+  settingsWritten: boolean;
+  configured: Record<string, boolean>;
+}
+
 export interface SettingsPorts {
   readSettings(): Promise<string | null>;
   defaultBaseUrl(): Promise<string>;
@@ -431,6 +444,8 @@ export interface SettingsPorts {
   hasApiKey?(prefix: string): Promise<boolean>;
   writeApiKeyForSource?(prefix: string, key: string): Promise<void>;
   deleteApiKeyForSource?(prefix: string): Promise<void>;
+  /** 桌面壳事务提交接口：settings.json 与多来源 DPAPI 密钥一次原子提交，任一失败回滚。 */
+  applySourceSettings?(request: ApplySourceSettingsRequest): Promise<ApplySourceSettingsResult>;
   /** 旧接口仅用于历史测试适配；生产桌面桥不再提供 readApiKey。 */
   readApiKey?(): Promise<string | null>;
   writeApiKey?(key: string): Promise<void>;
@@ -528,9 +543,68 @@ async function deleteKeyForSource(ports: SettingsPorts, prefix: string): Promise
   throw new Error(`当前桌面壳不支持清除来源 ${prefix} 的密钥`);
 }
 
+function effectiveSourceKeyChanges(changes: readonly SourceKeyChange[]): SourceKeyChange[] {
+  return changes.filter((change) => change.action === "delete" || change.key.trim().length > 0);
+}
+
+async function commitThroughAtomicPort(
+  ports: SettingsPorts,
+  request: ApplySourceSettingsRequest,
+): Promise<SourceSaveResult> {
+  try {
+    const committed = await ports.applySourceSettings!(request);
+    return { ok: true, settingsWritten: committed.settingsWritten, configured: committed.configured };
+  } catch (e) {
+    return { ok: false, error: errorText(e) };
+  }
+}
+
+async function applyLegacyKeyChange(ports: SettingsPorts, change: SourceKeyChange): Promise<boolean> {
+  if (change.action === "replace") {
+    await writeKeyForSource(ports, change.prefix, change.key);
+    return true;
+  }
+  await deleteKeyForSource(ports, change.prefix);
+  return false;
+}
+
+async function applyLegacyKeyChanges(
+  ports: SettingsPorts,
+  baselineConfigured: Readonly<Record<string, boolean>>,
+  changes: readonly SourceKeyChange[],
+): Promise<{ ok: true; configured: Record<string, boolean> } | { ok: false; error: string }> {
+  const configured = { ...baselineConfigured };
+  for (const change of changes) {
+    try {
+      configured[change.prefix] = await applyLegacyKeyChange(ports, change);
+    } catch (e) {
+      return { ok: false, error: `保存来源 ${change.prefix} 的 API 密钥失败：${errorText(e)}` };
+    }
+  }
+  return { ok: true, configured };
+}
+
+async function commitLegacySourceSave(
+  ports: SettingsPorts,
+  baselineConfigured: Readonly<Record<string, boolean>>,
+  settingsText: string,
+  settingsWritten: boolean,
+  changes: readonly SourceKeyChange[],
+): Promise<SourceSaveResult> {
+  const applied = await applyLegacyKeyChanges(ports, baselineConfigured, changes);
+  if (!applied.ok) return applied;
+  try {
+    if (settingsWritten) await ports.writeSettings(settingsText);
+    return { ok: true, settingsWritten, configured: applied.configured };
+  } catch (e) {
+    return { ok: false, error: errorText(e) };
+  }
+}
+
 /**
- * 保存多来源设置与密钥变更。设置文件按 mayOverwriteSettings 保护；每个密钥变更独立写/删，
- * 任一失败即返回错误而不伪装成功。没有变更的来源不触碰其密钥。
+ * 保存多来源设置与密钥变更。
+ * 写 settings 且同时有密钥变更时必须走桌面壳事务端口 applySourceSettings（DPAPI 与写盘两阶段提交，任一失败全部回滚）；
+ * 无事务端口的历史替身拒绝这种跨资源提交，绝不先写地址再写密钥制造半保存。仅改设置或只改密钥可独立完成。
  */
 export async function saveSettingsForSources(
   ports: SettingsPorts,
@@ -541,70 +615,63 @@ export async function saveSettingsForSources(
   const validation = validateModelSources(next.model_sources);
   if (validation) return { ok: false, error: validation };
   const settingsWritten = mayOverwriteSettings(baseline.fileKind);
-  if (settingsWritten) {
-    try {
-      await ports.writeSettings(serializeSettings(next));
-    } catch (e) {
-      return { ok: false, error: errorText(e) };
-    }
+  const settingsText = settingsWritten ? serializeSettings(next) : "";
+  const effectiveChanges = effectiveSourceKeyChanges(changes);
+
+  if (ports.applySourceSettings) {
+    return commitThroughAtomicPort(ports, {
+      writeSettings: settingsWritten,
+      settingsText,
+      changes: effectiveChanges,
+      prefixes: next.model_sources.map((source) => source.prefix),
+    });
   }
-  const configured = { ...baseline.configured };
-  for (const change of changes) {
-    try {
-      if (change.action === "replace") {
-        if (!change.key.trim()) continue;
-        await writeKeyForSource(ports, change.prefix, change.key);
-        configured[change.prefix] = true;
-      } else {
-        await deleteKeyForSource(ports, change.prefix);
-        configured[change.prefix] = false;
-      }
-    } catch (e) {
-      return { ok: false, error: `保存来源 ${change.prefix} 的 API 密钥失败：${errorText(e)}` };
-    }
+  if (settingsWritten && effectiveChanges.length > 0) {
+    return { ok: false, error: "当前桌面壳不支持原子保存设置与密钥，请更新桌面端后重试" };
   }
-  return { ok: true, settingsWritten, configured };
+  return commitLegacySourceSave(ports, baseline.configured, settingsText, settingsWritten, effectiveChanges);
 }
+
+export type ProbeResult =
+  | { ok: true; ids: string[]; fetchedAt: string }
+  | { ok: false; message: string | null };
 
 export type RefreshResult =
   | { ok: true; cache: SourceModelsCache; discovery: Discovery }
   | { ok: false; message: string | null; discovery: Discovery };
 
+export interface RefreshOptions {
+  /** 默认无草稿时落盘；调用方需要做并发版本校验后再统一落盘时可传 false。草稿测连始终不落盘。 */
+  persist?: boolean;
+}
+
 /**
- * 只刷新一个来源。draftApiKey 仅作为本次请求的 init.source.draftApiKey 传给壳，用于未保存前测试连接；
- * 它不写本机密钥库、不写 settings、不进入日志。成功只更新本桶，失败只回落本来源同地址缓存。
+ * 纯探测单来源的 /v1/models（用于未保存草稿测连）：
+ * 不写本机密钥库、不写 models-cache.json、不改动任何正式发现缓存。
  */
-export async function refreshSourceModels(
+export async function probeSourceModels(
   ports: SettingsPorts,
   source: ModelSource,
-  draftApiKey: string | undefined,
-  book: ModelsCacheBook,
-): Promise<RefreshResult> {
+  draftApiKey?: string,
+): Promise<ProbeResult> {
   const normalizedSource: ModelSource = { ...source, base_url: normalizeSourceBaseUrl(source.base_url) };
+  const trimmedDraft = draftApiKey?.trim() || undefined;
   try {
     const wrapped: FetchLike = (url, init) => ports.fetch(url, {
       ...init,
       source: {
         prefix: normalizedSource.prefix,
         baseUrl: normalizedSource.base_url,
-        ...(draftApiKey ? { draftApiKey } : {}),
+        ...(trimmedDraft ? { draftApiKey: trimmedDraft } : {}),
       },
     } as FetchLike extends (url: string, init: infer I) => unknown ? I : never);
     // managedCredential：由桌面壳按来源注入鉴权头；草稿密钥只存在本次请求。
-    // 过渡兼容：旧版 core/gateway 尚未识别 managedCredential 时，草稿仅用于本次调用；
     // 新路径由 Go 在 requestForSource 中覆盖鉴权头，不会落盘或回读草稿。
-    const config = { baseUrl: normalizedSource.base_url, apiKey: draftApiKey ?? "", fetch: wrapped, managedCredential: true } as GatewayConfig;
+    const config = { baseUrl: normalizedSource.base_url, apiKey: trimmedDraft ?? "", fetch: wrapped, managedCredential: true } as GatewayConfig;
     const ids = await listModels(config);
-    const cache: SourceModelsCache = {
-      prefix: normalizedSource.prefix,
-      base_url: normalizedSource.base_url,
-      fetched_at: ports.now().toISOString(),
-      model_ids: ids,
-    };
-    const nextBook = withSourceCache(book, normalizedSource, cache);
-    await ports.writeModelsCache(serializeModelsCaches(nextBook)).catch(() => undefined);
+    const fetchedAt = ports.now().toISOString();
     ports.log("connection", { stage: "list_models", ok: true, source: normalizedSource.prefix, models: ids.length });
-    return { ok: true, cache, discovery: { source: "live", ids, fetchedAt: cache.fetched_at } };
+    return { ok: true, ids, fetchedAt };
   } catch (e) {
     const gateway = e instanceof GatewayError ? e : null;
     ports.log("connection", {
@@ -612,9 +679,42 @@ export async function refreshSourceModels(
       category: gateway?.category ?? "unknown", status_code: gateway?.status, message: gateway?.message ?? String(e),
     });
     const message = gateway ? `${ERROR_CATEGORY_LABELS[gateway.category]}：${gateway.message}` : null;
-    const cached = discoveryFromSourceCache(modelsCacheFor(book, normalizedSource), normalizedSource);
-    return { ok: false, message, discovery: cached.source === "none" ? { source: "none", failed: true } : cached };
+    return { ok: false, message };
   }
+}
+
+/**
+ * 只刷新一个来源。draftApiKey 非空时只做临时探测，绝不写正式 models-cache.json、也不回落正式缓存；
+ * 正式刷新（无草稿）成功时更新本桶（可由 options.persist 控制落盘），失败只回落本来源同地址缓存。
+ */
+export async function refreshSourceModels(
+  ports: SettingsPorts,
+  source: ModelSource,
+  draftApiKey: string | undefined,
+  book: ModelsCacheBook,
+  options?: RefreshOptions,
+): Promise<RefreshResult> {
+  const normalizedSource: ModelSource = { ...source, base_url: normalizeSourceBaseUrl(source.base_url) };
+  const isDraft = Boolean(draftApiKey?.trim());
+  const probed = await probeSourceModels(ports, normalizedSource, draftApiKey);
+  if (probed.ok) {
+    const cache: SourceModelsCache = {
+      prefix: normalizedSource.prefix,
+      base_url: normalizedSource.base_url,
+      fetched_at: probed.fetchedAt,
+      model_ids: probed.ids,
+    };
+    if (!isDraft && options?.persist !== false) {
+      const nextBook = withSourceCache(book, normalizedSource, cache);
+      await ports.writeModelsCache(serializeModelsCaches(nextBook)).catch(() => undefined);
+    }
+    return { ok: true, cache, discovery: { source: "live", ids: probed.ids, fetchedAt: probed.fetchedAt } };
+  }
+  if (isDraft) {
+    return { ok: false, message: probed.message, discovery: { source: "none", failed: true } };
+  }
+  const cached = discoveryFromSourceCache(modelsCacheFor(book, normalizedSource), normalizedSource);
+  return { ok: false, message: probed.message, discovery: cached.source === "none" ? { source: "none", failed: true } : cached };
 }
 
 // 旧单来源保存/刷新已由 saveSettingsForSources / refreshSourceModels 取代。

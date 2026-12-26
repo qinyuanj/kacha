@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/qinyuanj/kacha/desktop/internal/pathguard"
@@ -86,6 +87,11 @@ func DownloadToFileWithContext(parentCtx context.Context, s *Service, req Downlo
 		return downloadFail("invalid", "目标文件扩展名不是受支持的视频格式", 0)
 	}
 
+	var unlockCredOnce sync.Once
+	s.credWriteMu.RLock()
+	unlockCred := func() { unlockCredOnce.Do(s.credWriteMu.RUnlock) }
+	defer unlockCred()
+
 	root, releaseRoot, rootErr := s.beginRootIO()
 	if rootErr != nil {
 		if errors.Is(rootErr, ErrMoving) {
@@ -135,6 +141,7 @@ func DownloadToFileWithContext(parentCtx context.Context, s *Service, req Downlo
 	// beginDownload has incremented inFlight under the same service mutex, so
 	// active-download protection now keeps this pinned root from moving.
 	releaseRoot()
+	unlockCred()
 
 	resp, outcome := s.doDownloadRequest(ctx, parsedURL, effectiveHeaders)
 	if outcome != nil {

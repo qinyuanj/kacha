@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -498,6 +499,222 @@ func TestResolveStoredSourceLegacyAndDefaultFallback(t *testing.T) {
 	}
 	if _, err := resolveStoredSource(root, "lzxsvn"); err == nil {
 		t.Fatal("公网 HTTP 基础地址必须拒绝")
+	}
+	for _, allowed := range []string{
+		"http://foo.localhost:3000",
+		"http://100.64.0.1:3000",
+		"http://[::ffff:192.168.1.9]:3001",
+	} {
+		if _, err := parseSourceBaseURL(allowed); err != nil {
+			t.Fatalf("parseSourceBaseURL(%q) = %v, want allowed", allowed, err)
+		}
+	}
+	for _, rejected := range []string{
+		"http://.localhost/v1",
+		"http://[::ffff:8.8.8.8]:3001",
+		"http://100.128.0.0/v1",
+	} {
+		if _, err := parseSourceBaseURL(rejected); err == nil {
+			t.Fatalf("parseSourceBaseURL(%q) = nil, want rejected", rejected)
+		}
+	}
+}
+
+func TestRequestRedactsResponseHeadersAndBlocksSecretInBinaryBody(t *testing.T) {
+	const (
+		key       = "secret-val+with/chars=="
+		requestID = "0123456789abcdef0123456789abcdef"
+	)
+	cleanPNG := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth := r.Header.Get("Authorization")
+		gotTok := strings.TrimPrefix(gotAuth, "Bearer ")
+		w.Header().Set("X-Oneapi-Request-Id", requestID)
+		w.Header().Set("X-Debug-Echo", "auth="+gotAuth+" raw="+gotTok)
+		w.Header().Set("X-Escaped-Echo", "k="+url.QueryEscape(gotTok))
+		w.Header().Set("Authorization", gotAuth)
+		w.Header().Set("X-Api-Key", gotTok)
+		w.Header().Set("Set-Cookie", "sid="+gotTok)
+		w.Header().Set("Www-Authenticate", "Bearer realm="+gotTok)
+		switch r.URL.Path {
+		case "/v1/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"echo":%q,"url":"https://cdn.example.test/out.png?Signature=KEEP_SIG"}`, gotTok)
+		case "/v1/bin/leak-raw":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(append(append([]byte(nil), cleanPNG...), []byte(gotTok)...))
+		case "/v1/bin/leak-b64":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(append(append([]byte(nil), cleanPNG...), []byte(base64.StdEncoding.EncodeToString([]byte(gotTok)))...))
+		case "/v1/bin/clean":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(cleanPNG)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	root := t.TempDir()
+	writeTestModelSources(t, root, testModelSource{Prefix: "lzxsvn", BaseURL: srv.URL, Protocol: "openai-compatible"})
+	svc := NewFollowing(dataroot.NewRoots(root))
+	if err := svc.WriteApiKeyForSource("lzxsvn", key); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 文本响应：响应头与响应体脱敏、敏感响应头名剥离、正常 32 位 hex 请求编号保留。
+	resp, err := svc.RequestForSource(srv.URL+"/v1/models", http.MethodGet, nil, "", "lzxsvn", "")
+	if err != nil || resp.Status != http.StatusOK {
+		t.Fatalf("text RequestForSource = %+v, %v", resp, err)
+	}
+	if resp.Headers["X-Oneapi-Request-Id"] != requestID {
+		t.Fatalf("正常 X-Oneapi-Request-Id 被误改: %q", resp.Headers["X-Oneapi-Request-Id"])
+	}
+	for _, stripped := range []string{"Authorization", "X-Api-Key", "Set-Cookie", "Www-Authenticate"} {
+		if v, exists := resp.Headers[stripped]; exists {
+			t.Fatalf("敏感响应头 %s 未剥离: %q", stripped, v)
+		}
+	}
+	for name, val := range resp.Headers {
+		if strings.Contains(val, key) || strings.Contains(val, url.QueryEscape(key)) {
+			t.Fatalf("响应头 %s 泄露密钥: %q", name, val)
+		}
+	}
+	if !strings.Contains(resp.Headers["X-Debug-Echo"], "[REDACTED]") || !strings.Contains(resp.Headers["X-Escaped-Echo"], "[REDACTED]") {
+		t.Fatalf("回显响应头未替换为脱敏标记: %+v", resp.Headers)
+	}
+	if strings.Contains(resp.Body, key) || !strings.Contains(resp.Body, "Signature=KEEP_SIG") {
+		t.Fatalf("文本响应体脱敏异常: %q", resp.Body)
+	}
+
+	// 2. 非文本响应包含原始密钥或 base64 编码密钥时直接拦截，错误不回显密钥。
+	for _, path := range []string{"/v1/bin/leak-raw", "/v1/bin/leak-b64"} {
+		got, err := svc.RequestForSource(srv.URL+path, http.MethodGet, nil, "", "lzxsvn", "")
+		if err == nil {
+			t.Fatalf("%s 含密钥的非文本响应未被拦截: %+v", path, got)
+		}
+		if got.BodyBase64 != "" || len(got.Headers) != 0 {
+			t.Fatalf("%s 拦截后仍返回了响应字段: %+v", path, got)
+		}
+		if strings.Contains(err.Error(), key) {
+			t.Fatalf("%s 拦截错误泄露密钥: %v", path, err)
+		}
+	}
+
+	// 3. 干净非文本响应原样返回二进制，同时响应头仍完成脱敏与剥离。
+	binResp, err := svc.RequestForSource(srv.URL+"/v1/bin/clean", http.MethodGet, nil, "", "lzxsvn", "")
+	if err != nil || binResp.Status != http.StatusOK {
+		t.Fatalf("clean binary RequestForSource = %+v, %v", binResp, err)
+	}
+	if binResp.BodyBase64 != base64.StdEncoding.EncodeToString(cleanPNG) {
+		t.Fatalf("干净二进制响应被破坏: got %q", binResp.BodyBase64)
+	}
+	if binResp.Headers["X-Oneapi-Request-Id"] != requestID {
+		t.Fatalf("干净二进制响应丢失 X-Oneapi-Request-Id: %q", binResp.Headers["X-Oneapi-Request-Id"])
+	}
+	for name, val := range binResp.Headers {
+		if strings.Contains(val, key) || strings.Contains(val, url.QueryEscape(key)) {
+			t.Fatalf("二进制响应头 %s 泄露密钥: %q", name, val)
+		}
+	}
+
+	// 4. 普通 Request 带敏感请求头时走同一拦截链。
+	if _, err := svc.Request(srv.URL+"/v1/bin/leak-raw", http.MethodGet, map[string]string{
+		"Authorization": "Bearer " + key,
+	}, ""); err == nil {
+		t.Fatal("普通 Request 含密钥的非文本响应未被拦截")
+	}
+}
+
+func TestResolveStoredSourceAndRequestsRejectDuplicatePrefixBeforeKeyOrNetwork(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer srv.Close()
+
+	cases := []struct {
+		name    string
+		source  string
+		sources []testModelSource
+	}{
+		{
+			name:   "duplicate requested BYOK prefix with valid first entry",
+			source: "openai",
+			sources: []testModelSource{
+				{Prefix: "lzxsvn", BaseURL: srv.URL, Protocol: "openai-compatible"},
+				{Prefix: "openai", BaseURL: srv.URL, Protocol: "openai-compatible"},
+				{Prefix: "openai", BaseURL: "https://other.example/v1", Protocol: "openai-compatible"},
+			},
+		},
+		{
+			name:   "duplicate builtin lzxsvn prefix",
+			source: "lzxsvn",
+			sources: []testModelSource{
+				{Prefix: "lzxsvn", BaseURL: srv.URL, Protocol: "openai-compatible"},
+				{Prefix: "lzxsvn", BaseURL: "http://127.0.0.1:9999", Protocol: "openai-compatible"},
+			},
+		},
+		{
+			name:   "case-folded duplicate prefix",
+			source: "openai",
+			sources: []testModelSource{
+				{Prefix: "openai", BaseURL: srv.URL, Protocol: "openai-compatible"},
+				{Prefix: "OpenAI", BaseURL: "https://other.example/v1", Protocol: "openai-compatible"},
+			},
+		},
+		{
+			name:   "unrelated duplicate prefix still fails whole ambiguous settings",
+			source: "lzxsvn",
+			sources: []testModelSource{
+				{Prefix: "lzxsvn", BaseURL: srv.URL, Protocol: "openai-compatible"},
+				{Prefix: "openai", BaseURL: "https://a.example/v1", Protocol: "openai-compatible"},
+				{Prefix: "openai", BaseURL: "https://b.example/v1", Protocol: "openai-compatible"},
+			},
+		},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeTestModelSources(t, root, tc.sources...)
+			// 故意写入损坏凭据：若代码先读凭据再判重，会得到解保护失败而不是重复前缀错误。
+			if err := os.MkdirAll(filepath.Join(root, credentialsDir), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, keyFile), []byte("not-dpapi"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, credentialsDir, "openai.protected"), []byte("not-dpapi"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			svc := NewFollowing(dataroot.NewRoots(root))
+
+			if _, err := resolveStoredSource(root, tc.source); err == nil || !strings.Contains(err.Error(), "重复前缀") {
+				t.Fatalf("resolveStoredSource(%q) err = %v, want duplicate prefix error", tc.source, err)
+			}
+			before := hits.Load()
+			if _, err := svc.RequestForSource(srv.URL+"/v1/models", http.MethodGet, nil, "", tc.source, ""); err == nil || !strings.Contains(err.Error(), "重复前缀") {
+				t.Fatalf("RequestForSource(%q) err = %v, want duplicate prefix error before key load", tc.source, err)
+			}
+			if hits.Load() != before {
+				t.Fatalf("重复前缀拒绝前 RequestForSource 已联网: hits delta=%d", hits.Load()-before)
+			}
+			out := svc.DownloadToFile(DownloadRequest{
+				URL:          srv.URL + "/v1/videos/t1/content",
+				SourcePrefix: tc.source,
+				TargetPath:   taskTarget(root, fmt.Sprintf("dup-%d.mp4", i)),
+			})
+			if out.OK || out.Kind != "invalid" || !strings.Contains(out.Message, "重复前缀") {
+				t.Fatalf("DownloadToFile(%q) = %+v, want invalid duplicate prefix error", tc.source, out)
+			}
+			if hits.Load() != before {
+				t.Fatalf("重复前缀拒绝前 DownloadToFile 已联网: hits delta=%d", hits.Load()-before)
+			}
+		})
 	}
 }
 

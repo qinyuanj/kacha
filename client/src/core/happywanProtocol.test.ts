@@ -423,5 +423,33 @@ describe("HappyWan 请求构造与真实夹具回放（#287 AC1 / AC2）", () =>
       executeVideoJob(deps500, { job, model, userRoot: "/root", baseUrl: "http://lzxsvn:3001", apiKey: "sk-key-123" }),
     ).rejects.toBeInstanceOf(GatewayError);
     expect(calls500).toBe(1);
+
+    // 同址团队网关的普通 503 没有已证实未转发的保护码，同样不能重发付费创建。
+    let calls503 = 0;
+    const deps503: RunDeps = {
+      ...deps500,
+      fetch: async () => {
+        calls503++;
+        return jsonResponse(503, { error: { code: "upstream_overloaded", message: "upstream busy" } });
+      },
+    };
+    await expect(
+      executeVideoJob(deps503, { job, model, userRoot: "/root", baseUrl: "http://lzxsvn:3001", apiKey: "sk-key-123", sourcePrefix: "lzxsvn" }),
+    ).rejects.toMatchObject({ category: "server", status: 503 });
+    expect(calls503).toBe(1);
+
+    // lzxsvn 前缀的地址可被改成第三方：即使第三方回显同名保护码，也不能凭前缀重放付费创建。
+    let callsSpoofed = 0;
+    const depsSpoofed: RunDeps = {
+      ...deps500,
+      fetch: async () => {
+        callsSpoofed++;
+        return jsonResponse(503, { code: "system_cpu_overloaded", message: "system cpu overloaded" });
+      },
+    };
+    await expect(
+      executeVideoJob(depsSpoofed, { job, model, userRoot: "/root", baseUrl: "https://byok.example/v1", apiKey: "sk-user", sourcePrefix: "lzxsvn" }),
+    ).rejects.toMatchObject({ category: "server", status: 503 });
+    expect(callsSpoofed).toBe(1);
   });
 });

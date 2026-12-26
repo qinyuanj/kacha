@@ -2,7 +2,7 @@
 // 生成任务节点与二次确认（buildConfirmItems）消费同一份，「节点标红 ≡ 运行被拦」由构造保证。
 // 换模型绝不自动删线或改设置，只报告原因。
 import { findTask, runCopies, type Board, type BoardEdge, type TaskNode } from "./board";
-import { findModel, isRetiredModel, isSupported, isVideoModel, layerMaxImagesRuleOf, LITE_RETIRED_HINT, textRecognitionSupported, transparentRuleOf, workflowFor, type CapabilityTable, type LayerMaxImagesRule, type ModelCapability, type SizeRule, type VideoCapability, type WorkflowName } from "./capabilities";
+import { acceptsNegativePrompt, findModel, isRetiredModel, isSupported, isVideoModel, layerMaxImagesRuleOf, LITE_RETIRED_HINT, textRecognitionSupported, transparentRuleOf, workflowFor, type CapabilityTable, type LayerMaxImagesRule, type ModelCapability, type SizeRule, type VideoCapability, type WorkflowName } from "./capabilities";
 import { videoModeLabel, videoModeOf, videoParamIssues } from "./video";
 import { buildGenerationRequest, isFlashShape, isGptImageShape, isLayerSize, isRequestShapeImplemented, isSeedreamShape, LAYER_SIZES_TEXT, TEXT_TO_IMAGE_PATH } from "./gateway";
 import { videoProtocols } from "./videoGateway";
@@ -24,6 +24,7 @@ export type ReasonKind =
   | "modelNotFromGateway"
   | "sourceMissing"
   | "sourceKeyMissing"
+  | "sourceDiscoveryPending"
   | "sourceDiscoveryFailed"
   | "sourceModelMissing"
   | "sourceProtocolIncompatible"
@@ -419,7 +420,9 @@ function availabilityReasons(table: CapabilityTable, discovery: Discovery, model
 
 function sourceDiscoveryIssue(prefix: string, model: ModelCapability, state: SourceState): UnrunnableReason | null {
   if (state.discovery.source === "none") {
-    return state.discovery.failed ? reason("sourceDiscoveryFailed", `来源 ${prefix} 模型发现失败`) : null;
+    return state.discovery.failed
+      ? reason("sourceDiscoveryFailed", `来源 ${prefix} 模型发现失败`)
+      : reason("sourceDiscoveryPending", `来源 ${prefix} 尚未取得模型列表`);
   }
   if (!state.discovery.ids.includes(model.model_id)) {
     return reason("sourceModelMissing", `${prefix} 未提供模型 ${model.display_name}`);
@@ -427,7 +430,8 @@ function sourceDiscoveryIssue(prefix: string, model: ModelCapability, state: Sou
   return null;
 }
 
-function sourceStateReasons(prefix: string, model: ModelCapability, state: SourceState): UnrunnableReason[] {
+/** 来源密钥、发现/同址缓存与协议的统一事实判断；任务视图与运行器付费提交共用。 */
+export function sourceStateReasons(prefix: string, model: ModelCapability, state: SourceState): UnrunnableReason[] {
   const out: UnrunnableReason[] = [];
   if (!state.keyConfigured) out.push(reason("sourceKeyMissing", `${prefix} 未配置 API 密钥`));
   const discovery = sourceDiscoveryIssue(prefix, model, state);
@@ -453,21 +457,39 @@ function sourceAvailabilityReasons(task: TaskNode, model: ModelCapability, sourc
 }
 
 /** 带来源的模型标签：正常时保留能力显示名并标出来源，异常时与原因同样落到非 ok 状态。 */
+function sourceUnavailableLabel(model: ModelCapability, prefix: string, state: SourceState | undefined): string | null {
+  if (!state) return `${model.display_name} · ${prefix}（来源不可用）`;
+  if (!state.keyConfigured) return `${model.display_name} · ${prefix}（未配置密钥）`;
+  if (state.discovery.source === "none") {
+    return state.discovery.failed
+      ? `${model.display_name} · ${prefix}（模型发现失败）`
+      : `${model.display_name} · ${prefix}（模型列表尚未就绪）`;
+  }
+  if (!state.discovery.ids.includes(model.model_id)) return `${model.display_name} · ${prefix}（来源未提供）`;
+  if (!supportsRequestShape(state.source, model.request_shape)) return `${model.display_name} · ${prefix}（协议不兼容）`;
+  return null;
+}
+
+function parsePrefixForLabel(modelId: string): { prefix: string } | { invalid: TaskView["model"] } {
+  try {
+    return { prefix: sourcePrefixOf(modelId) };
+  } catch {
+    // 旧画板与手改文件可能留下不可解析的来源模型标识；仅让该任务显示未知，不拖垮整个任务视图。
+    return { invalid: { state: "unknown", label: `${modelId || "（空模型标识）"}（模型标识无效）` } };
+  }
+}
+
 function sourcedModelLabel(sources: Readonly<Record<string, SourceState>>, modelId: string, model: ModelCapability | undefined): TaskView["model"] {
-  const prefix = sourcePrefixOf(modelId);
+  const parsed = parsePrefixForLabel(modelId);
+  if ("invalid" in parsed) return parsed.invalid;
+  const { prefix } = parsed;
   if (isRetiredModel(modelId)) return { state: "unknown", label: `Lite（已停用，请切换到 Flash）· ${prefix}` };
   if (!model) return { state: "unknown", label: `${modelId}（未知模型）` };
   if (model.tier === null) return { state: "unshelved", label: `${model.display_name} · ${prefix}（未上架）` };
-  const state = sources[prefix];
-  if (!state) return { state: "notFromGateway", label: `${model.display_name} · ${prefix}（来源不可用）` };
-  if (!state.keyConfigured) return { state: "notFromGateway", label: `${model.display_name} · ${prefix}（未配置密钥）` };
-  if (state.discovery.source === "none") {
-    if (state.discovery.failed) return { state: "notFromGateway", label: `${model.display_name} · ${prefix}（模型发现失败）` };
-  } else if (!state.discovery.ids.includes(model.model_id)) {
-    return { state: "notFromGateway", label: `${model.display_name} · ${prefix}（来源未提供）` };
-  }
-  if (!supportsRequestShape(state.source, model.request_shape)) return { state: "notFromGateway", label: `${model.display_name} · ${prefix}（协议不兼容）` };
-  return { state: "ok", label: `${model.display_name} · ${prefix}` };
+  const unavailable = sourceUnavailableLabel(model, prefix, sources[prefix]);
+  return unavailable === null
+    ? { state: "ok", label: `${model.display_name} · ${prefix}` }
+    : { state: "notFromGateway", label: unavailable };
 }
 
 function videoPortConflictReasons(mode: "keyframe" | "multi_reference", kfCount: number, refCount: number): UnrunnableReason[] {
@@ -504,7 +526,7 @@ function modelReasons(board: Board, model: ModelCapability, task: TaskNode): Unr
     ...(keyframeEdges(board, task.id).length > 0 ? [reason("videoPortsConflict", "当前模型不支持首尾帧端口，请先断开首尾帧连线")] : []),
     ...referenceCountReasons(edges, model),
     ...regionReasons(edges, model),
-    ...(hasEdge(board, task.id, "negative") && !isSupported(wf.supports_negative_prompt) ? [reason("negativeUnsupported", "模型不支持负向提示词")] : []),
+    ...(hasEdge(board, task.id, "negative") && !acceptsNegativePrompt(wf) ? [reason("negativeUnsupported", "模型不支持负向提示词")] : []),
     ...generationSizeReasons(model, task, wf.size_rule),
   ];
 }

@@ -6,7 +6,7 @@ import type { BoardChange, EditResult } from "../core/edit";
 import type { NodeImage } from "../core/graph";
 import type { NodeRunState } from "../core/runner";
 import type { AvailableSourceModel } from "../core/settings";
-import { createInterruptedLog, interruptedCandidates, storedStatuses } from "../core/submission";
+import { createInterruptedLog, interruptedCandidates, storedStatuses, type AwaitingResumePredicate } from "../core/submission";
 import type { TaskFs } from "../core/taskDir";
 import type { ImageInfo, ShellPort } from "../shell/port";
 import { useShell } from "./shell";
@@ -168,13 +168,14 @@ export function useStoredStatuses(
   userRoot: string,
   handled: ReadonlySet<string>,
   apiKeyConfigured = true,
+  awaitingResume?: AwaitingResumePredicate,
 ): ReadonlyMap<string, NodeRunState> {
   const port = useShell();
   const [statuses, setStatuses] = useState<ReadonlyMap<string, NodeRunState>>(new Map());
   const signature = JSON.stringify([userRoot, boardFile, apiKeyConfigured, interruptedCandidates(board, handled)]);
   useEffect(() => {
     let alive = true;
-    void storedStatuses(storedStatusFs(port), board, handled, userRoot, boardFile, { apiKeyConfigured }).then(({ statuses, interruptedEvents }) => {
+    void storedStatuses(storedStatusFs(port), board, handled, userRoot, boardFile, { apiKeyConfigured, ...(awaitingResume ? { awaitingResume } : {}) }).then(({ statuses, interruptedEvents }) => {
       for (const event of interruptedLog.take(interruptedEvents)) port.ui.log("task", { ...event });
       if (alive) setStatuses(statuses);
     }, () => {
@@ -182,6 +183,6 @@ export function useStoredStatuses(
     return () => {
       alive = false;
     };
-  }, [signature]);
+  }, [signature, awaitingResume]);
   return statuses;
 }

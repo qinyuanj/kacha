@@ -20,6 +20,8 @@ export interface RemoteTaskRecord {
   /** 提交时固化的来源前缀与原 Base URL；旧记录缺省视为内置 lzxsvn。 */
   source_prefix?: string;
   base_url?: string;
+  /** 画板包导出时已脱敏原 Base URL；不能跨机凭猜测地址续查。旧记录缺省为未标记。 */
+  base_url_redacted?: boolean;
 }
 
 /** 旧 remote.json 没有 source_prefix 时归内置来源；新记录一律显式写入。 */
@@ -60,6 +62,7 @@ export async function writeRemoteTask(
     ...(record.request_id !== undefined ? { request_id: record.request_id } : {}),
     ...(record.source_prefix !== undefined ? { source_prefix: record.source_prefix } : {}),
     ...(record.base_url !== undefined ? { base_url: record.base_url } : {}),
+    ...(record.base_url_redacted !== undefined ? { base_url_redacted: record.base_url_redacted } : {}),
   };
   await fs.writeNewFile(remoteTaskPath(userRoot, relDir), new TextEncoder().encode(`${JSON.stringify(payload, null, 2)}\n`));
 }
@@ -73,12 +76,26 @@ function hasRequiredRemoteFields(raw: Record<string, unknown>): boolean {
   );
 }
 
+function optionalNonEmptyString(value: unknown): boolean {
+  return value === undefined || isNonEmptyString(value);
+}
+
+function optionalNullableString(value: unknown): boolean {
+  return value === undefined || value === null || typeof value === "string";
+}
+
+function optionalBoolean(value: unknown): boolean {
+  return value === undefined || typeof value === "boolean";
+}
+
 function hasValidOptionalRemoteFields(raw: Record<string, unknown>): boolean {
-  const pollOk = raw.poll_path === undefined || isNonEmptyString(raw.poll_path);
-  const reqIdOk = raw.request_id === undefined || raw.request_id === null || typeof raw.request_id === "string";
-  const sourceOk = raw.source_prefix === undefined || isNonEmptyString(raw.source_prefix);
-  const baseOk = raw.base_url === undefined || isNonEmptyString(raw.base_url);
-  return pollOk && reqIdOk && sourceOk && baseOk;
+  return (
+    optionalNonEmptyString(raw.poll_path) &&
+    optionalNullableString(raw.request_id) &&
+    optionalNonEmptyString(raw.source_prefix) &&
+    optionalNonEmptyString(raw.base_url) &&
+    optionalBoolean(raw.base_url_redacted)
+  );
 }
 
 /** 解析并校验 remote.json；损坏或缺少必填字段返回 null。 */
@@ -99,6 +116,7 @@ export function parseRemoteTask(bytes: Uint8Array): RemoteTaskRecord | null {
     ...(raw.request_id !== undefined ? { request_id: raw.request_id as string | null } : {}),
     ...(raw.source_prefix !== undefined ? { source_prefix: raw.source_prefix as string } : {}),
     ...(raw.base_url !== undefined ? { base_url: raw.base_url as string } : {}),
+    ...(raw.base_url_redacted !== undefined ? { base_url_redacted: raw.base_url_redacted as boolean } : {}),
   };
 }
 

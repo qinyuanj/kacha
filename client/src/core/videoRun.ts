@@ -168,6 +168,18 @@ function fireLateRemoteCancel(
   void cancelVideoTask(config, remote, model, deps.videoProtocol).catch(() => undefined);
 }
 
+/**
+ * 只有契约记载的内置团队网关 90% 保护码才表示未转发；BYOK 或通用 503 可能已在上游建单，付费 POST 一律不重放。
+ * 必须同时核对实际请求地址是内置团队网关：lzxsvn 来源地址可由 owner 修改，不能只凭前缀信任第三方响应。
+ */
+function isConfirmedTeamOverload(config: GatewayConfig, error: unknown): boolean {
+  const trustedTeam = normalizeSourceBaseUrl(config.baseUrl) === "http://lzxsvn:3001";
+  return trustedTeam
+    && error instanceof GatewayError
+    && error.status === 503
+    && /^HTTP 503：system_cpu_overloaded(?:：|$)/.test(error.message);
+}
+
 async function createWithOverloadBackoff(
   deps: RunDeps,
   config: GatewayConfig,
@@ -181,8 +193,8 @@ async function createWithOverloadBackoff(
     try {
       return await createVideoTask(config, input, deps.videoProtocol);
     } catch (e) {
-      // 仅对 HTTP 503（网关 90% CPU/内存保护，请求尚未发往上游）按退避重试，避免 500/502/504 重复建单扣费。
-      if (!(e instanceof GatewayError) || e.status !== 503 || retries >= policy.transientBackoffMs.length) throw e;
+      // 仅重试团队网关已证实未转发的过载错误；其它 5xx 与 BYOK 的 503 直接失败，防重复扣费。
+      if (!isConfirmedTeamOverload(config, e) || retries >= policy.transientBackoffMs.length) throw e;
       const waitMs = policy.transientBackoffMs[retries++];
       await sleepWithSignal(deps.schedule, waitMs, signal);
     }

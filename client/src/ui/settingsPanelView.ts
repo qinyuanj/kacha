@@ -1,5 +1,17 @@
 import { isPlainHttp, parseConcurrency } from "../core/settings";
-import { normalizeSourceBaseUrl, validateSourceBaseUrl, validateSourcePrefix, type ModelSource } from "../core/modelSources";
+import {
+  isModelSourceProtocol,
+  normalizeSourceBaseUrl,
+  validateSourceBaseUrl,
+  validateSourcePrefix,
+  type ModelSource,
+  type ModelSourceProtocol,
+} from "../core/modelSources";
+
+export const SOURCE_PROTOCOL_OPTIONS: readonly { value: ModelSourceProtocol; label: string }[] = Object.freeze([
+  { value: "openai-compatible", label: "OpenAI 兼容（中转 / 聚合网关）" },
+  { value: "openai-standard", label: "OpenAI 官方标准（仅官方图片协议）" },
+]);
 
 export function settingsFileProblem(kind: "ok" | "newer" | "corrupt" | "unreadable", _version?: number, reason?: string): string | null {
   if (kind === "ok") return null;
@@ -24,6 +36,9 @@ export interface SourceDraft {
   key: string;
   prefix: string;
   base_url: string;
+  protocol: ModelSourceProtocol;
+  /** 用户是否手动改动过协议族；新建草稿未手动改动时随基础地址自动识别建议协议。 */
+  protocolTouched?: boolean;
   apiKeyDraft: string;
   originalPrefix: string | null;
 }
@@ -31,8 +46,10 @@ export interface SourceDraft {
 export interface SourceDraftView {
   prefixError: string | null;
   urlError: string | null;
+  protocolError: string | null;
   plainHttp: boolean;
   prefixLocked: boolean;
+  protocolLocked: boolean;
   canDelete: boolean;
   canTest: boolean;
   canClearKey: boolean;
@@ -75,25 +92,48 @@ function changedSavedUrlOf(existing: ModelSource | undefined, draft: SourceDraft
   return Boolean(existing && normalizeSourceBaseUrl(existing.base_url) !== normalizeSourceBaseUrl(draft.base_url));
 }
 
-function canTestDraft(input: DraftCheckInput, prefixError: string | null, urlError: string | null, changedSavedUrl: boolean): boolean {
-  if (input.testing || input.saving || prefixError || urlError) return false;
+function canTestDraft(
+  input: DraftCheckInput,
+  prefixError: string | null,
+  urlError: string | null,
+  protocolError: string | null,
+  changedSavedUrl: boolean,
+): boolean {
+  if (input.testing || input.saving || prefixError || urlError || protocolError) return false;
   if (input.draft.apiKeyDraft.trim().length > 0) return true;
   return input.keyConfigured && !changedSavedUrl;
 }
 
-function blockedWithoutDraft(input: DraftCheckInput, prefixError: string | null, urlError: string | null, canTest: boolean): boolean {
-  return !canTest && !input.testing && !input.saving && !urlError && !prefixError;
+function blockedWithoutDraft(
+  input: DraftCheckInput,
+  prefixError: string | null,
+  urlError: string | null,
+  protocolError: string | null,
+  canTest: boolean,
+): boolean {
+  return !canTest && !input.testing && !input.saving && !urlError && !prefixError && !protocolError;
 }
 
-function testHintOf(input: DraftCheckInput, prefixError: string | null, urlError: string | null, changedSavedUrl: boolean, canTest: boolean): string | null {
+function testHintOf(
+  input: DraftCheckInput,
+  prefixError: string | null,
+  urlError: string | null,
+  protocolError: string | null,
+  changedSavedUrl: boolean,
+  canTest: boolean,
+): string | null {
   const hasDraftKey = input.draft.apiKeyDraft.trim().length > 0;
   if (changedSavedUrl && !hasDraftKey) return "修改基础地址后请先保存，或填写密钥后再测试连接";
-  if (!hasDraftKey && blockedWithoutDraft(input, prefixError, urlError, canTest)) return "请先填写 API 密钥";
+  if (!hasDraftKey && blockedWithoutDraft(input, prefixError, urlError, protocolError, canTest)) return "请先填写 API 密钥";
   return null;
 }
 
 function canDeleteSource(existing: ModelSource | undefined): boolean {
   return existing ? existing.prefix !== "lzxsvn" : true;
+}
+
+function draftProtocolError(protocol: unknown): string | null {
+  return isModelSourceProtocol(protocol) ? null : "协议族不受支持";
 }
 
 /** 单来源草稿校验/可测试性。修改已保存地址但未填新密钥时，不允许拿已存密钥测旧地址。 */
@@ -102,22 +142,25 @@ export function sourceDraftView(input: DraftCheckInput): SourceDraftView {
   const existing = existingSourceOf(draft, input.sources);
   const prefixError = draftPrefixError(input, existing);
   const urlError = validateSourceBaseUrl(draft.base_url);
+  const protocolError = draftProtocolError(draft.protocol);
   const changedSavedUrl = changedSavedUrlOf(existing, draft);
-  const canTest = canTestDraft(input, prefixError, urlError, changedSavedUrl);
+  const canTest = canTestDraft(input, prefixError, urlError, protocolError, changedSavedUrl);
   return {
     prefixError,
     urlError,
+    protocolError,
     plainHttp: !urlError && isPlainHttp(draft.base_url),
     prefixLocked: existing !== undefined,
+    protocolLocked: existing?.prefix === "lzxsvn",
     canDelete: canDeleteSource(existing),
     canTest,
     canClearKey: input.keyConfigured && !input.saving,
-    testHint: testHintOf(input, prefixError, urlError, changedSavedUrl, canTest),
+    testHint: testHintOf(input, prefixError, urlError, protocolError, changedSavedUrl, canTest),
     changedSavedUrl,
   };
 }
 
-/** 保存前汇总：任一来源草稿有前缀/地址错误（含多条新增草稿重名）时禁止提交。 */
+/** 保存前汇总：任一来源草稿有前缀/地址/协议错误（含多条新增草稿重名）时禁止提交。 */
 export function sourcesDraftValid(input: {
   drafts: readonly SourceDraft[];
   sources: readonly ModelSource[];
@@ -138,6 +181,6 @@ export function sourcesDraftValid(input: {
       saving: input.saving,
       otherNewPrefixes,
     });
-    return view.prefixError === null && view.urlError === null;
+    return view.prefixError === null && view.urlError === null && view.protocolError === null;
   });
 }

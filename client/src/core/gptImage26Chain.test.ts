@@ -2,10 +2,14 @@ import { describe, expect, it } from "vitest";
 import { newBoard, type Board, type TaskNode } from "./board";
 import { BUILTIN_TABLE } from "./capabilities";
 import { editBoard, type BoardChange, type EditEnv } from "./edit";
+import { buildGenerationRequest } from "./gateway";
+import { canConnect, taskPorts } from "./graph";
 import { prepareJob, prepareRegenerate, writeJob, type RunDeps } from "./run";
 import { recordParamsSummary, taskParamsSummary } from "./sendSummary";
 import type { SourceState } from "./settings";
 import { readTaskRecord, taskFilePath } from "./taskDir";
+import { sendPlanOf, submissionBlockers, taskView } from "./taskView";
+import { PNG_1X1 } from "./testing/png";
 
 const SUNBURST = "gpt-image-2.6-sunburst";
 const FLARE = "gpt-image-2.6-flare";
@@ -152,5 +156,102 @@ describe("GPT Image 2.6 参数贯穿画板、摘要、重新生成", () => {
       files.set(path, new TextEncoder().encode(JSON.stringify(corrupt)));
       await expect(readTaskRecord(deps, "/root", written.taskId)).rejects.toThrow("上次任务的任务记录已损坏");
     }
+  });
+
+  it("GPT Image 2.6 支持画板负向端口连线与提交内联拼接，请求体不发送原生 negative_prompt", async () => {
+    for (const modelId of [`openai/${SUNBURST}`, `openai/${FLARE}`]) {
+      const base = boardWith(modelId);
+      const withNegNode: Board = {
+        ...base,
+        nodes: [...base.nodes, { id: "neg1", type: "prompt", pos: [0, 140], size: [200, 100], extra: {}, text: "水印、模糊" }],
+      };
+      expect(taskPorts(withNegNode, BUILTIN_TABLE, "t1").negative).toBe(true);
+      expect(canConnect(withNegNode, BUILTIN_TABLE, { source: "neg1", sourceHandle: "out", target: "t1", targetHandle: "negative" })).toEqual({ ok: true });
+
+      const connected = apply(withNegNode, { kind: "connect", connection: { source: "neg1", sourceHandle: "out", target: "t1", targetHandle: "negative" } });
+      expect(connected.hint).toBeUndefined();
+      const facts = { missingNodes: new Set<string>(), alphaByNode: new Map<string, boolean>(), discovery: { source: "none" as const }, sources: sources({ openai: [SUNBURST, FLARE] }), concurrency: 2 };
+      const view = taskView(connected.board, BUILTIN_TABLE, "t1", facts)!;
+      expect(view.reasons).toEqual([]);
+      const plan = sendPlanOf(connected.board, BUILTIN_TABLE, "t1");
+      expect(plan?.negativeInlined).toBe(true);
+      expect(plan?.nativeNegativePrompt).toBeNull();
+      expect(plan?.text).toContain("避免出现：水印、模糊");
+      expect(submissionBlockers(connected.board, BUILTIN_TABLE, "t1")).toEqual([]);
+
+      const files = new Map<string, Uint8Array>();
+      const deps: RunDeps = {
+        readFile: async (p) => { const b = files.get(p); if (!b) throw new Error("missing"); return b; },
+        writeNewFile: async (p, b) => { files.set(p, b); },
+        fetch: async () => { throw new Error("no network"); },
+        now: () => new Date("2026-12-26T00:00:00Z"), schedule: () => () => undefined,
+      };
+      const prepared = await prepareJob(deps, { board: connected.board, table: BUILTIN_TABLE, tableSha256: "digest", userRoot: "/root", taskNodeId: "t1" });
+      const written = await writeJob(deps, "/root", prepared.job);
+      const req = buildGenerationRequest(written.input);
+      expect(req.path).toBe("/v1/images/generations");
+      expect(req.body.prompt).toContain("避免出现：水印、模糊");
+      expect(req.body).not.toHaveProperty("negative_prompt");
+      expect(written.input.nativeNegativePrompt).toBeNull();
+
+      // 图片编辑工作流同样支持负向连线与内联拼接
+      const editBoardState: Board = {
+        ...connected.board,
+        nodes: [...connected.board.nodes, { id: "r1", type: "reference", pos: [0, 280], size: [200, 100], extra: {}, path: "ref.png", sha256: "s", display_name: "ref.png" }],
+        edges: [...connected.board.edges, { from: ["r1", "out"], to: ["t1", "image:0"], source_layer: null, region: null, system: false, extra: {} }],
+      };
+      expect(taskPorts(editBoardState, BUILTIN_TABLE, "t1").negative).toBe(true);
+      expect(taskView(editBoardState, BUILTIN_TABLE, "t1", facts)!.reasons).toEqual([]);
+      files.set("/root/ref.png", PNG_1X1);
+      const editPrep = await prepareJob(deps, { board: editBoardState, table: BUILTIN_TABLE, tableSha256: "digest", userRoot: "/root", taskNodeId: "t1" });
+      const editWritten = await writeJob(deps, "/root", editPrep.job);
+      const editReq = buildGenerationRequest(editWritten.input);
+      expect(editReq.path).toBe("/v1/images/edits");
+      expect(editReq.body.prompt).toContain("避免出现：水印、模糊");
+      expect(editReq.body).not.toHaveProperty("negative_prompt");
+    }
+  });
+
+  it("图片模型双向切换清理目标不支持参数，同时保留目标仍适用的输出设置", () => {
+    const flashId = "lzxsvn/doubao-seedream-5-0-flash-260915";
+    const gptId = `openai/${SUNBURST}`;
+    const bothSources = sources({ lzxsvn: ["doubao-seedream-5-0-flash-260915"], openai: [SUNBURST] });
+    const e = env(bothSources);
+    const facts = { missingNodes: new Set<string>(), alphaByNode: new Map<string, boolean>(), discovery: { source: "none" as const }, sources: bothSources, concurrency: 2 };
+
+    // 方向 1：GPT（含 quality/complexity + JPEG）切到 Seedream Flash -> 清除 quality/complexity，保留适用的 JPEG，不留 b64_json
+    const gptJpeg = boardWith(gptId, { output_format: "jpeg", response_format: "b64_json", watermark: false, quality: "max", complexity: "low" });
+    const toFlashJpeg = apply(gptJpeg, { kind: "setModel", taskId: "t1", model: flashId }, e);
+    const flashTaskJpeg = toFlashJpeg.board.nodes.find((n) => n.id === "t1") as TaskNode;
+    expect(flashTaskJpeg.output_options).toEqual({ output_format: "jpeg", response_format: "url", watermark: false });
+    expect(flashTaskJpeg.output_options).not.toHaveProperty("quality");
+    expect(flashTaskJpeg.output_options).not.toHaveProperty("complexity");
+
+    // GPT（WebP + quality/complexity）切到 Flash -> WebP 回落为默认 PNG，整体等价默认而省略 output_options
+    const gptWebp = boardWith(gptId, { output_format: "webp", response_format: "b64_json", watermark: false, quality: "xhigh", complexity: "medium" });
+    const toFlashWebp = apply(gptWebp, { kind: "setModel", taskId: "t1", model: flashId }, e);
+    const flashTaskWebp = toFlashWebp.board.nodes.find((n) => n.id === "t1") as TaskNode;
+    expect(flashTaskWebp.output_options).toBeUndefined();
+
+    // 方向 2：启用拆层与相关字段 + JPEG 的 Flash 切到 GPT -> 清理拆层开关与拆层字段，保留适用的 JPEG，且画板不再露出拆层或阻断运行
+    const flashLayerBase = boardWith(flashId, { output_format: "jpeg", response_format: "url", watermark: true });
+    const flashLayerBoard: Board = {
+      ...flashLayerBase,
+      nodes: flashLayerBase.nodes.map((n) =>
+        n.id === "t1" && n.type === "task"
+          ? { ...n, layer_decomposition: true, layer_size: "1K", layer_max_images: 4, layer_text_recognition: true, optimize_prompt_mode: "standard" }
+          : n,
+      ),
+    };
+    const toGpt = apply(flashLayerBoard, { kind: "setModel", taskId: "t1", model: gptId }, e);
+    const gptTask = toGpt.board.nodes.find((n) => n.id === "t1") as TaskNode;
+    expect(gptTask.layer_decomposition).toBe(false);
+    expect(gptTask.layer_size).toBeUndefined();
+    expect(gptTask.layer_max_images).toBeUndefined();
+    expect(gptTask.layer_text_recognition).toBeUndefined();
+    expect(gptTask.optimize_prompt_mode).toBeUndefined();
+    expect(gptTask.output_options).toEqual({ output_format: "jpeg", response_format: "b64_json", watermark: false, quality: "auto", complexity: "high" });
+    expect(taskPorts(toGpt.board, BUILTIN_TABLE, "t1").layerDecomposition).toBe(false);
+    expect(taskView(toGpt.board, BUILTIN_TABLE, "t1", facts)!.reasons).toEqual([]);
   });
 });

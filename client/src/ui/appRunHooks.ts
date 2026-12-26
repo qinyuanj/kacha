@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef } from "react";
 import { isArchivedPath } from "../core/archive";
 import type { Board } from "../core/board";
 import type { CapabilityTable } from "../core/capabilities";
-import type { Runner, RunTarget } from "../core/runner";
+import type { ResumeRequest, Runner, RunTarget } from "../core/runner";
+import { resumeNeedsSourceKey } from "../core/modelSources";
 import { interruptedCandidates, storedStatuses, type ConfirmItem } from "../core/submission";
 import type { Discovery } from "../core/settings";
 import type { TaskFacts } from "../core/taskView";
@@ -244,6 +245,28 @@ function resumableSessions(sessions: readonly Session[], userRoot: string | null
   return sessions.filter((s): s is OkSession => s.status === "ok" && !isArchivedPath(userRoot, s.path));
 }
 
+/**
+ * 按每条 remote.json 冻结的来源与地址分流续查：来源删除、地址变更、导出脱敏记录都立即交运行器明确失败并落结局；
+ * 只有仍路由到同址来源但缺该来源密钥的记录才等待（旧单来源无 sources 时沿用全局 hasApiKey 判断）。本地成片始终先恢复。
+ */
+export function planVideoResume(
+  target: RunTarget,
+  resumable: readonly ResumeRequest[],
+  hasApiKey: boolean,
+): { toResume: ResumeRequest[]; waiting: number } {
+  const toResume: ResumeRequest[] = [];
+  let waiting = 0;
+  for (const request of resumable) {
+    if (request.hasLocalVideo) {
+      toResume.push(request);
+      continue;
+    }
+    if (resumeNeedsSourceKey(target, request.remote.model, request.remote, hasApiKey)) waiting++;
+    else toResume.push(request);
+  }
+  return { toResume, waiting };
+}
+
 function scanSessionForResume(input: {
   session: OkSession;
   fs: ReturnType<typeof storedStatusFs>;
@@ -261,12 +284,12 @@ function scanSessionForResume(input: {
   const boardFile = session.path.slice(session.path.lastIndexOf("/") + 1);
   void storedStatuses(fs, session.board, handled, userRoot, boardFile, { apiKeyConfigured: hasApiKey }).then(({ resumable }) => {
     if (!isAlive() || resumable.length === 0) return;
-    const toResume = hasApiKey ? resumable : resumable.filter((r) => r.hasLocalVideo);
-    if (toResume.length > 0) void runner.resume(targetOf(session.key), session.board, toResume);
-    const remotePending = hasApiKey ? 0 : resumable.length - toResume.length;
-    if (remotePending > 0 && !notifiedBoards.has(session.key)) {
+    const target = targetOf(session.key);
+    const { toResume, waiting } = planVideoResume(target, resumable, hasApiKey);
+    if (toResume.length > 0) void runner.resume(target, session.board, toResume);
+    if (waiting > 0 && !notifiedBoards.has(session.key)) {
       notifiedBoards.add(session.key);
-      onNeedsApiKey?.(remotePending);
+      onNeedsApiKey?.(waiting);
     }
   }, () => undefined);
 }
@@ -292,8 +315,12 @@ export function useResumeVideoTasks(options: {
   notifyRef.current = onNeedsApiKey;
   const notifiedBoardsRef = useRef(new Set<string>());
   if (hasApiKey && notifiedBoardsRef.current.size > 0) notifiedBoardsRef.current.clear();
+  const routing = open.map((s) => {
+    const target = targetRef.current(s.key);
+    return [s.key, s.path, interruptedCandidates(s.board, new Set()), target.baseUrl, target.sources ?? null, target.sourceKeys ?? null];
+  });
   const signature = enabled
-    ? JSON.stringify([userRoot, hasApiKey, open.map((s) => [s.key, interruptedCandidates(s.board, new Set())])])
+    ? JSON.stringify([userRoot, hasApiKey, routing])
     : "";
   useEffect(() => {
     if (!enabled || !userRoot || !signature) return;

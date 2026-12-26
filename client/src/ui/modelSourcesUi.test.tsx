@@ -103,7 +103,7 @@ describe("#309 多来源模型选择与 GPT Image 2.6 参数", () => {
 });
 
 describe("#309 来源草稿校验与可测试性", () => {
-  const baseDraft: SourceDraft = { key: "k1", prefix: "openai", base_url: OPENAI.base_url, apiKeyDraft: "", originalPrefix: null };
+  const baseDraft: SourceDraft = { key: "k1", prefix: "openai", base_url: OPENAI.base_url, protocol: "openai-compatible", protocolTouched: true, apiKeyDraft: "", originalPrefix: null };
   it("新来源校验 slug、重复、公网 HTTPS；内网 HTTP 给出明文警示", () => {
     const view = (draft: SourceDraft, sources: readonly ModelSource[] = [TEAM]) => sourceDraftView({ draft, sources, keyConfigured: false, testing: false, saving: false });
     expect(view({ ...baseDraft, prefix: "OpenAI" }).prefixError).toContain("小写");
@@ -125,10 +125,12 @@ describe("#309 来源草稿校验与可测试性", () => {
     expect(sourceDraftView({ draft: { ...draft, apiKeyDraft: "sk-new" }, sources: [TEAM, OPENAI], keyConfigured: true, testing: false, saving: false })).toMatchObject({ canTest: true, testHint: null });
   });
   it("内置来源不可删除且锁定前缀；草稿有错时禁止保存", () => {
-    const builtin: SourceDraft = { key: "b", prefix: "lzxsvn", base_url: TEAM.base_url, apiKeyDraft: "", originalPrefix: "lzxsvn" };
-    expect(sourceDraftView({ draft: builtin, sources: [TEAM], keyConfigured: true, testing: false, saving: false })).toMatchObject({ prefixLocked: true, canDelete: false, canClearKey: true });
+    const builtin: SourceDraft = { key: "b", prefix: "lzxsvn", base_url: TEAM.base_url, protocol: "openai-compatible", protocolTouched: true, apiKeyDraft: "", originalPrefix: "lzxsvn" };
+    expect(sourceDraftView({ draft: builtin, sources: [TEAM], keyConfigured: true, testing: false, saving: false })).toMatchObject({ prefixLocked: true, protocolLocked: true, canDelete: false, canClearKey: true });
     const args = { sources: [TEAM], keyConfigured: {}, testing: false, saving: false };
     expect(sourcesDraftValid({ ...args, drafts: [builtin] })).toBe(true);
     expect(sourcesDraftValid({ ...args, drafts: [builtin, { ...baseDraft, base_url: "http://api.openai.com/v1" }] })).toBe(false);
+    expect(sourceDraftView({ ...args, keyConfigured: false, draft: { ...baseDraft, protocol: "bogus" as never } })).toMatchObject({ protocolError: "协议族不受支持", canTest: false });
+    expect(sourcesDraftValid({ ...args, keyConfigured: {}, drafts: [{ ...baseDraft, protocol: "bogus" as never }] })).toBe(false);
   });
 });

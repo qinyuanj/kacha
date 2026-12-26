@@ -338,6 +338,30 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
       hasApiKey: async (prefix) => { calls.hasApiKey.push(prefix); return configuredKeys.has(prefix); },
       writeApiKeyForSource: async (prefix, key) => { calls.writeApiKeyForSource.push({ prefix, key }); configuredKeys.add(prefix); },
       deleteApiKeyForSource: async (prefix) => { calls.deleteApiKeyForSource.push(prefix); configuredKeys.delete(prefix); },
+      applySourceSettings: async (request) => {
+        const snapshotKeys = new Set(configuredKeys);
+        const snapshotWriteCount = calls.writeApiKeyForSource.length;
+        const snapshotDeleteCount = calls.deleteApiKeyForSource.length;
+        try {
+          for (const change of request.changes) {
+            if (change.action === "replace") {
+              if (!change.key.trim()) continue;
+              await core.settingsPorts.writeApiKeyForSource!(change.prefix, change.key);
+            } else {
+              await core.settingsPorts.deleteApiKeyForSource!(change.prefix);
+            }
+          }
+          if (request.writeSettings) await core.settingsPorts.writeSettings(request.settingsText);
+          const configured = Object.fromEntries(request.prefixes.map((prefix) => [prefix, configuredKeys.has(prefix)]));
+          return { settingsWritten: request.writeSettings, configured };
+        } catch (e) {
+          configuredKeys.clear();
+          for (const k of snapshotKeys) configuredKeys.add(k);
+          calls.writeApiKeyForSource.length = snapshotWriteCount;
+          calls.deleteApiKeyForSource.length = snapshotDeleteCount;
+          throw e;
+        }
+      },
       fetch: async () => new Response(null, { status: 500 }), now: () => new Date(0), log: () => undefined,
     },
   };

@@ -95,11 +95,18 @@ func (s *Service) requestWithHeaders(url string, method string, headers map[stri
 	if len(data) > maxResponseBytes {
 		return Response{}, fmt.Errorf("网关响应超过 %d 字节上限，已按失败处理，不保存截断结果", maxResponseBytes)
 	}
+	contentType := resp.Header.Get("Content-Type")
+	if !isTextResponse(contentType) && containsHeaderSecretBytes(data, headers) {
+		return Response{}, errors.New("网关非文本响应包含敏感凭据，已拦截")
+	}
 	result := Response{Status: resp.StatusCode, Headers: map[string]string{}}
 	for name, values := range resp.Header {
-		result.Headers[name] = strings.Join(values, ",")
+		if isSensitiveHeaderName(name) || strings.EqualFold(name, "Set-Cookie") {
+			continue
+		}
+		result.Headers[name] = redactHeaderSecrets(strings.Join(values, ","), headers)
 	}
-	if isTextResponse(result.Headers["Content-Type"]) {
+	if isTextResponse(contentType) {
 		result.Body = redactHeaderSecrets(string(data), headers)
 	} else {
 		result.BodyBase64 = base64.StdEncoding.EncodeToString(data)

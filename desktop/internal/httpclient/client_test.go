@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -104,49 +105,72 @@ func TestToolchainEnvRestoresOriginalProxyWhileClientUsesFakeProxy(t *testing.T)
 }
 
 func TestProxyRoutesOnlyLANTargetsDirect(t *testing.T) {
-	for _, rawURL := range []string{
-		"http://lzxsvn:3000/api",
-		"http://LZXSVN.LOCAL:3000/api",
-		"http://printer.local/api",
-		"http://build-host/api",
-		"http://10.1.2.3/api",
-		"http://172.16.0.1/api",
-		"http://172.31.255.254/api",
-		"http://192.168.1.7:3000/api",
-		"http://127.0.0.1:8080/api",
-		"http://169.254.10.20/api",
-		"http://[::1]:8080/api",
-		"http://[fe80::1]:8080/api",
-		"http://[fc00::1234]/api",
-		"http://[fd12::1]/api",
-	} {
-		req, err := http.NewRequest(http.MethodGet, rawURL, nil)
-		if err != nil {
-			t.Fatal(err)
+	// 消费跨语言唯一共享夹具 contracts/source-http-hosts.json，保证 Go 代理/来源校验与 TS 一致。
+	type hostCase struct {
+		Name    string `json:"name"`
+		URL     string `json:"url"`
+		Host    string `json:"host"`
+		Trusted bool   `json:"trusted"`
+	}
+	type hostFixture struct {
+		Cases []hostCase `json:"cases"`
+	}
+	fixturePath := filepath.Join("..", "..", "..", "contracts", "source-http-hosts.json")
+	raw, err := os.ReadFile(fixturePath)
+	if err != nil {
+		t.Fatalf("读取共享主机夹具失败: %v", err)
+	}
+	var fixture hostFixture
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatalf("解析共享主机夹具失败: %v", err)
+	}
+	trustedCount, untrustedCount := 0, 0
+	for _, tc := range fixture.Cases {
+		if tc.Trusted {
+			trustedCount++
+		} else {
+			untrustedCount++
 		}
-		proxy, err := httpclient.Proxy(req)
-		if err != nil || proxy != nil {
-			t.Fatalf("Proxy(%s) = %v, %v; want direct", rawURL, proxy, err)
-		}
+		t.Run(tc.Name, func(t *testing.T) {
+			if got := httpclient.IsLANHost(tc.Host); got != tc.Trusted {
+				t.Fatalf("IsLANHost(%q) = %v, want %v", tc.Host, got, tc.Trusted)
+			}
+			req, err := http.NewRequest(http.MethodGet, tc.URL, nil)
+			if err != nil {
+				t.Fatalf("http.NewRequest(%q): %v", tc.URL, err)
+			}
+			if got := httpclient.IsLANHost(req.URL.Hostname()); got != tc.Trusted {
+				t.Fatalf("IsLANHost(url.Hostname(%q)=%q) = %v, want %v", tc.URL, req.URL.Hostname(), got, tc.Trusted)
+			}
+			proxy, err := httpclient.Proxy(req)
+			if err != nil {
+				t.Fatalf("Proxy(%q): %v", tc.URL, err)
+			}
+			if tc.Trusted && proxy != nil {
+				t.Fatalf("Proxy(%q) = %v; want direct (nil)", tc.URL, proxy)
+			}
+			if !tc.Trusted && proxy == nil {
+				t.Fatalf("Proxy(%q) = nil; want environment proxy", tc.URL)
+			}
+		})
+	}
+	if trustedCount == 0 || untrustedCount == 0 {
+		t.Fatalf("共享主机夹具必须同时含可信与不可信样本: trusted=%d untrusted=%d", trustedCount, untrustedCount)
 	}
 
-	for _, rawURL := range []string{
-		"http://gitea.example.com/api",
-		"http://lzxsvn.example.com/api",
-		"http://8.8.8.8/api",
-		"http://11.0.0.1/api",
-		"http://172.15.0.1/api",
-		"http://172.32.0.1/api",
-		"http://192.169.0.1/api",
-		"http://[2001:db8::1]/api",
+	// 额外覆盖直接传入 host 字符串的规范化/畸形边界。
+	for _, tc := range []struct {
+		host string
+		want bool
+	}{
+		{"[::1]", true},
+		{"", false},
+		{"localhost..", false},
+		{"134744072", false},
+		{"0x08080808", false},
 	} {
-		req, err := http.NewRequest(http.MethodGet, rawURL, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		proxy, err := httpclient.Proxy(req)
-		if err != nil || proxy == nil {
-			t.Fatalf("Proxy(%s) = %v, %v; want environment proxy", rawURL, proxy, err)
+		if got := httpclient.IsLANHost(tc.host); got != tc.want {
+			t.Fatalf("IsLANHost(%q) = %v, want %v", tc.host, got, tc.want)
 		}
 	}
 }

@@ -128,6 +128,21 @@ export interface DesktopDownloadOutcome {
   bytes?: number;
   format?: string;
 }
+export interface DesktopSourceKeyChange {
+  prefix: string;
+  action: "replace" | "delete";
+  key?: string;
+}
+export interface DesktopSourceSettingsRequest {
+  write_settings: boolean;
+  settings_text: string;
+  changes: DesktopSourceKeyChange[];
+  prefixes: string[];
+}
+export interface DesktopSourceSettingsResult {
+  settings_written: boolean;
+  configured: Record<string, boolean>;
+}
 export interface DesktopGatewayBridge {
   request(url: string, method: string, headers: Record<string, string>, body?: string): Promise<DesktopGatewayResponse>;
   /** 带来源请求：draftApiKey 非空只允许该次测连使用；为空时由 Go 按已保存来源注入 Bearer。 */
@@ -137,6 +152,8 @@ export interface DesktopGatewayBridge {
   hasApiKey(sourcePrefix: string): Promise<boolean>;
   writeApiKeyForSource(sourcePrefix: string, key: string): Promise<void>;
   deleteApiKeyForSource(sourcePrefix: string): Promise<void>;
+  /** 事务性提交 settings.json 与多来源 DPAPI 密钥变更，任一失败均回滚。 */
+  applySourceSettings(req: DesktopSourceSettingsRequest): Promise<DesktopSourceSettingsResult>;
 }
 export interface DesktopDiagnosticsOutcome { ok: boolean; kind: string; message: string; bytes: number }
 export interface DesktopDiagnosticsBundle { ok: boolean; kind: string; message?: string; name: string; data: string; bytes: number }

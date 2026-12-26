@@ -42,12 +42,17 @@ type Service struct {
 	transport        *http.Transport
 	dialContext      func(context.Context, string, string) (net.Conn, error)
 
+	// Package-internal fault injection hooks for transactional source-settings tests.
+	protectSecret func(string) ([]byte, error)
+	commitRename  func(src, dst string) error
+	commitRemove  func(path string) error
+
 	mu          sync.Mutex
 	commitMu    sync.Mutex
 	active      map[string]context.CancelFunc
 	inFlight    int
 	ioInFlight  int
-	credWriteMu sync.Mutex
+	credWriteMu sync.RWMutex
 }
 
 func NewFollowing(roots *dataroot.Roots) *Service {

@@ -19,6 +19,7 @@ import { lineage } from "../core/iterate";
 import { connectablePorts, type DragFrom, type DragState } from "../core/ports";
 import type { NodeRunState } from "../core/runner";
 import type { Discovery, SourceState } from "../core/settings";
+import type { AwaitingResumePredicate } from "../core/submission";
 import type { EffectiveTheme } from "../core/theme";
 import { canvasBoardActions } from "./canvasBoardActions";
 import { canvasCommands, canvasDragCreate, type CanvasCommandDeps } from "./canvasCommands";
@@ -87,6 +88,8 @@ interface Props {
   runNodes: ReadonlyMap<string, NodeRunState>;
   handled: ReadonlySet<string>;
   apiKeyConfigured?: boolean;
+  /** 按任务冻结来源判断是否等待配置密钥；缺省沿用 apiKeyConfigured 的全局旧逻辑。 */
+  awaitingResume?: AwaitingResumePredicate;
   onRun: (selectedIds: string[]) => void;
   onCancelTask: (taskId: string) => void;
   onRegenerate: (taskId: string, fromTaskId?: string) => void;
@@ -117,6 +120,7 @@ export function BoardCanvas({
   runNodes,
   handled,
   apiKeyConfigured = true,
+  awaitingResume,
   onRun,
   onCancelTask,
   onRegenerate,
@@ -152,7 +156,7 @@ export function BoardCanvas({
     expanded, setExpandOverrides, focusPrompt, focusPromptRef, requestPromptFocus, promptDrafts, setPromptDrafts,
   } = canvasSelection;
   const apply = useCanvasApply({ applyChange, toast, readOnly, setSelectedNodes, setSelectedEdges });
-  const canvasData = useCanvasData({ board, boardFile, userRoot, table, locked, handled, runNodes, apiKeyConfigured, applyChange });
+  const canvasData = useCanvasData({ board, boardFile, userRoot, table, locked, handled, runNodes, apiKeyConfigured, awaitingResume, applyChange });
   const sourceStates = useMemo(
     () => (sources ? Object.fromEntries(sources.map((state) => [state.source.prefix, state])) : undefined),
     [sources],

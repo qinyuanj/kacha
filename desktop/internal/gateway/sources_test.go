@@ -137,7 +137,7 @@ func TestBoundHidesPlaintextReadAndExposesSourceMethods(t *testing.T) {
 		got[typ.Method(i).Name] = true
 	}
 	for _, name := range []string{
-		"HasApiKey", "WriteApiKeyForSource", "DeleteApiKeyForSource",
+		"HasApiKey", "WriteApiKeyForSource", "DeleteApiKeyForSource", "ApplySourceSettings",
 		"RequestForSource", "Request", "DownloadToFile", "CancelDownload",
 	} {
 		if !got[name] {

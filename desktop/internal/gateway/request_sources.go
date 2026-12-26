@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/qinyuanj/kacha/desktop/internal/httpclient"
@@ -135,19 +138,26 @@ func resolveStoredSource(root, source string) (*url.URL, error) {
 	if err != nil {
 		return nil, err
 	}
-	matches := 0
-	for _, item := range settings.ModelSources {
-		if item.Prefix != source {
-			continue
+	seen := make(map[string]struct{}, len(settings.ModelSources))
+	var matched *sourceSetting
+	for i := range settings.ModelSources {
+		item := &settings.ModelSources[i]
+		key := strings.ToLower(strings.TrimSpace(item.Prefix))
+		if key != "" {
+			if _, dup := seen[key]; dup {
+				return nil, fmt.Errorf("来源设置包含重复前缀 %q", item.Prefix)
+			}
+			seen[key] = struct{}{}
 		}
-		matches++
-		if matches > 1 {
-			return nil, fmt.Errorf("来源设置包含重复前缀 %q", source)
+		if item.Prefix == source {
+			matched = item
 		}
-		if item.Protocol != "" && item.Protocol != "openai-compatible" && item.Protocol != "openai-standard" {
+	}
+	if matched != nil {
+		if matched.Protocol != "" && matched.Protocol != "openai-compatible" && matched.Protocol != "openai-standard" {
 			return nil, fmt.Errorf("来源 %q 不支持该协议", source)
 		}
-		base, parseErr := parseSourceBaseURL(item.BaseURL)
+		base, parseErr := parseSourceBaseURL(matched.BaseURL)
 		if parseErr != nil {
 			return nil, fmt.Errorf("来源 %q 基础地址无效: %w", source, parseErr)
 		}
@@ -249,26 +259,73 @@ func stripSensitiveHeaderMap(input map[string]string) map[string]string {
 	return out
 }
 
-func redactHeaderSecrets(text string, headers map[string]string, extra ...string) string {
-	secrets := append([]string(nil), extra...)
+func extractHeaderSecrets(headers map[string]string, extra ...string) []string {
+	seen := map[string]struct{}{}
+	var secrets []string
+	add := func(s string) {
+		if s == "" {
+			return
+		}
+		if _, ok := seen[s]; ok {
+			return
+		}
+		seen[s] = struct{}{}
+		secrets = append(secrets, s)
+	}
+	for _, s := range extra {
+		add(s)
+	}
 	for name, value := range headers {
 		if !isSensitiveHeaderName(name) {
 			continue
 		}
 		trimmed := strings.TrimSpace(value)
-		if trimmed != "" {
-			secrets = append(secrets, trimmed)
-		}
+		add(trimmed)
 		if fields := strings.Fields(trimmed); len(fields) > 1 {
-			secrets = append(secrets, strings.Join(fields[1:], " "))
+			token := strings.Join(fields[1:], " ")
+			add(token)
+			if escaped := url.QueryEscape(token); escaped != token {
+				add(escaped)
+			}
+		} else if trimmed != "" {
+			if escaped := url.QueryEscape(trimmed); escaped != trimmed {
+				add(escaped)
+			}
 		}
 	}
-	for _, secret := range secrets {
-		if secret != "" {
-			text = strings.ReplaceAll(text, secret, redaction.Marker)
+	sort.Slice(secrets, func(i, j int) bool {
+		if len(secrets[i]) != len(secrets[j]) {
+			return len(secrets[i]) > len(secrets[j])
 		}
+		return secrets[i] < secrets[j]
+	})
+	return secrets
+}
+
+func redactHeaderSecrets(text string, headers map[string]string, extra ...string) string {
+	for _, secret := range extractHeaderSecrets(headers, extra...) {
+		text = strings.ReplaceAll(text, secret, redaction.Marker)
 	}
 	return text
+}
+
+func containsHeaderSecretBytes(data []byte, headers map[string]string, extra ...string) bool {
+	if len(data) == 0 {
+		return false
+	}
+	for _, secret := range extractHeaderSecrets(headers, extra...) {
+		raw := []byte(secret)
+		if bytes.Contains(data, raw) {
+			return true
+		}
+		if b64 := base64.StdEncoding.EncodeToString(raw); bytes.Contains(data, []byte(b64)) {
+			return true
+		}
+		if rawB64 := base64.RawStdEncoding.EncodeToString(raw); rawB64 != "" && bytes.Contains(data, []byte(rawB64)) {
+			return true
+		}
+	}
+	return false
 }
 
 // redactSensitive is for errors/diagnostics: exact injected credentials plus
@@ -286,6 +343,24 @@ func (s *Service) loadStoredSourceKey(root, source string) (string, error) {
 	return newCredentialStore(pathName).Load()
 }
 
+func (s *Service) loadSourceRequestKey(rawURL, sourcePrefix string) (string, error) {
+	s.credWriteMu.RLock()
+	defer s.credWriteMu.RUnlock()
+	root, release, err := s.beginRootIO()
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	base, err := resolveStoredSource(root, sourcePrefix)
+	if err != nil {
+		return "", err
+	}
+	if err := validateStoredRequestURL(rawURL, base); err != nil {
+		return "", err
+	}
+	return s.loadStoredSourceKey(root, sourcePrefix)
+}
+
 func (s *Service) RequestForSource(url, method string, headers map[string]string, body, sourcePrefix, draftApiKey string) (Response, error) {
 	if err := validateSourcePrefix(sourcePrefix); err != nil {
 		return Response{}, err
@@ -296,26 +371,14 @@ func (s *Service) RequestForSource(url, method string, headers map[string]string
 		}
 		return s.requestWithHeaders(url, method, injectSourceHeaders(headers, draftApiKey), body)
 	}
-	root, release, err := s.beginRootIO()
-	if err != nil {
-		return Response{}, err
-	}
-	base, err := resolveStoredSource(root, sourcePrefix)
-	if err == nil {
-		err = validateStoredRequestURL(url, base)
-	}
-	var key string
-	if err == nil {
-		key, err = s.loadStoredSourceKey(root, sourcePrefix)
-	}
-	release()
+	key, err := s.loadSourceRequestKey(url, sourcePrefix)
 	if err != nil {
 		return Response{}, err
 	}
 	if key == "" {
 		return Response{}, fmt.Errorf("来源 %q 未配置 API 密钥", sourcePrefix)
 	}
-	// The source key is present in the injected Authorization header, so all
-	// errors and text responses pass through exact secret + generic redaction.
+	// The source key is present in the injected Authorization header, so errors,
+	// response headers, text responses, and non-text response guards all protect it.
 	return s.requestWithHeaders(url, method, injectSourceHeaders(headers, key), body)
 }

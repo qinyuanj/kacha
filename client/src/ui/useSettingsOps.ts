@@ -51,8 +51,13 @@ export async function loadSettingsState(ports: SettingsPorts): Promise<{ state: 
   return { state: loadedState(file, sources, cache), cache };
 }
 
-export function connectionResultOf(result: { ok: true; cache: SourceModelsCache } | { ok: false; message: string | null }): ConnectionResult {
-  if (result.ok) return { ok: true, count: result.cache.model_ids.length };
+export function connectionResultOf(
+  result: { ok: true; cache: SourceModelsCache } | { ok: true; ids: string[] } | { ok: false; message: string | null },
+): ConnectionResult {
+  if (result.ok) {
+    const count = "ids" in result ? result.ids.length : result.cache.model_ids.length;
+    return { ok: true, count };
+  }
   return { ok: false, message: result.message ?? "连接测试失败" };
 }
 

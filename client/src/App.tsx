@@ -4,6 +4,8 @@ import { BUILTIN_TABLE, type CapabilityTable } from "./core/capabilities";
 import type { BoardChange } from "./core/edit";
 import type { Runner, RunTarget } from "./core/runner";
 import type { Discovery, SourceState } from "./core/settings";
+import { resumeNeedsSourceKey } from "./core/modelSources";
+import type { AwaitingResumePredicate } from "./core/submission";
 import type { UpdatePreparationPorts } from "./core/updatePreparation";
 import { shouldShowUpdateNotice } from "./core/changelog";
 import { useUsageLimit } from "./ui/useUsageLimit";
@@ -229,8 +231,13 @@ export function App({ version }: AppProps) {
       baseUrl: settings.settings.base_url, apiKey: "",
       sources: settings.settings.model_sources,
       sourceKeys: Object.fromEntries(settings.sources.map((state) => [state.source.prefix, state.keyConfigured])),
+      sourceStates: Object.fromEntries(settings.sources.map((state) => [state.source.prefix, state])),
     }),
     [boards, table, userRoot, settings.settings.base_url, settings.settings.model_sources, settings.sources],
+  );
+  const awaitingResume = useCallback<AwaitingResumePredicate>(
+    (request) => resumeNeedsSourceKey(targetOf(activeKey ?? ""), request.remote.model, request.remote, settings.anyApiKeyConfigured),
+    [targetOf, activeKey, settings.anyApiKeyConfigured],
   );
 
   const { openRun, viewSendText, copyText, doRegenerate, runNow } = useRunCallbacks({
@@ -452,6 +459,7 @@ export function App({ version }: AppProps) {
           discovery: builtinDiscovery, sources: settings.sources, concurrency: settings.settings.concurrency,
           runNodes: activeRun.nodes, handled: handledOf(activeRun.handled),
           apiKeyConfigured: !settings.loaded || settings.anyApiKeyConfigured,
+          awaitingResume,
           onRun: onCanvasRun, onCancelTask: cancelTask, onRegenerate: doRegenerate, onViewSendText: onCanvasViewSendText,
           toolbarSlot, theme: theme.effective, readOnly: view.activeArchived, modalOpen, focus: focusFor(state.focus, view.active),
         }}

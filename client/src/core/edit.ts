@@ -2,11 +2,11 @@
 // 同步、纯：弹确认框、选文件、读图片宽高与 sha 等副作用由界面先做完，把事实放进变更；时钟不进来，撤销步由 sessions 落账。
 // 规则都在这里：变更属于哪一类、撤销步描述与归并键（由变更种类决定）、后置管线（图片端口同步 → 自动宽高比）、运行期锁定。
 import type { GptImageComplexity, GptImageQuality, OptimizePromptMode, OutputOptions } from "./gateway";
-import { DEFAULT_OUTPUT_OPTIONS, GPT_IMAGE_COMPLEXITIES, GPT_IMAGE_QUALITIES, defaultOptimizePromptMode, effectiveOutputOptions, isGptImageShape, isLayerSize, isOptimizePromptMode, outputOptions, sameOutputOptionsValue, supportedOptimizePromptModes } from "./gateway";
+import { DEFAULT_OUTPUT_OPTIONS, GPT_IMAGE_COMPLEXITIES, GPT_IMAGE_QUALITIES, defaultOptimizePromptMode, defaultOutputOptions, effectiveOutputOptions, isFlashShape, isGptImageShape, isLayerSize, isOptimizePromptMode, outputOptions, sameOutputOptionsValue, supportedOptimizePromptModes, supportsWatermarkParam } from "./gateway";
 import { isDefaultPromptOptions, resolvePromptOptions, type PromptOptions } from "./sendPlan";
 import { syncAutoRatios } from "./autoRatio";
 import { isVideoResult, taskCount, type Board, type BoardEdge, type PortRef, type PromptNode, type Region, type TaskNode, type VideoParams } from "./board";
-import { findModel, isVideoModel, type CapabilityTable, type ModelCapability } from "./capabilities";
+import { findModel, isSupported, isVideoModel, type CapabilityTable, type ModelCapability } from "./capabilities";
 import { defaultVideoParams, normalizeVideoParams } from "./video";
 import { modelSwitchConflict, videoModeSwitchConflict } from "./videoSwitch";
 import { attachReferences, newTask } from "./dragCreate";
@@ -502,7 +502,53 @@ function stripImageOnlyFields(task: TaskNode): TaskNode {
   return { ...rest, layer_decomposition: false, transparent_background: false };
 }
 
-function switchTaskModel(task: TaskNode, nextModelId: string, nextModel: ModelCapability | undefined): TaskNode {
+function supportsAnyLayerSplit(model: ModelCapability): boolean {
+  return isSupported(model.workflows.text_to_image.layer_decomposition) || isSupported(model.workflows.image_edit.layer_decomposition);
+}
+
+function cleanedLayerFields(task: TaskNode, nextModel: ModelCapability): TaskNode {
+  if (supportsAnyLayerSplit(nextModel)) return task;
+  const { layer_size: _ls, layer_max_images: _lm, layer_text_recognition: _lr, ...rest } = task;
+  return { ...rest, layer_decomposition: false };
+}
+
+function cleanedOptimizeMode(task: TaskNode, nextModel: ModelCapability): TaskNode {
+  if (!task.optimize_prompt_mode) return task;
+  if (supportedOptimizePromptModes(nextModel).includes(task.optimize_prompt_mode)) return task;
+  const { optimize_prompt_mode: _dropped, ...rest } = task;
+  return rest;
+}
+
+function cleanedOutputOptions(task: TaskNode, prevModel: ModelCapability | undefined, nextModel: ModelCapability): TaskNode {
+  if (!task.output_options) return task;
+  const { output_options: _dropped, ...rest } = task;
+  if (!isGptImageShape(nextModel) && !supportsWatermarkParam(nextModel)) return rest;
+  const normalized = effectiveOutputOptions(nextModel, task.output_options);
+  const base = defaultOutputOptions(nextModel);
+  // GPT 强制写 b64_json，切到 Flash 时不把该内部值覆盖 Flash 的默认响应格式。
+  const cleaned: OutputOptions = isGptImageShape(prevModel) && isFlashShape(nextModel)
+    ? { ...normalized, response_format: base.response_format }
+    : normalized;
+  return sameOutputOptionsValue(cleaned, base) ? rest : { ...rest, output_options: cleaned };
+}
+
+function cleanImageTaskForTarget(task: TaskNode, prevModel: ModelCapability | undefined, nextModel: ModelCapability | undefined): TaskNode {
+  const { video: _droppedVideo, ...base } = task;
+  if (!nextModel) return base;
+  let next = cleanedLayerFields(base, nextModel);
+  if (!isSupported(nextModel.transparent_background) && next.transparent_background) {
+    next = { ...next, transparent_background: false };
+  }
+  next = cleanedOptimizeMode(next, nextModel);
+  return cleanedOutputOptions(next, prevModel, nextModel);
+}
+
+function switchTaskModel(
+  task: TaskNode,
+  nextModelId: string,
+  prevModel: ModelCapability | undefined,
+  nextModel: ModelCapability | undefined,
+): TaskNode {
   if (task.model === nextModelId) return task;
   if (isVideoModel(nextModel)) {
     const cleaned = stripImageOnlyFields(task);
@@ -512,8 +558,7 @@ function switchTaskModel(task: TaskNode, nextModelId: string, nextModel: ModelCa
     const video = wasVideo ? normalizeVideoParams(nextModel.video, task.video) : defaultVideoParams(nextModel.video);
     return { ...base, model: nextModelId, video };
   }
-  const { video: _droppedVideo, ...rest } = task;
-  return { ...rest, model: nextModelId };
+  return { ...cleanImageTaskForTarget(task, prevModel, nextModel), model: nextModelId };
 }
 
 function modelDraft(board: Board, change: ChangeOf<"setModel">, env: EditEnv): Draft {
@@ -521,7 +566,7 @@ function modelDraft(board: Board, change: ChangeOf<"setModel">, env: EditEnv): D
   if (conflict && !change.disconnectConflicts) return { board, hint: conflict.message };
   const target = findModel(env.table, change.model);
   const baseBoard = conflict ? { ...board, edges: disconnect(board, conflict.edges) } : board;
-  const next = mapTask(baseBoard, change.taskId, (t) => switchTaskModel(t, change.model, target));
+  const next = mapTask(baseBoard, change.taskId, (t) => switchTaskModel(t, change.model, findModel(env.table, t.model), target));
   if (next === board) return { board, step: { label: "切换模型" } };
   // 视频模型不写入画板级 last_model，确保新建任务默认与回落始终保持图片模型。
   const nextBoard = isVideoModel(target) ? next : { ...next, last_model: change.model };

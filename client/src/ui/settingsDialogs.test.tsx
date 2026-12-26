@@ -2,7 +2,8 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_SETTINGS, serializeSettings, type SettingsPorts } from "../core/settings";
+import { DEFAULT_SETTINGS, availableSourceModels, serializeSettings, type SettingsPorts } from "../core/settings";
+import { BUILTIN_TABLE } from "../core/capabilities";
 import type { Usage } from "../shell/port";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
 import { DataRootSection } from "./DataRootSection";
@@ -205,7 +206,7 @@ describe("设置、诊断、数据根与用量界面", () => {
     const deleted = cacheAfterSave(state.cache, { ...state.settings, model_sources: [state.settings.model_sources[0]] }, []);
     expect(Object.keys(deleted.sources)).toEqual(["lzxsvn"]);
   });
-  it("多来源设置端到端：草稿测连只用于本次、不落盘密钥；保存按来源写入并自动刷新该来源", async () => {
+  it("多来源设置端到端：草稿测连只留在面板且不写正式缓存，保存时原子提交协议族与密钥并用正式凭据刷新", async () => {
     const port = createFakePort();
     const sourceInits: Array<{ prefix?: string; baseUrl?: string; draftApiKey?: string }> = [];
     const settingsWrites: string[] = [];
@@ -232,14 +233,24 @@ describe("设置、诊断、数据根与用量界面", () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(el, value);
       el.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    const setSelect = async (el: HTMLSelectElement, value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(el, value);
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
     await clickBtn("添加模型来源");
     const card = container.querySelector('[data-source-prefix="new"]') as HTMLElement;
     expect(card).toBeTruthy();
     const inputs = [...card.querySelectorAll("input")] as HTMLInputElement[];
     expect(inputs.map((i) => i.getAttribute("aria-label"))).toEqual(["来源前缀", "基础地址", "API 密钥"]);
     expect(inputs[2].type).toBe("password");
+    const protocolSelect = card.querySelector('select[aria-label="协议族"]') as HTMLSelectElement;
+    expect(protocolSelect).toBeTruthy();
+    expect([...protocolSelect.options].map((o) => o.value)).toEqual(["openai-compatible", "openai-standard"]);
+    expect(protocolSelect.value).toBe("openai-compatible");
     await setInput(inputs[0], "openai");
     await setInput(inputs[1], "https://api.openai.com/v1");
+    // 未手动触碰协议族时，官方端点自动识别为 openai-standard。
+    expect(protocolSelect.value).toBe("openai-standard");
     const testBtn = [...card.querySelectorAll("button")].find((b) => b.textContent?.includes("测试连接并刷新模型")) as HTMLButtonElement;
     expect(testBtn.disabled).toBe(true);
     await setInput(inputs[2], "sk-draft-secret");
@@ -249,18 +260,79 @@ describe("设置、诊断、数据根与用量界面", () => {
     expect(sourceInits.at(-1)).toEqual({ prefix: "openai", baseUrl: "https://api.openai.com/v1", draftApiKey: "sk-draft-secret" });
     expect(port.calls.writeApiKeyForSource).toEqual([]);
     expect(settingsWrites).toEqual([]);
-    expect(cacheWrites.join("\n")).toContain('"prefix": "openai"');
-    expect(cacheWrites.join("\n")).not.toContain("sk-draft-secret");
-    // 保存：设置写入 model_sources，密钥按 openai 单独写入；随后用已保存凭据（不带草稿）自动刷新该来源。
+    // 草稿测连结果只在面板展示，正式发现缓存从未被写入。
+    expect(cacheWrites).toEqual([]);
+    expect(container.textContent).not.toContain("模型列表：已从网关获取");
+    // 用户手动选择 openai-standard，保存与后续刷新都必须遵守。
+    await setSelect(protocolSelect, "openai-standard");
     await act(async () => (container.querySelector(".modal-foot button.primary") as HTMLButtonElement).click());
     expect(onClose).toHaveBeenCalled();
     expect(JSON.parse(settingsWrites[0]).model_sources).toEqual([
       { prefix: "lzxsvn", base_url: DEFAULT_SETTINGS.model_sources[0].base_url, protocol: "openai-compatible" },
-      { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-compatible" },
+      { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-standard" },
     ]);
     expect(settingsWrites.join("\n")).not.toContain("sk-draft-secret");
     expect(port.calls.writeApiKeyForSource).toEqual([{ prefix: "openai", key: "sk-draft-secret" }]);
+    // 保存成功后才用正式凭据（不带草稿）刷新并落盘正式缓存。
     await vi.waitFor(() => expect(sourceInits.length).toBeGreaterThanOrEqual(2));
     expect(sourceInits.at(-1)).toEqual({ prefix: "openai", baseUrl: "https://api.openai.com/v1" });
+    await vi.waitFor(() => expect(cacheWrites.join("\n")).toContain("gpt-image-2.6-sunburst"));
+    expect(cacheWrites.join("\n")).not.toContain("sk-draft-secret");
+  });
+
+  it("草稿密钥测连进行中关闭面板不保存，结果不写缓存也不改变正式模型准入", async () => {
+    const MODEL = "gpt-image-2.6-sunburst";
+    const DRAFT_ONLY = "qwen-image-3.0-pro";
+    const OPENAI = { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-compatible" as const };
+    const port = createFakePort({ configuredSources: ["lzxsvn", "openai"] });
+    port.core.settingsPorts.readSettings = async () => serializeSettings({ ...DEFAULT_SETTINGS, model_sources: [...DEFAULT_SETTINGS.model_sources, OPENAI] });
+    port.core.settingsPorts.readModelsCache = async () => JSON.stringify({ version: 2, sources: { openai: { prefix: "openai", base_url: OPENAI.base_url, fetched_at: "2026-12-26T00:00:00Z", model_ids: [MODEL] } } });
+    const cacheWrites: string[] = [];
+    port.core.settingsPorts.writeModelsCache = async (text) => { cacheWrites.push(text); };
+    let releaseDraft: (() => void) | undefined;
+    const sourceInits: Array<{ prefix?: string; draft?: string }> = [];
+    port.core.settingsPorts.fetch = async (_url, init) => {
+      const source = (init as unknown as { source?: { prefix?: string; draftApiKey?: string } }).source;
+      sourceInits.push({ prefix: source?.prefix, draft: source?.draftApiKey });
+      if (source?.draftApiKey) await new Promise<void>((resolve) => { releaseDraft = resolve; });
+      const ids = source?.draftApiKey ? [MODEL, DRAFT_ONLY] : [MODEL];
+      return { status: 200, headers: { get: () => "application/json" }, text: async () => JSON.stringify({ data: ids.map((id) => ({ id })) }), arrayBuffer: async () => new ArrayBuffer(0) };
+    };
+    let latest: ReturnType<typeof useSettings> | null = null;
+    let closed = 0;
+    function Harness() {
+      const settings = useSettings();
+      latest = settings;
+      if (!settings.loaded) return null;
+      return createElement(SettingsPanel, { settings, onClose: () => { closed++; } });
+    }
+    await renderIn(port, createElement(Harness));
+    await vi.waitFor(() => expect(sourceInits.filter((s) => !s.draft)).toHaveLength(2));
+    await vi.waitFor(() => expect(latest?.sources.find((s) => s.source.prefix === "openai")?.discovery.source).toBe("live"));
+    expect(availableSourceModels(BUILTIN_TABLE, latest!.sources).map((m) => m.id)).not.toContain(`openai/${DRAFT_ONLY}`);
+    const keyInputs = [...container.querySelectorAll('input[aria-label="API 密钥"]')] as HTMLInputElement[];
+    const openaiCard = container.querySelector('[data-source-prefix="openai"]') as HTMLElement;
+    const keyInput = [...openaiCard.querySelectorAll('input[aria-label="API 密钥"]')][0] as HTMLInputElement;
+    expect(keyInputs.length).toBe(2);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(keyInput, "sk-unsaved-draft");
+      keyInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const testBtn = [...openaiCard.querySelectorAll("button")].find((b) => b.textContent?.includes("测试连接并刷新模型")) as HTMLButtonElement;
+    await act(async () => testBtn.click());
+    await vi.waitFor(() => expect(releaseDraft).toBeTypeOf("function"));
+    expect(container.textContent).toContain("测试中…");
+    // 测连未返回时用户关闭面板且不保存。
+    const cancel = [...container.querySelectorAll(".modal-foot button")].find((b) => b.textContent === "取消") as HTMLButtonElement;
+    await act(async () => cancel.click());
+    expect(closed).toBe(1);
+    await act(async () => { releaseDraft!(); });
+    await act(async () => root.render(createElement("div")));
+    const after = latest!;
+    expect(after.sources.find((s) => s.source.prefix === "openai")?.discovery).toMatchObject({ source: "live", ids: [MODEL] });
+    expect(availableSourceModels(BUILTIN_TABLE, after.sources).map((m) => m.id)).not.toContain(`openai/${DRAFT_ONLY}`);
+    expect(cacheWrites.join("\n")).not.toContain(DRAFT_ONLY);
+    expect(cacheWrites.join("\n")).not.toContain("sk-unsaved-draft");
+    expect(port.calls.writeApiKeyForSource).toEqual([]);
   });
 });

@@ -3,6 +3,29 @@ export const DEFAULT_SOURCE_PREFIX = "lzxsvn";
 
 export type ModelSourceProtocol = "openai-compatible" | "openai-standard";
 
+const OPENAI_STANDARD_REQUEST_SHAPES: ReadonlySet<string> = new Set(["gpt_image_2_6"]);
+const OPENAI_COMPATIBLE_REQUEST_SHAPES: ReadonlySet<string> = new Set([
+  "seedream_flash_images_generations",
+  "qwen_images_edits",
+  "seedream_images_generations",
+  "moss_images_generations",
+  "happywan_openai_video",
+  "gpt_image_2_6",
+]);
+const registeredCompatibleRequestShapes = new Set<string>();
+
+/** 供测试用动态视频协议登记临时兼容形态；返回清理函数，避免在生产白名单硬编码测试形态。 */
+export function registerCompatibleRequestShape(requestShape: string): () => void {
+  registeredCompatibleRequestShapes.add(requestShape);
+  return () => {
+    registeredCompatibleRequestShapes.delete(requestShape);
+  };
+}
+
+export function isModelSourceProtocol(value: unknown): value is ModelSourceProtocol {
+  return value === "openai-compatible" || value === "openai-standard";
+}
+
 export interface ModelSource {
   prefix: string;
   base_url: string;
@@ -66,10 +89,6 @@ function ipv4Parts(host: string): number[] | null {
   return nums.every((n, i) => /^\d{1,3}$/.test(parts[i]) && n >= 0 && n <= 255) ? nums : null;
 }
 
-function isLocalHostName(host: string): boolean {
-  return host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local");
-}
-
 const PRIVATE_IPV4_SECOND_OCTETS: Readonly<Record<number, readonly [number, number]>> = {
   192: [168, 168],
   169: [254, 254],
@@ -77,7 +96,7 @@ const PRIVATE_IPV4_SECOND_OCTETS: Readonly<Record<number, readonly [number, numb
   100: [64, 127],
 };
 
-/** RFC1918 / 回环 / 链路本地 / 运营商级 NAT 的可信 IPv4 段。 */
+/** RFC1918 / 回环 / 链路本地 / 运营商级 NAT 的可信 IPv4 段；明确排除 0.0.0.0 等未指定地址。 */
 function isPrivateIpv4([a, b]: number[]): boolean {
   if (a === 127 || a === 10) return true;
   const range = PRIVATE_IPV4_SECOND_OCTETS[a];
@@ -85,20 +104,73 @@ function isPrivateIpv4([a, b]: number[]): boolean {
   return b >= range[0] && b <= range[1];
 }
 
-function isPrivateIpv6(host: string): boolean {
-  if (host === "::1") return true;
-  if (/^f[cd][0-9a-f]{2}:/.test(host)) return true;
-  return /^fe[89ab][0-9a-f]:/.test(host);
+function parseIpv6SegmentList(part: string): number[] | null {
+  if (!part) return [];
+  const raw = part.split(":");
+  const groups: number[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const token = raw[i];
+    if (token.includes(".")) {
+      if (i !== raw.length - 1) return null;
+      const v4 = ipv4Parts(token);
+      if (!v4) return null;
+      groups.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+      continue;
+    }
+    if (!/^[0-9a-f]{1,4}$/.test(token)) return null;
+    groups.push(Number.parseInt(token, 16));
+  }
+  return groups;
 }
 
-function trustedHttpHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (isLocalHostName(host)) return true;
+/** 解析 IPv6 字面量（含 :: 压缩与尾部 IPv4-mapped）为 8 个 16-bit 组。 */
+function parseIpv6Groups(host: string): number[] | null {
+  const halves = host.split("::");
+  if (halves.length > 2) return null;
+  if (halves.length === 1) {
+    const groups = parseIpv6SegmentList(halves[0]);
+    return groups && groups.length === 8 ? groups : null;
+  }
+  const left = parseIpv6SegmentList(halves[0]);
+  const right = parseIpv6SegmentList(halves[1]);
+  if (!left || !right) return null;
+  const fill = 8 - left.length - right.length;
+  if (fill < 1) return null;
+  return [...left, ...new Array<number>(fill).fill(0), ...right];
+}
+
+function isIpv4Mapped(groups: readonly number[]): boolean {
+  return groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0xffff;
+}
+
+function isPrivateIpv6(host: string): boolean {
+  const groups = parseIpv6Groups(host);
+  if (!groups) return false;
+  if (isIpv4Mapped(groups)) {
+    return isPrivateIpv4([groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff]);
+  }
+  const isLoopback = groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1;
+  if (isLoopback) return true;
+  if ((groups[0] & 0xfe00) === 0xfc00) return true; // ULA fc00::/7
+  return (groups[0] & 0xffc0) === 0xfe80; // Link-local unicast fe80::/10
+}
+
+function isTrustedLanHostname(host: string): boolean {
+  const name = host.endsWith(".") ? host.slice(0, -1) : host;
+  if (!name || name.startsWith(".") || name.endsWith(".") || name.includes("..")) return false;
+  if (name === "localhost" || name.endsWith(".localhost") || name.endsWith(".local")) return true;
+  // 单标签主机只可能是内网名字；含点且不是私网 IP 的公网名字一律要求 HTTPS。
+  return !name.includes(".");
+}
+
+/** 与 Go httpclient.IsLANHost 同源的可信 HTTP 主机判定（见 contracts/source-http-hosts.json）。 */
+export function isTrustedHttpHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return false;
   const v4 = ipv4Parts(host);
   if (v4) return isPrivateIpv4(v4);
   if (host.includes(":")) return isPrivateIpv6(host);
-  // 单标签主机只可能是内网名字；含点且不是私网 IP 的公网名字一律要求 HTTPS。
-  return !host.includes(".");
+  return isTrustedLanHostname(host);
 }
 
 function parseSourceUrl(text: string): URL | null {
@@ -122,7 +194,7 @@ function hasUrlQueryOrFragment(url: URL): boolean {
 }
 
 function requiresLanHttpTrust(url: URL): boolean {
-  return url.protocol === "http:" && !trustedHttpHost(url.hostname);
+  return url.protocol === "http:" && !isTrustedHttpHost(url.hostname);
 }
 
 /** 返回错误说明；合法为 null。公网来源只允许 HTTPS，HTTP 仅限可信 LAN / 回环。 */
@@ -139,10 +211,20 @@ export function validateSourceBaseUrl(value: string): string | null {
   return null;
 }
 
-/** 来源协议族能否承载该请求形态；openai-standard 只承载官方 GPT Image 2.6 JSON 形态。 */
+/** 根据已知官方端点识别建议协议族；未知地址默认 openai-compatible。 */
+export function inferSourceProtocol(baseUrl: string): ModelSourceProtocol {
+  const url = parseSourceUrl(baseUrl.trim());
+  if (!url || url.protocol !== "https:") return "openai-compatible";
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  return host === "api.openai.com" ? "openai-standard" : "openai-compatible";
+}
+
+/** 来源协议族能否承载该请求形态；两类协议族均使用显式白名单，不盲放行未知形态。 */
 export function supportsRequestShape(source: Pick<ModelSource, "protocol">, requestShape: string): boolean {
-  if (source.protocol === "openai-standard") return requestShape === "gpt_image_2_6";
-  if (source.protocol === "openai-compatible") return true;
+  if (source.protocol === "openai-standard") return OPENAI_STANDARD_REQUEST_SHAPES.has(requestShape);
+  if (source.protocol === "openai-compatible") {
+    return OPENAI_COMPATIBLE_REQUEST_SHAPES.has(requestShape) || registeredCompatibleRequestShapes.has(requestShape);
+  }
   return false;
 }
 
@@ -152,6 +234,8 @@ export interface SourceRouteTarget {
   apiKey: string;
   sources?: readonly ModelSource[];
   sourceKeys?: Readonly<Record<string, boolean>>;
+  /** 提交时冻结的各来源状态（含同址发现/缓存、密钥布尔值与协议）；未经发现或缓存命中不得提交。 */
+  sourceStates?: Readonly<Record<string, { source: ModelSource; keyConfigured: boolean; discovery: { source: "live" | "cached" | "none"; ids?: readonly string[]; failed?: boolean } }>>;
 }
 
 export interface SourceRoute {
@@ -161,31 +245,43 @@ export interface SourceRoute {
   managedCredential: boolean;
 }
 
-export type SourceRouteResult = { ok: true; route: SourceRoute } | { ok: false; reason: string };
+export type SourceRouteErrorCode = "redacted_base_url" | "invalid_model" | "source_missing" | "source_key_missing" | "address_changed" | "legacy_source_missing" | "protocol_incompatible";
+
+export type SourceRouteResult = { ok: true; route: SourceRoute } | { ok: false; reason: string; code?: SourceRouteErrorCode };
 
 function resolveConfiguredSourceRoute(
   prefix: string,
   expectedBase: string | null,
   sources: readonly ModelSource[],
   sourceKeys?: Readonly<Record<string, boolean>>,
+  requestShape?: string,
 ): SourceRouteResult {
   const source = sources.find((item) => item.prefix === prefix);
-  if (!source) return { ok: false, reason: `模型来源 ${prefix} 已不存在` };
-  if (sourceKeys && sourceKeys[prefix] !== true) return { ok: false, reason: `模型来源 ${prefix} 未配置 API 密钥` };
+  if (!source) return { ok: false, reason: `模型来源 ${prefix} 已不存在`, code: "source_missing" };
   const currentBase = normalizeSourceBaseUrl(source.base_url);
   if (expectedBase !== null && expectedBase !== currentBase) {
-    return { ok: false, reason: `模型来源 ${prefix} 的地址已变更，不再匹配原任务固化的来源地址` };
+    return { ok: false, reason: `模型来源 ${prefix} 的地址已变更，不再匹配原任务固化的来源地址`, code: "address_changed" };
+  }
+  if (sourceKeys && sourceKeys[prefix] !== true) return { ok: false, reason: `模型来源 ${prefix} 未配置 API 密钥`, code: "source_key_missing" };
+  if (requestShape !== undefined && !supportsRequestShape(source, requestShape)) {
+    return { ok: false, reason: `来源 ${prefix} 的协议不支持该模型请求形态`, code: "protocol_incompatible" };
   }
   return { ok: true, route: { prefix, baseUrl: source.base_url, apiKey: "", managedCredential: true } };
 }
 
 function resolveLegacySourceRoute(target: SourceRouteTarget, prefix: string, expectedBase: string | null): SourceRouteResult {
-  if (prefix !== DEFAULT_SOURCE_PREFIX) return { ok: false, reason: `模型来源 ${prefix} 未配置` };
+  if (prefix !== DEFAULT_SOURCE_PREFIX) return { ok: false, reason: `模型来源 ${prefix} 未配置`, code: "legacy_source_missing" };
   const legacyBase = normalizeSourceBaseUrl(target.baseUrl);
   if (expectedBase !== null && expectedBase !== legacyBase) {
-    return { ok: false, reason: `模型来源 ${prefix} 的地址已变更，不再匹配原任务固化的来源地址` };
+    return { ok: false, reason: `模型来源 ${prefix} 的地址已变更，不再匹配原任务固化的来源地址`, code: "address_changed" };
   }
   return { ok: true, route: { prefix, baseUrl: target.baseUrl, apiKey: target.apiKey, managedCredential: false } };
+}
+
+export interface SourceRouteRemote {
+  source_prefix?: string;
+  base_url?: string;
+  base_url_redacted?: boolean;
 }
 
 /**
@@ -195,17 +291,33 @@ function resolveLegacySourceRoute(target: SourceRouteTarget, prefix: string, exp
 export function resolveSourceRoute(
   target: SourceRouteTarget,
   modelId: string,
-  remote?: { source_prefix?: string; base_url?: string },
+  remote?: SourceRouteRemote,
+  options: { requireKey?: boolean; requestShape?: string } = {},
 ): SourceRouteResult {
+  // 导出画板包移除了原地址；即使本机存在同名来源（或已无任何密钥），也不能猜回原地址或落到内置网关。
+  if (remote?.base_url_redacted === true) {
+    return { ok: false, reason: "该异步任务来自导出的画板包，原来源地址已脱敏，无法跨机续查", code: "redacted_base_url" };
+  }
   let modelPrefix: string;
   try {
     modelPrefix = sourcePrefixOf(modelId);
   } catch {
-    return { ok: false, reason: `模型 ${modelId} 缺少有效来源` };
+    return { ok: false, reason: `模型 ${modelId} 缺少有效来源`, code: "invalid_model" };
   }
   const prefix = remote?.source_prefix ?? modelPrefix;
   const expectedBase = remote?.base_url ? normalizeSourceBaseUrl(remote.base_url) : null;
   return target.sources
-    ? resolveConfiguredSourceRoute(prefix, expectedBase, target.sources, target.sourceKeys)
+    ? resolveConfiguredSourceRoute(prefix, expectedBase, target.sources, options.requireKey === false ? undefined : target.sourceKeys, options.requestShape)
     : resolveLegacySourceRoute(target, prefix, expectedBase);
+}
+
+/**
+ * 续查是否应等待配置密钥（仅同址现存来源缺该来源密钥；旧单来源看全局密钥）。
+ * 来源已删除、地址变更或导出脱敏不算等待：必须交给运行器明确失败并写结局。
+ */
+export function resumeNeedsSourceKey(target: SourceRouteTarget, modelId: string, remote: SourceRouteRemote, hasGlobalApiKey: boolean): boolean {
+  const resolved = resolveSourceRoute(target, modelId, remote, { requireKey: false });
+  if (!resolved.ok) return false;
+  if (target.sources) return target.sourceKeys !== undefined && target.sourceKeys[resolved.route.prefix] !== true;
+  return !hasGlobalApiKey;
 }
