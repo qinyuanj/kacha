@@ -92,6 +92,17 @@ func writeItems(zw *zip.Writer, items []item, totalBytes int64, onProgress func(
 }
 
 func writeItem(zw *zip.Writer, it item) (int64, *Error) {
+	if it.data != nil {
+		writer, err := zw.CreateHeader(&zip.FileHeader{Name: it.entry, Method: zip.Deflate})
+		if err != nil {
+			return 0, failedf("写包内条目失败：%v", err)
+		}
+		written, err := writer.Write(it.data)
+		if err != nil {
+			return 0, failedf("写包内容失败：%v", err)
+		}
+		return int64(written), nil
+	}
 	info, err := os.Lstat(it.source)
 	if err != nil || !info.Mode().IsRegular() {
 		return 0, invalidf("包源文件读不出来：%s", it.entry)
@@ -119,6 +130,10 @@ func writeItem(zw *zip.Writer, it item) (int64, *Error) {
 func itemsBytes(items []item) int64 {
 	var total int64
 	for _, it := range items {
+		if it.data != nil {
+			total += int64(len(it.data))
+			continue
+		}
 		if info, err := os.Lstat(it.source); err == nil {
 			total += info.Size()
 		}

@@ -49,15 +49,19 @@ func TestWiringThemeAndSecrets(t *testing.T) {
 
 	gw := gateway.NewFollowing(roots)
 	_ = gw.WriteApiKey("sk-wire-test")
+	_ = gw.WriteApiKeyForSource("openai", "arbitrary-wire-byok-secret")
 	fa := feedbackauth.New(feedbackauth.Config{RootFunc: roots.Current})
-	found := false
+	found, foundBYOK := false, false
 	for _, s := range collectDiagnosticSecrets(gw, fa) {
 		if s == "sk-wire-test" {
 			found = true
 		}
+		if s == "arbitrary-wire-byok-secret" {
+			foundBYOK = true
+		}
 	}
-	if !found {
-		t.Fatalf("collectDiagnosticSecrets missing sk-wire-test")
+	if !found || !foundBYOK {
+		t.Fatalf("collectDiagnosticSecrets missing legacy=%v byok=%v", found, foundBYOK)
 	}
 
 	if reason := storageBusyReason(nil, gw); reason != "" {

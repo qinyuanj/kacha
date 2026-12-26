@@ -38,8 +38,8 @@ func TestGatewayRequestBinaryAndApiKey(t *testing.T) {
 	if err := svc.WriteApiKey("sk-persist-key"); err != nil {
 		t.Fatalf("WriteApiKey: %v", err)
 	}
-	if k, err := svc.ReadApiKey(); err != nil || k != "sk-persist-key" {
-		t.Fatalf("ReadApiKey = %q, %v", k, err)
+	if ok, err := svc.HasApiKey(DefaultSourcePrefix); err != nil || !ok {
+		t.Fatalf("HasApiKey = %v, %v", ok, err)
 	}
 	if !roots.BeginMove() {
 		t.Fatal("BeginMove")
@@ -49,8 +49,8 @@ func TestGatewayRequestBinaryAndApiKey(t *testing.T) {
 	}
 	roots.Switch(r2)
 	roots.EndMove()
-	if k, err := svc.ReadApiKey(); err != nil || k != "" {
-		t.Fatalf("switched ReadApiKey = %q, %v", k, err)
+	if ok, err := svc.HasApiKey(DefaultSourcePrefix); err != nil || ok {
+		t.Fatalf("switched HasApiKey = %v, %v", ok, err)
 	}
 	if err := svc.DeleteApiKey(); err != nil {
 		t.Fatalf("DeleteApiKey: %v", err)

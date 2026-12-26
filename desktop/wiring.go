@@ -33,14 +33,17 @@ func bindServicesWithState(shell *shellapp.Shell, roots *dataroot.Roots, statePa
 	store := localstore.NewFollowing(roots)
 	mygo.BindAs("Shell", shellService{shell: shell})
 	feedbackAuth := feedbackauth.New(feedbackauth.Config{RootFunc: roots.Current})
-	mygo.BindAs("Feedback", feedbackservice.New(feedbackservice.Config{Auth: feedbackAuth}))
+	gw := gateway.NewFollowing(roots)
+	mygo.BindAs("Feedback", feedbackservice.New(feedbackservice.Config{
+		Auth:    feedbackAuth,
+		Secrets: func() []string { return collectDiagnosticSecrets(gw, feedbackAuth) },
+	}))
 	mygo.BindAs("Local", localservice.New(store))
 	mygo.BindAs("Usage", usageservice.New(store))
 	mygo.BindAs("Clipboard", clipboard.NewBound(store.ReadFile))
 	pack := packservice.NewWithConfig(packservice.Config{Roots: roots, Store: store})
 	mygo.BindAs("Pack", pack)
-	gw := gateway.NewFollowing(roots)
-	mygo.BindAs("Gateway", gw)
+	mygo.BindAs("Gateway", gateway.NewBound(gw))
 	diag := diagnostics.NewFollowing(shell.Version(), roots, func() []string {
 		return collectDiagnosticSecrets(gw, feedbackAuth)
 	})
@@ -79,15 +82,17 @@ func storageBusyReason(pack *packservice.Service, gw *gateway.Service) string {
 	if gw != nil && gw.Downloading() {
 		return "正在下载生成结果，请等它结束再迁移数据位置"
 	}
+	if gw != nil && gw.IOMoving() {
+		return "正在读写来源凭据，请等它结束再迁移数据位置"
+	}
 	return ""
 }
 
 func collectDiagnosticSecrets(gw *gateway.Service, feedbackAuth *feedbackauth.Service) []string {
 	var secrets []string
 	if gw != nil {
-		if key, err := gw.ReadApiKey(); err == nil && key != "" {
-			secrets = append(secrets, key)
-		}
+		stored, _ := gw.StoredSecrets()
+		secrets = append(secrets, stored...)
 	}
 	if feedbackAuth != nil {
 		secrets = append(secrets, feedbackAuth.StoredSecrets()...)

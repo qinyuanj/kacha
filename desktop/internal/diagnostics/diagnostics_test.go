@@ -3,6 +3,7 @@ package diagnostics
 import (
 	"archive/zip"
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -134,4 +135,65 @@ func TestExportConcurrentWithLoggingIsRaceFree(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestDiagnosticsRedactsAllCurrentAndHistoricalSecrets(t *testing.T) {
+	roots := dataroot.NewRoots(t.TempDir())
+	current := []string{}
+	svc := NewFollowing("1.9.10", roots, func() []string { return current })
+	var historical []string
+	for i := 0; i < 12; i++ {
+		secret := fmt.Sprintf("arbitrary-provider-secret-%02d", i)
+		historical = append(historical, secret)
+		current = []string{secret}
+		svc.Log("system", map[string]string{"note": "rotation"})
+	}
+	current = []string{"final-arbitrary-provider-secret"}
+	svc.Log("task", map[string]string{"message": "oldest=" + historical[0] + "; second=" + historical[1]})
+
+	b := svc.Bundle()
+	if !b.OK {
+		t.Fatalf("Bundle = %+v", b)
+	}
+	_, all := zipText(t, b.Data)
+	for _, secret := range append(historical, current...) {
+		if strings.Contains(all, secret) {
+			t.Fatalf("诊断包泄露当前或历史密钥 %q", secret)
+		}
+	}
+	if !strings.Contains(all, redacted) {
+		t.Fatal("诊断包没有出现脱敏标记")
+	}
+}
+
+func TestDiagnosticsBundleAndExportScrubEndpointsAndKeepBenignFilenames(t *testing.T) {
+	roots := dataroot.NewRoots(t.TempDir())
+	svc := NewFollowing("1.9.10", roots, func() []string { return []string{"diag-secret-token"} })
+	svc.Log("gateway", map[string]string{
+		"error": `Get "https://private-byok.internal:8443/v1/models": dial tcp 10.9.8.7:8443: lookup hidden-relay.corp: lzxsvn:3001 localhost:9999`,
+		"file":  "task.json",
+	})
+
+	b := svc.Bundle()
+	if !b.OK {
+		t.Fatalf("Bundle = %+v", b)
+	}
+	files, all := zipText(t, b.Data)
+	for _, leak := range []string{
+		"private-byok.internal",
+		"8443",
+		"/v1/models",
+		"10.9.8.7",
+		"hidden-relay.corp",
+		"lzxsvn:3001",
+		"localhost:9999",
+		"https://",
+	} {
+		if strings.Contains(all, leak) {
+			t.Fatalf("诊断包 ZIP 泄露端点 %q: %s", leak, files["logs.jsonl"])
+		}
+	}
+	if !strings.Contains(files["logs.jsonl"], "task.json") {
+		t.Fatalf("诊断日志误脱敏普通文件名 task.json: %s", files["logs.jsonl"])
+	}
 }

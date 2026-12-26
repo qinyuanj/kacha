@@ -58,13 +58,14 @@ export interface DesktopLocalBridge {
   listDir(path: string): Promise<{ name: string; is_dir: boolean }[]>;
   fileSha256(path: string): Promise<string>;
   inspectImage(path: string): Promise<ImageInfo>;
-  readSettings(): Promise<string>;
+  /** 缺失返回 null；存在但零字节返回 ""；其它读取错误拒绝。 */
+  readSettings(): Promise<string | null>;
   writeSettings(text: string): Promise<DesktopOutcome>;
-  readUiState(): Promise<string>;
+  readUiState(): Promise<string | null>;
   writeUiState(text: string): Promise<DesktopOutcome>;
-  readModelsCache(): Promise<string>;
+  readModelsCache(): Promise<string | null>;
   writeModelsCache(text: string): Promise<DesktopOutcome>;
-  readCapabilityOverride(): Promise<string>;
+  readCapabilityOverride(): Promise<string | null>;
 }
 export interface DesktopClipboardSnapshot { kind: string; text: string; images: string[]; reason: string; formats: string[] }
 export interface DesktopImageCopy { ok: boolean; kind: string; message: string; container?: string; bytes: number }
@@ -117,6 +118,12 @@ export interface DesktopDownloadRequest {
   target_path: string;
   max_bytes?: number;
   download_id?: string;
+  /** 目标模型来源前缀；非空时由 Go 按已保存来源凭据注入鉴权头。 */
+  source_prefix?: string;
+  /** 提交/续查入队时冻结的来源基础地址；Go 精确比对当前配置。 */
+  expected_base_url?: string;
+  /** 提交/续查入队时冻结的不透明凭据修订；Go 精确比对当前密钥修订。 */
+  expected_credential_revision?: string;
 }
 export interface DesktopDownloadOutcome {
   ok: boolean;
@@ -126,13 +133,37 @@ export interface DesktopDownloadOutcome {
   bytes?: number;
   format?: string;
 }
+export interface DesktopSourceKeyChange {
+  prefix: string;
+  action: "replace" | "delete";
+  key?: string;
+}
+export interface DesktopSourceSettingsRequest {
+  write_settings: boolean;
+  settings_text: string;
+  changes: DesktopSourceKeyChange[];
+  prefixes: string[];
+}
+export interface DesktopSourceSettingsResult {
+  settings_written: boolean;
+  configured: Record<string, boolean>;
+  revisions?: Record<string, string>;
+}
 export interface DesktopGatewayBridge {
   request(url: string, method: string, headers: Record<string, string>, body?: string): Promise<DesktopGatewayResponse>;
+  /** 带来源请求：draftApiKey 非空只允许该次测连使用；为空时由 Go 按已保存来源注入 Bearer。 */
+  requestForSource(url: string, method: string, headers: Record<string, string>, body: string, sourcePrefix: string, draftApiKey: string): Promise<DesktopGatewayResponse>;
+  /** 已保存来源的冻结快照请求：Go 校验当前地址与不透明凭据修订均匹配预期，再注入鉴权。 */
+  requestForFrozenSource(url: string, method: string, headers: Record<string, string>, body: string, sourcePrefix: string, expectedBaseUrl: string, expectedCredentialRevision: string): Promise<DesktopGatewayResponse>;
   downloadToFile(req: DesktopDownloadRequest): Promise<DesktopDownloadOutcome>;
   cancelDownload(downloadId: string): Promise<boolean>;
-  readApiKey(): Promise<string | null>;
-  writeApiKey(key: string): Promise<void>;
-  deleteApiKey(): Promise<void>;
+  hasApiKey(sourcePrefix: string): Promise<boolean>;
+  /** 返回已保存来源密钥的不透明修订标识（不暴露明文）；无密钥为空串。 */
+  sourceCredentialRevision(sourcePrefix: string): Promise<string>;
+  writeApiKeyForSource(sourcePrefix: string, key: string): Promise<void>;
+  deleteApiKeyForSource(sourcePrefix: string): Promise<void>;
+  /** 事务性提交 settings.json 与多来源 DPAPI 密钥变更，任一失败均回滚。 */
+  applySourceSettings(req: DesktopSourceSettingsRequest): Promise<DesktopSourceSettingsResult>;
 }
 export interface DesktopDiagnosticsOutcome { ok: boolean; kind: string; message: string; bytes: number }
 export interface DesktopDiagnosticsBundle { ok: boolean; kind: string; message?: string; name: string; data: string; bytes: number }

@@ -11,7 +11,8 @@ import { executeJob, failureLabel, prepareJob, prepareRegenerate, writeJob } fro
 import { createRunner, nodeCopyDetail, nodeStatus, nodeSummary, summaryTone } from "./runner";
 import { planSend } from "./sendPlan";
 import { activePromptToggles, applicablePromptKeys, hasCustomDebugOptions, rawPromptOptionsFor, recordParamsSummary, taskParamsSummary } from "./sendSummary";
-import { DEFAULT_SETTINGS, discoveryFromCache, isPlainHttp, normalizeBaseUrl, parseModelsCache, parseSettings, serializeSettings, settingsFromForm, validateBaseUrl } from "./settings";
+import { DEFAULT_SETTINGS, discoveryFromSourceCache, isPlainHttp, modelsCacheFor, normalizeSourceBaseUrl, parseModelsCaches, parseSettings, serializeSettings } from "./settings";
+import { validateSourceBaseUrl } from "./modelSources";
 import { buildConfirmItems, collectRunFacts, copiesByNode, isDirty, regenerateDispatch, runDispatch, runScope, snapshotOf } from "./submission";
 import { newTaskId, parseLayersFile, readLayers, readSubmission, saveLayers, saveResult, sniffImage, taskDirOfTaskId, writeSubmission } from "./taskDir";
 import { requestPreviewOf, submissionBlockers, taskView } from "./taskView";
@@ -127,16 +128,17 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     runner.closeBoard("k1");
   });
 
-  it("settings 解析、校验、表单写回与缓存发现", () => {
+  it("settings 解析、校验与按来源缓存发现", () => {
     expect(parseSettings(serializeSettings(DEFAULT_SETTINGS)).kind).toBe("ok");
     expect(parseSettings('{"format_version":99}').kind).toBe("newer");
     expect(parseSettings("{bad").kind).toBe("corrupt");
-    expect(validateBaseUrl("https://gw.example")).toBeNull();
-    expect(validateBaseUrl("ftp://bad")).toBeTruthy();
+    expect(validateSourceBaseUrl("https://gw.example")).toBeNull();
+    expect(validateSourceBaseUrl("ftp://bad")).toBeTruthy();
     expect(isPlainHttp("http://127.0.0.1")).toBe(true);
-    expect(normalizeBaseUrl("https://gw.example/")).toBe("https://gw.example");
-    expect(settingsFromForm(DEFAULT_SETTINGS, { baseUrl: "https://a.test/", concurrencyDraft: "4" }).concurrency).toBe(4);
-    expect(discoveryFromCache(parseModelsCache(JSON.stringify({ base_url: "https://gw.example", fetched_at: "2026-01-01T00:00:00Z", model_ids: [MODEL] })), "https://gw.example").source).toBe("cached");
+    expect(normalizeSourceBaseUrl("https://gw.example/")).toBe("https://gw.example");
+    const book = parseModelsCaches(JSON.stringify({ base_url: "https://gw.example", fetched_at: "2026-01-01T00:00:00Z", model_ids: [MODEL] }));
+    const teamSource = { prefix: "lzxsvn", base_url: "https://gw.example" };
+    expect(discoveryFromSourceCache(modelsCacheFor(book, teamSource), teamSource).source).toBe("cached");
   });
 
   it("taskDir 嗅探全格式与图层读写、sendPlan/sendSummary/taskView 透明与图层约束", async () => {
@@ -718,7 +720,7 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
       // 夹具中脱敏后的 URL 为 https://example.invalid/redacted.png；下载请求不带网关 Authorization 头
       expect(calls[1]).toEqual({ url: fx.response.body.data[0].url, method: "GET", auth: undefined });
       expect(JSON.stringify(res.record)).not.toContain("example.invalid");
-      expect(res.record.model).toBe(c.modelId);
+      expect(res.record.model).toBe(`lzxsvn/${c.modelId}`);
     }
   });
 
@@ -840,6 +842,7 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     const apiKey = "sk-secret-moss-key-9999";
     const cases = [
       { status: 401, body: authBody, category: "auth", statusMatch: 401 },
+      { status: 403, body: { error: { code: "gw.test", message: "额度不足 https://gw.test/v1" } }, category: "rejected", statusMatch: 403 },
       { status: 401, body: { error: { code: "auth", message: `bad key ${apiKey}` } }, category: "auth", statusMatch: 401, mustRedact: true },
       { status: 429, body: { error: { message: "rate limit exceeded" } }, category: "rate_limited", statusMatch: 429 },
       { status: 400, body: { error: { code: "invalid_field_value", message: "invalid size" } }, category: "rejected", statusMatch: 400 },
@@ -852,6 +855,7 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
       expect(err).toBeInstanceOf(GatewayError);
       expect(err.category).toBe(c.category);
       expect(err.status).toBe(c.statusMatch);
+      expect(err.message).not.toContain("gw.test");
       expect(err.message).not.toContain(apiKey);
       if ("mustRedact" in c && c.mustRedact) expect(err.message).toContain("[REDACTED]");
       expect(fetch).toHaveBeenCalledTimes(1); // 生成层对 429/5xx 也不自动重发（429 退避由运行器统一管）

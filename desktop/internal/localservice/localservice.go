@@ -345,8 +345,10 @@ func (s *Service) InspectImage(path string) (ImageInfo, error) {
 	}, nil
 }
 
-func (s *Service) ReadSettings() (string, error) {
-	return s.store.ReadMeta("settings.json")
+// ReadSettings returns nil when the file is missing and a pointer to "" when
+// it exists but is empty, so the bridge can present null vs "" distinctly.
+func (s *Service) ReadSettings() (*string, error) {
+	return s.store.ReadMetaIfExists("settings.json")
 }
 
 func (s *Service) WriteSettings(text string) Outcome {
@@ -354,8 +356,8 @@ func (s *Service) WriteSettings(text string) Outcome {
 	return Outcome{OK: result.OK, Kind: result.Kind, Message: result.Message, Version: result.Version}
 }
 
-func (s *Service) ReadUiState() (string, error) {
-	return s.store.ReadMeta("ui-state.json")
+func (s *Service) ReadUiState() (*string, error) {
+	return s.store.ReadMetaIfExists("ui-state.json")
 }
 
 func (s *Service) WriteUiState(text string) Outcome {
@@ -363,8 +365,8 @@ func (s *Service) WriteUiState(text string) Outcome {
 	return Outcome{OK: result.OK, Kind: result.Kind, Message: result.Message, Version: result.Version}
 }
 
-func (s *Service) ReadModelsCache() (string, error) {
-	return s.store.ReadMeta("models-cache.json")
+func (s *Service) ReadModelsCache() (*string, error) {
+	return s.store.ReadMetaIfExists("models-cache.json")
 }
 
 func (s *Service) WriteModelsCache(text string) Outcome {
@@ -372,8 +374,8 @@ func (s *Service) WriteModelsCache(text string) Outcome {
 	return Outcome{OK: result.OK, Kind: result.Kind, Message: result.Message, Version: result.Version}
 }
 
-func (s *Service) ReadCapabilityOverride() (string, error) {
-	return s.store.ReadMeta("capabilities.override.json")
+func (s *Service) ReadCapabilityOverride() (*string, error) {
+	return s.store.ReadMetaIfExists("capabilities.override.json")
 }
 
 func (s *Service) BoardsDir() string {

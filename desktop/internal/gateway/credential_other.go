@@ -10,7 +10,8 @@ type credentialStore interface {
 
 type unsupportedStore struct{}
 
-func newCredentialStore(string) credentialStore { return unsupportedStore{} }
-func (unsupportedStore) Load() (string, error)  { return "", nil }
-func (unsupportedStore) Save(string) error      { return ErrUnsupported }
-func (unsupportedStore) Delete() error          { return ErrUnsupported }
+func newCredentialStore(string) credentialStore     { return unsupportedStore{} }
+func protectCredentialBytes(string) ([]byte, error) { return nil, ErrUnsupported }
+func (unsupportedStore) Load() (string, error)      { return "", nil }
+func (unsupportedStore) Save(string) error          { return ErrUnsupported }
+func (unsupportedStore) Delete() error              { return ErrUnsupported }

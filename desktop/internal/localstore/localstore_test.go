@@ -350,3 +350,34 @@ func TestRenameBoardTextBakOnlySource(t *testing.T) {
 		t.Fatalf("new bak = %q", got)
 	}
 }
+
+func TestReadMetaIfExistsDistinguishesMissingFromZeroByte(t *testing.T) {
+	s := New(t.TempDir())
+
+	// Missing file: ReadMetaIfExists returns (nil, nil); legacy ReadMeta stays ("", nil).
+	if got, err := s.ReadMetaIfExists("settings.json"); err != nil || got != nil {
+		t.Fatalf("ReadMetaIfExists(missing) = %v, %v; want nil, nil", got, err)
+	}
+	if got, err := s.ReadMeta("settings.json"); err != nil || got != "" {
+		t.Fatalf("ReadMeta(missing) = %q, %v; want empty string, nil", got, err)
+	}
+
+	// Existing 0-byte file: ReadMetaIfExists returns non-nil pointer to "".
+	if r := s.WriteMeta("settings.json", ""); !r.OK {
+		t.Fatalf("WriteMeta empty: %+v", r)
+	}
+	gotEmpty, err := s.ReadMetaIfExists("settings.json")
+	if err != nil || gotEmpty == nil || *gotEmpty != "" {
+		t.Fatalf("ReadMetaIfExists(0-byte) = %v, %v; want &\"\", nil", gotEmpty, err)
+	}
+
+	// Populated file returns pointer to exact text.
+	const body = `{"format_version":1}`
+	if r := s.WriteMeta("settings.json", body); !r.OK {
+		t.Fatalf("WriteMeta body: %+v", r)
+	}
+	gotBody, err := s.ReadMetaIfExists("settings.json")
+	if err != nil || gotBody == nil || *gotBody != body {
+		t.Fatalf("ReadMetaIfExists(body) = %v, %v; want %q", gotBody, err, body)
+	}
+}

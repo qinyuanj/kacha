@@ -293,6 +293,8 @@ describe("异步视频执行链路（#284）", () => {
       submitted_at: "2026-04-16T08:00:00.000Z",
       request_shape: TEST_VIDEO_REQUEST_SHAPE,
       model: TEST_VIDEO_MODEL_ID,
+      source_prefix: "lzxsvn",
+      base_url: BASE_URL,
       poll_path: `${TEST_VIDEO_TASKS_PREFIX}/remote-vid-001`,
       request_id: "req-create-1",
     });

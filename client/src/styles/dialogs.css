@@ -22,6 +22,8 @@
 .modal .muted { color: var(--text-2); }
 .settings-section { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .settings-section + .settings-section { margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+.settings-section-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.settings-section-head strong { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; }
 .usage-section,
 .usage-recycle { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .usage-candidates { max-height: 260px; overflow: auto; margin: 0; padding-left: 18px; font-size: 12px; }

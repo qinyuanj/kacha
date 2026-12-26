@@ -2,16 +2,17 @@
 // 生成任务节点与二次确认（buildConfirmItems）消费同一份，「节点标红 ≡ 运行被拦」由构造保证。
 // 换模型绝不自动删线或改设置，只报告原因。
 import { findTask, runCopies, type Board, type BoardEdge, type TaskNode } from "./board";
-import { findModel, isRetiredModel, isSupported, isVideoModel, layerMaxImagesRuleOf, LITE_RETIRED_HINT, textRecognitionSupported, transparentRuleOf, workflowFor, type CapabilityTable, type LayerMaxImagesRule, type ModelCapability, type SizeRule, type VideoCapability, type WorkflowName } from "./capabilities";
+import { acceptsNegativePrompt, findModel, isRetiredModel, isSupported, isVideoModel, layerMaxImagesRuleOf, LITE_RETIRED_HINT, textRecognitionSupported, transparentRuleOf, workflowFor, type CapabilityTable, type LayerMaxImagesRule, type ModelCapability, type SizeRule, type VideoCapability, type WorkflowName } from "./capabilities";
 import { videoModeLabel, videoModeOf, videoParamIssues } from "./video";
-import { buildGenerationRequest, isFlashShape, isLayerSize, isRequestShapeImplemented, isSeedreamShape, LAYER_SIZES_TEXT, TEXT_TO_IMAGE_PATH } from "./gateway";
+import { buildGenerationRequest, isFlashShape, isGptImageShape, isLayerSize, isRequestShapeImplemented, isSeedreamShape, LAYER_SIZES_TEXT, TEXT_TO_IMAGE_PATH } from "./gateway";
 import { videoProtocols } from "./videoGateway";
 import { chainedEdit, imageEdges, imageKey, imagePortSlots, imageSources, keyframeEdges, promptText, referencePolicy, workflowOf } from "./graph";
 import { MAX_REGIONS } from "./overlay";
 import { effectiveRegionRender, expandImageEdges, type PortSlot } from "./region";
 import { planSend, promptLanguage, referenceProblemsOf, resolvePromptOptions, type ReferenceProblems, type SendPlan } from "./sendPlan";
-import { availableModels, modelAvailabilityIssue, type Discovery } from "./settings";
-import { isAutoRatio, ratioRangeText, ratioValue, resolveSize, sizeTiersOf, withinRatioRange, type SizeSpec } from "./size";
+import { availableModels, modelAvailabilityIssue, type Discovery, type SourceState } from "./settings";
+import { ownRecordValue, sourcePrefixOf, supportsRequestShape } from "./modelSources";
+import { isAutoRatio, resolveSize, sizeTiersOf, unsupportedSizeText, type SizeSpec } from "./size";
 
 /** 不可运行原因的种类（封闭）。 */
 export type ReasonKind =
@@ -21,6 +22,12 @@ export type ReasonKind =
   | "modelRetired"
   | "modelUnshelved"
   | "modelNotFromGateway"
+  | "sourceMissing"
+  | "sourceKeyMissing"
+  | "sourceDiscoveryPending"
+  | "sourceDiscoveryFailed"
+  | "sourceModelMissing"
+  | "sourceProtocolIncompatible"
   | "requestShapeMissing"
   | "imageEditUnsupported"
   | "tooManyReferences"
@@ -60,6 +67,8 @@ export interface TaskFacts {
   /** 节点 id → 是否带透明通道；不在 Map 里 = 未知。 */
   alphaByNode: ReadonlyMap<string, boolean>;
   discovery: Discovery;
+  /** 多来源设置快照（按前缀索引）；提供后可用性只按任务所选来源判断，绝不回落到旧 discovery 或其它来源。 */
+  sources?: Readonly<Record<string, SourceState>>;
   /** 页面当前的并发上限：实际份数不超过它。 */
   concurrency: number;
 }
@@ -92,6 +101,11 @@ const NOT_READY: ReadonlySet<ReasonKind> = new Set(["positiveMissing", "positive
 
 const reason = (kind: ReasonKind, text: string): UnrunnableReason => ({ kind, category: NOT_READY.has(kind) ? "notReady" : "error", text });
 
+/** ADR 0005：上架由能力表 tier 决定；节点视图、首次提交、重新生成与生成变体共用这一判断与文案。 */
+export function unshelvedModelReason(model: Pick<ModelCapability, "tier" | "display_name">): UnrunnableReason | null {
+  return model.tier === null ? reason("modelUnshelved", `模型 ${model.display_name} 未上架`) : null;
+}
+
 /**
  * 提交前必须拦下的输入问题（#154）：与任务视图共用同一份判断与文案。
  * 界面标红说「参考图 4 张超出模型上限 3 张」，提交时也得说同一句话并真的不发请求；
@@ -101,8 +115,9 @@ export function submissionBlockers(board: Board, table: CapabilityTable, taskId:
   const task = findTask(board, taskId);
   const model = task ? findModel(table, task.model) : undefined;
   if (!task || !model) return [];
+  const unshelved = unshelvedModelReason(model);
   const refs = imageRefProblems(board, table, taskId);
-  return dedupe([...modelReasons(board, model, task), ...refs.issues.map((text) => reason("referenceOutOfRange", text))]);
+  return dedupe([...(unshelved ? [unshelved] : []), ...modelReasons(board, model, task), ...refs.issues.map((text) => reason("referenceOutOfRange", text))]);
 }
 
 export function taskView(board: Board, table: CapabilityTable, taskId: string, facts: TaskFacts): TaskView | null {
@@ -115,14 +130,14 @@ export function taskView(board: Board, table: CapabilityTable, taskId: string, f
   return {
     reasons: dedupe([
       ...inputReasons(board, table, task, model),
-      ...taskModelReasons(board, table, task, model, facts.discovery),
+      ...taskModelReasons(board, table, task, model, facts),
       ...enabledToggleReasons(task, layer, transparent),
       ...refs.issues.map((text) => reason("referenceOutOfRange", text)),
       ...imageSourceReasons(board, taskId, facts),
     ]),
     warnings: [...refs.warnings, ...taskWarnings(board, task, model, facts.concurrency)],
     unreferenced: refs.unreferenced,
-    model: modelLabel(table, facts.discovery, task.model),
+    model: facts.sources ? sourcedModelLabel(facts.sources, task.model, model) : modelLabel(table, facts.discovery, task.model),
     ...taskSizeView(board, task, model),
     toggles: {
       transparentBackground: { canEnable: transparent === null, hint: transparent?.hint ?? "" },
@@ -176,10 +191,10 @@ function layerCountReasons(board: Board, model: ModelCapability | undefined, tas
   return [reason("layerMaxImagesRange", `图层数量必须在 ${rule.min}–${rule.max} 之间`)];
 }
 
-function taskModelReasons(board: Board, table: CapabilityTable, task: TaskNode, model: ModelCapability | undefined, discovery: Discovery): UnrunnableReason[] {
+function taskModelReasons(board: Board, table: CapabilityTable, task: TaskNode, model: ModelCapability | undefined, facts: TaskFacts): UnrunnableReason[] {
   if (isRetiredModel(task.model)) return [reason("modelRetired", LITE_RETIRED_HINT)];
   if (!model) return [reason("modelUnknown", `模型 ${task.model} 不在能力表内`)];
-  return [...availabilityReasons(table, discovery, model), ...modelReasons(board, model, task)];
+  return [...(facts.sources ? sourceAvailabilityReasons(task, model, facts.sources) : availabilityReasons(table, facts.discovery, model)), ...modelReasons(board, model, task)];
 }
 
 function layerBlock(board: Board, model: ModelCapability | undefined, taskId: string): string | null {
@@ -276,9 +291,12 @@ function transparentBlock(board: Board, model: ModelCapability | undefined, task
 
 /** 透明背景输出必须为 PNG：Seedream 全系与原生 RGBA 形态都只出 PNG，其余形态沿用既有行为。 */
 function transparentNeedsPng(model: ModelCapability, task: TaskNode, workflow: WorkflowName): { kind: ReasonKind; text: string; hint: string } | null {
+  const gpt = isGptImageShape(model);
   const pngOnly = isSeedreamShape(model) || transparentRuleOf(model, workflow) === "native";
-  if (!pngOnly || task.output_options?.output_format !== "jpeg") return null;
-  return { kind: "transparentNeedsPng", text: "透明背景输出必须为 PNG", hint: "输出必须为 PNG" };
+  const format = task.output_options?.output_format;
+  if (!pngOnly || format === undefined || format === "png" || (gpt && format === "webp")) return null;
+  const text = gpt ? "透明背景输出必须为 PNG 或 WebP" : "透明背景输出必须为 PNG";
+  return { kind: "transparentNeedsPng", text, hint: text };
 }
 
 /** 按画板当前内容的发送计划；模型不在能力表内时没有发送计划。 */
@@ -397,13 +415,89 @@ function promptReasons(board: Board, taskId: string): UnrunnableReason[] {
 /** 模型能不能用：上架、网关是否提供（已发现模型列表时）、请求形态是否已接入。 */
 function availabilityReasons(table: CapabilityTable, discovery: Discovery, model: ModelCapability): UnrunnableReason[] {
   const out: UnrunnableReason[] = [];
-  if (model.tier === null) out.push(reason("modelUnshelved", `模型 ${model.display_name} 未上架`));
+  const unshelved = unshelvedModelReason(model);
+  if (unshelved) out.push(unshelved);
   const unavailable = modelAvailabilityIssue(table, discovery, model.model_id);
   if (unavailable) out.push(reason("modelNotFromGateway", unavailable));
   if (!isRequestShapeImplemented(model) && !videoProtocols.has(model.request_shape)) {
     out.push(reason("requestShapeMissing", `模型 ${model.display_name} 的请求形态尚未接入`));
   }
   return out;
+}
+
+function sourceDiscoveryIssue(prefix: string, model: ModelCapability, state: SourceState): UnrunnableReason | null {
+  if (state.discovery.source === "none") {
+    return state.discovery.failed
+      ? reason("sourceDiscoveryFailed", `来源 ${prefix} 模型发现失败`)
+      : reason("sourceDiscoveryPending", `来源 ${prefix} 尚未取得模型列表`);
+  }
+  if (!state.discovery.ids.includes(model.model_id)) {
+    return reason("sourceModelMissing", `${prefix} 未提供模型 ${model.display_name}`);
+  }
+  return null;
+}
+
+/** 来源密钥、发现/同址缓存与协议的统一事实判断；任务视图与运行器付费提交共用。 */
+export function sourceStateReasons(prefix: string, model: ModelCapability, state: SourceState): UnrunnableReason[] {
+  const out: UnrunnableReason[] = [];
+  if (!state.keyConfigured) out.push(reason("sourceKeyMissing", `${prefix} 未配置 API 密钥`));
+  const discovery = sourceDiscoveryIssue(prefix, model, state);
+  if (discovery) out.push(discovery);
+  if (!supportsRequestShape(state.source, model.request_shape)) {
+    out.push(reason("sourceProtocolIncompatible", `来源 ${prefix} 的协议不支持该模型请求形态`));
+  }
+  return out;
+}
+
+/** 多来源任务：只读任务所选来源的密钥 / 发现 / 协议事实，问题按来源给出，绝不自动换源。 */
+function sourceAvailabilityReasons(task: TaskNode, model: ModelCapability, sources: Readonly<Record<string, SourceState>>): UnrunnableReason[] {
+  const out: UnrunnableReason[] = [];
+  const unshelved = unshelvedModelReason(model);
+  if (unshelved) out.push(unshelved);
+  const prefix = sourcePrefixOf(task.model);
+  const state = ownRecordValue(sources, prefix);
+  if (!state) out.push(reason("sourceMissing", `模型来源 ${prefix} 已不存在`));
+  else out.push(...sourceStateReasons(prefix, model, state));
+  if (!isRequestShapeImplemented(model) && !videoProtocols.has(model.request_shape)) {
+    out.push(reason("requestShapeMissing", `模型 ${model.display_name} 的请求形态尚未接入`));
+  }
+  return out;
+}
+
+/** 带来源的模型标签：正常时保留能力显示名并标出来源，异常时与原因同样落到非 ok 状态。 */
+function sourceUnavailableLabel(model: ModelCapability, prefix: string, state: SourceState | undefined): string | null {
+  if (!state) return `${model.display_name} · ${prefix}（来源不可用）`;
+  if (!state.keyConfigured) return `${model.display_name} · ${prefix}（未配置密钥）`;
+  if (state.discovery.source === "none") {
+    return state.discovery.failed
+      ? `${model.display_name} · ${prefix}（模型发现失败）`
+      : `${model.display_name} · ${prefix}（模型列表尚未就绪）`;
+  }
+  if (!state.discovery.ids.includes(model.model_id)) return `${model.display_name} · ${prefix}（来源未提供）`;
+  if (!supportsRequestShape(state.source, model.request_shape)) return `${model.display_name} · ${prefix}（协议不兼容）`;
+  return null;
+}
+
+function parsePrefixForLabel(modelId: string): { prefix: string } | { invalid: TaskView["model"] } {
+  try {
+    return { prefix: sourcePrefixOf(modelId) };
+  } catch {
+    // 旧画板与手改文件可能留下不可解析的来源模型标识；仅让该任务显示未知，不拖垮整个任务视图。
+    return { invalid: { state: "unknown", label: `${modelId || "（空模型标识）"}（模型标识无效）` } };
+  }
+}
+
+function sourcedModelLabel(sources: Readonly<Record<string, SourceState>>, modelId: string, model: ModelCapability | undefined): TaskView["model"] {
+  const parsed = parsePrefixForLabel(modelId);
+  if ("invalid" in parsed) return parsed.invalid;
+  const { prefix } = parsed;
+  if (isRetiredModel(modelId)) return { state: "unknown", label: `Lite（已停用，请切换到 Flash）· ${prefix}` };
+  if (!model) return { state: "unknown", label: `${modelId}（未知模型）` };
+  if (model.tier === null) return { state: "unshelved", label: `${model.display_name} · ${prefix}（未上架）` };
+  const unavailable = sourceUnavailableLabel(model, prefix, ownRecordValue(sources, prefix));
+  return unavailable === null
+    ? { state: "ok", label: `${model.display_name} · ${prefix}` }
+    : { state: "notFromGateway", label: unavailable };
 }
 
 function videoPortConflictReasons(mode: "keyframe" | "multi_reference", kfCount: number, refCount: number): UnrunnableReason[] {
@@ -440,7 +534,7 @@ function modelReasons(board: Board, model: ModelCapability, task: TaskNode): Unr
     ...(keyframeEdges(board, task.id).length > 0 ? [reason("videoPortsConflict", "当前模型不支持首尾帧端口，请先断开首尾帧连线")] : []),
     ...referenceCountReasons(edges, model),
     ...regionReasons(edges, model),
-    ...(hasEdge(board, task.id, "negative") && !isSupported(wf.supports_negative_prompt) ? [reason("negativeUnsupported", "模型不支持负向提示词")] : []),
+    ...(hasEdge(board, task.id, "negative") && !acceptsNegativePrompt(wf) ? [reason("negativeUnsupported", "模型不支持负向提示词")] : []),
     ...generationSizeReasons(model, task, wf.size_rule),
   ];
 }
@@ -466,15 +560,4 @@ function generationSizeReasons(model: ModelCapability, task: TaskNode, rule: Siz
     return [reason("sizeUnsupported", unsupportedSizeText(rule, task.size_spec))];
   }
   return [];
-}
-
-function unsupportedSizeText(rule: SizeRule, s: SizeSpec): string {
-  const range = unsupportedRatioRange(rule, s);
-  return s.tier === null ? `自定义尺寸 ${s.width}×${s.height} 超出模型范围` : range !== null ? `宽高比 ${s.ratio} 超出模型范围 ${range}` : `生成尺寸 ${s.tier} · ${s.ratio} 不在模型尺寸表内`;
-}
-
-function unsupportedRatioRange(rule: SizeRule, s: SizeSpec): string | null {
-  const value = ratioValue(s.ratio);
-  // 只有宽高比本身越界才报范围；分辨率档不认识、或没有 custom 范围的模型仍按「不在尺寸表内」。
-  return s.tier !== null && s.tier in rule.tiers && value !== null && !withinRatioRange(rule, value) ? ratioRangeText(rule) : null;
 }

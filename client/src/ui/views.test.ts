@@ -20,7 +20,7 @@ import {
   removeSelected, shownRects, startDragAt, targetLabel, toggleChecked, toggleSolo,
 } from "./previewLogic";
 import { BUILTIN_TABLE } from "../core/capabilities";
-import { concurrencyOnBlur, connectionText, discoveryText, settingsFileProblem, settingsPanelView, settingsToSave } from "./settingsPanelView";
+import { concurrencyOnBlur, connectionText, discoveryText, settingsFileProblem, sourceDraftView, sourcesDraftValid } from "./settingsPanelView";
 import { manualDownloadUrl, updateButtonView, updateSectionView, updateStatusView, updateToolbarView } from "./updateView";
 import { canClean, cleanUnreferenced, cleanupNote, limitDraftOf, parseLimitDraft, unreadableNotice, unreferencedSummary, usageBreakdown, usageByDate, usageNoticeOf } from "./usageView";
 
@@ -89,16 +89,30 @@ describe("UI 视图与纯逻辑合集", () => {
     expect(settingsFileProblem("ok")).toBeNull();
     expect(settingsFileProblem("newer")).toContain("更新版本");
     expect(settingsFileProblem("corrupt", 0, "bad")).toContain("bad");
+    expect(settingsFileProblem("corrupt", 0, "bad")).toContain("保留原文件");
+    expect(settingsFileProblem("corrupt", 0, "bad")).toContain("不会覆盖");
     expect(settingsFileProblem("unreadable")).toContain("无法读取");
-    expect(settingsPanelView({ baseUrl: "http://127.0.0.1:8080", concurrencyDraft: "6", savedConcurrency: 3, file: "ok", apiKey: "k", testing: false, saving: false })).toMatchObject({ plainHttp: true, highConcurrency: true, canTest: true, canSave: true });
-    expect(settingsPanelView({ baseUrl: "bad", concurrencyDraft: "1", savedConcurrency: 3, file: "newer", apiKey: "", testing: true, saving: true })).toMatchObject({ readOnly: true, canTest: false, canSave: false });
+    expect(settingsFileProblem("unreadable")).toContain("不会覆盖");
+    const builtinDraft = { key: "d1", prefix: "lzxsvn", base_url: "http://127.0.0.1:8080", protocol: "openai-compatible" as const, apiKeyDraft: "k", originalPrefix: "lzxsvn" };
+    expect(sourceDraftView({ draft: builtinDraft, sources: DEFAULT_SETTINGS.model_sources, keyConfigured: true, testing: false, saving: false })).toMatchObject({ plainHttp: true, canTest: true, canDelete: false });
+    // 内置 lzxsvn 的旧团队网关主机名允许明文 HTTP；BYOK 使用同样地址仍报公网 HTTPS 错误。
+    const legacyTeam = { ...builtinDraft, base_url: "http://team-gateway.example:3001" };
+    expect(sourceDraftView({ draft: legacyTeam, sources: DEFAULT_SETTINGS.model_sources, keyConfigured: true, testing: false, saving: false })).toMatchObject({ urlError: null, plainHttp: true });
+    const byokDraft = { key: "d2", prefix: "openai", base_url: "http://team-gateway.example:3001", protocol: "openai-compatible" as const, apiKeyDraft: "k", originalPrefix: null };
+    expect(sourceDraftView({ draft: byokDraft, sources: DEFAULT_SETTINGS.model_sources, keyConfigured: false, testing: false, saving: false }).urlError).toContain("HTTPS");
+    expect(sourcesDraftValid({ drafts: [builtinDraft], sources: DEFAULT_SETTINGS.model_sources, keyConfigured: { lzxsvn: true }, testing: false, saving: false })).toBe(true);
+    // constructor 是合法新前缀；keyConfigured 只读自有键，原型上的同名属性不能被当成“已配置”。
+    const ctorSource = { prefix: "constructor", base_url: "https://constructor.example/v1", protocol: "openai-compatible" as const };
+    const ctorDraft = { key: "d3", prefix: "constructor", base_url: ctorSource.base_url, protocol: "openai-compatible" as const, apiKeyDraft: "", originalPrefix: "constructor" };
+    expect(sourceDraftView({ draft: { ...byokDraft, prefix: "constructor", base_url: ctorSource.base_url }, sources: DEFAULT_SETTINGS.model_sources, keyConfigured: false, testing: false, saving: false }).prefixError).toBeNull();
+    expect(sourceDraftView({ draft: ctorDraft, sources: [...DEFAULT_SETTINGS.model_sources, ctorSource], keyConfigured: false, testing: false, saving: false })).toMatchObject({ canClearKey: false, canTest: false, prefixLocked: true });
+    expect(sourcesDraftValid({ drafts: [ctorDraft], sources: [...DEFAULT_SETTINGS.model_sources, ctorSource], keyConfigured: {}, testing: false, saving: false })).toBe(true);
     expect(concurrencyOnBlur("99", 3)).toBe("10");
     expect(connectionText({ ok: true, count: 2 })).toContain("2");
     expect(connectionText({ ok: false, message: "err" })).toBe("err");
     expect(discoveryText({ source: "live", fetchedAt: "2026-01-01T00:00:00Z" })).toContain("已从网关获取");
     expect(discoveryText({ source: "cached" })).toContain("使用缓存");
     expect(discoveryText({ source: "none" })).toContain("尚未从网关获取");
-    expect(settingsToSave(DEFAULT_SETTINGS, "https://gw.example", "4").concurrency).toBe(4);
   });
 
   it("boardListView 与 boardPackView / boardPackOps", async () => {

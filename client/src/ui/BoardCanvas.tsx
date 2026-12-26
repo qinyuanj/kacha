@@ -18,7 +18,8 @@ import { toggleExpanded } from "../core/expand";
 import { lineage } from "../core/iterate";
 import { connectablePorts, type DragFrom, type DragState } from "../core/ports";
 import type { NodeRunState } from "../core/runner";
-import type { Discovery } from "../core/settings";
+import type { Discovery, SourceState } from "../core/settings";
+import type { AwaitingResumePredicate } from "../core/submission";
 import type { EffectiveTheme } from "../core/theme";
 import { canvasBoardActions } from "./canvasBoardActions";
 import { canvasCommands, canvasDragCreate, type CanvasCommandDeps } from "./canvasCommands";
@@ -81,10 +82,14 @@ interface Props {
   redoLabel: string | null;
   toast: (message: string) => void;
   discovery: Discovery;
+  /** 多来源状态；提供时模型选项按 <来源>/<上游> 限定，任务按各自来源判断可运行性。 */
+  sources?: readonly SourceState[];
   concurrency: number;
   runNodes: ReadonlyMap<string, NodeRunState>;
   handled: ReadonlySet<string>;
   apiKeyConfigured?: boolean;
+  /** 按任务冻结来源判断是否等待配置密钥；缺省沿用 apiKeyConfigured 的全局旧逻辑。 */
+  awaitingResume?: AwaitingResumePredicate;
   onRun: (selectedIds: string[]) => void;
   onCancelTask: (taskId: string) => void;
   onRegenerate: (taskId: string, fromTaskId?: string) => void;
@@ -110,10 +115,12 @@ export function BoardCanvas({
   redoLabel,
   toast,
   discovery,
+  sources,
   concurrency,
   runNodes,
   handled,
   apiKeyConfigured = true,
+  awaitingResume,
   onRun,
   onCancelTask,
   onRegenerate,
@@ -149,7 +156,11 @@ export function BoardCanvas({
     expanded, setExpandOverrides, focusPrompt, focusPromptRef, requestPromptFocus, promptDrafts, setPromptDrafts,
   } = canvasSelection;
   const apply = useCanvasApply({ applyChange, toast, readOnly, setSelectedNodes, setSelectedEdges });
-  const canvasData = useCanvasData({ board, boardFile, userRoot, table, locked, handled, runNodes, apiKeyConfigured, applyChange });
+  const canvasData = useCanvasData({ board, boardFile, userRoot, table, locked, handled, runNodes, apiKeyConfigured, awaitingResume, applyChange });
+  const sourceStates = useMemo(
+    () => (sources ? Object.fromEntries(sources.map((state) => [state.source.prefix, state])) : undefined),
+    [sources],
+  );
   const missingRef = useRef(canvasData.missing);
   missingRef.current = canvasData.missing;
   const overlays = useCanvasOverlaysState({ flow, selectedRef, setSelectedNodes, clearPromptFocus: () => requestPromptFocus(null) });
@@ -182,11 +193,11 @@ export function BoardCanvas({
       canvasNodes({
         board, table, userRoot, selected: selectedNodes, measured,
         lineageNodes: highlighted.nodes, drag, focusPrompt, promptDrafts, missing: canvasData.missing,
-        imageInfos: canvasData.imageInfos, alphaByNode: canvasData.alphaByNode, discovery, concurrency, expanded, locked,
+        imageInfos: canvasData.imageInfos, alphaByNode: canvasData.alphaByNode, discovery, sources: sourceStates, concurrency, expanded, locked,
         readOnly, draggingNode, resizingNode, regionPulseTaskId,
         runStateOf: canvasData.runStateOf, statusOf: canvasData.statusOf, menuFacts,
       }),
-    [board, table, userRoot, selectedNodes, measured, highlighted, drag, focusPrompt, promptDrafts, canvasData.missing, canvasData.imageInfos, canvasData.alphaByNode, discovery, concurrency, expanded, locked, readOnly, draggingNode, resizingNode, regionPulseTaskId, canvasData.runStateOf, canvasData.statusOf, menuFacts],
+    [board, table, userRoot, selectedNodes, measured, highlighted, drag, focusPrompt, promptDrafts, canvasData.missing, canvasData.imageInfos, canvasData.alphaByNode, discovery, sourceStates, concurrency, expanded, locked, readOnly, draggingNode, resizingNode, regionPulseTaskId, canvasData.runStateOf, canvasData.statusOf, menuFacts],
   );
   const edges = useMemo<Edge[]>(
     () => canvasEdges({ board, selectedEdges, selectedNodes, lineageEdges: highlighted.edges, dragging }),
@@ -209,12 +220,12 @@ export function BoardCanvas({
   const actions = useMemo(
     () =>
       canvasBoardActions({
-        table, boardFile, userRoot, discovery, concurrency, apply, boardRef, selectedRef, lockedRef,
+        table, boardFile, userRoot, discovery, sources, concurrency, apply, boardRef, selectedRef, lockedRef,
         focusPromptRef, requestPromptFocus, setPromptDrafts, setExpandOverrides,
         showPreview: overlays.openPreview, primeImageInfo, onRegenerate, toast, performRef, port,
         readOnly, missingRef, onRegionSaved,
       }),
-    [table, boardFile, userRoot, discovery, concurrency, apply, requestPromptFocus, setPromptDrafts, setExpandOverrides, overlays.openPreview, onRegenerate, toast, port, readOnly, onRegionSaved],
+    [table, boardFile, userRoot, discovery, sources, concurrency, apply, requestPromptFocus, setPromptDrafts, setExpandOverrides, overlays.openPreview, onRegenerate, toast, port, readOnly, onRegionSaved],
   );
   startRegionEditRef.current = actions.startRegionEdit;
 

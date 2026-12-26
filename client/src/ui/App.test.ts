@@ -6,7 +6,8 @@ import { App } from "../App";
 import { newBoard, serializeBoard, type Board, type ResultNode } from "../core/board";
 import { BUILTIN_TABLE } from "../core/capabilities";
 import { REMOTE_TASK_FILE } from "../core/remoteTask";
-import { TASK_RECORD_FILE, taskFilePath } from "../core/taskDir";
+import type { ResumeRequest } from "../core/runner";
+import { readOutcome, TASK_RECORD_FILE, taskFilePath } from "../core/taskDir";
 import { makeTestVideoModelRaw, TEST_VIDEO_MODEL_ID, TEST_VIDEO_REQUEST_SHAPE } from "../core/testing/videoCapabilities";
 import { registerTestVideoProtocol, TEST_VIDEO_TASKS_PREFIX } from "../core/testing/videoProtocol";
 import { THEME_MIRROR_KEY } from "../core/theme";
@@ -225,7 +226,8 @@ describe("App 工作台集成", () => {
     port.board.list = async () => listing([{ name: "视频续查.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
     port.meta.readCapabilityOverride = async () => JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [makeTestVideoModelRaw()] });
     port.core.settingsPorts.readSettings = async () => JSON.stringify({ format_version: 1, base_url: "https://gw.test", concurrency: 2, theme: "light" });
-    port.core.settingsPorts.readApiKey = async () => "sk-ui-video-test";
+    port.core.settingsPorts.readModelsCache = async () => JSON.stringify({ version: 2, sources: { lzxsvn: { prefix: "lzxsvn", base_url: "https://gw.test", fetched_at: "2026-04-16T08:00:00.000Z", model_ids: [TEST_VIDEO_MODEL_ID] } } });
+    port.core.settingsPorts.hasApiKey = async (prefix) => prefix === "lzxsvn";
     port.core.runDeps.now = () => new Date("2026-04-16T08:05:00.000Z");
     port.core.runDeps.videoPollPolicy = { initialIntervalMs: 1, maxIntervalMs: 5, transientBackoffMs: [1], maxWaitMs: 10_000 };
     port.core.runDeps.fetch = async (url, init) => {
@@ -339,7 +341,7 @@ describe("App 工作台集成", () => {
       port.board.list = async () => listing([{ name: "视频缺密钥.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
       port.meta.readCapabilityOverride = async () => JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [makeTestVideoModelRaw()] });
       port.core.settingsPorts.readSettings = async () => JSON.stringify({ format_version: 1, base_url: "https://gw.test", concurrency: 2, theme: "light" });
-      port.core.settingsPorts.readApiKey = async () => "";
+      port.core.settingsPorts.hasApiKey = async () => false;
 
       await renderApp(port);
       await vi.waitFor(() => {
@@ -347,6 +349,79 @@ describe("App 工作台集成", () => {
         expect(container.textContent).toContain("API 密钥");
       });
       expect(canvas.props?.apiKeyConfigured).toBe(false);
+    } finally {
+      unregister();
+    }
+  });
+
+  it("删除最后有密钥的自带来源后重开画板：仍把远端任务交给运行器按冻结来源落失败结局", async () => {
+    const unregister = registerTestVideoProtocol();
+    try {
+      const userRoot = "/data";
+      const bPath = `${userRoot}/boards/视频来源已删除.ugcboard.json`;
+      const existingTaskId = "20261226T080000Z-byokdel1";
+      const taskNodeId = "t-vid-byok-del";
+      const board: Board = {
+        ...newBoard("视频来源已删除"),
+        nodes: [
+          { id: "p-1", type: "prompt", pos: [0, 0], size: [200, 120], text: "海岸灯塔", extra: {} },
+          {
+            id: taskNodeId, type: "task", pos: [300, 0], size: [280, 260], model: `openai/${TEST_VIDEO_MODEL_ID}`,
+            size_spec: { tier: "720P", ratio: "16:9", width: null, height: null }, image_ports: 0,
+            layer_decomposition: false, transparent_background: false,
+            video: { mode: "keyframe", duration: 5, resolution: "720P", aspect_ratio: "16:9", audio: false },
+            last_submitted: {
+              task_id: existingTaskId, model: `openai/${TEST_VIDEO_MODEL_ID}`, prompt: "海岸灯塔", negative_prompt: "",
+              size_spec: { tier: "720P", ratio: "16:9", width: null, height: null }, references: [], submitted_at: "2026-12-26T08:00:00.000Z",
+            },
+            extra: {},
+          },
+        ],
+        edges: [{ from: ["p-1", "out"], to: [taskNodeId, "positive"], source_layer: null, region: null, system: false, extra: {} }],
+      };
+      const enc = (v: unknown) => new TextEncoder().encode(`${JSON.stringify(v)}\n`);
+      const files: Record<string, Uint8Array> = {
+        [taskFilePath(userRoot, existingTaskId, TASK_RECORD_FILE)!]: enc({
+          task_id: existingTaskId, submitted_at: "2026-12-26T08:00:00.000Z", workflow: "text_to_video",
+          model: `openai/${TEST_VIDEO_MODEL_ID}`, capability_format_version: BUILTIN_TABLE.format_version,
+          capability_table_sha256: "digest", prompt: "海岸灯塔", negative_prompt: "", send_text: "海岸灯塔",
+          size_spec: { tier: "720P", ratio: "16:9", width: null, height: null }, size: { width: 1280, height: 720 },
+          layer_decomposition: false, transparent_background: false,
+          video: { mode: "keyframe", duration: 5, resolution: "720P", aspect_ratio: "16:9", audio: false }, references: [],
+        }),
+        [taskFilePath(userRoot, existingTaskId, REMOTE_TASK_FILE)!]: enc({
+          remote_task_id: "remote-byok-deleted-source", submitted_at: "2026-12-26T08:00:01.000Z",
+          request_shape: TEST_VIDEO_REQUEST_SHAPE, model: TEST_VIDEO_MODEL_ID, source_prefix: "openai", base_url: "https://video.example/v1",
+        }),
+      };
+      const port = createFakePort({ userRoot, boards: [{ path: bPath, main: serializeBoard(board), version: "v1" }], files });
+      port.meta.readUiState = async () => JSON.stringify({ open_boards: [bPath], active_board: bPath });
+      port.board.list = async () => listing([{ name: "视频来源已删除.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
+      port.meta.readCapabilityOverride = async () => JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [makeTestVideoModelRaw()] });
+      // 自带来源及其密钥都已删除，只剩未配置密钥的内置来源：全局 anyApiKeyConfigured 为 false。
+      port.core.settingsPorts.readSettings = async () => JSON.stringify({ format_version: 1, base_url: "http://lzxsvn:3001", concurrency: 2, theme: "light" });
+      let fetchCalls = 0;
+      port.core.runDeps.fetch = async () => { fetchCalls++; return new Response(null, { status: 500 }); };
+
+      await renderApp(port);
+      await vi.waitFor(async () => {
+        const outcome = await readOutcome(port.core.taskFs, userRoot, existingTaskId);
+        expect(outcome).toMatchObject({ kind: "failed", label: "未配置网关" });
+        expect(outcome?.kind === "failed" ? outcome.detail : "").toContain("模型来源 openai 已不存在");
+      });
+      await vi.waitFor(() => {
+        const nodes = canvas.props?.runNodes as ReadonlyMap<string, { copies: readonly { status: unknown }[] }> | undefined;
+        expect(nodes?.get(taskNodeId)?.copies[0].status).toMatchObject({ kind: "failed", label: "未配置网关" });
+      });
+      expect(fetchCalls).toBe(0);
+      const awaitingResume = canvas.props?.awaitingResume as ((request: ResumeRequest) => boolean) | undefined;
+      expect(awaitingResume).toBeTypeOf("function");
+      const request = (source_prefix: string, base_url?: string): ResumeRequest => ({
+        taskNodeId, taskId: existingTaskId,
+        remote: { remote_task_id: "r", submitted_at: "2026-12-26T08:00:00.000Z", request_shape: TEST_VIDEO_REQUEST_SHAPE, model: "happywan", source_prefix, ...(base_url ? { base_url } : {}) },
+      });
+      expect(awaitingResume?.(request("lzxsvn", "http://lzxsvn:3001"))).toBe(true);
+      expect(awaitingResume?.(request("openai", "https://video.example/v1"))).toBe(false);
     } finally {
       unregister();
     }

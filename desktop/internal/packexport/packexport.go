@@ -2,14 +2,18 @@ package packexport
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/qinyuanj/kacha/desktop/internal/pathguard"
+	"github.com/qinyuanj/kacha/desktop/internal/redaction"
 	"github.com/qinyuanj/kacha/desktop/internal/taskref"
 )
 
@@ -80,6 +84,7 @@ type Result struct {
 type item struct {
 	entry  string
 	source string
+	data   []byte
 }
 
 func Facts(root string, spec Spec) ([]Fact, *Error) {
@@ -89,6 +94,11 @@ func Facts(root string, spec Spec) ([]Fact, *Error) {
 	}
 	facts := make([]Fact, 0, len(items))
 	for _, it := range items {
+		if it.data != nil {
+			sum := sha256.Sum256(it.data)
+			facts = append(facts, Fact{Entry: it.entry, Size: int64(len(it.data)), Sha256: fmt.Sprintf("%x", sum)})
+			continue
+		}
 		info, err := os.Lstat(it.source)
 		if err != nil || !info.Mode().IsRegular() {
 			return nil, invalidf("包源文件读不出来：%s", it.entry)
@@ -157,7 +167,188 @@ func collect(root string, spec Spec, includeOmitted bool) ([]item, *Error) {
 	if err := checkPaths(items, spec, omitted, includeOmitted); err != nil {
 		return nil, err
 	}
+	for i := range items {
+		prepared, err := prepareItemData(items[i])
+		if err != nil {
+			return nil, err
+		}
+		items[i] = prepared
+	}
 	return items, nil
+}
+
+func isTaskRemoteJSON(entry string) bool {
+	parts := strings.Split(entry, "/")
+	return len(parts) == 3 && taskref.IsTaskDir(parts[0]+"/"+parts[1]) && parts[2] == "remote.json"
+}
+
+func isTaskOutcomeJSON(entry string) bool {
+	parts := strings.Split(entry, "/")
+	return len(parts) == 3 && taskref.IsTaskDir(parts[0]+"/"+parts[1]) && parts[2] == "outcome.json"
+}
+
+var (
+	endpointURLPattern       = regexp.MustCompile(`(?i)https?://[^\s"'<>，。；）)]+`)
+	endpointLookupPattern    = regexp.MustCompile(`(?i)\blookup\s+[^\s:"'<>，。；）)]+`)
+	endpointHostPortPattern  = regexp.MustCompile(`(?i)\b[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*:\d{1,5}(?:/[^\s"'<>，。；）)]*)?`)
+	endpointIPv6Pattern      = regexp.MustCompile(`\[[0-9a-fA-F:]+\](?::\d{1,5})?(?:/[^\s"'<>，。；）)]*)?`)
+	endpointHostPattern      = regexp.MustCompile(`(?i)\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?:/[^\s"'<>，。；）)]*)?`)
+	endpointIPv4Pattern      = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?(?:/[^\s"'<>，。；）)]*)?`)
+	endpointLocalhostPattern = regexp.MustCompile(`(?i)\blocalhost(?::\d{1,5})?(?:/[^\s"'<>，。；）)]*)?`)
+)
+
+var ignoredFileExtensions = map[string]bool{
+	"json": true, "jsonl": true, "png": true, "jpg": true, "jpeg": true, "webp": true,
+	"mp4": true, "mov": true, "webm": true, "zip": true, "txt": true, "log": true,
+	"bak": true, "tmp": true, "protected": true, "ugcpack": true, "ugcboard": true,
+}
+
+// scrubNetworkEndpointText is a pack-export fallback for legacy generation
+// errors already persisted on disk: remove any URL/host/path and generic
+// credential patterns before such text can enter a shared pack.
+func scrubNetworkEndpointText(text string) string {
+	text = endpointURLPattern.ReplaceAllString(text, redaction.Marker)
+	text = endpointLookupPattern.ReplaceAllString(text, "lookup "+redaction.Marker)
+	text = endpointHostPortPattern.ReplaceAllString(text, redaction.Marker)
+	text = endpointIPv6Pattern.ReplaceAllString(text, redaction.Marker)
+	text = endpointIPv4Pattern.ReplaceAllString(text, redaction.Marker)
+	text = endpointLocalhostPattern.ReplaceAllString(text, redaction.Marker)
+	text = endpointHostPattern.ReplaceAllStringFunc(text, func(m string) string {
+		if !strings.Contains(m, "/") {
+			if dot := strings.LastIndexByte(m, '.'); dot >= 0 && ignoredFileExtensions[strings.ToLower(m[dot+1:])] {
+				return m
+			}
+		}
+		return redaction.Marker
+	})
+	return redaction.Redact(text)
+}
+
+// sanitizeOutcomeJSON scrubs legacy task outcome error text in packaged copies.
+// The local task directory stays untouched; only the packed bytes change.
+func sanitizeOutcomeJSON(raw []byte) ([]byte, bool) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return nil, false
+	}
+	changed := false
+	for _, key := range []string{"detail", "message", "error", "reason", "label"} {
+		rawValue, ok := fields[key]
+		if !ok {
+			continue
+		}
+		var text string
+		if json.Unmarshal(rawValue, &text) != nil {
+			continue
+		}
+		clean := scrubNetworkEndpointText(text)
+		if clean == text {
+			continue
+		}
+		encoded, err := json.Marshal(clean)
+		if err != nil {
+			continue
+		}
+		fields[key] = encoded
+		changed = true
+	}
+	if !changed {
+		return nil, false
+	}
+	out, err := json.MarshalIndent(fields, "", "  ")
+	if err != nil {
+		return nil, false
+	}
+	return append(out, '\n'), true
+}
+
+func unsafeReceiptField(key string, raw json.RawMessage) bool {
+	var value string
+	if json.Unmarshal(raw, &value) != nil {
+		return true
+	}
+	if decoded, err := url.PathUnescape(value); err == nil {
+		value = decoded
+	}
+	if key == "request_id" {
+		return scrubNetworkEndpointText(value) != value
+	}
+	return endpointURLPattern.MatchString(value) || endpointHostPortPattern.MatchString(value)
+}
+
+func sanitizeRemoteJSON(raw []byte) ([]byte, bool) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return nil, false
+	}
+	_, blockResume := fields["base_url"]
+	delete(fields, "base_url")
+	changed := false
+	for _, key := range []string{"request_id", "remote_task_id", "poll_path"} {
+		value, ok := fields[key]
+		if !ok || !unsafeReceiptField(key, value) {
+			continue
+		}
+		changed = true
+		if key == "remote_task_id" {
+			fields[key], _ = json.Marshal(redaction.Marker)
+		} else {
+			delete(fields, key)
+		}
+		if key != "request_id" {
+			blockResume = true
+		}
+	}
+	if blockResume {
+		fields["base_url_redacted"] = json.RawMessage("true")
+	} else if !changed {
+		return nil, false
+	}
+	out, err := json.MarshalIndent(fields, "", "  ")
+	if err != nil {
+		return nil, false
+	}
+	return append(out, '\n'), true
+}
+
+func prepareItemData(it item) (item, *Error) {
+	if isTaskOutcomeJSON(it.entry) {
+		info, err := os.Lstat(it.source)
+		if err != nil || !info.Mode().IsRegular() {
+			return item{}, invalidf("包源文件读不出来：%s", it.entry)
+		}
+		raw, err := os.ReadFile(it.source)
+		if err != nil {
+			return item{}, failedf("读包源文件失败：%v", err)
+		}
+		if sanitized, changed := sanitizeOutcomeJSON(raw); changed {
+			it.data = sanitized
+		}
+		return it, nil
+	}
+	if !isTaskRemoteJSON(it.entry) {
+		return it, nil
+	}
+	info, err := os.Lstat(it.source)
+	if err != nil || !info.Mode().IsRegular() {
+		return item{}, invalidf("包源文件读不出来：%s", it.entry)
+	}
+	raw, err := os.ReadFile(it.source)
+	if err != nil {
+		return item{}, failedf("读包源文件失败：%v", err)
+	}
+	if sanitized, changed := sanitizeRemoteJSON(raw); changed {
+		it.data = sanitized
+		return it, nil
+	}
+	// A task's remote.json must never be copied verbatim unless it is a
+	// readable object with no address field; fail closed on malformed records
+	// so a damaged file cannot leak a literal base_url into a shared pack.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return item{}, invalidf("任务目录的 remote.json 无法解析，不能安全导出：%s", it.entry)
+	}
+	return it, nil
 }
 
 func checkPaths(items []item, spec Spec, omitted map[string]bool, includeOmitted bool) *Error {

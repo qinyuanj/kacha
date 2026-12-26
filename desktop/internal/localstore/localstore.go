@@ -730,6 +730,21 @@ func (s *Store) ReadMeta(name string) (string, error) {
 	return string(data), nil
 }
 
+// ReadMetaIfExists distinguishes a missing meta file (nil) from an existing
+// zero-byte file (pointer to ""). ReadMeta keeps its historical missing-as-""
+// behavior for internal callers such as usageservice.
+func (s *Store) ReadMetaIfExists(name string) (*string, error) {
+	data, err := os.ReadFile(s.MetaPath(name))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	text := string(data)
+	return &text, nil
+}
+
 func (s *Store) WriteMeta(name, text string) Result {
 	if out, moving := s.movingFailure(); moving {
 		return out

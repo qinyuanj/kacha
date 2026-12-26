@@ -7,13 +7,15 @@ import { boardMissingText, discardMissingText, stopTasksText, errorMessage } fro
 export interface ConfirmContext {
   table: Parameters<typeof buildConfirmItems>[1];
   discovery: Parameters<typeof buildConfirmItems>[3]["discovery"];
+  /** 多来源状态：确认框与节点用同一份按来源判断的事实。 */
+  sources?: Parameters<typeof buildConfirmItems>[3]["sources"];
   concurrency: number;
   probe: Parameters<typeof collectRunFacts>[0];
 }
 
 export async function confirmItemsOf(ctx: ConfirmContext, board: Board, ids: string[], userRoot: string): Promise<ConfirmItem[]> {
   const { missingNodes, alphaByNode } = await collectRunFacts(ctx.probe, board, ids, userRoot);
-  return buildConfirmItems(board, ctx.table, ids, { discovery: ctx.discovery, concurrency: ctx.concurrency, missingNodes, alphaByNode });
+  return buildConfirmItems(board, ctx.table, ids, { discovery: ctx.discovery, concurrency: ctx.concurrency, missingNodes, alphaByNode, ...(ctx.sources ? { sources: ctx.sources } : {}) });
 }
 
 export interface RunDeps {

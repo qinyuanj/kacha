@@ -8,7 +8,7 @@ import { isMissingFileError } from "./remoteTask";
 
 export type { LayerRecord };
 import type { OptimizePromptMode, ReferenceImage, OutputOptions } from "./gateway";
-import { validLayerBox, validTextRecognition } from "./gateway";
+import { GPT_IMAGE_COMPLEXITIES, GPT_IMAGE_QUALITIES, validLayerBox, validTextRecognition } from "./gateway";
 import { joinPath } from "./paths";
 import type { PromptOptions, SendPlan } from "./sendPlan";
 import type { SizeSpec } from "./size";
@@ -257,12 +257,32 @@ function isValidTaskSize(size: unknown): boolean {
   return isObject(size) && typeof size.width === "number" && typeof size.height === "number";
 }
 
+function isOutputFormat(value: unknown): boolean {
+  return value === "png" || value === "jpeg" || value === "webp";
+}
+
+function isResponseFormat(value: unknown): boolean {
+  return value === "url" || value === "b64_json";
+}
+
+function isOptionalOutputEnum(value: unknown, allowed: readonly string[]): boolean {
+  return value === undefined || allowed.includes(value as string);
+}
+
+/** 重新生成会沿用 task.json 的输出选项，因此持久化记录里的格式/质量/复杂度也必须仍是受控枚举。 */
+function validOutputOptions(raw: unknown): boolean {
+  if (!isObject(raw)) return false;
+  return isOutputFormat(raw.output_format) && isResponseFormat(raw.response_format) && typeof raw.watermark === "boolean"
+    && isOptionalOutputEnum(raw.quality, GPT_IMAGE_QUALITIES) && isOptionalOutputEnum(raw.complexity, GPT_IMAGE_COMPLEXITIES);
+}
+
 function isValidTaskRecord(raw: unknown): boolean {
   return (
     isObject(raw) &&
     typeof raw.model === "string" &&
     typeof raw.prompt === "string" &&
     isValidTaskSize(raw.size) &&
+    (raw.output_options === undefined || validOutputOptions(raw.output_options)) &&
     Array.isArray(raw.references) &&
     raw.references.every(validTaskReference)
   );

@@ -382,3 +382,50 @@ func TestLocalServiceRenameBoardText(t *testing.T) {
 		t.Fatalf("ReadBoard after rename = %+v, err=%v", after, err)
 	}
 }
+
+func TestMetaReadsDistinguishMissingFromZeroByte(t *testing.T) {
+	root := t.TempDir()
+	svc := New(localstore.New(root))
+
+	cases := []struct {
+		name  string
+		file  string
+		read  func() (*string, error)
+		write func(string) Outcome
+	}{
+		{"settings", "settings.json", svc.ReadSettings, svc.WriteSettings},
+		{"ui-state", "ui-state.json", svc.ReadUiState, svc.WriteUiState},
+		{"models-cache", "models-cache.json", svc.ReadModelsCache, svc.WriteModelsCache},
+		{"capability-override", "capabilities.override.json", svc.ReadCapabilityOverride, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := tc.read(); err != nil || got != nil {
+				t.Fatalf("missing %s = %v, %v; want nil, nil", tc.file, got, err)
+			}
+			metaPath := filepath.Join(root, localstore.MetaDir, tc.file)
+			if err := os.MkdirAll(filepath.Dir(metaPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(metaPath, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			gotZero, err := tc.read()
+			if err != nil || gotZero == nil || *gotZero != "" {
+				t.Fatalf("0-byte %s = %v, %v; want &\"\", nil", tc.file, gotZero, err)
+			}
+			const content = `{"ok":true}`
+			if tc.write != nil {
+				if o := tc.write(content); !o.OK {
+					t.Fatalf("write %s = %+v", tc.file, o)
+				}
+			} else if err := os.WriteFile(metaPath, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			gotText, err := tc.read()
+			if err != nil || gotText == nil || *gotText != content {
+				t.Fatalf("populated %s = %v, %v; want %q", tc.file, gotText, err, content)
+			}
+		})
+	}
+}

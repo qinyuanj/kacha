@@ -59,7 +59,7 @@ function parseFailureReason(body: JsonRecord, apiKey: string, helpers: VideoProt
   const code = nonEmptyString(nested?.code) ?? nonEmptyString(body.code) ?? "";
   const msg = nonEmptyString(nested?.message) ?? nonEmptyString(body.message) ?? "";
   const raw = code && msg && !msg.includes(code) ? `${code}：${msg}` : msg || code || "远端视频生成失败";
-  return helpers.redactSecret(raw.slice(0, 160), apiKey);
+  return helpers.redactSecret(raw, apiKey).slice(0, 160);
 }
 
 function parseSeconds(value: unknown): number | null {
@@ -87,14 +87,15 @@ function parseSucceeded(body: JsonRecord, requestId: string | null, apiKey: stri
     return {
       status: "succeeded",
       videoUrl: helpers.resolveUrl(contentPath),
-      downloadHeaders: { Authorization: `Bearer ${apiKey}` },
+      requiresSourceAuth: true,
+      ...(apiKey ? { downloadHeaders: { Authorization: `Bearer ${apiKey}` } } : {}),
       ...(meta ? { meta } : {}),
       requestId,
     };
   }
   const direct = nonEmptyString(body.video_url);
   if (direct && /^https?:\/\//i.test(direct)) {
-    return { status: "succeeded", videoUrl: direct, ...(meta ? { meta } : {}), requestId };
+    return { status: "succeeded", videoUrl: direct, requiresSourceAuth: false, ...(meta ? { meta } : {}), requestId };
   }
   throw new GatewayError("invalid_response", "视频任务已完成但缺少可用下载地址", null, requestId);
 }
@@ -106,7 +107,7 @@ function parsePollResponse(body: unknown, requestId: string | null, apiKey: stri
   // 网关在尚未取到可识别上游状态时返回 status: "unknown"，属于非终态，继续轮询。
   if (rawStatus.toLowerCase() === "unknown") return { status: "running", requestId };
   const mapped = helpers.mapStatus(rawStatus);
-  if (!mapped) throw new GatewayError("invalid_response", `无法识别的视频任务状态：${rawStatus}`, null, requestId);
+  if (!mapped) throw new GatewayError("invalid_response", `无法识别的视频任务状态：${helpers.redactSecret(rawStatus, apiKey)}`, null, requestId);
   if (mapped === "pending" || mapped === "running") return { status: mapped, requestId };
   if (mapped === "succeeded") return parseSucceeded(body, requestId, apiKey, helpers);
   return { status: mapped, reason: parseFailureReason(body, apiKey, helpers), requestId };

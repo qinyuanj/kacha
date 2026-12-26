@@ -1,12 +1,12 @@
 // 拖线建节点：从端口拖线落空白建节点并接上；拖线落在任务节点卡片上接到下一个空端口。
 // 全部是纯函数；画布负责命中检测、文件对话框与写入画板（一次拖线 = 一个撤销步）。
 import { isVideoResult, type Board, type ReferenceNode, type TaskNode } from "./board";
-import { findModel, type CapabilityTable } from "./capabilities";
+import { findModel, isVideoModel, type CapabilityTable } from "./capabilities";
 import type { MenuItem } from "./contextMenu";
 import { canConnect, connect, imageEdges, imagePortIndex, isKeyframePort, nextImageTargetHandle, syncImagePorts, type Connection, type Verdict } from "./graph";
 import { LOCKED_HINT, userEdge, type Outcome } from "./iterate";
 import { COLUMN_GAP, placeNear, TASK_NODE_SIZE } from "./layout";
-import { defaultTaskModel, type Discovery } from "./settings";
+import { defaultSourceTaskModel, defaultTaskModel, type Discovery, type SourceState } from "./settings";
 import { defaultSizeSpec } from "./size";
 import type { DragFrom } from "./ports";
 
@@ -59,12 +59,24 @@ export function cardDropConnection(
   return verdict.ok ? { ok: true, connection } : verdict;
 }
 
+/** 旧 discovery 路径仍保留来源前缀：最近选择是可用图片模型且本来源发现列表仍包含它时返回完整 ID。 */
+function retainedQualifiedModel(board: Board, table: CapabilityTable, discovery: Discovery): string | null {
+  const last = board.last_model;
+  if (!last?.includes("/")) return null;
+  const model = findModel(table, last);
+  if (!model || isVideoModel(model)) return null;
+  if (discovery.source !== "none" && !discovery.ids.includes(model.model_id)) return null;
+  return last;
+}
+
 /**
  * 新建生成任务节点（工具栏、上下文菜单、拖线建节点共用）：模型同工具栏默认（画板最近选择优先），左上角落在 pos，
  * 并记为画板最近选择；promptId = 从该提示词拖出，接新任务的正向端口。
  */
-export function newTask(board: Board, table: CapabilityTable, discovery: Discovery, taskId: string, pos: [number, number], promptId?: string): Outcome {
-  const modelId = defaultTaskModel(table, discovery, board.last_model);
+export function newTask(board: Board, table: CapabilityTable, discovery: Discovery, taskId: string, pos: [number, number], promptId?: string, sources?: readonly SourceState[] | Readonly<Record<string, SourceState>>): Outcome {
+  let modelId = sources ? defaultSourceTaskModel(table, sources, board.last_model) : defaultTaskModel(table, discovery, board.last_model);
+  // 多来源选择是完整标识：最近选择仍可用时保留前缀，查表不得把身份改回团队裸 ID。
+  if (!sources) modelId = retainedQualifiedModel(board, table, discovery) ?? modelId;
   const model = modelId ? findModel(table, modelId) : undefined;
   if (!model) return { ok: false, reason: "能力表中没有上架模型" };
   const task: TaskNode = {
@@ -72,7 +84,7 @@ export function newTask(board: Board, table: CapabilityTable, discovery: Discove
     id: taskId,
     pos,
     size: TASK_NODE_SIZE,
-    model: model.model_id,
+    model: modelId!,
     size_spec: defaultSizeSpec(model.workflows.text_to_image.size_rule),
     image_ports: 0,
     layer_decomposition: false,
@@ -81,7 +93,7 @@ export function newTask(board: Board, table: CapabilityTable, discovery: Discove
     extra: {},
   };
   const edges = promptId ? [...board.edges, userEdge(promptId, "out", taskId, "positive")] : board.edges;
-  return { ok: true, board: { ...board, last_model: model.model_id, nodes: [...board.nodes, task], edges } };
+  return { ok: true, board: { ...board, last_model: modelId!, nodes: [...board.nodes, task], edges } };
 }
 
 /**

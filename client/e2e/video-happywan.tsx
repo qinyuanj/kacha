@@ -45,7 +45,7 @@ initial.edges = [
 
 interface E2eState {
   submits: unknown[];
-  downloadRequests: { url: string; headers?: Record<string, string> }[];
+  downloadRequests: { url: string; headers?: Record<string, string>; sourcePrefix?: string }[];
   asks: { message: string; title?: string; okLabel?: string }[];
   askAnswers: boolean[];
   posterCalls: number;
@@ -125,16 +125,20 @@ const port = createFakePort({
 
 const baseDownload = port.core.runDeps.downloadToFile!;
 port.core.runDeps.downloadToFile = async (req) => {
-  e2eState.downloadRequests.push({ url: req.url, headers: req.headers });
+  e2eState.downloadRequests.push({
+    url: req.url,
+    ...(req.headers ? { headers: req.headers } : {}),
+    ...(req.sourcePrefix ? { sourcePrefix: req.sourcePrefix } : {}),
+  });
   return baseDownload(req);
 };
 port.core.runDeps.fetch = controlledFetch;
 port.core.runDeps.now = () => new Date(1797054623000 + e2eState.submits.length * 1000);
 port.core.runDeps.videoPollPolicy = { initialIntervalMs: 10, maxIntervalMs: 20, transientBackoffMs: [10], maxWaitMs: 5000 };
 port.core.settingsPorts.fetch = controlledFetch;
-port.core.settingsPorts.defaultBaseUrl = async () => "http://gateway.e2e";
-port.core.settingsPorts.readSettings = async () => JSON.stringify({ format_version: 1, base_url: "http://gateway.e2e", concurrency: 2 });
-port.core.settingsPorts.readApiKey = async () => "sk-e2e-happywan";
+port.core.settingsPorts.defaultBaseUrl = async () => "https://gateway.e2e";
+port.core.settingsPorts.readSettings = async () => JSON.stringify({ format_version: 1, base_url: "https://gateway.e2e", concurrency: 2 });
+port.core.settingsPorts.hasApiKey = async (prefix) => prefix === "lzxsvn";
 port.ui.ask = async (message, options) => {
   e2eState.asks.push({ message, title: options?.title, okLabel: options?.okLabel });
   return e2eState.askAnswers.shift() ?? true;

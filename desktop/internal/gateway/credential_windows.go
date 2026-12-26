@@ -32,16 +32,23 @@ func blobBytes(blob windows.DataBlob) []byte {
 	return unsafe.Slice(blob.Data, int(blob.Size))
 }
 
+func protectCredentialBytes(secret string) ([]byte, error) {
+	var out windows.DataBlob
+	if err := windows.CryptProtectData(dataBlob([]byte(secret)), nil, nil, 0, nil, 0, &out); err != nil {
+		return nil, fmt.Errorf("保护 API 密钥失败: %w", err)
+	}
+	defer windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data)))
+	return []byte(base64.StdEncoding.EncodeToString(blobBytes(out))), nil
+}
+
 func (s *dpapiStore) Save(secret string) error {
 	if secret == "" {
 		return s.Delete()
 	}
-	var out windows.DataBlob
-	if err := windows.CryptProtectData(dataBlob([]byte(secret)), nil, nil, 0, nil, 0, &out); err != nil {
-		return fmt.Errorf("保护 API 密钥失败: %w", err)
+	encoded, err := protectCredentialBytes(secret)
+	if err != nil {
+		return err
 	}
-	defer windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data)))
-	encoded := []byte(base64.StdEncoding.EncodeToString(blobBytes(out)))
 	dir := filepath.Dir(s.path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("创建密钥目录失败: %w", err)

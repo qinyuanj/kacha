@@ -1,12 +1,12 @@
 // 画板编辑：画板变更的唯一负责方（ADR 0014）。编辑(画板, 画板变更, 环境) → 新画板 + 撤销步 + 提示 + 建议选中。
 // 同步、纯：弹确认框、选文件、读图片宽高与 sha 等副作用由界面先做完，把事实放进变更；时钟不进来，撤销步由 sessions 落账。
 // 规则都在这里：变更属于哪一类、撤销步描述与归并键（由变更种类决定）、后置管线（图片端口同步 → 自动宽高比）、运行期锁定。
-import type { OptimizePromptMode, OutputOptions } from "./gateway";
-import { DEFAULT_OUTPUT_OPTIONS, defaultOptimizePromptMode, isLayerSize, isOptimizePromptMode, outputOptions, sameOutputOptionsValue, supportedOptimizePromptModes } from "./gateway";
+import type { GptImageComplexity, GptImageQuality, OptimizePromptMode, OutputOptions } from "./gateway";
+import { DEFAULT_OUTPUT_OPTIONS, GPT_IMAGE_COMPLEXITIES, GPT_IMAGE_QUALITIES, defaultOptimizePromptMode, defaultOutputOptions, effectiveOutputOptions, isFlashShape, isGptImageShape, isLayerSize, isOptimizePromptMode, outputOptions, sameOutputOptionsValue, supportedOptimizePromptModes, supportsWatermarkParam } from "./gateway";
 import { isDefaultPromptOptions, resolvePromptOptions, type PromptOptions } from "./sendPlan";
 import { syncAutoRatios } from "./autoRatio";
 import { isVideoResult, taskCount, type Board, type BoardEdge, type PortRef, type PromptNode, type Region, type TaskNode, type VideoParams } from "./board";
-import { findModel, isVideoModel, type CapabilityTable, type ModelCapability } from "./capabilities";
+import { findModel, isSupported, isVideoModel, type CapabilityTable, type ModelCapability } from "./capabilities";
 import { defaultVideoParams, normalizeVideoParams } from "./video";
 import { modelSwitchConflict, videoModeSwitchConflict } from "./videoSwitch";
 import { attachReferences, newTask } from "./dragCreate";
@@ -17,8 +17,8 @@ import { addResultNode, PROMPT_NODE_SIZE, type RunResult } from "./layout";
 import { IMAGE_NODE_WIDTH, imageNodeSize } from "./nodeSize";
 import { setEdgeRegion } from "./region";
 import { duplicateNodes, nudgeNodes, settleAltDrag } from "./selection";
-import type { Discovery } from "./settings";
-import { autoSizeSpec, manualSizeSpec, withSizeTier } from "./size";
+import type { Discovery, SourceState } from "./settings";
+import { autoSizeSpec, customSizeSpec, manualSizeSpec, withSizeTier } from "./size";
 
 type Pos = [number, number];
 
@@ -27,6 +27,8 @@ export interface EditEnv {
   table: CapabilityTable;
   /** 新建任务、以此继续编辑选默认模型用。 */
   discovery: Discovery;
+  /** 多来源快照；提供后新建任务与继续编辑只用已配置密钥且已发现的来源模型，并保留完整来源标识。 */
+  sources?: readonly SourceState[] | Readonly<Record<string, SourceState>>;
   /** 本画板排队 / 执行中的任务节点：参数（位置、尺寸除外）与输入连线锁定。 */
   locked: ReadonlySet<string>;
   /** 图片节点 path → 像素 [宽, 高]；还没读到为 undefined。 */
@@ -85,10 +87,14 @@ export type BoardChange =
   | { kind: "setTier"; taskId: string; tier: string }
   /** ratio = null 为自动（跟随参考图，同一次变更里算好），否则为手动的具体值。 */
   | { kind: "setRatio"; taskId: string; ratio: string | null }
+  /** GPT Image 2.6 自定义像素宽高：tier=null、清掉宽高比与自动标记；合法性由 size.ts 判，无效值保留在画板上标红。 */
+  | { kind: "setCustomSize"; taskId: string; width: number | null; height: number | null }
   | { kind: "setLayerSize"; taskId: string; size: import("./gateway").LayerSize }
   /** 拆分图层的输出张数；范围由能力表该工作流约束，这里只挡非正整数。 */
   | { kind: "setLayerMaxImages"; taskId: string; count: number }
   | { kind: "setOutputOptions"; taskId: string; options: OutputOptions }
+  | { kind: "setImageQuality"; taskId: string; quality: GptImageQuality }
+  | { kind: "setImageComplexity"; taskId: string; complexity: GptImageComplexity }
   | { kind: "setPromptOptions"; taskId: string; options: PromptOptions }
   | { kind: "setOptimizePromptMode"; taskId: string; mode: OptimizePromptMode }
   /** 份数：正整数；可选范围（不超过并发上限）由控件约束，核心不按页面设置改写。 */
@@ -261,7 +267,7 @@ function newPromptDraft(board: Board, change: ChangeOf<"newPrompt">, env: EditEn
 
 function newTaskDraft(board: Board, change: ChangeOf<"newTask">, env: EditEnv): Draft {
   const id = env.newId();
-  return fromOutcome(board, newTask(board, env.table, env.discovery, id, round(change.at), change.promptId ?? undefined), { label: "新建生成任务" }, [id]);
+  return fromOutcome(board, newTask(board, env.table, env.discovery, id, round(change.at), change.promptId ?? undefined, env.sources), { label: "新建生成任务" }, [id]);
 }
 
 /** 逐张错开落点、尺寸按图片宽高算；id 按导入顺序取。 */
@@ -340,7 +346,7 @@ function forkPromptDraft(board: Board, change: ChangeOf<"forkPrompt">, env: Edit
 function continueEditingDraft(board: Board, change: ChangeOf<"continueEditing">, env: EditEnv): Draft {
   const ids = { taskId: env.newId(), promptId: env.newId() };
   const layers = change.sourceLayer === null ? null : new Map([[change.trigger, change.sourceLayer]]);
-  const r = continueEditing(board, env.table, env.discovery, change.sources, change.trigger, ids, layers, change.at && round(change.at), change.requireRegion === true);
+  const r = continueEditing(board, env.table, env.discovery, change.sources, change.trigger, ids, layers, change.at && round(change.at), change.requireRegion === true, env.sources);
   return fromOutcome(board, r, { label: change.requireRegion ? "框选修改区域" : "以此继续编辑" }, [ids.promptId]);
 }
 
@@ -375,6 +381,33 @@ function sizeDraft(board: Board, change: ChangeOf<"setTier" | "setRatio">, env: 
   }
 }
 
+function finiteSizeValue(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function sameCustomSize(current: TaskNode["size_spec"], next: TaskNode["size_spec"]): boolean {
+  return current.tier === next.tier
+    && current.ratio === next.ratio
+    && current.width === next.width
+    && current.height === next.height
+    && current.auto_ratio === undefined;
+}
+
+function applyCustomSize(task: TaskNode, width: number | null, height: number | null, table: EditEnv["table"]): TaskNode {
+  if (!isGptImageShape(findModel(table, task.model))) return task;
+  const next = customSizeSpec(task.size_spec, width, height);
+  return sameCustomSize(task.size_spec, next) ? task : { ...task, size_spec: next };
+}
+
+function customSizeDraft(board: Board, change: ChangeOf<"setCustomSize">, env: EditEnv): Draft {
+  const width = finiteSizeValue(change.width);
+  const height = finiteSizeValue(change.height);
+  return {
+    board: mapTask(board, change.taskId, (task) => applyCustomSize(task, width, height, env.table)),
+    step: { label: "修改自定义尺寸" },
+  };
+}
+
 function sameOutputOptions(a: OutputOptions | undefined, b: OutputOptions): boolean {
   return sameOutputOptionsValue(a ?? DEFAULT_OUTPUT_OPTIONS, b);
 }
@@ -393,6 +426,32 @@ function layerDraft(board: Board, change: ChangeOf<"setLayerSize" | "setLayerMax
 function outputOptionsDraft(board: Board, change: ChangeOf<"setOutputOptions">): Draft {
   const next = outputOptions(change.options);
   return { board: mapTask(board, change.taskId, (t) => (sameOutputOptions(t.output_options, next) ? t : { ...t, output_options: next })), step: { label: "修改输出选项" } };
+}
+
+type GptOptionChange = ChangeOf<"setImageQuality" | "setImageComplexity">;
+
+function isValidGptOptionChange(change: GptOptionChange): boolean {
+  if (change.kind === "setImageQuality") return GPT_IMAGE_QUALITIES.includes(change.quality);
+  return GPT_IMAGE_COMPLEXITIES.includes(change.complexity);
+}
+
+function gptOptionLabel(kind: GptOptionChange["kind"]): string {
+  return kind === "setImageQuality" ? "修改输出质量" : "修改输出复杂度";
+}
+
+function gptOptionNext(current: OutputOptions, change: GptOptionChange): OutputOptions {
+  return change.kind === "setImageQuality" ? { ...current, quality: change.quality } : { ...current, complexity: change.complexity };
+}
+
+/** GPT Image 2.6 的 quality / complexity：只对 GPT 形态生效，写入完整输出选项并保留其它字段。 */
+function gptOptionDraft(board: Board, change: GptOptionChange, env: EditEnv): Draft {
+  if (!isValidGptOptionChange(change)) return { board };
+  const task = board.nodes.find((n): n is TaskNode => n.type === "task" && n.id === change.taskId);
+  const model = task ? findModel(env.table, task.model) : undefined;
+  if (!task || !isGptImageShape(model)) return { board };
+  const current = effectiveOutputOptions(model, task.output_options);
+  const next = gptOptionNext(current, change);
+  return { board: mapTask(board, change.taskId, (t) => (sameOutputOptions(t.output_options, next) ? t : { ...t, output_options: next })), step: { label: gptOptionLabel(change.kind) } };
 }
 
 function samePromptOptions(a: PromptOptions | undefined, b: PromptOptions): boolean {
@@ -472,7 +531,53 @@ function stripImageOnlyFields(task: TaskNode): TaskNode {
   return { ...rest, layer_decomposition: false, transparent_background: false };
 }
 
-function switchTaskModel(task: TaskNode, nextModelId: string, nextModel: ModelCapability | undefined): TaskNode {
+function supportsAnyLayerSplit(model: ModelCapability): boolean {
+  return isSupported(model.workflows.text_to_image.layer_decomposition) || isSupported(model.workflows.image_edit.layer_decomposition);
+}
+
+function cleanedLayerFields(task: TaskNode, nextModel: ModelCapability): TaskNode {
+  if (supportsAnyLayerSplit(nextModel)) return task;
+  const { layer_size: _ls, layer_max_images: _lm, layer_text_recognition: _lr, ...rest } = task;
+  return { ...rest, layer_decomposition: false };
+}
+
+function cleanedOptimizeMode(task: TaskNode, nextModel: ModelCapability): TaskNode {
+  if (!task.optimize_prompt_mode) return task;
+  if (supportedOptimizePromptModes(nextModel).includes(task.optimize_prompt_mode)) return task;
+  const { optimize_prompt_mode: _dropped, ...rest } = task;
+  return rest;
+}
+
+function cleanedOutputOptions(task: TaskNode, prevModel: ModelCapability | undefined, nextModel: ModelCapability): TaskNode {
+  if (!task.output_options) return task;
+  const { output_options: _dropped, ...rest } = task;
+  if (!isGptImageShape(nextModel) && !supportsWatermarkParam(nextModel)) return rest;
+  const normalized = effectiveOutputOptions(nextModel, task.output_options);
+  const base = defaultOutputOptions(nextModel);
+  // GPT 强制写 b64_json，切到 Flash 时不把该内部值覆盖 Flash 的默认响应格式。
+  const cleaned: OutputOptions = isGptImageShape(prevModel) && isFlashShape(nextModel)
+    ? { ...normalized, response_format: base.response_format }
+    : normalized;
+  return sameOutputOptionsValue(cleaned, base) ? rest : { ...rest, output_options: cleaned };
+}
+
+function cleanImageTaskForTarget(task: TaskNode, prevModel: ModelCapability | undefined, nextModel: ModelCapability | undefined): TaskNode {
+  const { video: _droppedVideo, ...base } = task;
+  if (!nextModel) return base;
+  let next = cleanedLayerFields(base, nextModel);
+  if (!isSupported(nextModel.transparent_background) && next.transparent_background) {
+    next = { ...next, transparent_background: false };
+  }
+  next = cleanedOptimizeMode(next, nextModel);
+  return cleanedOutputOptions(next, prevModel, nextModel);
+}
+
+function switchTaskModel(
+  task: TaskNode,
+  nextModelId: string,
+  prevModel: ModelCapability | undefined,
+  nextModel: ModelCapability | undefined,
+): TaskNode {
   if (task.model === nextModelId) return task;
   if (isVideoModel(nextModel)) {
     const cleaned = stripImageOnlyFields(task);
@@ -482,8 +587,7 @@ function switchTaskModel(task: TaskNode, nextModelId: string, nextModel: ModelCa
     const video = wasVideo ? normalizeVideoParams(nextModel.video, task.video) : defaultVideoParams(nextModel.video);
     return { ...base, model: nextModelId, video };
   }
-  const { video: _droppedVideo, ...rest } = task;
-  return { ...rest, model: nextModelId };
+  return { ...cleanImageTaskForTarget(task, prevModel, nextModel), model: nextModelId };
 }
 
 function modelDraft(board: Board, change: ChangeOf<"setModel">, env: EditEnv): Draft {
@@ -491,7 +595,7 @@ function modelDraft(board: Board, change: ChangeOf<"setModel">, env: EditEnv): D
   if (conflict && !change.disconnectConflicts) return { board, hint: conflict.message };
   const target = findModel(env.table, change.model);
   const baseBoard = conflict ? { ...board, edges: disconnect(board, conflict.edges) } : board;
-  const next = mapTask(baseBoard, change.taskId, (t) => switchTaskModel(t, change.model, target));
+  const next = mapTask(baseBoard, change.taskId, (t) => switchTaskModel(t, change.model, findModel(env.table, t.model), target));
   if (next === board) return { board, step: { label: "切换模型" } };
   // 视频模型不写入画板级 last_model，确保新建任务默认与回落始终保持图片模型。
   const nextBoard = isVideoModel(target) ? next : { ...next, last_model: change.model };
@@ -614,9 +718,12 @@ const HANDLERS: DraftHandlers = {
   addAsReference: addAsReferenceDraft,
   setTier: sizeDraft,
   setRatio: sizeDraft,
+  setCustomSize: customSizeDraft,
   setLayerSize: layerDraft,
   setLayerMaxImages: layerDraft,
   setOutputOptions: outputOptionsDraft,
+  setImageQuality: gptOptionDraft,
+  setImageComplexity: gptOptionDraft,
   setPromptOptions: promptOptionsDraft,
   setOptimizePromptMode: optimizePromptModeDraft,
   setCount: countDraft,

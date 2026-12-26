@@ -42,17 +42,23 @@ function withinAspectRange(range: PixelRange, ratio: number): boolean {
   return (range.min_aspect_ratio === null || ratio >= range.min_aspect_ratio) && (range.max_aspect_ratio === null || ratio <= range.max_aspect_ratio);
 }
 
-export function withinPixelRange(range: PixelRange, width: number, height: number): boolean {
-  if (!isPositiveInt(width) || !isPositiveInt(height) || !withinEdgeRange(range, width, height)) return false;
-  const total = width * height;
-  return (
-    (range.min_total_pixels === null || total >= range.min_total_pixels) &&
-    (range.max_total_pixels === null || total <= range.max_total_pixels) &&
-    withinAspectRange(range, width / height)
-  );
+function withinTotalPixels(range: PixelRange, total: number): boolean {
+  if (range.min_total_pixels !== null && total < range.min_total_pixels) return false;
+  return range.max_total_pixels === null || total <= range.max_total_pixels;
 }
 
-/** 换算为发送像素；分辨率档不在表内、宽高比既不在表内又超出 custom 范围、或旧画板的像素宽高越界时返回 null（任务不可运行）。 */
+function withinPixelStep(range: PixelRange, width: number, height: number): boolean {
+  if (range.step == null) return true;
+  if (!isPositiveInt(range.step)) return false;
+  return width % range.step === 0 && height % range.step === 0;
+}
+
+export function withinPixelRange(range: PixelRange, width: number, height: number): boolean {
+  if (!isPositiveInt(width) || !isPositiveInt(height) || !withinEdgeRange(range, width, height)) return false;
+  return withinPixelStep(range, width, height) && withinTotalPixels(range, width * height) && withinAspectRange(range, width / height);
+}
+
+/** 换算为发送像素；分辨率档不在表内、宽高比既不在表内又超出 custom 范围、或自定义像素宽高越界时返回 null（任务不可运行）。 */
 export function resolveSize(rule: SizeRule, spec: SizeSpec): { width: number; height: number } | null {
   if (spec.tier !== null) {
     const px = spec.ratio === null ? undefined : rule.tiers[spec.tier]?.[spec.ratio];
@@ -60,7 +66,7 @@ export function resolveSize(rule: SizeRule, spec: SizeSpec): { width: number; he
     const value = ratioValue(spec.ratio);
     return value === null || !withinRatioRange(rule, value) ? null : pixelsForRatio(rule, spec.tier, value);
   }
-  // 旧画板的像素宽高：界面不再提供输入，仍能读、能运行。
+  // 自定义像素宽高：GPT Image 2.6 的界面入口与旧画板共用；正整数、能力表声明的步长、单边、总像素与宽高比全过才可运行。
   if (spec.width === null || spec.height === null || rule.custom === null) return null;
   return withinPixelRange(rule.custom, spec.width, spec.height) ? { width: spec.width, height: spec.height } : null;
 }
@@ -156,6 +162,12 @@ export function manualSizeSpec(spec: SizeSpec, ratio: string | null = spec.ratio
   return { ...rest, ratio };
 }
 
+/** 自定义像素尺寸（tier=null）：清掉宽高比与自动标记，原样保存宽高；是否合法由 resolveSize / unsupportedSizeText 判定。 */
+export function customSizeSpec(spec: SizeSpec, width: number | null, height: number | null): SizeSpec {
+  const { auto_ratio: _dropped, ...rest } = spec;
+  return { ...rest, tier: null, ratio: null, width, height };
+}
+
 /** 换分辨率档：自动宽高比立即按新档重算（保证新档可解析）；手动的宽高比在新档下能换算则保留，否则取新档的第一个预设。 */
 export function withSizeTier(rule: SizeRule, spec: SizeSpec, tier: string): SizeSpec {
   if (isAutoRatio(spec)) return autoSizeSpec(rule, tier, spec.auto_ratio?.image ?? null, spec.auto_ratio?.source ?? null, spec);
@@ -198,8 +210,82 @@ export function commitRatioInput(rule: SizeRule, text: string): { ratio: string;
 /** 模型的宽高比范围文本「1:8–8:1」；某一侧不限为「不限」，没有 custom 范围为 null。 */
 export function ratioRangeText(rule: SizeRule): string | null {
   if (rule.custom === null) return null;
-  const { min_aspect_ratio: min, max_aspect_ratio: max } = rule.custom;
+  return aspectRangeText(rule.custom);
+}
+
+function aspectRangeText(range: PixelRange): string {
+  const { min_aspect_ratio: min, max_aspect_ratio: max } = range;
   return `${min === null ? "不限" : unitRatio(min)}–${max === null ? "不限" : unitRatio(max)}`;
+}
+
+/** 自定义像素宽高的具体不合规原因；合法返回 null。与 resolveSize 的守卫同口径，界面标红文案直接用它。 */
+function positiveSizeProblem(width: number | null, height: number | null): string | null {
+  if (width === null || !Number.isInteger(width) || width <= 0) return `宽度 ${width ?? "未填"} 必须为正整数`;
+  if (height === null || !Number.isInteger(height) || height <= 0) return `高度 ${height ?? "未填"} 必须为正整数`;
+  return null;
+}
+
+function sizeStepProblem(range: PixelRange, width: number, height: number): string | null {
+  const step = range.step ?? null;
+  if (step === null) return null;
+  if (width % step !== 0) return `宽度 ${width} 必须是 ${step} 的倍数`;
+  if (height % step !== 0) return `高度 ${height} 必须是 ${step} 的倍数`;
+  return null;
+}
+
+function sizeEdgeProblem(range: PixelRange, width: number, height: number): string | null {
+  const minEdge = range.min_edge ?? null;
+  if (minEdge !== null && Math.min(width, height) < minEdge) return `单边 ${Math.min(width, height)} 低于下限 ${minEdge} 像素`;
+  const maxEdge = range.max_edge ?? null;
+  if (maxEdge !== null && Math.max(width, height) > maxEdge) return `单边 ${Math.max(width, height)} 超过上限 ${maxEdge} 像素`;
+  return null;
+}
+
+function sizeAspectProblem(range: PixelRange, width: number, height: number): string | null {
+  const ratio = width / height;
+  const { min_aspect_ratio: minRatio, max_aspect_ratio: maxRatio } = range;
+  const below = minRatio !== null && ratio < minRatio - RATIO_EPSILON;
+  const above = maxRatio !== null && ratio > maxRatio + RATIO_EPSILON;
+  return below || above ? `宽高比 ${unitRatio(ratio)} 超出允许范围 ${aspectRangeText(range)}` : null;
+}
+
+function sizeTotalProblem(range: PixelRange, width: number, height: number): string | null {
+  const total = width * height;
+  if (range.min_total_pixels !== null && total < range.min_total_pixels) return `总像素 ${total} 低于下限 ${range.min_total_pixels}`;
+  if (range.max_total_pixels !== null && total > range.max_total_pixels) return `总像素 ${total} 超过上限 ${range.max_total_pixels}`;
+  return null;
+}
+
+export function customSizeProblem(range: PixelRange | null, width: number | null, height: number | null): string | null {
+  if (range === null) return "该模型不支持自定义尺寸";
+  const positive = positiveSizeProblem(width, height);
+  if (positive !== null) return positive;
+  const w = width as number;
+  const h = height as number;
+  return sizeStepProblem(range, w, h)
+    ?? sizeEdgeProblem(range, w, h)
+    ?? sizeAspectProblem(range, w, h)
+    ?? sizeTotalProblem(range, w, h);
+}
+
+function unsupportedRatioRange(rule: SizeRule, spec: SizeSpec): string | null {
+  const value = ratioValue(spec.ratio);
+  // 只有宽高比本身越界才报范围；分辨率档不认识、或没有 custom 范围的模型仍按「不在尺寸表内」。
+  return spec.tier !== null && spec.tier in rule.tiers && value !== null && !withinRatioRange(rule, value) ? ratioRangeText(rule) : null;
+}
+
+/**
+ * 任务尺寸不可运行时的具体原因（任务视图标红、悬停与提交前拦截共用）：
+ * 自定义像素给出哪一项约束没过；分辨率档给出宽高比越界范围或「不在尺寸表内」。
+ */
+export function unsupportedSizeText(rule: SizeRule, spec: SizeSpec): string {
+  if (spec.tier === null) {
+    const problem = customSizeProblem(rule.custom, spec.width, spec.height);
+    const size = `${spec.width ?? "?"}×${spec.height ?? "?"}`;
+    return problem !== null ? `自定义尺寸 ${size}：${problem}` : `自定义尺寸 ${size} 超出模型范围`;
+  }
+  const range = unsupportedRatioRange(rule, spec);
+  return range !== null ? `宽高比 ${spec.ratio} 超出模型范围 ${range}` : `生成尺寸 ${spec.tier} · ${spec.ratio} 不在模型尺寸表内`;
 }
 
 /** 目标比例 value 下贴近档基准面积与 custom 边长/总像素边界的候选基准面积（去重）。 */

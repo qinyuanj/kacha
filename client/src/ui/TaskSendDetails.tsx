@@ -8,7 +8,10 @@ import type { BoardChange } from "../core/edit";
 import {
   defaultOptimizePromptMode,
   effectiveOutputOptions,
+  GPT_IMAGE_COMPLEXITIES,
+  GPT_IMAGE_QUALITIES,
   isFlashShape,
+  isGptImageShape,
   isSeedreamShape,
   supportedOptimizePromptModes,
   supportsWatermarkParam,
@@ -23,6 +26,8 @@ import {
 import {
   activePromptToggles,
   areActivePromptTogglesOff,
+  GPT_IMAGE_COMPLEXITY_LABELS,
+  GPT_IMAGE_QUALITY_LABELS,
   hasCustomDebugOptions,
   optimizePromptOptionLabel,
   rawPromptOptionsFor,
@@ -37,61 +42,157 @@ interface RequestParamsProps {
   apply: (change: BoardChange) => void;
 }
 
-/** 主面板白话模型参数：按模型实际能力露出保存格式（PNG / JPEG）、AI 水印与提示词润色（仅多档可选模型显示）。 */
+type ResolvedOutputOptions = ReturnType<typeof effectiveOutputOptions>;
+type ApplyBoardChange = (change: BoardChange) => void;
+
+function showsRequestParams(model: ModelCapability | undefined): model is ModelCapability {
+  return Boolean(model) && !isVideoModel(model) && (isGptImageShape(model) || supportsWatermarkParam(model));
+}
+
+function chosenOptimizeMode(node: TaskNode, modes: readonly OptimizePromptMode[], defaultMode: OptimizePromptMode): OptimizePromptMode {
+  const selected = node.optimize_prompt_mode;
+  if (selected && modes.includes(selected)) return selected;
+  return defaultMode;
+}
+
+interface OptimizeField { modes: readonly OptimizePromptMode[]; defaultMode: OptimizePromptMode; value: OptimizePromptMode }
+
+function optimizeFieldOf(node: TaskNode, model: ModelCapability): OptimizeField | null {
+  const modes = supportedOptimizePromptModes(model);
+  const defaultMode = defaultOptimizePromptMode(model);
+  if (modes.length <= 1 || !defaultMode) return null;
+  return { modes, defaultMode, value: chosenOptimizeMode(node, modes, defaultMode) };
+}
+
+function GptParamsFields(input: {
+  nodeId: string;
+  output: ResolvedOutputOptions;
+  locked: boolean;
+  apply: ApplyBoardChange;
+  updateOutput(patch: Partial<ResolvedOutputOptions>): void;
+}) {
+  const { nodeId, output, locked, apply, updateOutput } = input;
+  return (
+    <>
+      <label className="send-inline-field">
+        <span className="field-label wide">保存格式</span>
+        <select
+          aria-label="保存格式"
+          value={output.output_format}
+          disabled={locked}
+          onChange={(e) => updateOutput({ output_format: e.target.value as "png" | "jpeg" | "webp" })}
+        >
+          <option value="png">PNG</option>
+          <option value="jpeg">JPEG</option>
+          <option value="webp">WebP</option>
+        </select>
+      </label>
+      <label className="send-inline-field">
+        <span className="field-label wide">质量</span>
+        <select
+          aria-label="质量"
+          value={output.quality ?? "auto"}
+          disabled={locked}
+          onChange={(e) => apply({ kind: "setImageQuality", taskId: nodeId, quality: e.target.value as (typeof GPT_IMAGE_QUALITIES)[number] })}
+        >
+          {GPT_IMAGE_QUALITIES.map((quality) => <option key={quality} value={quality}>{GPT_IMAGE_QUALITY_LABELS[quality]}</option>)}
+        </select>
+      </label>
+      <label className="send-inline-field">
+        <span className="field-label wide">复杂度</span>
+        <select
+          aria-label="复杂度"
+          value={output.complexity ?? "high"}
+          disabled={locked}
+          onChange={(e) => apply({ kind: "setImageComplexity", taskId: nodeId, complexity: e.target.value as (typeof GPT_IMAGE_COMPLEXITIES)[number] })}
+        >
+          {GPT_IMAGE_COMPLEXITIES.map((complexity) => <option key={complexity} value={complexity}>{GPT_IMAGE_COMPLEXITY_LABELS[complexity]}</option>)}
+        </select>
+      </label>
+    </>
+  );
+}
+
+function LegacyImageParams(input: {
+  seedream: boolean;
+  output: ResolvedOutputOptions;
+  locked: boolean;
+  updateOutput(patch: Partial<ResolvedOutputOptions>): void;
+}) {
+  const { seedream, output, locked, updateOutput } = input;
+  return (
+    <>
+      {seedream && (
+        <label className="send-inline-field">
+          <span className="field-label wide">保存格式</span>
+          <select
+            aria-label="保存格式"
+            value={output.output_format}
+            disabled={locked}
+            onChange={(e) => updateOutput({ output_format: e.target.value as "png" | "jpeg" })}
+          >
+            <option value="png">PNG</option>
+            <option value="jpeg">JPEG</option>
+          </select>
+        </label>
+      )}
+      <label className="send-checkbox-inline">
+        <input
+          type="checkbox"
+          checked={output.watermark}
+          disabled={locked}
+          onChange={(e) => updateOutput({ watermark: e.target.checked })}
+        />
+        AI 水印
+      </label>
+    </>
+  );
+}
+
+function OptimizePromptField(input: {
+  nodeId: string;
+  field: OptimizeField;
+  locked: boolean;
+  apply: ApplyBoardChange;
+}) {
+  const { nodeId, field, locked, apply } = input;
+  return (
+    <div className="field">
+      <span className="field-label wide">提示词润色</span>
+      <select
+        aria-label="提示词润色"
+        value={field.value}
+        disabled={locked}
+        onChange={(e) => apply({ kind: "setOptimizePromptMode", taskId: nodeId, mode: e.target.value as OptimizePromptMode })}
+      >
+        {field.modes.map((mode) => (
+          <option key={mode} value={mode}>
+            {optimizePromptOptionLabel(mode, field.defaultMode)}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+/** 主面板白话模型参数：GPT Image 2.6 显示保存格式（PNG/JPEG/WebP）、质量与复杂度；其它模型沿用保存格式、AI 水印与提示词润色。 */
 export function TaskRequestParams({ node, model, locked, apply }: RequestParamsProps) {
-  if (!model || isVideoModel(model) || !supportsWatermarkParam(model)) return null;
+  const gpt = isGptImageShape(model);
+  if (!showsRequestParams(model)) return null;
   const output = effectiveOutputOptions(model, node.output_options);
   const seedream = isSeedreamShape(model);
-  const optModes = supportedOptimizePromptModes(model);
-  const defaultOpt = defaultOptimizePromptMode(model);
-  const optimizeMode = node.optimize_prompt_mode && optModes.includes(node.optimize_prompt_mode) ? node.optimize_prompt_mode : defaultOpt;
-  const updateOutput = (patch: Partial<typeof output>) =>
+  const optimizeField = optimizeFieldOf(node, model);
+  const updateOutput = (patch: Partial<ResolvedOutputOptions>) =>
     apply({ kind: "setOutputOptions", taskId: node.id, options: { ...output, ...patch } });
 
   return (
     <div className="send-params nodrag">
       <div className="field">
-        {seedream && (
-          <label className="send-inline-field">
-            <span className="field-label wide">保存格式</span>
-            <select
-              aria-label="保存格式"
-              value={output.output_format}
-              disabled={locked}
-              onChange={(e) => updateOutput({ output_format: e.target.value as "png" | "jpeg" })}
-            >
-              <option value="png">PNG</option>
-              <option value="jpeg">JPEG</option>
-            </select>
-          </label>
-        )}
-        <label className="send-checkbox-inline">
-          <input
-            type="checkbox"
-            checked={output.watermark}
-            disabled={locked}
-            onChange={(e) => updateOutput({ watermark: e.target.checked })}
-          />
-          AI 水印
-        </label>
+        {gpt
+          ? <GptParamsFields nodeId={node.id} output={output} locked={locked} apply={apply} updateOutput={updateOutput} />
+          : <LegacyImageParams seedream={seedream} output={output} locked={locked} updateOutput={updateOutput} />}
       </div>
-      {optModes.length > 1 && defaultOpt && optimizeMode && (
-        <div className="field">
-          <span className="field-label wide">提示词润色</span>
-          <select
-            aria-label="提示词润色"
-            value={optimizeMode}
-            disabled={locked}
-            onChange={(e) => apply({ kind: "setOptimizePromptMode", taskId: node.id, mode: e.target.value as OptimizePromptMode })}
-          >
-            {optModes.map((mode) => (
-              <option key={mode} value={mode}>
-                {optimizePromptOptionLabel(mode, defaultOpt)}
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
+      {optimizeField && <OptimizePromptField nodeId={node.id} field={optimizeField} locked={locked} apply={apply} />}
     </div>
   );
 }
