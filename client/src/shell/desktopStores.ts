@@ -80,7 +80,19 @@ export function desktopFileStore(local: DesktopLocalBridge): FileStore {
   };
 }
 
-const readText = (read: () => Promise<string>) => localRun(async () => (await read()) || null);
+/**
+ * 只有文件缺失映射为 null；已存在的零字节文件必须原样返回 ""（由 parseSettings 判为损坏并保留原文件），
+ * 其它 I/O 错误继续抛出交给上层呈现为 unreadable。
+ */
+const readText = (read: () => Promise<string | null>) => localRun(async () => {
+  try {
+    const text = await read();
+    return text === null ? null : text;
+  } catch (e) {
+    if (toLocalPortError(e).kind === "missing") return null;
+    throw e;
+  }
+});
 const writeText = (write: () => Promise<DesktopOutcome>) => localRun(async () => checked(await write()));
 
 export function desktopMetaStore(local: DesktopLocalBridge): MetaStore {

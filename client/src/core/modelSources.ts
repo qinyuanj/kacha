@@ -234,8 +234,10 @@ export interface SourceRouteTarget {
   apiKey: string;
   sources?: readonly ModelSource[];
   sourceKeys?: Readonly<Record<string, boolean>>;
+  /** 提交时冻结的各来源不透明凭据修订标识；Go 在派发/下载时据此拒绝同址换钥后的旧任务。 */
+  sourceCredentials?: Readonly<Record<string, string>>;
   /** 提交时冻结的各来源状态（含同址发现/缓存、密钥布尔值与协议）；未经发现或缓存命中不得提交。 */
-  sourceStates?: Readonly<Record<string, { source: ModelSource; keyConfigured: boolean; discovery: { source: "live" | "cached" | "none"; ids?: readonly string[]; failed?: boolean } }>>;
+  sourceStates?: Readonly<Record<string, { source: ModelSource; keyConfigured: boolean; credentialRevision?: string; discovery: { source: "live" | "cached" | "none"; ids?: readonly string[]; failed?: boolean } }>>;
 }
 
 export interface SourceRoute {
@@ -243,11 +245,18 @@ export interface SourceRoute {
   baseUrl: string;
   apiKey: string;
   managedCredential: boolean;
+  /** 托管来源冻结的凭据修订；旧测试/旧接口无此字段时省略。 */
+  credentialRevision?: string;
 }
 
 export type SourceRouteErrorCode = "redacted_base_url" | "invalid_model" | "source_missing" | "source_key_missing" | "address_changed" | "legacy_source_missing" | "protocol_incompatible";
 
 export type SourceRouteResult = { ok: true; route: SourceRoute } | { ok: false; reason: string; code?: SourceRouteErrorCode };
+
+/** 来源索引只读自有键：`constructor` 等合法前缀不能命中原型链。 */
+export function ownRecordValue<T>(record: Readonly<Record<string, T>> | undefined, key: string): T | undefined {
+  return record !== undefined && Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
 
 function resolveConfiguredSourceRoute(
   prefix: string,
@@ -255,6 +264,8 @@ function resolveConfiguredSourceRoute(
   sources: readonly ModelSource[],
   sourceKeys?: Readonly<Record<string, boolean>>,
   requestShape?: string,
+  sourceCredentials?: Readonly<Record<string, string>>,
+  sourceStates?: SourceRouteTarget["sourceStates"],
 ): SourceRouteResult {
   const source = sources.find((item) => item.prefix === prefix);
   if (!source) return { ok: false, reason: `模型来源 ${prefix} 已不存在`, code: "source_missing" };
@@ -262,11 +273,12 @@ function resolveConfiguredSourceRoute(
   if (expectedBase !== null && expectedBase !== currentBase) {
     return { ok: false, reason: `模型来源 ${prefix} 的地址已变更，不再匹配原任务固化的来源地址`, code: "address_changed" };
   }
-  if (sourceKeys && sourceKeys[prefix] !== true) return { ok: false, reason: `模型来源 ${prefix} 未配置 API 密钥`, code: "source_key_missing" };
+  if (sourceKeys && ownRecordValue(sourceKeys, prefix) !== true) return { ok: false, reason: `模型来源 ${prefix} 未配置 API 密钥`, code: "source_key_missing" };
   if (requestShape !== undefined && !supportsRequestShape(source, requestShape)) {
     return { ok: false, reason: `来源 ${prefix} 的协议不支持该模型请求形态`, code: "protocol_incompatible" };
   }
-  return { ok: true, route: { prefix, baseUrl: source.base_url, apiKey: "", managedCredential: true } };
+  const credentialRevision = ownRecordValue(sourceCredentials, prefix) ?? ownRecordValue(sourceStates, prefix)?.credentialRevision ?? "";
+  return { ok: true, route: { prefix, baseUrl: source.base_url, apiKey: "", managedCredential: true, ...(credentialRevision ? { credentialRevision } : {}) } };
 }
 
 function resolveLegacySourceRoute(target: SourceRouteTarget, prefix: string, expectedBase: string | null): SourceRouteResult {
@@ -307,7 +319,7 @@ export function resolveSourceRoute(
   const prefix = remote?.source_prefix ?? modelPrefix;
   const expectedBase = remote?.base_url ? normalizeSourceBaseUrl(remote.base_url) : null;
   return target.sources
-    ? resolveConfiguredSourceRoute(prefix, expectedBase, target.sources, options.requireKey === false ? undefined : target.sourceKeys, options.requestShape)
+    ? resolveConfiguredSourceRoute(prefix, expectedBase, target.sources, options.requireKey === false ? undefined : target.sourceKeys, options.requestShape, target.sourceCredentials, target.sourceStates)
     : resolveLegacySourceRoute(target, prefix, expectedBase);
 }
 
@@ -318,6 +330,6 @@ export function resolveSourceRoute(
 export function resumeNeedsSourceKey(target: SourceRouteTarget, modelId: string, remote: SourceRouteRemote, hasGlobalApiKey: boolean): boolean {
   const resolved = resolveSourceRoute(target, modelId, remote, { requireKey: false });
   if (!resolved.ok) return false;
-  if (target.sources) return target.sourceKeys !== undefined && target.sourceKeys[resolved.route.prefix] !== true;
+  if (target.sources) return target.sourceKeys !== undefined && ownRecordValue(target.sourceKeys, resolved.route.prefix) !== true;
   return !hasGlobalApiKey;
 }

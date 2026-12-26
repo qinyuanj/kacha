@@ -36,6 +36,20 @@ var (
 
 	hostnameOnce   sync.Once
 	cachedHostname string
+
+	endpointURLPattern       = regexp.MustCompile(`(?i)https?://[^\s"'<>，。；）)]+`)
+	endpointLookupPattern    = regexp.MustCompile(`(?i)\blookup\s+[^\s:"'<>，。；）)]+`)
+	endpointHostPortPattern  = regexp.MustCompile(`(?i)\b[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*:\d{1,5}(?:/[^\s"'<>，。；）)]*)?`)
+	endpointIPv6Pattern      = regexp.MustCompile(`\[[0-9a-fA-F:]+\](?::\d{1,5})?(?:/[^\s"'<>，。；）)]*)?`)
+	endpointHostPattern      = regexp.MustCompile(`(?i)\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?:/[^\s"'<>，。；）)]*)?`)
+	endpointIPv4Pattern      = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?(?:/[^\s"'<>，。；）)]*)?`)
+	endpointLocalhostPattern = regexp.MustCompile(`(?i)\blocalhost(?::\d{1,5})?(?:/[^\s"'<>，。；）)]*)?`)
+
+	ignoredFileExtensions = map[string]bool{
+		"json": true, "jsonl": true, "png": true, "jpg": true, "jpeg": true, "webp": true,
+		"mp4": true, "mov": true, "webm": true, "zip": true, "txt": true, "log": true,
+		"bak": true, "tmp": true, "protected": true, "ugcpack": true, "ugcboard": true,
+	}
 )
 
 func localHostname() string {
@@ -111,6 +125,22 @@ func redactText(text string, secrets []string) string {
 		}
 	}
 	text = redaction.Redact(text)
+	// Defense in depth for legacy raw transport errors: diagnostics must not
+	// carry source base URLs, hosts or request paths.
+	text = endpointURLPattern.ReplaceAllString(text, redacted)
+	text = endpointLookupPattern.ReplaceAllString(text, "lookup "+redacted)
+	text = endpointHostPortPattern.ReplaceAllString(text, redacted)
+	text = endpointIPv6Pattern.ReplaceAllString(text, redacted)
+	text = endpointIPv4Pattern.ReplaceAllString(text, redacted)
+	text = endpointLocalhostPattern.ReplaceAllString(text, redacted)
+	text = endpointHostPattern.ReplaceAllStringFunc(text, func(m string) string {
+		if !strings.Contains(m, "/") {
+			if dot := strings.LastIndexByte(m, '.'); dot >= 0 && ignoredFileExtensions[strings.ToLower(m[dot+1:])] {
+				return m
+			}
+		}
+		return redacted
+	})
 	return truncate(text, maxFieldBytes)
 }
 

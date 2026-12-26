@@ -90,7 +90,11 @@ describe("多来源每个任务独立路由", () => {
     expect(team.url).toBe("https://team.example/v1/images/generations");
     expect(openai.init.headers.Authorization).toBeUndefined();
     expect(team.init.headers.Authorization).toBeUndefined();
-    expect(openai.init.source).toEqual({ prefix: "openai", baseUrl: "https://api.openai.com/v1" });
+    expect(openai.init.source).toEqual({
+      prefix: "openai",
+      baseUrl: "https://api.openai.com/v1",
+      expectedBaseUrl: "https://api.openai.com/v1",
+    });
     expect(JSON.parse(openai.init.body!).model).toBe("gpt-image-2.6-sunburst");
     expect(JSON.parse(team.init.body!).model).toBe("gpt-image-2.6-sunburst");
     const results = h.board().nodes.filter((n) => n.type === "result");
@@ -103,11 +107,18 @@ describe("多来源每个任务独立路由", () => {
   });
 
   it("提交时冻结来源配置：排队后改 base_url 不影响正在排队的任务", async () => {
-    const h = makeHarness(boardWith([OPENAI]));
+    const h = makeHarness(boardWith([OPENAI]), { sourceCredentials: { lzxsvn: "rev-team-1", openai: "rev-openai-1" } });
     await h.runner.submit(h.target, h.board(), ["t1"], { t1: 1 });
     h.target.sources![1].base_url = "https://changed.invalid/v1";
+    h.target.sourceCredentials!.openai = "rev-openai-2";
     await vi.waitFor(() => expect(h.calls).toHaveLength(1), { timeout: 2000 });
     expect(h.calls[0].url).toBe("https://api.openai.com/v1/images/generations");
+    expect(h.calls[0].init.source).toEqual({
+      prefix: "openai",
+      baseUrl: "https://api.openai.com/v1",
+      expectedBaseUrl: "https://api.openai.com/v1",
+      expectedCredentialRevision: "rev-openai-1",
+    });
   });
 
   it("来源缺失或未配密钥明确失败，绝不落到 legacy/团队网关", async () => {
@@ -204,6 +215,57 @@ describe("付费提交统一核验当前来源、同址缓存及协议", () => {
     expect(h.calls).toHaveLength(1);
     expect(h.files.size).toBe(originalFiles);
     expect(h.board().nodes.filter((n) => n.type === "result")).toHaveLength(1);
+  });
+
+  it("ADR 0005：模型仍可被发现但已下架（tier=null）时，首次运行、重新生成与生成变体均拒绝写任务目录及发请求", async () => {
+    const h = makeHarness(boardWith([OPENAI]));
+    expect(await h.runner.submit(h.target, h.board(), ["t1"], { t1: 1 })).toEqual([]);
+    await vi.waitFor(() => expect(h.board().nodes.some((n) => n.type === "result")).toBe(true), { timeout: 2000 });
+    const result = h.board().nodes.find((n) => n.type === "result")!;
+    const originalFiles = h.files.size;
+
+    const unshelvedTable = {
+      ...BUILTIN_TABLE,
+      models: BUILTIN_TABLE.models.map((m) => (m.model_id === "gpt-image-2.6-sunburst" ? { ...m, tier: null } : m)),
+    };
+    const unshelvedTarget: RunTarget = { ...h.target, table: unshelvedTable };
+
+    // 1) 首次提交被拦，不写新任务目录、不发请求
+    const submitProblems = await h.runner.submit(unshelvedTarget, h.board(), ["t1"], { t1: 1 });
+    expect(submitProblems).toHaveLength(1);
+    expect(submitProblems[0]).toContain("未上架");
+    expect(h.calls).toHaveLength(1);
+    expect(h.files.size).toBe(originalFiles);
+
+    // 2) 重新生成被拦，不写新任务目录、不发请求
+    const regenProblem = await h.runner.regenerate(unshelvedTarget, h.board(), "t1");
+    expect(regenProblem).toContain("未上架");
+    expect(h.calls).toHaveLength(1);
+    expect(h.files.size).toBe(originalFiles);
+
+    // 3) 生成变体被拦，不写新任务目录、不发请求
+    const variantProblem = await h.runner.regenerate(unshelvedTarget, h.board(), "t1", {
+      kind: "variant",
+      fromTaskId: result.type === "result" ? result.task_id : "",
+    });
+    expect(variantProblem).toContain("未上架");
+    expect(h.calls).toHaveLength(1);
+    expect(h.files.size).toBe(originalFiles);
+  });
+
+  it("合法前缀 constructor 缺失时只读自有键：不把 Object.prototype.constructor 当已配置来源", async () => {
+    const ctorModel = "constructor/gpt-image-2.6-sunburst";
+    const ctorBoard = boardWith([ctorModel]);
+    const view = taskView(ctorBoard, BUILTIN_TABLE, "t1", facts(sourcesState()))!;
+    expect(view.reasons.some((r) => r.kind === "sourceMissing" && r.text.includes("constructor"))).toBe(true);
+    expect(view.model).toEqual({ state: "notFromGateway", label: "GPT Image 2.6 Sunburst · constructor（来源不可用）" });
+
+    const h = makeHarness(ctorBoard);
+    const problems = await h.runner.submit(h.target, h.board(), ["t1"], { t1: 1 });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain("模型来源 constructor 已不存在");
+    expect(h.calls).toEqual([]);
+    expect(h.files.size).toBe(0);
   });
 });
 

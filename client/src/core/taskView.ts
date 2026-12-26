@@ -11,8 +11,8 @@ import { MAX_REGIONS } from "./overlay";
 import { effectiveRegionRender, expandImageEdges, type PortSlot } from "./region";
 import { planSend, promptLanguage, referenceProblemsOf, resolvePromptOptions, type ReferenceProblems, type SendPlan } from "./sendPlan";
 import { availableModels, modelAvailabilityIssue, type Discovery, type SourceState } from "./settings";
-import { sourcePrefixOf, supportsRequestShape } from "./modelSources";
-import { isAutoRatio, ratioRangeText, ratioValue, resolveSize, sizeTiersOf, withinRatioRange, type SizeSpec } from "./size";
+import { ownRecordValue, sourcePrefixOf, supportsRequestShape } from "./modelSources";
+import { isAutoRatio, resolveSize, sizeTiersOf, unsupportedSizeText, type SizeSpec } from "./size";
 
 /** 不可运行原因的种类（封闭）。 */
 export type ReasonKind =
@@ -101,6 +101,11 @@ const NOT_READY: ReadonlySet<ReasonKind> = new Set(["positiveMissing", "positive
 
 const reason = (kind: ReasonKind, text: string): UnrunnableReason => ({ kind, category: NOT_READY.has(kind) ? "notReady" : "error", text });
 
+/** ADR 0005：上架由能力表 tier 决定；节点视图、首次提交、重新生成与生成变体共用这一判断与文案。 */
+export function unshelvedModelReason(model: Pick<ModelCapability, "tier" | "display_name">): UnrunnableReason | null {
+  return model.tier === null ? reason("modelUnshelved", `模型 ${model.display_name} 未上架`) : null;
+}
+
 /**
  * 提交前必须拦下的输入问题（#154）：与任务视图共用同一份判断与文案。
  * 界面标红说「参考图 4 张超出模型上限 3 张」，提交时也得说同一句话并真的不发请求；
@@ -110,8 +115,9 @@ export function submissionBlockers(board: Board, table: CapabilityTable, taskId:
   const task = findTask(board, taskId);
   const model = task ? findModel(table, task.model) : undefined;
   if (!task || !model) return [];
+  const unshelved = unshelvedModelReason(model);
   const refs = imageRefProblems(board, table, taskId);
-  return dedupe([...modelReasons(board, model, task), ...refs.issues.map((text) => reason("referenceOutOfRange", text))]);
+  return dedupe([...(unshelved ? [unshelved] : []), ...modelReasons(board, model, task), ...refs.issues.map((text) => reason("referenceOutOfRange", text))]);
 }
 
 export function taskView(board: Board, table: CapabilityTable, taskId: string, facts: TaskFacts): TaskView | null {
@@ -409,7 +415,8 @@ function promptReasons(board: Board, taskId: string): UnrunnableReason[] {
 /** 模型能不能用：上架、网关是否提供（已发现模型列表时）、请求形态是否已接入。 */
 function availabilityReasons(table: CapabilityTable, discovery: Discovery, model: ModelCapability): UnrunnableReason[] {
   const out: UnrunnableReason[] = [];
-  if (model.tier === null) out.push(reason("modelUnshelved", `模型 ${model.display_name} 未上架`));
+  const unshelved = unshelvedModelReason(model);
+  if (unshelved) out.push(unshelved);
   const unavailable = modelAvailabilityIssue(table, discovery, model.model_id);
   if (unavailable) out.push(reason("modelNotFromGateway", unavailable));
   if (!isRequestShapeImplemented(model) && !videoProtocols.has(model.request_shape)) {
@@ -445,9 +452,10 @@ export function sourceStateReasons(prefix: string, model: ModelCapability, state
 /** 多来源任务：只读任务所选来源的密钥 / 发现 / 协议事实，问题按来源给出，绝不自动换源。 */
 function sourceAvailabilityReasons(task: TaskNode, model: ModelCapability, sources: Readonly<Record<string, SourceState>>): UnrunnableReason[] {
   const out: UnrunnableReason[] = [];
-  if (model.tier === null) out.push(reason("modelUnshelved", `模型 ${model.display_name} 未上架`));
+  const unshelved = unshelvedModelReason(model);
+  if (unshelved) out.push(unshelved);
   const prefix = sourcePrefixOf(task.model);
-  const state = sources[prefix];
+  const state = ownRecordValue(sources, prefix);
   if (!state) out.push(reason("sourceMissing", `模型来源 ${prefix} 已不存在`));
   else out.push(...sourceStateReasons(prefix, model, state));
   if (!isRequestShapeImplemented(model) && !videoProtocols.has(model.request_shape)) {
@@ -486,7 +494,7 @@ function sourcedModelLabel(sources: Readonly<Record<string, SourceState>>, model
   if (isRetiredModel(modelId)) return { state: "unknown", label: `Lite（已停用，请切换到 Flash）· ${prefix}` };
   if (!model) return { state: "unknown", label: `${modelId}（未知模型）` };
   if (model.tier === null) return { state: "unshelved", label: `${model.display_name} · ${prefix}（未上架）` };
-  const unavailable = sourceUnavailableLabel(model, prefix, sources[prefix]);
+  const unavailable = sourceUnavailableLabel(model, prefix, ownRecordValue(sources, prefix));
   return unavailable === null
     ? { state: "ok", label: `${model.display_name} · ${prefix}` }
     : { state: "notFromGateway", label: unavailable };
@@ -552,15 +560,4 @@ function generationSizeReasons(model: ModelCapability, task: TaskNode, rule: Siz
     return [reason("sizeUnsupported", unsupportedSizeText(rule, task.size_spec))];
   }
   return [];
-}
-
-function unsupportedSizeText(rule: SizeRule, s: SizeSpec): string {
-  const range = unsupportedRatioRange(rule, s);
-  return s.tier === null ? `自定义尺寸 ${s.width}×${s.height} 超出模型范围` : range !== null ? `宽高比 ${s.ratio} 超出模型范围 ${range}` : `生成尺寸 ${s.tier} · ${s.ratio} 不在模型尺寸表内`;
-}
-
-function unsupportedRatioRange(rule: SizeRule, s: SizeSpec): string | null {
-  const value = ratioValue(s.ratio);
-  // 只有宽高比本身越界才报范围；分辨率档不认识、或没有 custom 范围的模型仍按「不在尺寸表内」。
-  return s.tier !== null && s.tier in rule.tiers && value !== null && !withinRatioRange(rule, value) ? ratioRangeText(rule) : null;
 }

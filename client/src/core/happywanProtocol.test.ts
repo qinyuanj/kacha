@@ -213,6 +213,7 @@ describe("HappyWan 请求构造与真实夹具回放（#287 AC1 / AC2）", () =>
     expect(done).toEqual({
       status: "succeeded",
       videoUrl: "http://lzxsvn:3001/v1/videos/task_redacted_t2v_01/content",
+      requiresSourceAuth: true,
       downloadHeaders: { Authorization: "Bearer sk-live-secret-999" },
       meta: { durationSec: 2, resolution: "832x480" },
       requestId: "202612120552485575205008268d9d6aJAmGRXf",
@@ -245,6 +246,7 @@ describe("HappyWan 请求构造与真实夹具回放（#287 AC1 / AC2）", () =>
     expect(done).toEqual({
       status: "succeeded",
       videoUrl: "http://lzxsvn:3001/v1/videos/video_happywan_prime_redacted_01/content",
+      requiresSourceAuth: true,
       downloadHeaders: { Authorization: "Bearer sk-live-secret-999" },
       meta: { durationSec: 2, resolution: "480x832" },
       requestId: null,
@@ -265,6 +267,7 @@ describe("HappyWan 请求构造与真实夹具回放（#287 AC1 / AC2）", () =>
     expect(done).toEqual({
       status: "succeeded",
       videoUrl: "https://example.invalid/direct.mp4?Expires=1",
+      requiresSourceAuth: false,
       meta: { durationSec: 5 },
       requestId: "req-test",
     });
@@ -451,5 +454,122 @@ describe("HappyWan 请求构造与真实夹具回放（#287 AC1 / AC2）", () =>
       executeVideoJob(depsSpoofed, { job, model, userRoot: "/root", baseUrl: "https://byok.example/v1", apiKey: "sk-user", sourcePrefix: "lzxsvn" }),
     ).rejects.toMatchObject({ category: "server", status: 503 });
     expect(callsSpoofed).toBe(1);
+  });
+
+  it("BYOK HappyWan：同站点不同路径的签名直链保留匿名下载，不附带来源鉴权；/content 仍附带来源与冻结校验", async () => {
+    const model = happywanModel("happywan");
+    const makeJob = (taskId: string): WrittenJob => ({
+      taskNodeId: "t-byok-hw",
+      taskId,
+      relDir: `2026-12-26/${taskId}`,
+      plan: {
+        taskId,
+        submittedAt: new Date("2026-12-26T08:00:00Z"),
+        model: "byok/happywan",
+        prompt: "海边风车",
+        negativePrompt: "",
+        send: {
+          workflow: "text_to_image",
+          text: "海边风车",
+          nativeNegativePrompt: null,
+          negativeInlined: false,
+          referenceCount: 0,
+          referenceProblems: { issues: [], warnings: [], unreferenced: [] },
+        },
+        sizeSpec: { tier: "480P", ratio: "auto", width: null, height: null },
+        size: { width: 832, height: 480 },
+        layerDecomposition: false,
+        transparentBackground: false,
+        video: { mode: "keyframe", resolution: "480P", aspect_ratio: "auto", duration: 2, audio: false },
+        capabilityFormatVersion: 1,
+        capabilityTableSha256: "sha-hw",
+        references: [],
+      },
+      input: {
+        model,
+        text: "海边风车",
+        nativeNegativePrompt: null,
+        size: { width: 832, height: 480 },
+        references: [],
+        layerDecomposition: false,
+        transparentBackground: false,
+      },
+      record: {
+        submitted_at: "2026-12-26T08:00:00.000Z",
+        model: "byok/happywan",
+        prompt: "海边风车",
+        negative_prompt: "",
+        size_spec: { tier: "480P", ratio: "auto", width: null, height: null },
+        size: { width: 832, height: 480 },
+        layer_decomposition: false,
+        transparent_background: false,
+        references: [],
+      },
+    });
+
+    const runCase = async (taskId: string, pollBody: Record<string, unknown>) => {
+      const files = new Map<string, Uint8Array>();
+      const downloads: DownloadToFileRequest[] = [];
+      const deps: RunDeps = {
+        readFile: async (p) => {
+          const hit = files.get(p);
+          if (!hit) throw Object.assign(new Error("missing"), { kind: "missing" });
+          return hit;
+        },
+        writeNewFile: async (p, b) => { files.set(p, b); },
+        isFile: async (p) => files.has(p),
+        fetch: async (_url, init) => (
+          init.method === "POST"
+            ? jsonResponse(200, { id: "hw_byok_01", status: "queued" })
+            : jsonResponse(200, pollBody)
+        ),
+        downloadToFile: async (req) => {
+          downloads.push(req);
+          files.set(req.targetPath, new Uint8Array([0x00, 0x00, 0x00, 0x18]));
+          return { bytes: 4, format: "mp4", status: 200 };
+        },
+        extractVideoPoster: async () => ({ posterBytes: new Uint8Array([0xff, 0xd8, 0xff]), durationSec: 2, resolution: "832x480" }),
+        now: () => new Date("2026-12-26T08:00:00Z"),
+        schedule: (_ms, fn) => { queueMicrotask(fn); return () => undefined; },
+        videoPollPolicy: { initialIntervalMs: 1, maxIntervalMs: 2, transientBackoffMs: [1], maxWaitMs: 10_000 },
+      };
+      await executeVideoJob(deps, {
+        job: makeJob(taskId),
+        model,
+        userRoot: "/root",
+        baseUrl: "https://byok.example/proxy/v1",
+        apiKey: "",
+        sourcePrefix: "byok",
+        managedCredential: true,
+        expectedBaseUrl: "https://byok.example/proxy/v1",
+        expectedCredentialRevision: "rev-byok-1",
+      });
+      return downloads[0];
+    };
+
+    // 1) 同站点不同路径的签名直链：requiresSourceAuth === false → 匿名下载，不传 sourcePrefix / Authorization
+    const signedDirect = await runCase("20261226T080000Z-hwdirect", {
+      status: "completed",
+      seconds: 2,
+      video_url: "https://byok.example/signed-cdn/hw_byok_01.mp4?Expires=1&Signature=abc",
+    });
+    expect(signedDirect.url).toBe("https://byok.example/signed-cdn/hw_byok_01.mp4?Expires=1&Signature=abc");
+    expect(signedDirect.sourcePrefix).toBeUndefined();
+    expect(signedDirect.expectedBaseUrl).toBeUndefined();
+    expect(signedDirect.expectedCredentialRevision).toBeUndefined();
+    expect(signedDirect.headers).toBeUndefined();
+
+    // 2) 带 id 的 /content 下载：requiresSourceAuth === true → 走托管来源并携带冻结校验参数
+    const authedContent = await runCase("20261226T080001Z-hwcontent", {
+      id: "hw_byok_01",
+      status: "completed",
+      seconds: 2,
+      size: "832x480",
+    });
+    expect(authedContent.url).toBe("https://byok.example/proxy/v1/videos/hw_byok_01/content");
+    expect(authedContent.sourcePrefix).toBe("byok");
+    expect(authedContent.expectedBaseUrl).toBe("https://byok.example/proxy/v1");
+    expect(authedContent.expectedCredentialRevision).toBe("rev-byok-1");
+    expect(authedContent.headers).toBeUndefined();
   });
 });

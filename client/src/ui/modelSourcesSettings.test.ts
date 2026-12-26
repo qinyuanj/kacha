@@ -8,6 +8,7 @@ import {
   loadSettings,
   parseModelsCaches,
   parseSettings,
+  probeSourceModels,
   refreshSourceModels,
   saveSettingsForSources,
   serializeModelsCaches,
@@ -92,6 +93,9 @@ describe("多来源设置与模型缓存", () => {
     expect(validateModelSources([BUILTIN, { ...OPENAI, prefix: "lzxsvn" }])).toContain("重复");
     expect(validateModelSources([{ ...BUILTIN, prefix: "renamed" }])).toContain("lzxsvn");
     expect(validateModelSources([BUILTIN, { ...OPENAI, base_url: "http://api.openai.com/v1" }])).toContain("HTTPS");
+    // 内置 lzxsvn 的旧团队网关地址允许明文 HTTP；同一主机名作为 BYOK 来源仍要求 HTTPS。
+    expect(validateModelSources([{ ...BUILTIN, base_url: "http://team-gateway.example:3001" }])).toBeNull();
+    expect(validateModelSources([BUILTIN, { ...OPENAI, base_url: "http://team-gateway.example:3001" }])).toContain("HTTPS");
     expect(validateModelSources([BUILTIN, { ...OPENAI, base_url: "http://192.168.1.20:8000/v1" }])).toBeNull();
     expect(validateModelSources([BUILTIN, { ...OPENAI, base_url: "https://user:pw@example.com/v1" }])).not.toBeNull();
     expect(parseSettings(JSON.stringify({ format_version: 1, model_sources: [{ ...OPENAI, prefix: "lzxsvn" }, { ...OPENAI, prefix: "openai" }, { ...OPENAI, prefix: "openai" }] })).kind).toBe("corrupt");
@@ -254,18 +258,45 @@ describe("多来源设置与模型缓存", () => {
       expect(failed).toEqual({ ok: false, error: message });
     }
 
-    // 旧端口仅改设置（可写）：成功写入序列化文本；写盘失败返回错误。
+    // 旧端口仅改设置（ok 可写）：成功写入序列化文本；写盘失败返回错误。
     let text = "";
     const okWrite = vi.fn(async (value: string) => { text = value; });
     const settingsOnly = await saveSettingsForSources(
       ports({ writeSettings: okWrite }),
-      { fileKind: "corrupt", configured: { lzxsvn: true } },
+      { fileKind: "ok", configured: { lzxsvn: true } },
       DEFAULT_SETTINGS,
       [{ prefix: "blank", action: "replace", key: "" }],
     );
     expect(settingsOnly).toEqual({ ok: true, settingsWritten: true, configured: { lzxsvn: true } });
     expect(okWrite).toHaveBeenCalledOnce();
     expect(parseSettings(text).kind).toBe("ok");
+
+    // corrupt 文件不可覆盖：即使本次改了设置或同时提交密钥，settings.json 写入标志也必须为 false 且不带文本。
+    const corruptLegacyWrite = vi.fn(async () => undefined);
+    const corruptLegacy = await saveSettingsForSources(
+      ports({ writeSettings: corruptLegacyWrite }),
+      { fileKind: "corrupt", configured: { lzxsvn: true } },
+      { ...DEFAULT_SETTINGS, concurrency: 9 },
+      [],
+    );
+    expect(corruptLegacy).toEqual({ ok: true, settingsWritten: false, configured: { lzxsvn: true } });
+    expect(corruptLegacyWrite).not.toHaveBeenCalled();
+
+    const corruptAtomic = vi.fn(async (request: Parameters<NonNullable<SettingsPorts["applySourceSettings"]>>[0]) => ({
+      settingsWritten: request.writeSettings,
+      configured: Object.fromEntries(request.prefixes.map((prefix): [string, boolean] => [prefix, prefix !== "constructor"])),
+    }));
+    const corruptAtomicWrite = vi.fn(async () => undefined);
+    const corruptResult = await saveSettingsForSources(
+      ports({ writeSettings: corruptAtomicWrite, applySourceSettings: corruptAtomic }),
+      { fileKind: "corrupt", configured: { lzxsvn: true } },
+      { ...DEFAULT_SETTINGS, model_sources: [BUILTIN, { ...OPENAI, prefix: "constructor", base_url: "https://constructor.example/v1" }] },
+      [{ prefix: "openai", action: "replace", key: "sk-new" }],
+    );
+    expect(corruptResult).toMatchObject({ ok: true, settingsWritten: false });
+    expect(corruptAtomic).toHaveBeenCalledOnce();
+    expect(corruptAtomic.mock.calls[0][0]).toMatchObject({ writeSettings: false, settingsText: "" });
+    expect(corruptAtomicWrite).not.toHaveBeenCalled();
 
     const failWrite = vi.fn(async () => { throw new Error("read-only"); });
     const writeFailed = await saveSettingsForSources(
@@ -287,5 +318,83 @@ describe("多来源设置与模型缓存", () => {
     );
     expect(noWrite).toEqual({ ok: true, settingsWritten: false, configured: { lzxsvn: true } });
     expect(untouched).not.toHaveBeenCalled();
+  });
+
+  it("constructor 是合法来源前缀：新增、同源清密钥与删除来源都按自有键提交并返回修订", async () => {
+    const CTOR: ModelSource = { prefix: "constructor", base_url: "https://constructor.example/v1", protocol: "openai-compatible" };
+    const base = atomicPorts(serializeSettings(DEFAULT_SETTINGS));
+    const withRevisions: SettingsPorts = {
+      ...base,
+      applySourceSettings: async (request) => {
+        const committed = await base.applySourceSettings!(request);
+        return { ...committed, revisions: Object.fromEntries(request.prefixes.map((prefix): [string, string] => [prefix, `rev-${prefix}`])) };
+      },
+    };
+    const nextWithCtor: Settings = { ...DEFAULT_SETTINGS, model_sources: [BUILTIN, CTOR] };
+    const added = await saveSettingsForSources(withRevisions, { fileKind: "ok", configured: { lzxsvn: true } }, nextWithCtor, [
+      { prefix: "constructor", action: "replace", key: "sk-ctor" },
+    ]);
+    expect(added.ok).toBe(true);
+    if (!added.ok) return;
+    expect(added.settingsWritten).toBe(true);
+    expect(Object.prototype.hasOwnProperty.call(added.configured, "constructor")).toBe(true);
+    expect(added.configured["constructor"]).toBe(true);
+    expect(Object.prototype.hasOwnProperty.call(added.revisions ?? {}, "constructor")).toBe(true);
+    expect(added.revisions?.["constructor"]).toBe("rev-constructor");
+    expect(JSON.parse((await base.readSettings())!).model_sources.map((source: ModelSource) => source.prefix)).toEqual(["lzxsvn", "constructor"]);
+
+    const cleared = await saveSettingsForSources(withRevisions, { fileKind: "ok", configured: { lzxsvn: true, constructor: true } }, nextWithCtor, [
+      { prefix: "constructor", action: "delete" },
+    ]);
+    expect(cleared.ok).toBe(true);
+    if (!cleared.ok) return;
+    expect(Object.prototype.hasOwnProperty.call(cleared.configured, "constructor")).toBe(true);
+    expect(cleared.configured["constructor"]).toBe(false);
+
+    const removed = await saveSettingsForSources(withRevisions, { fileKind: "ok", configured: { lzxsvn: true, constructor: true } }, DEFAULT_SETTINGS, [
+      { prefix: "constructor", action: "delete" },
+    ]);
+    expect(removed.ok).toBe(true);
+    if (!removed.ok) return;
+    expect(Object.prototype.hasOwnProperty.call(removed.configured, "constructor")).toBe(false);
+    expect(JSON.parse((await base.readSettings())!).model_sources.map((source: ModelSource) => source.prefix)).toEqual(["lzxsvn"]);
+  });
+
+  it("测连失败的诊断日志与返回文案脱敏来源地址，同时保留类别、状态码与来源标识", async () => {
+    const SECRET_SOURCE: ModelSource = { prefix: "openai", base_url: "https://secret-relay.example:8443/v1", protocol: "openai-compatible" };
+    const logs: Record<string, unknown>[] = [];
+    const network = await probeSourceModels(ports({
+      log: (_kind, fields) => { logs.push(fields); },
+      fetch: async () => { throw new Error('无法连接网关：Get "https://secret-relay.example:8443/v1/models": dial tcp: connect refused'); },
+    }), SECRET_SOURCE);
+    expect(network.ok).toBe(false);
+    if (!network.ok) {
+      expect(network.message).not.toContain("secret-relay.example");
+      expect(network.message).not.toContain("8443");
+      expect(network.message).toContain("来源地址已脱敏");
+    }
+    expect(logs.at(-1)).toMatchObject({ stage: "list_models", ok: false, source: "openai", category: "network" });
+    expect(String(logs.at(-1)?.message)).not.toContain("secret-relay.example");
+    expect(String(logs.at(-1)?.message)).not.toContain("8443");
+    expect(String(logs.at(-1)?.message)).toContain("来源地址已脱敏");
+
+    const serverLogs: Record<string, unknown>[] = [];
+    const server = await probeSourceModels(ports({
+      log: (_kind, fields) => { serverLogs.push(fields); },
+      fetch: async () => ({
+        status: 503,
+        headers: { get: () => null },
+        text: async () => JSON.stringify({ error: { message: "upstream https://secret-relay.example:8443/v1/models unavailable" } }),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      }),
+    }), SECRET_SOURCE);
+    expect(server.ok).toBe(false);
+    if (!server.ok) {
+      expect(server.message).not.toContain("secret-relay.example");
+      expect(server.message).not.toContain("8443");
+      expect(server.message).toContain("来源地址已脱敏");
+    }
+    expect(serverLogs.at(-1)).toMatchObject({ ok: false, source: "openai", category: "server", status_code: 503 });
+    expect(String(serverLogs.at(-1)?.message)).not.toContain("secret-relay.example");
   });
 });

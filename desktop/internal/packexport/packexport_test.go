@@ -419,3 +419,114 @@ func TestPackExportRejectsMalformedTaskRemoteJSON(t *testing.T) {
 		t.Fatalf("malformed remote.json must not produce a package, stat err = %v", err)
 	}
 }
+
+func TestPackExportScrubsLegacyOutcomeEndpointsInZIPAndPreservesDisk(t *testing.T) {
+	root := t.TempDir()
+	tdDirty := "2026-12-26/20261226T102000Z-dddd0001"
+	tdClean := "2026-12-26/20261226T102500Z-eeee0002"
+	for _, dir := range []string{tdDirty, tdClean} {
+		if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(dir)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rawDirtyOutcome := []byte(`{
+  "outcome": "failed",
+  "label": "网络不可达",
+  "detail": "无法连接网关：Get \"https://private-byok.internal:8443/v1/images/generations\": dial tcp 10.20.30.40:8443: lookup secret-relay.corp: Bearer sk-outcome-secret-123456"
+}
+`)
+	rawCleanOutcome := []byte("{\"outcome\":\"failed\",\"label\":\"网络不可达\",\"detail\":\"来源 \\\"openai\\\" 请求失败：网络不可达\"}\n")
+	write := func(rel string, data []byte) {
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(rel)), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(tdDirty+"/task.json", []byte(`{"task_id":"20261226T102000Z-dddd0001"}`))
+	write(tdDirty+"/outcome.json", rawDirtyOutcome)
+	write(tdClean+"/task.json", []byte(`{"task_id":"20261226T102500Z-eeee0002"}`))
+	write(tdClean+"/outcome.json", rawCleanOutcome)
+
+	spec := Spec{
+		Texts: []TextEntry{
+			{Entry: "manifest.json", Text: `{"pack_format_version":2,"app_version":"1.9.10","boards":["画板/c.ugcboard.json"],"duplicates":{}}`},
+			{Entry: "画板/c.ugcboard.json", Text: `{"format_version":2,"title":"c","nodes":[],"edges":[]}`},
+		},
+		TaskDirs: []string{tdDirty, tdClean},
+	}
+
+	facts, perr := Facts(root, spec)
+	if perr != nil {
+		t.Fatalf("Facts: %v", perr)
+	}
+	factByEntry := map[string]Fact{}
+	for _, f := range facts {
+		factByEntry[f.Entry] = f
+	}
+
+	target := filepath.Join(t.TempDir(), "outcome-scrubbed.ugcpack")
+	if _, perr := Export(root, target, spec, false, nil, nil); perr != nil {
+		t.Fatalf("Export: %v", perr)
+	}
+
+	zr, err := zip.OpenReader(target)
+	if err != nil {
+		t.Fatalf("open zip: %v", err)
+	}
+	defer zr.Close()
+	entries := map[string][]byte{}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatalf("open %s: %v", f.Name, err)
+		}
+		data, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			t.Fatalf("read %s: %v", f.Name, err)
+		}
+		entries[f.Name] = data
+	}
+
+	dirtyPacked := entries[tdDirty+"/outcome.json"]
+	if len(dirtyPacked) == 0 {
+		t.Fatal("missing dirty outcome.json in zip")
+	}
+	for _, leak := range []string{
+		"private-byok.internal",
+		"8443",
+		"/v1/images/generations",
+		"10.20.30.40",
+		"secret-relay.corp",
+		"sk-outcome-secret-123456",
+		"https://",
+	} {
+		if strings.Contains(string(dirtyPacked), leak) {
+			t.Fatalf("导出 ZIP outcome.json 仍泄露 %q: %s", leak, dirtyPacked)
+		}
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(dirtyPacked, &parsed); err != nil {
+		t.Fatalf("scrubbed outcome.json invalid JSON: %v (%s)", err, dirtyPacked)
+	}
+	if parsed["outcome"] != "failed" || parsed["label"] != "网络不可达" {
+		t.Fatalf("scrubbed outcome lost non-sensitive fields: %+v", parsed)
+	}
+
+	dirtyFact := factByEntry[tdDirty+"/outcome.json"]
+	wantSum := fmt.Sprintf("%x", sha256.Sum256(dirtyPacked))
+	if dirtyFact.Size != int64(len(dirtyPacked)) || dirtyFact.Sha256 != wantSum {
+		t.Fatalf("Facts 与导出 ZIP 脱敏字节不一致: fact=%+v wantSize=%d wantSha=%s", dirtyFact, len(dirtyPacked), wantSum)
+	}
+
+	// 干净 outcome.json 原样保留。
+	if !bytes.Equal(entries[tdClean+"/outcome.json"], rawCleanOutcome) {
+		t.Fatalf("clean outcome.json altered: got %q want %q", entries[tdClean+"/outcome.json"], rawCleanOutcome)
+	}
+
+	// 本地磁盘原文件不被修改。
+	diskAfter, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(tdDirty), "outcome.json"))
+	if err != nil || !bytes.Equal(diskAfter, rawDirtyOutcome) {
+		t.Fatalf("导出改写了本地 outcome.json: err=%v got=%q", err, diskAfter)
+	}
+}

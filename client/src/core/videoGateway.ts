@@ -40,7 +40,15 @@ export type VideoPollStatus = "pending" | "running" | "succeeded" | "failed" | "
 
 export type VideoPollResult =
   | { status: "pending" | "running"; requestId: string | null }
-  | { status: "succeeded"; videoUrl: string; downloadHeaders?: Record<string, string>; meta?: VideoTaskMeta; requestId: string | null }
+  | {
+      status: "succeeded";
+      videoUrl: string;
+      downloadHeaders?: Record<string, string>;
+      /** 协议适配器明确声明是否需要由来源注入托管凭据下载；false 表示匿名签名直链，即使同域也不附带来源凭据。 */
+      requiresSourceAuth?: boolean;
+      meta?: VideoTaskMeta;
+      requestId: string | null;
+    }
   | { status: "failed" | "expired"; reason: string; requestId: string | null };
 
 export interface VideoProtocolHelpers {
@@ -192,7 +200,15 @@ function buildHeaders(config: GatewayConfig, body: unknown, extra?: Record<strin
 function videoSourceSelection(config: GatewayConfig) {
   if (!config.sourcePrefix) return {};
   const draftApiKey = !config.managedCredential && config.apiKey ? { draftApiKey: config.apiKey } : {};
-  return { source: { prefix: config.sourcePrefix, baseUrl: config.baseUrl, ...draftApiKey } };
+  return {
+    source: {
+      prefix: config.sourcePrefix,
+      baseUrl: config.baseUrl,
+      ...draftApiKey,
+      ...(config.expectedBaseUrl ? { expectedBaseUrl: config.expectedBaseUrl } : {}),
+      ...(config.expectedCredentialRevision ? { expectedCredentialRevision: config.expectedCredentialRevision } : {}),
+    },
+  };
 }
 
 function videoJsonInit(config: GatewayConfig, method: string, body: unknown, extraHeaders?: Record<string, string>) {

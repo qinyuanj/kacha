@@ -1,10 +1,12 @@
 package gateway
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -38,6 +40,22 @@ func writeTestModelSources(t *testing.T, root string, sources ...testModelSource
 	if err := os.WriteFile(filepath.Join(root, ".kacha", "settings.json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func sourceSnapshot(t *testing.T, svc *Service, root, source string) (string, string) {
+	t.Helper()
+	base, err := resolveStoredSource(root, source)
+	if err != nil {
+		t.Fatalf("resolveStoredSource(%s): %v", source, err)
+	}
+	revision, err := svc.SourceCredentialRevision(source)
+	if err != nil {
+		t.Fatalf("SourceCredentialRevision(%s): %v", source, err)
+	}
+	if revision == "" {
+		t.Fatalf("SourceCredentialRevision(%s) 为空，测试需要已保存密钥", source)
+	}
+	return base.String(), revision
 }
 
 func TestRequestForSourceInjectsOwnKeyAndRedacts(t *testing.T) {
@@ -239,7 +257,9 @@ func TestRequestForSourceRejectsBeforeNetworkAndDraftIsEphemeral(t *testing.T) {
 
 func TestRequestForSourceAndOrdinaryRequestRedirectionRedaction(t *testing.T) {
 	var cdnAuth, cdnAPIKey string
+	var cdnHits atomic.Int32
 	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cdnHits.Add(1)
 		cdnAuth = r.Header.Get("Authorization")
 		cdnAPIKey = r.Header.Get("X-Api-Key")
 		w.Header().Set("Content-Type", "application/json")
@@ -276,11 +296,13 @@ func TestRequestForSourceAndOrdinaryRequestRedirectionRedaction(t *testing.T) {
 	if sameAuth != "Bearer redirect-secret-arbitrary" {
 		t.Fatalf("同源重定向丢失鉴权: %q", sameAuth)
 	}
-	if _, err := svc.RequestForSource(origin.URL+"/v1/images/generations", http.MethodPost, map[string]string{"X-Api-Key": "caller-extra"}, `{}`, "lzxsvn", ""); err != nil {
-		t.Fatal(err)
+	// 已保存来源的 POST 生成请求不得跟随重定向（防付费正文重放），错误只给类别。
+	_, err := svc.RequestForSource(origin.URL+"/v1/images/generations", http.MethodPost, map[string]string{"X-Api-Key": "caller-extra"}, `{}`, "lzxsvn", "")
+	if err == nil || !strings.Contains(err.Error(), "重定向被拒绝") {
+		t.Fatalf("保存来源 POST 重定向应被拒绝: err=%v", err)
 	}
-	if cdnAuth != "" || cdnAPIKey != "" {
-		t.Fatalf("来源请求跨源重定向泄露鉴权: auth=%q apiKey=%q", cdnAuth, cdnAPIKey)
+	if cdnHits.Load() != 0 || cdnAuth != "" || cdnAPIKey != "" {
+		t.Fatalf("来源 POST 重定向被跟随或泄露鉴权: hits=%d auth=%q apiKey=%q", cdnHits.Load(), cdnAuth, cdnAPIKey)
 	}
 
 	cdnAuth, cdnAPIKey = "", ""
@@ -291,6 +313,9 @@ func TestRequestForSourceAndOrdinaryRequestRedirectionRedaction(t *testing.T) {
 		"X-Api-Key":     legacyKey,
 	}, `{}`); err != nil {
 		t.Fatal(err)
+	}
+	if cdnHits.Load() != 1 {
+		t.Fatalf("普通 Request 应仍可跟随重定向: hits=%d", cdnHits.Load())
 	}
 	if cdnAuth != "" || cdnAPIKey != "" {
 		t.Fatalf("普通 Request 跨源重定向泄露敏感头: auth=%q apiKey=%q", cdnAuth, cdnAPIKey)
@@ -328,8 +353,16 @@ func TestRequestForSourceErrorRedactsKey(t *testing.T) {
 	if err == nil {
 		t.Fatal("want network error")
 	}
+	if got := err.Error(); got != `来源 "lzxsvn" 请求失败：网络不可达` {
+		t.Fatalf("来源网络错误应只保留来源前缀与类别: %q", got)
+	}
 	if strings.Contains(err.Error(), key) {
 		t.Fatalf("网络错误泄露来源密钥: %v", err)
+	}
+	for _, leak := range []string{base, "127.0.0.1", "/v1/models", "api_key", "http://", "https://"} {
+		if strings.Contains(err.Error(), leak) {
+			t.Fatalf("网络错误泄露请求地址/主机/路径 %q: %v", leak, err)
+		}
 	}
 }
 
@@ -382,9 +415,12 @@ func TestDownloadSourceAuthScopedToSourceAndNotCDN(t *testing.T) {
 		{"lzxsvn", srv.URL + "/v1/videos/t3/content?Signature=source-owned", teamKey, "/v1/videos/t3/content?Signature=source-owned"},
 	} {
 		t.Run(tc.source, func(t *testing.T) {
+			expectedBase, expectedRevision := sourceSnapshot(t, svc, root, tc.source)
 			out := svc.DownloadToFile(DownloadRequest{
-				URL:          tc.url,
-				SourcePrefix: tc.source,
+				URL:                        tc.url,
+				SourcePrefix:               tc.source,
+				ExpectedBaseURL:            expectedBase,
+				ExpectedCredentialRevision: expectedRevision,
 				Headers: map[string]string{
 					"Authorization": "Bearer caller-should-not-win",
 					"X-Api-Key":     "caller-extra",
@@ -424,9 +460,19 @@ func TestDownloadSourceAuthScopedToSourceAndNotCDN(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := hits.Load()
+			expectedBase, expectedRevision := "https://frozen.invalid/v1", "frozen-revision-nonempty"
+			if base, err := resolveStoredSource(root, tc.source); err == nil {
+				expectedBase = base.String()
+				if rev, revErr := svc.SourceCredentialRevision(tc.source); revErr == nil && rev != "" {
+					expectedRevision = rev
+				}
+			}
 			out := svc.DownloadToFile(DownloadRequest{
-				URL: tc.url, SourcePrefix: tc.source,
-				TargetPath: taskTarget(root, fmt.Sprintf("reject-%d.mp4", i)),
+				URL:                        tc.url,
+				SourcePrefix:               tc.source,
+				ExpectedBaseURL:            expectedBase,
+				ExpectedCredentialRevision: expectedRevision,
+				TargetPath:                 taskTarget(root, fmt.Sprintf("reject-%d.mp4", i)),
 			})
 			if out.OK {
 				t.Fatalf("want rejection, got %+v", out)
@@ -493,12 +539,29 @@ func TestResolveStoredSourceLegacyAndDefaultFallback(t *testing.T) {
 	if err != nil || base.String() != "https://api.openai.com/v1" {
 		t.Fatalf("openai-standard 条目解析 = %v, %v", base, err)
 	}
-	bad := `{"model_sources":[{"prefix":"lzxsvn","base_url":"http://example.com/v1","protocol":"openai-compatible"}]}`
-	if err := os.WriteFile(filepath.Join(root, ".kacha", "settings.json"), []byte(bad), 0o600); err != nil {
+	// 内置 lzxsvn 是旧团队网关：允许任意主机的 http:// 地址用于迁移。
+	legacyPublicHTTP := `{"model_sources":[{"prefix":"lzxsvn","base_url":"http://old-team.example.com:3001/v1","protocol":"openai-compatible"}]}`
+	if err := os.WriteFile(filepath.Join(root, ".kacha", "settings.json"), []byte(legacyPublicHTTP), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := resolveStoredSource(root, "lzxsvn"); err == nil {
-		t.Fatal("公网 HTTP 基础地址必须拒绝")
+	if base, err := resolveStoredSource(root, "lzxsvn"); err != nil || base.String() != "http://old-team.example.com:3001/v1" {
+		t.Fatalf("lzxsvn 旧团队网关 HTTP 地址应允许: base=%v err=%v", base, err)
+	}
+	// 公网 BYOK 来源仍强制 HTTPS。
+	byokPublicHTTP := `{"model_sources":[{"prefix":"lzxsvn","base_url":"http://old-team.example.com:3001/v1","protocol":"openai-compatible"},{"prefix":"openai","base_url":"http://api.example.com/v1","protocol":"openai-standard"}]}`
+	if err := os.WriteFile(filepath.Join(root, ".kacha", "settings.json"), []byte(byokPublicHTTP), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveStoredSource(root, "openai"); err == nil || !strings.Contains(err.Error(), "HTTPS") {
+		t.Fatalf("公网 BYOK HTTP 基础地址必须拒绝并说明 HTTPS: err=%v", err)
+	}
+	// 旧顶层 base_url 同样属于团队网关，允许任意主机 HTTP。
+	legacyTopLevel := `{"format_version":1,"base_url":"http://legacy-team.example.com:3001/"}`
+	if err := os.WriteFile(filepath.Join(root, ".kacha", "settings.json"), []byte(legacyTopLevel), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if base, err := resolveStoredSource(root, "lzxsvn"); err != nil || base.String() != "http://legacy-team.example.com:3001" {
+		t.Fatalf("旧 base_url 任意主机 HTTP 应允许: base=%v err=%v", base, err)
 	}
 	for _, allowed := range []string{
 		"http://foo.localhost:3000",
@@ -517,6 +580,58 @@ func TestResolveStoredSourceLegacyAndDefaultFallback(t *testing.T) {
 		if _, err := parseSourceBaseURL(rejected); err == nil {
 			t.Fatalf("parseSourceBaseURL(%q) = nil, want rejected", rejected)
 		}
+	}
+
+	// End-to-end: legacy lzxsvn public HTTP works for requests, same-origin GET
+	// redirects, frozen requests and source downloads, while cross-host public
+	// HTTP redirects remain rejected.
+	var hits atomic.Int32
+	legacySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		switch r.URL.Path {
+		case "/v1/models":
+			http.Redirect(w, r, "/v1/models/final", http.StatusTemporaryRedirect)
+		case "/v1/models/final":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"data":[]}`)
+		case "/v1/bad-redir":
+			http.Redirect(w, r, "http://other-public.example.com/v1/models", http.StatusFound)
+		case "/v1/videos/1/content":
+			w.Header().Set("Content-Type", "video/mp4")
+			_, _ = w.Write(mp4Header())
+		}
+	}))
+	defer legacySrv.Close()
+	legacyRoot := t.TempDir()
+	const legacyBase = "http://legacy-team.example.com:3001"
+	writeTestModelSources(t, legacyRoot, testModelSource{Prefix: "lzxsvn", BaseURL: legacyBase, Protocol: "openai-compatible"})
+	legacySvc := NewFollowing(dataroot.NewRoots(legacyRoot))
+	legacySvc.transport = &http.Transport{}
+	legacySvc.dialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, legacySrv.Listener.Addr().String())
+	}
+	if err := legacySvc.WriteApiKeyForSource("lzxsvn", "legacy-http-key"); err != nil {
+		t.Fatal(err)
+	}
+	rev, err := legacySvc.SourceCredentialRevision("lzxsvn")
+	if err != nil || rev == "" {
+		t.Fatalf("legacy revision = %q, %v", rev, err)
+	}
+	if resp, err := legacySvc.RequestForFrozenSource(legacyBase+"/v1/models", http.MethodGet, nil, "", "lzxsvn", legacyBase, rev); err != nil || resp.Status != http.StatusOK {
+		t.Fatalf("legacy lzxsvn HTTP frozen request = %+v, %v", resp, err)
+	}
+	if out := legacySvc.DownloadToFile(DownloadRequest{
+		URL:                        legacyBase + "/v1/videos/1/content",
+		SourcePrefix:               "lzxsvn",
+		ExpectedBaseURL:            legacyBase,
+		ExpectedCredentialRevision: rev,
+		TargetPath:                 taskTarget(legacyRoot, "legacy-http.mp4"),
+	}); !out.OK || out.Format != "mp4" {
+		t.Fatalf("legacy lzxsvn HTTP download = %+v", out)
+	}
+	if _, err := legacySvc.RequestForSource(legacyBase+"/v1/bad-redir", http.MethodGet, nil, "", "lzxsvn", ""); err == nil || !strings.Contains(err.Error(), "重定向被拒绝") {
+		t.Fatalf("legacy lzxsvn cross-host public HTTP redirect err = %v, want redirect denied", err)
 	}
 }
 
@@ -704,9 +819,11 @@ func TestResolveStoredSourceAndRequestsRejectDuplicatePrefixBeforeKeyOrNetwork(t
 				t.Fatalf("重复前缀拒绝前 RequestForSource 已联网: hits delta=%d", hits.Load()-before)
 			}
 			out := svc.DownloadToFile(DownloadRequest{
-				URL:          srv.URL + "/v1/videos/t1/content",
-				SourcePrefix: tc.source,
-				TargetPath:   taskTarget(root, fmt.Sprintf("dup-%d.mp4", i)),
+				URL:                        srv.URL + "/v1/videos/t1/content",
+				SourcePrefix:               tc.source,
+				ExpectedBaseURL:            "https://frozen.invalid/v1",
+				ExpectedCredentialRevision: "frozen-revision-nonempty",
+				TargetPath:                 taskTarget(root, fmt.Sprintf("dup-%d.mp4", i)),
 			})
 			if out.OK || out.Kind != "invalid" || !strings.Contains(out.Message, "重复前缀") {
 				t.Fatalf("DownloadToFile(%q) = %+v, want invalid duplicate prefix error", tc.source, out)

@@ -18,7 +18,7 @@ import { IMAGE_NODE_WIDTH, imageNodeSize } from "./nodeSize";
 import { setEdgeRegion } from "./region";
 import { duplicateNodes, nudgeNodes, settleAltDrag } from "./selection";
 import type { Discovery, SourceState } from "./settings";
-import { autoSizeSpec, manualSizeSpec, withSizeTier } from "./size";
+import { autoSizeSpec, customSizeSpec, manualSizeSpec, withSizeTier } from "./size";
 
 type Pos = [number, number];
 
@@ -87,6 +87,8 @@ export type BoardChange =
   | { kind: "setTier"; taskId: string; tier: string }
   /** ratio = null 为自动（跟随参考图，同一次变更里算好），否则为手动的具体值。 */
   | { kind: "setRatio"; taskId: string; ratio: string | null }
+  /** GPT Image 2.6 自定义像素宽高：tier=null、清掉宽高比与自动标记；合法性由 size.ts 判，无效值保留在画板上标红。 */
+  | { kind: "setCustomSize"; taskId: string; width: number | null; height: number | null }
   | { kind: "setLayerSize"; taskId: string; size: import("./gateway").LayerSize }
   /** 拆分图层的输出张数；范围由能力表该工作流约束，这里只挡非正整数。 */
   | { kind: "setLayerMaxImages"; taskId: string; count: number }
@@ -377,6 +379,33 @@ function sizeDraft(board: Board, change: ChangeOf<"setTier" | "setRatio">, env: 
         step: { label: "修改尺寸" },
       };
   }
+}
+
+function finiteSizeValue(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function sameCustomSize(current: TaskNode["size_spec"], next: TaskNode["size_spec"]): boolean {
+  return current.tier === next.tier
+    && current.ratio === next.ratio
+    && current.width === next.width
+    && current.height === next.height
+    && current.auto_ratio === undefined;
+}
+
+function applyCustomSize(task: TaskNode, width: number | null, height: number | null, table: EditEnv["table"]): TaskNode {
+  if (!isGptImageShape(findModel(table, task.model))) return task;
+  const next = customSizeSpec(task.size_spec, width, height);
+  return sameCustomSize(task.size_spec, next) ? task : { ...task, size_spec: next };
+}
+
+function customSizeDraft(board: Board, change: ChangeOf<"setCustomSize">, env: EditEnv): Draft {
+  const width = finiteSizeValue(change.width);
+  const height = finiteSizeValue(change.height);
+  return {
+    board: mapTask(board, change.taskId, (task) => applyCustomSize(task, width, height, env.table)),
+    step: { label: "修改自定义尺寸" },
+  };
 }
 
 function sameOutputOptions(a: OutputOptions | undefined, b: OutputOptions): boolean {
@@ -689,6 +718,7 @@ const HANDLERS: DraftHandlers = {
   addAsReference: addAsReferenceDraft,
   setTier: sizeDraft,
   setRatio: sizeDraft,
+  setCustomSize: customSizeDraft,
   setLayerSize: layerDraft,
   setLayerMaxImages: layerDraft,
   setOutputOptions: outputOptionsDraft,

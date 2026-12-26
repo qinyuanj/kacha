@@ -11,6 +11,7 @@ import { mygoBridge } from "./desktopBridge";
 import { clipboardContentOf, extensionOf } from "./desktopClipboard";
 import { servedFileUrl, updateSnapshotOf } from "./desktopStores";
 import { PortError, portFailureOf } from "./port";
+import { createFakePort } from "./testing/fakePort";
 import { makeBridge, TEST_INFO as INFO } from "./testing/portContracts";
 
 beforeEach(() => {
@@ -64,6 +65,193 @@ describe("port / bridge / boot", () => {
     const port1 = await selectShellPort();
     const port2 = await selectShellPort();
     expect(port1).toBe(port2);
+  });
+});
+
+describe("内存壳端口替身与 Go 来源设置同形", () => {
+  const TEAM = { prefix: "lzxsvn", base_url: "http://lzxsvn:3001", protocol: "openai-compatible" } as const;
+  const OPENAI = { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-standard" } as const;
+  const RELAY = { prefix: "relay", base_url: "https://relay.example/v1", protocol: "openai-compatible" } as const;
+  const settingsText = (sources: readonly unknown[] = [TEAM, OPENAI], extra: Record<string, unknown> = {}): string =>
+    JSON.stringify({ format_version: 1, base_url: TEAM.base_url, ...extra, model_sources: sources });
+
+  it("has/write/delete/revision 统一校验前缀；空串等同删除，空白密钥与 Go 一样按非空保存", async () => {
+    const port = createFakePort({ configuredSources: ["lzxsvn", "openai"] });
+    const settings = port.core.settingsPorts;
+    for (const bad of ["", "OpenAI", "open_ai", "-openai", "openai-", "openai--x", "../escape", "a/b"]) {
+      await expect(settings.hasApiKey!(bad), bad).rejects.toMatchObject({ kind: "failed", code: "local" });
+      await expect(settings.writeApiKeyForSource!(bad, "sk-bad"), bad).rejects.toMatchObject({ kind: "failed", code: "local" });
+      await expect(settings.deleteApiKeyForSource!(bad), bad).rejects.toMatchObject({ kind: "failed", code: "local" });
+      await expect(settings.credentialRevision!(bad), bad).rejects.toMatchObject({ kind: "failed", code: "local" });
+    }
+    expect(await settings.hasApiKey!("lzxsvn")).toBe(true);
+    expect(await settings.hasApiKey!("openai")).toBe(true);
+    const initial = await settings.credentialRevision!("openai");
+    expect(initial).toMatch(/^fake-rev:openai:/);
+    expect(await settings.credentialRevision!("openai")).toBe(initial);
+
+    await settings.writeApiKeyForSource!("openai", "");
+    expect(await settings.hasApiKey!("openai")).toBe(false);
+    expect(await settings.credentialRevision!("openai")).toBe("");
+    // WriteApiKeyForSource("") 在 Go 里走 Save/Delete 内部删除，不会另发 DeleteApiKeyForSource RPC。
+    expect(port.calls.deleteApiKeyForSource).toEqual([]);
+    await settings.writeApiKeyForSource!("openai", "   ");
+    expect(await settings.hasApiKey!("openai")).toBe(true);
+    const whitespaceRevision = await settings.credentialRevision!("openai");
+    expect(whitespaceRevision).toMatch(/^fake-rev:openai:/);
+    expect(whitespaceRevision).not.toBe(initial);
+    await settings.deleteApiKeyForSource!("openai");
+    expect(await settings.hasApiKey!("openai")).toBe(false);
+    expect(await settings.credentialRevision!("openai")).toBe("");
+    await settings.writeApiKeyForSource!("openai", "sk-again");
+    const again = await settings.credentialRevision!("openai");
+    expect(again).toMatch(/^fake-rev:openai:/);
+    expect(again).not.toBe(whitespaceRevision);
+    expect(port.calls.writeApiKeyForSource).toContainEqual({ prefix: "openai", key: "" });
+    expect(port.calls.deleteApiKeyForSource).toEqual(["openai"]);
+  });
+
+  it("applySourceSettings 先验证全部输入：非法前缀、未知 action、无效设置都不产生部分写入", async () => {
+    const port = createFakePort({ configuredSources: ["lzxsvn", "openai"] });
+    const settings = port.core.settingsPorts;
+    const initial = await settings.credentialRevision!("openai");
+    const writtenSettings: string[] = [];
+    settings.writeSettings = async (text) => { writtenSettings.push(text); };
+
+    const invalidSettings = [
+      "", "   ", "not json", "[]", "null", "42", "{}",
+      settingsText([TEAM], { format_version: 2 }),
+      JSON.stringify({ format_version: 1, model_sources: "nope" }),
+      JSON.stringify({ format_version: 1, model_sources: [TEAM, 7] }),
+      settingsText([]),
+      settingsText([OPENAI]),
+      settingsText([OPENAI, TEAM]),
+      settingsText([TEAM, OPENAI, OPENAI]),
+      settingsText([TEAM, { ...OPENAI, protocol: "anthropic" }]),
+      settingsText([TEAM, { ...OPENAI, base_url: "" }]),
+      settingsText([TEAM, { ...OPENAI, base_url: "ftp://relay.example/v1" }]),
+      settingsText([TEAM, { ...OPENAI, base_url: "https:///v1" }]),
+      settingsText([TEAM, { ...OPENAI, base_url: "http://api.openai.com/v1" }]),
+      settingsText([TEAM, { ...OPENAI, base_url: "https://user:pass@example.com/v1" }]),
+      settingsText([TEAM, { ...OPENAI, base_url: "https://example.com/v1?token=1" }]),
+      settingsText([TEAM, { ...OPENAI, base_url: "https://example.com/v1#fragment" }]),
+      settingsText([TEAM, { ...OPENAI, base_url: "https://example.com/v1/../v2" }]),
+      settingsText([TEAM, { ...OPENAI, base_url: "https://example.com/v1\\\\v2" }]),
+    ];
+    for (const text of invalidSettings) {
+      await expect(settings.applySourceSettings!({
+        writeSettings: true, settingsText: text,
+        changes: [{ prefix: "openai", action: "replace", key: "sk-new" }], prefixes: ["openai"],
+      }), text).rejects.toMatchObject({ kind: "failed", code: "local" });
+    }
+
+    await expect(settings.applySourceSettings!({
+      writeSettings: false, settingsText: "ignored when not writing",
+      changes: [
+        { prefix: "openai", action: "replace", key: "sk-new" },
+        { prefix: "Bad_Prefix", action: "replace", key: "sk-bad" },
+      ],
+      prefixes: ["openai"],
+    })).rejects.toMatchObject({ kind: "failed", code: "local" });
+    await expect(settings.applySourceSettings!({
+      writeSettings: false, settingsText: "",
+      changes: [{ prefix: "openai", action: "explode" as never, key: "sk-new" }],
+      prefixes: ["openai"],
+    })).rejects.toMatchObject({ kind: "failed", code: "local" });
+    await expect(settings.applySourceSettings!({
+      writeSettings: false, settingsText: "",
+      changes: [{ prefix: "openai", action: "replace", key: "sk-new" }],
+      prefixes: ["Bad_Prefix"],
+    })).rejects.toMatchObject({ kind: "failed", code: "local" });
+
+    expect(writtenSettings).toEqual([]);
+    expect(port.calls.writeApiKeyForSource).toEqual([]);
+    expect(port.calls.deleteApiKeyForSource).toEqual([]);
+    expect(await settings.hasApiKey!("openai")).toBe(true);
+    expect(await settings.credentialRevision!("openai")).toBe(initial);
+  });
+
+  it("applySourceSettings 复现 Go 的重复/空白变更规范化，并为显式与设置声明的全部前缀返回 configured/revisions", async () => {
+    const port = createFakePort({ configuredSources: ["lzxsvn"] });
+    const settings = port.core.settingsPorts;
+    const text = settingsText([TEAM, OPENAI, RELAY]);
+    const written: string[] = [];
+    settings.writeSettings = async (value) => { written.push(value); };
+    const committed = await settings.applySourceSettings!({
+      writeSettings: true,
+      settingsText: text,
+      changes: [
+        { prefix: "openai", action: "replace", key: "sk-first" },
+        { prefix: "openai", action: "replace", key: "sk-second" },
+        { prefix: "openai", action: "replace", key: "   " },
+        { prefix: "relay", action: "replace", key: "sk-relay" },
+        { prefix: "relay", action: "delete" },
+        { prefix: "ghost", action: "delete" },
+      ],
+      prefixes: ["lzxsvn"],
+    });
+    expect(committed).toEqual({
+      settingsWritten: true,
+      configured: { lzxsvn: true, openai: true, relay: false },
+      revisions: { lzxsvn: "fake-rev:lzxsvn:0", openai: "fake-rev:openai:1", relay: "" },
+    });
+    expect(written).toEqual([text]);
+    expect(port.calls.writeApiKeyForSource).toEqual([{ prefix: "openai", key: "sk-second" }]);
+    expect(port.calls.deleteApiKeyForSource).toEqual(["relay", "ghost"]);
+
+    const blankPort = createFakePort({ configuredSources: ["lzxsvn", "openai"] });
+    const blankSettings = blankPort.core.settingsPorts;
+    const before = await blankSettings.credentialRevision!("openai");
+    const blankResult = await blankSettings.applySourceSettings!({
+      writeSettings: false,
+      settingsText: "invalid text is ignored when writeSettings=false",
+      changes: [{ prefix: "openai", action: "replace", key: "   " }],
+      prefixes: ["openai"],
+    });
+    expect(blankResult).toEqual({ settingsWritten: false, configured: { openai: true }, revisions: { openai: before } });
+    expect(blankPort.calls.writeApiKeyForSource).toEqual([]);
+    expect(blankPort.calls.deleteApiKeyForSource).toEqual([]);
+    expect(await blankSettings.hasApiKey!("openai")).toBe(true);
+  });
+
+  it("applySourceSettings 写盘失败时回滚已替换/删除/新建的凭据、修订与调用记录", async () => {
+    const port = createFakePort({ configuredSources: ["lzxsvn", "openai", "gone"] });
+    const settings = port.core.settingsPorts;
+    const before = {
+      lzxsvn: await settings.credentialRevision!("lzxsvn"),
+      openai: await settings.credentialRevision!("openai"),
+      gone: await settings.credentialRevision!("gone"),
+    };
+    settings.writeSettings = async () => { throw new Error("disk full on settings"); };
+    await expect(settings.applySourceSettings!({
+      writeSettings: true,
+      settingsText: settingsText([TEAM, OPENAI, { prefix: "fresh", base_url: "https://fresh.example/v1", protocol: "openai-compatible" }]),
+      changes: [
+        { prefix: "lzxsvn", action: "replace", key: "sk-team-new" },
+        { prefix: "openai", action: "delete" },
+        { prefix: "fresh", action: "replace", key: "sk-fresh-new" },
+      ],
+      prefixes: ["lzxsvn", "openai", "fresh"],
+    })).rejects.toMatchObject({ kind: "failed", code: "local", message: expect.stringContaining("disk full on settings") });
+    expect(await settings.hasApiKey!("lzxsvn")).toBe(true);
+    expect(await settings.hasApiKey!("openai")).toBe(true);
+    expect(await settings.hasApiKey!("gone")).toBe(true);
+    expect(await settings.hasApiKey!("fresh")).toBe(false);
+    expect(await settings.credentialRevision!("lzxsvn")).toBe(before.lzxsvn);
+    expect(await settings.credentialRevision!("openai")).toBe(before.openai);
+    expect(await settings.credentialRevision!("gone")).toBe(before.gone);
+    expect(port.calls.writeApiKeyForSource).toEqual([]);
+    expect(port.calls.deleteApiKeyForSource).toEqual([]);
+    // 回滚后下一次真实提交重新从旧修订递增，不能沿用失败尝试消耗的序号。
+    settings.writeSettings = async () => undefined;
+    const retried = await settings.applySourceSettings!({
+      writeSettings: true,
+      settingsText: settingsText([TEAM, OPENAI]),
+      changes: [{ prefix: "lzxsvn", action: "replace", key: "sk-team-new" }],
+      prefixes: ["lzxsvn", "openai"],
+    });
+    expect(retried.revisions?.["lzxsvn"]).toBe("fake-rev:lzxsvn:1");
+    expect(retried.revisions?.["openai"]).toBe(before.openai);
   });
 });
 

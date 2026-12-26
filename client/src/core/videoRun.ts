@@ -77,8 +77,11 @@ const HTTP_DOWNLOAD_CATEGORY: Record<number, GatewayErrorCategory> = {
 const DOWNLOAD_KIND_CATEGORY: Record<string, GatewayErrorCategory> = {
   timeout: "network",
   network: "network",
+  redirect: "network",
   tooLarge: "invalid_response",
   invalid: "invalid_response",
+  credentialLeak: "invalid_response",
+  sourceChanged: "config",
 };
 
 /** 按视频分辨率档与目标宽高比推导名义像素与 size_spec，供 task.json 与结果节点比例计算使用。 */
@@ -130,20 +133,21 @@ function mapHttpDownloadError(status: number, msg: string): GatewayError {
   return new GatewayError(category, msg, status);
 }
 
-function extractDownloadErrorFields(error: unknown): { kind: string; status: number | null; msg: string } {
-  const e = error as { kind?: unknown; status?: unknown; message?: unknown };
+function extractDownloadErrorFields(error: unknown): { kind: string; code: string; status: number | null; msg: string } {
+  const e = error as { kind?: unknown; code?: unknown; status?: unknown; message?: unknown };
   const kind = typeof e?.kind === "string" ? e.kind : "";
+  const code = typeof e?.code === "string" ? e.code : "";
   const status = typeof e?.status === "number" && e.status > 0 ? e.status : null;
   const msg = typeof e?.message === "string" && e.message.trim() ? e.message.trim() : errorText(error);
-  return { kind, status, msg };
+  return { kind, code, status, msg };
 }
 
 function mapDownloadError(error: unknown, signal?: AbortSignal): Error {
   if (signal?.aborted || error instanceof CancelledError) return new CancelledError();
   if (error instanceof GatewayError || error instanceof LocalError) return error;
-  const { kind, status, msg } = extractDownloadErrorFields(error);
+  const { kind, code, status, msg } = extractDownloadErrorFields(error);
   if (kind === "cancelled") return new CancelledError();
-  const kindCategory = DOWNLOAD_KIND_CATEGORY[kind];
+  const kindCategory = DOWNLOAD_KIND_CATEGORY[kind] ?? DOWNLOAD_KIND_CATEGORY[code];
   if (kindCategory) return new GatewayError(kindCategory, msg, status);
   if (status !== null && status >= 400) return mapHttpDownloadError(status, msg);
   return new LocalError(`保存视频成片失败：${msg}`);
@@ -324,19 +328,33 @@ async function pollUntilDone(
 function isSameSourceVideoUrl(videoUrl: string, baseUrl: string): boolean {
   if (!/^https?:\/\//i.test(videoUrl)) return true;
   try {
-    return new URL(videoUrl).origin === new URL(baseUrl).origin;
+    const target = new URL(videoUrl);
+    const base = new URL(baseUrl);
+    if (target.origin !== base.origin) return false;
+    const basePath = base.pathname.replace(/\/+$/, "");
+    if (!basePath) return true;
+    return target.pathname === basePath || target.pathname.startsWith(`${basePath}/`);
   } catch {
     return false;
   }
 }
 
 function videoDownloadRequest(done: SucceededPoll, targetPath: string, signal: AbortSignal | undefined, config: GatewayConfig): DownloadToFileRequest {
-  const sameSource = isSameSourceVideoUrl(done.videoUrl, config.baseUrl);
+  // 优先遵守协议适配器声明：requiresSourceAuth === false 的签名直链即使同域也保持匿名，不触发来源前缀鉴权。
+  const needsSourceAuth = done.requiresSourceAuth !== undefined
+    ? done.requiresSourceAuth
+    : isSameSourceVideoUrl(done.videoUrl, config.baseUrl);
   return {
     url: done.videoUrl,
     targetPath,
     ...(done.downloadHeaders ? { headers: done.downloadHeaders } : {}),
-    ...(sameSource && config.sourcePrefix ? { sourcePrefix: config.sourcePrefix } : {}),
+    ...(needsSourceAuth && config.sourcePrefix
+      ? {
+          sourcePrefix: config.sourcePrefix,
+          ...(config.expectedBaseUrl ? { expectedBaseUrl: config.expectedBaseUrl } : {}),
+          ...(config.expectedCredentialRevision ? { expectedCredentialRevision: config.expectedCredentialRevision } : {}),
+        }
+      : {}),
     signal,
   };
 }
@@ -393,13 +411,23 @@ export async function executeVideoJob(
     apiKey: string;
     sourcePrefix?: string;
     managedCredential?: boolean;
+    expectedBaseUrl?: string;
+    expectedCredentialRevision?: string;
     signal?: AbortSignal;
     callbacks?: VideoExecutionCallbacks;
   },
 ): Promise<RunResult> {
   const { job, model, userRoot, signal } = args;
   const callbacks = args.callbacks ?? {};
-  const config: GatewayConfig = { baseUrl: args.baseUrl, apiKey: args.apiKey, fetch: deps.fetch, sourcePrefix: args.sourcePrefix, managedCredential: args.managedCredential };
+  const config: GatewayConfig = {
+    baseUrl: args.baseUrl,
+    apiKey: args.apiKey,
+    fetch: deps.fetch,
+    sourcePrefix: args.sourcePrefix,
+    managedCredential: args.managedCredential,
+    ...(args.expectedBaseUrl ? { expectedBaseUrl: args.expectedBaseUrl } : {}),
+    ...(args.expectedCredentialRevision ? { expectedCredentialRevision: args.expectedCredentialRevision } : {}),
+  };
   const policy = resolvePollPolicy(deps.videoPollPolicy);
 
   const absPath = joinPath(userRoot, ...job.relDir.split("/"), VIDEO_RESULT_FILE);

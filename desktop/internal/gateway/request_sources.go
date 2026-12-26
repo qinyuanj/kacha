@@ -33,7 +33,20 @@ type desktopSettings struct {
 	ModelSources []sourceSetting `json:"model_sources"`
 }
 
+// parseSourceBaseURL validates a BYOK/public source base URL: public hosts
+// must use HTTPS, while LAN/loopback hosts may use HTTP.
 func parseSourceBaseURL(raw string) (*url.URL, error) {
+	return parseSourceBaseURLWithPolicy(raw, false)
+}
+
+// parseSourceBaseURLForSource applies the built-in lzxsvn exception: the team
+// gateway (and legacy top-level base_url) historically lived on plain HTTP at
+// arbitrary hosts, so lzxsvn entries keep accepting that during migration.
+func parseSourceBaseURLForSource(raw, sourcePrefix string) (*url.URL, error) {
+	return parseSourceBaseURLWithPolicy(raw, sourcePrefix == DefaultSourcePrefix)
+}
+
+func parseSourceBaseURLWithPolicy(raw string, allowLegacyHTTP bool) (*url.URL, error) {
 	text := strings.TrimSpace(raw)
 	if text == "" {
 		return nil, errors.New("来源基础地址为空")
@@ -62,12 +75,40 @@ func parseSourceBaseURL(raw string) (*url.URL, error) {
 			return nil, errors.New("来源基础地址路径无效")
 		}
 	}
-	if u.Scheme == "http" && !httpclient.IsLANHost(u.Hostname()) {
+	if u.Scheme == "http" && !allowLegacyHTTP && !httpclient.IsLANHost(u.Hostname()) {
 		return nil, errors.New("公网来源必须使用 HTTPS；HTTP 仅允许可信内网或回环地址")
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
 	u.RawPath = ""
 	return u, nil
+}
+
+// canonicalSourceBaseURL normalizes scheme/host case, default ports and
+// trailing slashes so frozen-base comparisons are exact on meaning rather
+// than textual spelling.
+func canonicalSourceBaseURL(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	hostPort := host
+	if strings.Contains(host, ":") {
+		hostPort = "[" + host + "]"
+	}
+	if port != "" {
+		hostPort = net.JoinHostPort(host, port)
+	}
+	normalized := &url.URL{
+		Scheme: scheme,
+		Host:   hostPort,
+		Path:   strings.TrimRight(u.Path, "/"),
+	}
+	return normalized.String()
 }
 
 func normalizedPort(u *url.URL) string {
@@ -157,7 +198,7 @@ func resolveStoredSource(root, source string) (*url.URL, error) {
 		if matched.Protocol != "" && matched.Protocol != "openai-compatible" && matched.Protocol != "openai-standard" {
 			return nil, fmt.Errorf("来源 %q 不支持该协议", source)
 		}
-		base, parseErr := parseSourceBaseURL(matched.BaseURL)
+		base, parseErr := parseSourceBaseURLForSource(matched.BaseURL, source)
 		if parseErr != nil {
 			return nil, fmt.Errorf("来源 %q 基础地址无效: %w", source, parseErr)
 		}
@@ -168,7 +209,7 @@ func resolveStoredSource(root, source string) (*url.URL, error) {
 		if fallback == "" {
 			fallback = defaultTeamBaseURL
 		}
-		base, parseErr := parseSourceBaseURL(fallback)
+		base, parseErr := parseSourceBaseURLWithPolicy(fallback, true)
 		if parseErr != nil {
 			return nil, fmt.Errorf("团队网关基础地址无效: %w", parseErr)
 		}
@@ -178,6 +219,10 @@ func resolveStoredSource(root, source string) (*url.URL, error) {
 }
 
 func validateTargetTransport(u *url.URL) error {
+	return validateTargetTransportWithPolicy(u, false)
+}
+
+func validateTargetTransportWithPolicy(u *url.URL, allowLegacyHTTP bool) error {
 	if u.User != nil {
 		return errors.New("请求地址不能包含用户名或密码")
 	}
@@ -187,18 +232,22 @@ func validateTargetTransport(u *url.URL) error {
 	if u.Hostname() == "" {
 		return errors.New("请求地址缺少主机名")
 	}
-	if u.Scheme == "http" && !httpclient.IsLANHost(u.Hostname()) {
+	if u.Scheme == "http" && !allowLegacyHTTP && !httpclient.IsLANHost(u.Hostname()) {
 		return errors.New("公网来源必须使用 HTTPS；HTTP 仅允许可信内网或回环地址")
 	}
 	return nil
 }
 
 func validateStoredRequestURL(rawURL string, base *url.URL) error {
+	return validateStoredRequestURLWithPolicy(rawURL, base, false)
+}
+
+func validateStoredRequestURLWithPolicy(rawURL string, base *url.URL, allowLegacyHTTP bool) error {
 	target, err := url.Parse(rawURL)
 	if err != nil {
 		return errors.New("请求地址无效")
 	}
-	if err := validateTargetTransport(target); err != nil {
+	if err := validateTargetTransportWithPolicy(target, allowLegacyHTTP); err != nil {
 		return err
 	}
 	if !sameSourceOrigin(base, target) || !pathUnderBase(base, target) {
@@ -225,7 +274,11 @@ func validateDraftRequest(rawURL, method string) error {
 }
 
 func validateSourceDownloadURL(target, base *url.URL) error {
-	if err := validateTargetTransport(target); err != nil {
+	return validateSourceDownloadURLWithPolicy(target, base, false)
+}
+
+func validateSourceDownloadURLWithPolicy(target, base *url.URL, allowLegacyHTTP bool) error {
+	if err := validateTargetTransportWithPolicy(target, allowLegacyHTTP); err != nil {
 		return err
 	}
 	if !sameSourceOrigin(base, target) || !pathUnderBase(base, target) {
@@ -303,17 +356,15 @@ func extractHeaderSecrets(headers map[string]string, extra ...string) []string {
 }
 
 func redactHeaderSecrets(text string, headers map[string]string, extra ...string) string {
-	for _, secret := range extractHeaderSecrets(headers, extra...) {
-		text = strings.ReplaceAll(text, secret, redaction.Marker)
-	}
-	return text
+	return redactTextSecrets(text, buildSecretVariants(extractHeaderSecrets(headers, extra...)))
 }
 
 func containsHeaderSecretBytes(data []byte, headers map[string]string, extra ...string) bool {
 	if len(data) == 0 {
 		return false
 	}
-	for _, secret := range extractHeaderSecrets(headers, extra...) {
+	secrets := extractHeaderSecrets(headers, extra...)
+	for _, secret := range secrets {
 		raw := []byte(secret)
 		if bytes.Contains(data, raw) {
 			return true
@@ -322,6 +373,11 @@ func containsHeaderSecretBytes(data []byte, headers map[string]string, extra ...
 			return true
 		}
 		if rawB64 := base64.RawStdEncoding.EncodeToString(raw); rawB64 != "" && bytes.Contains(data, []byte(rawB64)) {
+			return true
+		}
+	}
+	for _, variant := range buildSecretVariants(secrets) {
+		if bytes.Contains(data, []byte(variant)) {
 			return true
 		}
 	}
@@ -343,22 +399,83 @@ func (s *Service) loadStoredSourceKey(root, source string) (string, error) {
 	return newCredentialStore(pathName).Load()
 }
 
-func (s *Service) loadSourceRequestKey(rawURL, sourcePrefix string) (string, error) {
+func (s *Service) loadSourceRequestKey(rawURL, sourcePrefix string) (string, *url.URL, error) {
 	s.credWriteMu.RLock()
 	defer s.credWriteMu.RUnlock()
 	root, release, err := s.beginRootIO()
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	defer release()
 	base, err := resolveStoredSource(root, sourcePrefix)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	if err := validateStoredRequestURL(rawURL, base); err != nil {
-		return "", err
+	if err := validateStoredRequestURLWithPolicy(rawURL, base, sourcePrefix == DefaultSourcePrefix); err != nil {
+		return "", nil, err
 	}
-	return s.loadStoredSourceKey(root, sourcePrefix)
+	key, err := s.loadStoredSourceKey(root, sourcePrefix)
+	if err != nil {
+		return "", nil, err
+	}
+	return key, base, nil
+}
+
+type frozenSourceError struct {
+	source string
+	field  string
+}
+
+func (e *frozenSourceError) Error() string {
+	if e.field == "base" {
+		return fmt.Sprintf("来源 %q 的基础地址已变更，请刷新后重试", e.source)
+	}
+	return fmt.Sprintf("来源 %q 的凭据已变更，请刷新后重试", e.source)
+}
+
+// loadFrozenSource reads the current source configuration and credential
+// while the caller pins the data root and credential write lock. It compares
+// the normalized base URL and the opaque credential revision against the
+// frozen snapshot and returns an explicit error on any change. It never echoes
+// either base URL in an error.
+func (s *Service) loadFrozenSource(root, sourcePrefix, expectedBaseURL, expectedCredentialRevision string) (*url.URL, string, error) {
+	currentBase, err := resolveStoredSource(root, sourcePrefix)
+	if err != nil {
+		return nil, "", err
+	}
+	frozenBase, err := parseSourceBaseURLForSource(expectedBaseURL, sourcePrefix)
+	if err != nil {
+		return nil, "", fmt.Errorf("来源 %q 的冻结基础地址无效：%w", sourcePrefix, err)
+	}
+	if canonicalSourceBaseURL(currentBase) != canonicalSourceBaseURL(frozenBase) {
+		return nil, "", &frozenSourceError{source: sourcePrefix, field: "base"}
+	}
+	key, err := s.loadStoredSourceKey(root, sourcePrefix)
+	if err != nil {
+		return nil, "", fmt.Errorf("来源 %q 读取凭据失败：%w", sourcePrefix, err)
+	}
+	if sourceCredentialRevision(sourcePrefix, key) != expectedCredentialRevision {
+		return nil, "", &frozenSourceError{source: sourcePrefix, field: "credential"}
+	}
+	return currentBase, key, nil
+}
+
+func (s *Service) loadFrozenRequestSource(rawURL, method, sourcePrefix, expectedBaseURL, expectedCredentialRevision string) (*url.URL, string, error) {
+	s.credWriteMu.RLock()
+	defer s.credWriteMu.RUnlock()
+	root, release, err := s.beginRootIO()
+	if err != nil {
+		return nil, "", err
+	}
+	defer release()
+	base, key, err := s.loadFrozenSource(root, sourcePrefix, expectedBaseURL, expectedCredentialRevision)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := validateStoredRequestURLWithPolicy(rawURL, base, sourcePrefix == DefaultSourcePrefix); err != nil {
+		return nil, "", err
+	}
+	return base, key, nil
 }
 
 func (s *Service) RequestForSource(url, method string, headers map[string]string, body, sourcePrefix, draftApiKey string) (Response, error) {
@@ -369,9 +486,10 @@ func (s *Service) RequestForSource(url, method string, headers map[string]string
 		if err := validateDraftRequest(url, method); err != nil {
 			return Response{}, err
 		}
-		return s.requestWithHeaders(url, method, injectSourceHeaders(headers, draftApiKey), body)
+		policy := redirectPolicy{mode: redirectDraftModels}
+		return s.requestWithPolicy(url, method, injectSourceHeaders(headers, draftApiKey), body, policy, sourcePrefix)
 	}
-	key, err := s.loadSourceRequestKey(url, sourcePrefix)
+	key, base, err := s.loadSourceRequestKey(url, sourcePrefix)
 	if err != nil {
 		return Response{}, err
 	}
@@ -380,5 +498,27 @@ func (s *Service) RequestForSource(url, method string, headers map[string]string
 	}
 	// The source key is present in the injected Authorization header, so errors,
 	// response headers, text responses, and non-text response guards all protect it.
-	return s.requestWithHeaders(url, method, injectSourceHeaders(headers, key), body)
+	policy := redirectPolicy{mode: redirectSavedSource, base: base, allowLegacyBaseHTTP: sourcePrefix == DefaultSourcePrefix}
+	return s.requestWithPolicy(url, method, injectSourceHeaders(headers, key), body, policy, sourcePrefix)
+}
+
+// RequestForFrozenSource sends a request only if the source still has the
+// exact frozen base address and credential revision. Any change fails before
+// network I/O instead of silently hitting another endpoint or credential.
+func (s *Service) RequestForFrozenSource(url, method string, headers map[string]string, body, sourcePrefix, expectedBaseURL, expectedCredentialRevision string) (Response, error) {
+	if err := validateSourcePrefix(sourcePrefix); err != nil {
+		return Response{}, err
+	}
+	if strings.TrimSpace(expectedBaseURL) == "" || strings.TrimSpace(expectedCredentialRevision) == "" {
+		return Response{}, fmt.Errorf("来源 %q 缺少冻结的基础地址或凭据修订", sourcePrefix)
+	}
+	base, key, err := s.loadFrozenRequestSource(url, method, sourcePrefix, expectedBaseURL, expectedCredentialRevision)
+	if err != nil {
+		return Response{}, err
+	}
+	if key == "" {
+		return Response{}, fmt.Errorf("来源 %q 未配置 API 密钥", sourcePrefix)
+	}
+	policy := redirectPolicy{mode: redirectSavedSource, base: base, allowLegacyBaseHTTP: sourcePrefix == DefaultSourcePrefix}
+	return s.requestWithPolicy(url, method, injectSourceHeaders(headers, key), body, policy, sourcePrefix)
 }

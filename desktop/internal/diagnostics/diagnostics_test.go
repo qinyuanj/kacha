@@ -165,3 +165,35 @@ func TestDiagnosticsRedactsAllCurrentAndHistoricalSecrets(t *testing.T) {
 		t.Fatal("诊断包没有出现脱敏标记")
 	}
 }
+
+func TestDiagnosticsBundleAndExportScrubEndpointsAndKeepBenignFilenames(t *testing.T) {
+	roots := dataroot.NewRoots(t.TempDir())
+	svc := NewFollowing("1.9.10", roots, func() []string { return []string{"diag-secret-token"} })
+	svc.Log("gateway", map[string]string{
+		"error": `Get "https://private-byok.internal:8443/v1/models": dial tcp 10.9.8.7:8443: lookup hidden-relay.corp: lzxsvn:3001 localhost:9999`,
+		"file":  "task.json",
+	})
+
+	b := svc.Bundle()
+	if !b.OK {
+		t.Fatalf("Bundle = %+v", b)
+	}
+	files, all := zipText(t, b.Data)
+	for _, leak := range []string{
+		"private-byok.internal",
+		"8443",
+		"/v1/models",
+		"10.9.8.7",
+		"hidden-relay.corp",
+		"lzxsvn:3001",
+		"localhost:9999",
+		"https://",
+	} {
+		if strings.Contains(all, leak) {
+			t.Fatalf("诊断包 ZIP 泄露端点 %q: %s", leak, files["logs.jsonl"])
+		}
+	}
+	if !strings.Contains(files["logs.jsonl"], "task.json") {
+		t.Fatalf("诊断日志误脱敏普通文件名 task.json: %s", files["logs.jsonl"])
+	}
+}

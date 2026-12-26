@@ -1,6 +1,6 @@
 // 提交前的纯函数：脏判据快照、运行范围、二次确认清单。
 import type { OptimizePromptMode, OutputOptions } from "./gateway";
-import { defaultOptimizePromptMode, defaultOutputOptions, effectiveOutputOptions, isFlashShape, isGptImageShape, outputOptions, sameOutputOptionsValue, supportedOptimizePromptModes, supportsWatermarkParam } from "./gateway";
+import { defaultOptimizePromptMode, defaultOutputOptions, effectiveOutputOptions, isFlashShape, isGptImageShape, sameOutputOptionsValue, supportedOptimizePromptModes, supportsWatermarkParam } from "./gateway";
 import { findTask, copyTaskIds, runCopies, type Board, type Region, type TaskNode, type VideoInputMode, type VideoParams } from "./board";
 import { findModel, isVideoModel, type CapabilityTable, type VideoCapability } from "./capabilities";
 import { estimateBoardTaskCost, type TaskCostEstimate } from "./cost";
@@ -37,7 +37,8 @@ export interface Snapshot {
 }
 
 function snapshotOutputOptions(task: TaskNode, model: ReturnType<typeof findModel>): { output_options?: OutputOptions } {
-  if (isFlashShape(model)) return { output_options: outputOptions(task.output_options) };
+  // Flash 的默认输出也随快照固化（与既有格式一致），但必须取按模型归一后的值：历史 WebP 不能原样带进重跑基线。
+  if (isFlashShape(model)) return { output_options: effectiveOutputOptions(model, task.output_options) };
   if (isGptImageShape(model)) {
     if (!task.output_options) return {};
     const effective = effectiveOutputOptions(model, task.output_options);

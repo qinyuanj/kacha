@@ -8,6 +8,7 @@ import {
   canonicalSourceModel,
   isModelSourceProtocol,
   normalizeSourceBaseUrl,
+  ownRecordValue,
   qualifySourceModel,
   supportsRequestShape,
   validateSourceBaseUrl,
@@ -59,9 +60,9 @@ export type LoadedSettings =
   /** 读取本机设置失败（权限、I/O 等）；文件不存在由 loadSettings 合成默认值，不会落到这里。 */
   | { kind: "unreadable"; settings: Settings };
 
-/** 保存时能否写 settings.json：newer 与 unreadable 的原文件不能被本次的默认设置覆盖。 */
+/** 保存时能否写 settings.json：只有成功解析的 ok 文件可覆盖；corrupt / newer / unreadable 原文件必须保留。 */
 export function mayOverwriteSettings(kind: LoadedSettings["kind"]): boolean {
-  return kind === "ok" || kind === "corrupt";
+  return kind === "ok";
 }
 
 // 已知字段不落进 extra；feedback_relay_url 是已移除字段，读取时显式丢弃。
@@ -90,9 +91,18 @@ function validateSourceEntry(source: ModelSource, seen: Set<string>): string | n
   if (seen.has(key)) return `模型来源前缀重复（不区分大小写）：${source.prefix}`;
   seen.add(key);
   if (!isModelSourceProtocol(source.protocol)) return `来源 ${source.prefix} 的协议族不受支持`;
-  const urlError = validateSourceBaseUrl(source.base_url);
+  const urlError = validateSourceBaseUrlForPrefix(source.prefix, source.base_url);
   if (urlError) return `来源 ${source.prefix}：${urlError}`;
   return null;
+}
+
+/** 内置 lzxsvn 兼容历史团队网关的明文 HTTP（含公网主机名）；自带来源仍要求公网 HTTPS。 */
+const UNTRUSTED_HTTP_REASON = "公网来源必须使用 HTTPS；HTTP 仅允许可信内网或回环地址";
+export function validateSourceBaseUrlForPrefix(prefix: string, value: string): string | null {
+  const error = validateSourceBaseUrl(value);
+  if (error === null) return null;
+  if (prefix === DEFAULT_SOURCE_PREFIX && error === UNTRUSTED_HTTP_REASON) return null;
+  return error;
 }
 
 /** 校验来源清单；返回第一条错误说明，合法为 null。内置 lzxsvn 必须存在且不可改名或删除。 */
@@ -119,9 +129,10 @@ function normalizeSources(sources: readonly ModelSource[]): ModelSource[] {
 function parseSourceList(raw: unknown, legacyBaseUrl: unknown): ModelSource[] | string {
   if (raw === undefined) {
     const baseUrl = legacyBaseUrl ?? DEFAULT_SOURCE_BASE_URL;
-    if (typeof baseUrl !== "string") return "base_url 必须是字符串";
+    if (typeof baseUrl !== "string") return "旧版 base_url 无法迁移：base_url 必须是字符串";
     const legacy: ModelSource = { prefix: DEFAULT_SOURCE_PREFIX, base_url: normalizeSourceBaseUrl(baseUrl), protocol: "openai-compatible" };
-    return validateModelSources([legacy]) ?? [legacy];
+    const migrationError = validateModelSources([legacy]);
+    return migrationError === null ? [legacy] : `旧版 base_url 无法迁移为内置 lzxsvn 来源：${migrationError}`;
   }
   if (!Array.isArray(raw)) return "model_sources 必须是数组";
   const sources: ModelSource[] = [];
@@ -136,6 +147,7 @@ function parseSourceList(raw: unknown, legacyBaseUrl: unknown): ModelSource[] | 
 /** 缺失字段取默认值；字段类型错误整份按损坏处理。旧版单 base_url 自动映射内置 lzxsvn。 */
 export function parseSettings(text: string | null): LoadedSettings {
   if (text === null) return { kind: "ok", settings: DEFAULT_SETTINGS };
+  if (text.trim() === "") return corrupt("设置文件为空，不是有效的 JSON");
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -280,14 +292,14 @@ export function serializeModelsCaches(book: ModelsCacheBook): string {
 
 /** 只有 prefix 与规范化 base_url 同时匹配才回落到该桶；绝不拿别的来源缓存兜底。 */
 export function modelsCacheFor(book: ModelsCacheBook, source: Pick<ModelSource, "prefix" | "base_url">): SourceModelsCache | null {
-  const cache = book.sources[source.prefix];
+  const cache = ownRecordValue(book.sources, source.prefix);
   if (!cache || cache.prefix !== source.prefix) return null;
   return normalizeSourceBaseUrl(cache.base_url) === normalizeSourceBaseUrl(source.base_url) ? cache : null;
 }
 
 export function discoveryFromSourceCache(cache: ModelsCache | SourceModelsCache | null | undefined, source: Pick<ModelSource, "prefix" | "base_url">): Discovery {
   if (!cache || normalizeSourceBaseUrl(cache.base_url) !== normalizeSourceBaseUrl(source.base_url)) return { source: "none" };
-  if ("prefix" in cache && cache.prefix !== source.prefix) return { source: "none" };
+  if (Object.prototype.hasOwnProperty.call(cache, "prefix") && (cache as SourceModelsCache).prefix !== source.prefix) return { source: "none" };
   return { source: "cached", ids: [...cache.model_ids], fetchedAt: cache.fetched_at };
 }
 
@@ -300,7 +312,7 @@ export function withSourceCache(book: ModelsCacheBook, source: ModelSource, cach
 }
 
 export function removeSourceCache(book: ModelsCacheBook, prefix: string): ModelsCacheBook {
-  if (!(prefix in book.sources)) return book;
+  if (!Object.prototype.hasOwnProperty.call(book.sources, prefix)) return book;
   const sources = { ...book.sources };
   delete sources[prefix];
   return { version: 2, sources };
@@ -312,6 +324,8 @@ export interface SourceState {
   source: ModelSource;
   keyConfigured: boolean;
   discovery: Discovery;
+  /** 桌面壳给出的不透明凭据修订；旧端口/旧测试没有该接口时为空串。 */
+  credentialRevision?: string;
 }
 
 export interface AvailableSourceModel {
@@ -432,6 +446,8 @@ export interface ApplySourceSettingsRequest {
 export interface ApplySourceSettingsResult {
   settingsWritten: boolean;
   configured: Record<string, boolean>;
+  /** 提交后各来源的新凭据修订；旧端口不返回时前端保留旧值或置空。 */
+  revisions?: Record<string, string>;
 }
 
 export interface SettingsPorts {
@@ -446,6 +462,8 @@ export interface SettingsPorts {
   deleteApiKeyForSource?(prefix: string): Promise<void>;
   /** 桌面壳事务提交接口：settings.json 与多来源 DPAPI 密钥一次原子提交，任一失败回滚。 */
   applySourceSettings?(request: ApplySourceSettingsRequest): Promise<ApplySourceSettingsResult>;
+  /** 桌面壳给出的不透明凭据修订标识；旧端口没有该接口时按空串处理。 */
+  credentialRevision?(prefix: string): Promise<string>;
   /** 旧接口仅用于历史测试适配；生产桌面桥不再提供 readApiKey。 */
   readApiKey?(): Promise<string | null>;
   writeApiKey?(key: string): Promise<void>;
@@ -499,6 +517,16 @@ async function sourceKeyConfigured(ports: SettingsPorts, prefix: string): Promis
   return false;
 }
 
+async function sourceCredentialRevision(ports: SettingsPorts, prefix: string): Promise<string> {
+  const readRevision = ports.credentialRevision;
+  if (!readRevision) return "";
+  try {
+    return (await readRevision(prefix)) || "";
+  } catch {
+    return "";
+  }
+}
+
 /** 读 settings.json、按 prefix 分桶的模型缓存与各来源“是否已配置”状态；不读取密钥明文。 */
 export async function loadSettings(ports: SettingsPorts): Promise<InitialSettings> {
   let file = await readSettingsFile(ports).catch((): LoadedSettings => ({ kind: "unreadable", settings: DEFAULT_SETTINGS }));
@@ -512,6 +540,7 @@ export async function loadSettings(ports: SettingsPorts): Promise<InitialSetting
     sources.push({
       source,
       keyConfigured: await sourceKeyConfigured(ports, source.prefix),
+      credentialRevision: await sourceCredentialRevision(ports, source.prefix),
       discovery: discoveryFromSourceCache(modelsCacheFor(cache, source), source),
     });
   }
@@ -528,7 +557,7 @@ export interface SourceSaveBaseline {
 }
 
 export type SourceSaveResult =
-  | { ok: true; settingsWritten: boolean; configured: Record<string, boolean> }
+  | { ok: true; settingsWritten: boolean; configured: Record<string, boolean>; revisions?: Record<string, string> }
   | { ok: false; error: string };
 
 async function writeKeyForSource(ports: SettingsPorts, prefix: string, key: string): Promise<void> {
@@ -553,7 +582,12 @@ async function commitThroughAtomicPort(
 ): Promise<SourceSaveResult> {
   try {
     const committed = await ports.applySourceSettings!(request);
-    return { ok: true, settingsWritten: committed.settingsWritten, configured: committed.configured };
+    return {
+      ok: true,
+      settingsWritten: committed.settingsWritten,
+      configured: committed.configured,
+      ...(committed.revisions !== undefined ? { revisions: committed.revisions } : {}),
+    };
   } catch (e) {
     return { ok: false, error: errorText(e) };
   }
@@ -645,6 +679,35 @@ export interface RefreshOptions {
   persist?: boolean;
 }
 
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * 防御性脱敏：失败文案/诊断日志可能回显来源 URL 或主机名，写日志与返回前统一抹掉。
+ * 只替换当前来源地址的原文、规范化地址、origin/host/hostname，保留错误类别与状态码。
+ */
+export function redactSourceAddress(text: string, source: Pick<ModelSource, "base_url">): string {
+  const variants = new Set<string>();
+  for (const value of [source.base_url.trim(), normalizeSourceBaseUrl(source.base_url)]) {
+    if (!value) continue;
+    variants.add(value);
+    try {
+      const url = new URL(value);
+      for (const candidate of [url.origin, url.href, url.host, url.hostname, url.hostname.replace(/^\[|\]$/g, "")]) {
+        if (candidate) variants.add(candidate);
+      }
+    } catch {
+      // 不是合法 URL 的文本按原文替换即可。
+    }
+  }
+  let result = text;
+  for (const variant of [...variants].sort((a, b) => b.length - a.length)) {
+    result = result.replace(new RegExp(escapeRegExp(variant), "gi"), "[来源地址已脱敏]");
+  }
+  return result;
+}
+
 /**
  * 纯探测单来源的 /v1/models（用于未保存草稿测连）：
  * 不写本机密钥库、不写 models-cache.json、不改动任何正式发现缓存。
@@ -674,11 +737,12 @@ export async function probeSourceModels(
     return { ok: true, ids, fetchedAt };
   } catch (e) {
     const gateway = e instanceof GatewayError ? e : null;
+    const redacted = redactSourceAddress(gateway?.message ?? String(e), normalizedSource);
     ports.log("connection", {
       stage: "list_models", ok: false, source: normalizedSource.prefix,
-      category: gateway?.category ?? "unknown", status_code: gateway?.status, message: gateway?.message ?? String(e),
+      category: gateway?.category ?? "unknown", status_code: gateway?.status, message: redacted,
     });
-    const message = gateway ? `${ERROR_CATEGORY_LABELS[gateway.category]}：${gateway.message}` : null;
+    const message = gateway ? `${ERROR_CATEGORY_LABELS[gateway.category]}：${redacted}` : null;
     return { ok: false, message };
   }
 }

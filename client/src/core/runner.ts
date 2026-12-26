@@ -5,7 +5,7 @@ import type { Board, TaskNode } from "./board";
 import { isVideoModel, type CapabilityTable, type ModelCapability } from "./capabilities";
 import type { BoardChange } from "./edit";
 import { GatewayError, isFlashShape, type FetchLike, type GatewayConfig } from "./gateway";
-import { normalizeSourceBaseUrl, resolveSourceRoute, type ModelSource } from "./modelSources";
+import { normalizeSourceBaseUrl, ownRecordValue, resolveSourceRoute, type ModelSource } from "./modelSources";
 import { joinPath } from "./paths";
 import type { RemoteTaskRecord } from "./remoteTask";
 import { CancelledError, executeJob, failureOf, prepareJob, prepareRegenerate, prepareResumeJob, writeJob, type Prepared, type PreparedJob, type RunDeps, type TaskStatus, type WrittenJob } from "./run";
@@ -15,7 +15,7 @@ import { errorText } from "./errors";
 import { cancelVideoTask } from "./videoGateway";
 import { VIDEO_RESULT_FILE } from "./videoRun";
 import type { SourceState } from "./settings";
-import { sourceStateReasons } from "./taskView";
+import { sourceStateReasons, unshelvedModelReason } from "./taskView";
 
 /** 第 1、2、3 次 429 后的等待；第 4 次按失败。 */
 export const BACKOFF_MS = [30_000, 60_000, 120_000];
@@ -33,6 +33,8 @@ export interface RunTarget {
   sources?: ModelSource[];
   /** 各来源是否已配置密钥。生产 managedCredential 路径只拿布尔值，不拿明文。 */
   sourceKeys?: Record<string, boolean>;
+  /** 提交或续查时冻结的各来源不透明凭据修订标识；Go 在派发/下载前复核防同址换钥。 */
+  sourceCredentials?: Record<string, string>;
   /** 由 App 从当前设置快照按来源复制；包含发现/同址缓存、协议与密钥布尔值，绝不携带明文密钥。 */
   sourceStates?: Record<string, SourceState>;
 }
@@ -41,7 +43,15 @@ export interface RunTarget {
 function gatewayConfigFor(target: RunTarget, modelId: string, fetch: FetchLike, remote?: RemoteTaskRecord): GatewayConfig {
   const resolved = resolveSourceRoute(target, modelId, remote);
   if (!resolved.ok) throw new GatewayError("config", resolved.reason);
-  return { baseUrl: resolved.route.baseUrl, apiKey: resolved.route.apiKey, managedCredential: resolved.route.managedCredential, sourcePrefix: resolved.route.prefix, fetch };
+  return {
+    baseUrl: resolved.route.baseUrl,
+    apiKey: resolved.route.apiKey,
+    managedCredential: resolved.route.managedCredential,
+    sourcePrefix: resolved.route.prefix,
+    ...(resolved.route.managedCredential ? { expectedBaseUrl: normalizeSourceBaseUrl(resolved.route.baseUrl) } : {}),
+    ...(resolved.route.credentialRevision ? { expectedCredentialRevision: resolved.route.credentialRevision } : {}),
+    fetch,
+  };
 }
 
 /** 提交 / 重新生成 / 续查入口立即深拷贝来源清单，排队期间调用方改设置不影响已入队任务。 */
@@ -50,6 +60,7 @@ function freezeRunTarget(target: RunTarget): RunTarget {
     ...target,
     ...(target.sources ? { sources: target.sources.map((source) => ({ ...source })) } : {}),
     ...(target.sourceKeys ? { sourceKeys: { ...target.sourceKeys } } : {}),
+    ...(target.sourceCredentials ? { sourceCredentials: { ...target.sourceCredentials } } : {}),
     ...(target.sourceStates ? { sourceStates: freezeSourceStates(target.sourceStates) } : {}),
   };
 }
@@ -61,6 +72,7 @@ function freezeSourceStates(states: Readonly<Record<string, SourceState>>): Reco
       {
         source: { ...state.source },
         keyConfigured: state.keyConfigured,
+        ...(state.credentialRevision !== undefined ? { credentialRevision: state.credentialRevision } : {}),
         discovery: state.discovery.source === "none" ? { ...state.discovery } : { ...state.discovery, ids: [...state.discovery.ids] },
       },
     ]),
@@ -72,11 +84,13 @@ function freezeSourceStates(states: Readonly<Record<string, SourceState>>): Reco
  * 最近发现或同址缓存、密钥布尔值与协议。续查已有远端任务不走这里，不会因来源后来下架模型而丢失已付费结果。
  */
 function assertSubmittableSource(target: RunTarget, modelId: string, model: ModelCapability): void {
+  const unshelved = unshelvedModelReason(model);
+  if (unshelved) throw new GatewayError("config", unshelved.text);
   if (!target.sources) return;
   const resolved = resolveSourceRoute(target, modelId, undefined, { requestShape: model.request_shape });
   if (!resolved.ok) throw new GatewayError("config", resolved.reason);
   const prefix = resolved.route.prefix;
-  const state = target.sourceStates?.[prefix];
+  const state = ownRecordValue(target.sourceStates, prefix);
   if (!state) throw new GatewayError("config", `来源 ${prefix} 尚未取得模型列表`);
   const frozenSource = target.sources.find((source) => source.prefix === prefix);
   if (
@@ -637,6 +651,8 @@ class RunnerImpl implements Runner {
       apiKey: gateway.apiKey,
       sourcePrefix: gateway.sourcePrefix,
       managedCredential: gateway.managedCredential,
+      expectedBaseUrl: gateway.expectedBaseUrl,
+      expectedCredentialRevision: gateway.expectedCredentialRevision,
       signal: job.controller.signal,
       onDownload: (r) => this.logDownload(written, r),
       video: {

@@ -80,6 +80,8 @@ export interface PixelRange {
   min_edge?: number | null;
   /** 可选单边边长上限（正整数）；缺省 / null 表示不限制单边。 */
   max_edge?: number | null;
+  /** 可选宽高步长（正整数，如 16）：声明后自定义像素宽高都必须是它的整数倍；缺省 / null 表示不限制。 */
+  step?: number | null;
 }
 
 export interface SizeRule {
@@ -352,7 +354,7 @@ function checkPixelRange(value: unknown, path: string, errors: string[]): void {
   for (const key of ["min_total_pixels", "max_total_pixels", "min_aspect_ratio", "max_aspect_ratio"]) {
     checkNullableNumber(value[key] ?? null, `${path}.${key}`, errors);
   }
-  for (const key of ["min_edge", "max_edge"]) {
+  for (const key of ["min_edge", "max_edge", "step"]) {
     if (value[key] !== undefined && value[key] !== null) checkPositiveInt(value[key], `${path}.${key}`, errors);
   }
   if (isInt(value.min_edge) && isInt(value.max_edge) && value.min_edge > value.max_edge) {

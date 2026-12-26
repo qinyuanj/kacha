@@ -2,7 +2,7 @@
 // 路径、载荷与出图解析全部来自 contracts/fixtures 实测夹具；生成请求只发一次，不重发、不用幂等键、不查任务。
 // HTTP 由调用方注入（壳里是浏览器原生 fetch，测试里是夹具回放）。
 // 发什么由发送计划（sendPlan.ts）决定；这里只把发送文本与原生负向放进请求体。
-import { PIXEL_STEP, withinPixelRange } from "./size";
+import { PIXEL_STEP, resolveSize, withinPixelRange } from "./size";
 import { inputImageRuleOf, isSupported, layerMaxImagesRuleOf, maxReferencesOf, textRecognitionSupported, transparentRuleOf, workflowFor, type ModelCapability } from "./capabilities";
 import { errorText } from "./errors";
 import { imageRuleViolations } from "./imageRule";
@@ -144,9 +144,17 @@ export interface FetchResponse {
   text(): Promise<string>;
   arrayBuffer(): Promise<ArrayBuffer>;
 }
+/** 壳层按来源转发请求时可选的来源快照约束（由来源设置/运行器冻结，避免请求期间来源被改投）。 */
+export interface FetchSource {
+  prefix: string;
+  baseUrl: string;
+  draftApiKey?: string;
+  expectedBaseUrl?: string;
+  expectedCredentialRevision?: string;
+}
 export type FetchLike = (
   url: string,
-  init: { method: string; headers: Record<string, string>; body?: string; source?: { prefix: string; baseUrl: string; draftApiKey?: string } },
+  init: { method: string; headers: Record<string, string>; body?: string; source?: FetchSource },
 ) => Promise<FetchResponse>;
 
 export interface GatewayConfig {
@@ -156,6 +164,9 @@ export interface GatewayConfig {
   /** 请求归属来源；managedCredential=true 时鉴权由壳注入，apiKey 可为空且这里不组 Authorization。 */
   sourcePrefix?: string;
   managedCredential?: boolean;
+  /** 可选来源快照约束：仅非空时随 source 一起交给壳层校验。 */
+  expectedBaseUrl?: string;
+  expectedCredentialRevision?: string;
 }
 
 export type GatewayErrorCategory = "config" | "auth" | "rate_limited" | "rejected" | "server" | "network" | "invalid_response";
@@ -213,10 +224,22 @@ export interface OutputOptions {
 
 export const DEFAULT_OUTPUT_OPTIONS: OutputOptions = { output_format: "png", response_format: "url", watermark: false };
 
+/** 各请求形态的固定默认输出格式：WebP 只属于 GPT Image 2.6，普通 Seedream / Flash 与其它形态只认 PNG/JPEG。 */
+function fixedOutputFormat(model: ModelCapability | null | undefined): OutputOptions["output_format"] {
+  const fixed = model?.fixed_params?.output_format;
+  if (isGptImageShape(model)) return fixed === "jpeg" || fixed === "webp" ? fixed : DEFAULT_OUTPUT_OPTIONS.output_format;
+  return fixed === "jpeg" ? "jpeg" : DEFAULT_OUTPUT_OPTIONS.output_format;
+}
+
+/** 普通 Seedream / Flash 可选的输出格式；WebP 不是它们的合法取值，统一回落到能力表声明的固定默认。 */
+function legacyOutputFormat(parsed: OutputOptions, base: OutputOptions): OutputOptions["output_format"] {
+  return parsed.output_format === "webp" ? base.output_format : parsed.output_format;
+}
+
 /** 模型在能力表 fixed_params 里声明的默认输出选项；未声明字段沿用 DEFAULT_OUTPUT_OPTIONS。 */
 export function defaultOutputOptions(model: ModelCapability | null | undefined): OutputOptions {
   const fixed = model?.fixed_params;
-  const output_format = fixed?.output_format === "jpeg" || fixed?.output_format === "webp" ? fixed.output_format : DEFAULT_OUTPUT_OPTIONS.output_format;
+  const output_format = fixedOutputFormat(model);
   if (isGptImageShape(model)) {
     const quality = GPT_IMAGE_QUALITIES.includes(fixed?.quality as GptImageQuality) ? (fixed!.quality as GptImageQuality) : "auto";
     const complexity = GPT_IMAGE_COMPLEXITIES.includes(fixed?.complexity as GptImageComplexity) ? (fixed!.complexity as GptImageComplexity) : "high";
@@ -226,7 +249,12 @@ export function defaultOutputOptions(model: ModelCapability | null | undefined):
   return { output_format, response_format: DEFAULT_OUTPUT_OPTIONS.response_format, watermark };
 }
 
-/** 按模型请求形态归一输出选项：非 Flash 的 5.0 pro 固定 url，非 Seedream（如 Qwen）只采纳 watermark。 */
+/**
+ * 按模型请求形态归一输出选项（发请求、快照、摘要、切模型、历史重跑共用同一口径）：
+ * - 只有 GPT Image 2.6 允许 PNG / JPEG / WebP；
+ * - Seedream / Flash 只允许 PNG / JPEG，WebP 回落到能力表固定默认；
+ * - 其他形态只发固定格式，Qwen 之类最多只采纳 watermark。
+ */
 export function effectiveOutputOptions(model: ModelCapability | null | undefined, value?: OutputOptions): OutputOptions {
   const base = defaultOutputOptions(model);
   if (!value) return base;
@@ -240,10 +268,25 @@ export function effectiveOutputOptions(model: ModelCapability | null | undefined
       complexity: parsed.complexity ?? base.complexity!,
     };
   }
-  const legacyFormat = parsed.output_format === "jpeg" ? "jpeg" : base.output_format;
-  if (isFlashShape(model)) return { output_format: legacyFormat, response_format: parsed.response_format, watermark: parsed.watermark };
-  if (isSeedreamShape(model)) return { output_format: legacyFormat, response_format: "url", watermark: parsed.watermark };
+  if (isFlashShape(model)) {
+    return { output_format: legacyOutputFormat(parsed, base), response_format: parsed.response_format, watermark: parsed.watermark };
+  }
+  if (isSeedreamShape(model)) {
+    return { output_format: legacyOutputFormat(parsed, base), response_format: "url", watermark: parsed.watermark };
+  }
   return { ...base, watermark: parsed.watermark };
+}
+
+/**
+ * 历史 task.json 重跑时的输出选项归一：以目标模型（上次提交所用的模型）重新解析，旧记录里的 WebP
+ * 不会被带进普通 Seedream / Flash；目标仍适用的 JPEG、水印、quality / complexity 等保留。
+ */
+export function normalizedOutputOptionsForRegenerate(
+  model: ModelCapability | null | undefined,
+  value?: OutputOptions,
+): OutputOptions | undefined {
+  if (!value) return undefined;
+  return model ? effectiveOutputOptions(model, value) : outputOptions(value);
 }
 
 export function sameOutputOptionsValue(a: OutputOptions, b: OutputOptions): boolean {
@@ -356,8 +399,12 @@ const buildQwenImagesGenerations: RequestShape["build"] = (input) => {
   const { model, text, nativeNegativePrompt, size, references } = input;
   const native = nativeNegativePrompt ? { negative_prompt: nativeNegativePrompt } : {};
   const body: Record<string, unknown> = { model: model.model_id, prompt: text, ...native };
-  Object.assign(body, { n: 1, size: `${size.width}x${size.height}` }, model.fixed_params);
-  if (input.outputOptions !== undefined) body.watermark = outputOptions(input.outputOptions).watermark;
+  // 其他形态只发固定格式：即使外部能力表把 fixed_params.output_format 写成 WebP，也归一到本形态的固定默认。
+  const { output_format: fixedFormat, ...fixed } = model.fixed_params;
+  const output = effectiveOutputOptions(model, input.outputOptions);
+  Object.assign(body, { n: 1, size: `${size.width}x${size.height}` }, fixed);
+  if (fixedFormat !== undefined) body.output_format = output.output_format;
+  if (input.outputOptions !== undefined) body.watermark = output.watermark;
   if (references.length) body.image = references.map(dataUrl);
   return { path: TEXT_TO_IMAGE_PATH, body };
 };
@@ -368,25 +415,51 @@ const buildQwenImagesGenerations: RequestShape["build"] = (input) => {
  */
 const buildSeedreamImagesGenerations: RequestShape["build"] = (input) => {
   const { model, text, size, references } = input;
-  const { optimize_prompt_options: fixedOptimize, ...fixed } = model.fixed_params;
-  const opts = input.outputOptions ? outputOptions(input.outputOptions) : null;
-  const optimizeMode = effectiveOptimizePromptMode(model, input.optimizePromptMode);
-  const sendOptimize = optimizeMode !== null && (optimizeMode !== defaultOptimizePromptMode(model) || fixedOptimize !== undefined);
+  const { optimize_prompt_options: fixedOptimize, output_format: fixedFormat, watermark: fixedWatermark, ...fixed } = model.fixed_params;
   const body: Record<string, unknown> = {
     model: model.model_id,
     prompt: text,
     size: `${size.width}x${size.height}`,
     response_format: "url",
     ...fixed,
-    ...(opts ? { output_format: opts.output_format, watermark: opts.watermark } : {}),
-    ...(sendOptimize ? { optimize_prompt_options: { mode: optimizeMode } } : {}),
+    ...seedreamOutputFields(model, input, fixedFormat, fixedWatermark),
+    ...seedreamOptimizeField(model, input, fixedOptimize !== undefined),
   };
-  const background = backgroundMode(input);
-  // 透明背景只对能力表支持的模型发；opaque 是本形状的常规字段，链式编辑按需带上。
-  if (background === "opaque" || (background === "transparent" && isSupported(model.transparent_background))) body.background = background;
+  const background = seedreamBackgroundField(model, input);
+  if (background !== null) body.background = background;
   if (references.length) body.image = references.map(dataUrl);
   return { path: TEXT_TO_IMAGE_PATH, body };
 };
+
+/** 普通 Seedream 不发 WebP：显式传入的 WebP 与历史重跑都按同一有效输出归一，回落模型固定默认。 */
+function seedreamOutputFields(
+  model: GenerationInput["model"],
+  input: GenerationInput,
+  fixedFormat: unknown,
+  fixedWatermark: unknown,
+): Record<string, unknown> {
+  const opts = input.outputOptions ? effectiveOutputOptions(model, input.outputOptions) : null;
+  const outputFormat = opts?.output_format ?? (fixedFormat !== undefined ? fixedOutputFormat(model) : undefined);
+  const watermark = opts?.watermark ?? (typeof fixedWatermark === "boolean" ? fixedWatermark : undefined);
+  return {
+    ...(outputFormat !== undefined ? { output_format: outputFormat } : {}),
+    ...(watermark !== undefined ? { watermark } : {}),
+  };
+}
+
+function seedreamOptimizeField(model: GenerationInput["model"], input: GenerationInput, fixedOptimize: boolean): Record<string, unknown> {
+  const mode = effectiveOptimizePromptMode(model, input.optimizePromptMode);
+  if (mode === null) return {};
+  if (mode === defaultOptimizePromptMode(model) && !fixedOptimize) return {};
+  return { optimize_prompt_options: { mode } };
+}
+
+/** 透明背景只对能力表支持的模型发；opaque 是本形状的常规字段，链式编辑按需带上。 */
+function seedreamBackgroundField(model: GenerationInput["model"], input: GenerationInput): string | null {
+  const background = backgroundMode(input);
+  if (background === "transparent" && !isSupported(model.transparent_background)) return null;
+  return background;
+}
 
 /** 非拆分场景的生成尺寸必须在 921600–4624220 像素、宽高比 1/16–16 之间。 */
 function flashGenerationSizeInvalid(input: GenerationInput): boolean {
@@ -489,7 +562,8 @@ const buildFlashImagesGenerations: RequestShape["build"] = (input) => {
   if (flashGenerationSizeInvalid(input)) throw new GatewayError("config", "Flash 生成尺寸超出范围");
   assertLayerSplitReferences(input);
   if (flashLayerSizeInvalid(input)) throw new GatewayError("config", "Flash 图层尺寸无效");
-  const options = outputOptions(input.outputOptions);
+  // Flash 请求体的 output_format / response_format / watermark 一律取有效输出；WebP 不进入普通模型请求。
+  const options = effectiveOutputOptions(input.model, input.outputOptions);
   if (input.transparentBackground) assertTransparentBackground(input, options);
   return { path: TEXT_TO_IMAGE_PATH, body: flashRequestBody(input, options, backgroundMode(input), layerMaxImagesOf(input), layerTextRecognitionOn(input)) };
 };
@@ -588,11 +662,9 @@ function gptImageSize(input: GenerationInput, rule: import("./capabilities").Siz
       if (w === input.size.width && h === input.size.height) return `${w}x${h}`;
     }
   }
-  const custom = rule.custom;
-  if (custom !== null && input.size.width % PIXEL_STEP === 0 && input.size.height % PIXEL_STEP === 0 && withinPixelRange(custom, input.size.width, input.size.height)) {
-    return `${input.size.width}x${input.size.height}`;
-  }
-  return null;
+  // 与 size.ts resolveSize 同一口径：正整数、16 倍数、单边上限、宽高比与总像素全过才发自定义 WxH。
+  const resolved = resolveSize(rule, { tier: null, ratio: null, width: input.size.width, height: input.size.height });
+  return resolved ? `${resolved.width}x${resolved.height}` : null;
 }
 
 const FLASH_SHAPE = "seedream_flash_images_generations";
@@ -688,22 +760,42 @@ function httpFailure(response: FetchResponse, parsed: unknown, config: GatewayCo
   return new GatewayError(categoryForStatus(response.status), redact(detail, config.apiKey), response.status, requestId);
 }
 
-async function send(config: GatewayConfig, method: string, path: string, body?: unknown): Promise<{ body: object; requestId: string | null }> {
-  requireGatewayConfig(config);
-  const headers = requestHeaders(config, body);
-  let response: FetchResponse;
+function buildFetchSource(config: GatewayConfig): FetchSource | undefined {
+  if (!config.sourcePrefix) return undefined;
+  return {
+    prefix: config.sourcePrefix,
+    baseUrl: config.baseUrl,
+    ...(!config.managedCredential && config.apiKey ? { draftApiKey: config.apiKey } : {}),
+    ...(config.expectedBaseUrl ? { expectedBaseUrl: config.expectedBaseUrl } : {}),
+    ...(config.expectedCredentialRevision ? { expectedCredentialRevision: config.expectedCredentialRevision } : {}),
+  };
+}
+
+async function fetchGatewayResponse(
+  config: GatewayConfig,
+  method: string,
+  path: string,
+  headers: Record<string, string>,
+  body: unknown,
+): Promise<FetchResponse> {
+  const source = buildFetchSource(config);
   try {
-    response = await config.fetch(gatewayEndpoint(config.baseUrl, path), {
+    return await config.fetch(gatewayEndpoint(config.baseUrl, path), {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
-      ...(config.sourcePrefix ? { source: { prefix: config.sourcePrefix, baseUrl: config.baseUrl, ...(!config.managedCredential && config.apiKey ? { draftApiKey: config.apiKey } : {}) } } : {}),
+      ...(source ? { source } : {}),
     });
   } catch (e) {
     // 壳层原文已带「无法连接网关：」前缀，别再叠一次——重复前缀会让人以为有两种错误。
     const reason = errorText(e).replace(/^无法连接网关：/, "");
     throw new GatewayError("network", redact(`无法连接网关：${reason}`, config.apiKey));
   }
+}
+
+async function send(config: GatewayConfig, method: string, path: string, body?: unknown): Promise<{ body: object; requestId: string | null }> {
+  requireGatewayConfig(config);
+  const response = await fetchGatewayResponse(config, method, path, requestHeaders(config, body), body);
   const requestId = response.headers.get("X-Oneapi-Request-Id");
   const text = await response.text().catch(() => "");
   const parsed = parseResponseText(text);
@@ -812,6 +904,80 @@ function mossHttpUrl(value: unknown): string | null {
   }
 }
 
+/** URL 里的控制字符与各种空白（C0 / C1 / Unicode 空格）：WHATWG 会静默裁掉或转义，一律拒绝。 */
+const URL_CONTROL_OR_SPACE = /[\\\u0000-\u0020\u007f-\u009f\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/;
+
+function gptAuthorityParts(rawAuthority: string): { host: string; port: string | undefined } | null {
+  if (!rawAuthority || rawAuthority.includes("@")) return null;
+  const match = /^(\[[0-9A-Fa-f:.]+\]|[^:[\]]+)(?::(\d*))?$/.exec(rawAuthority);
+  return match ? { host: match[1], port: match[2] } : null;
+}
+
+function gptPortEquivalent(scheme: string, rawPort: string | undefined, parsedPort: string): boolean {
+  if (rawPort === undefined) return parsedPort === "";
+  // 端口只接受无前导零的十进制正整数；WHATWG 对 0443、空端口、+443 之类的改写都算非等价。
+  if (!/^[1-9]\d*$/.test(rawPort) || rawPort !== String(Number(rawPort)) || Number(rawPort) > 65535) return false;
+  const defaultPort = scheme === "https" ? "443" : "80";
+  return rawPort === defaultPort ? parsedPort === "" : parsedPort === rawPort;
+}
+
+/** 原始 authority 是否与 WHATWG 解析结果安全等价：只允许主机 ASCII 大小写与显式默认端口被规范化。 */
+function gptAuthorityEquivalent(scheme: string, rawAuthority: string, parsed: URL): boolean {
+  const parts = gptAuthorityParts(rawAuthority);
+  if (!parts) return false;
+  if (parts.host.toLowerCase() !== parsed.hostname.toLowerCase()) return false;
+  return gptPortEquivalent(scheme, parts.port, parsed.port);
+}
+
+function gptUrlSyntaxValid(value: unknown): value is string {
+  return typeof value === "string"
+    && /^(https?):\/\//i.test(value)
+    && !URL_CONTROL_OR_SPACE.test(value)
+    && !/%(?![0-9A-Fa-f]{2})/.test(value);
+}
+
+function parseGptUrl(value: string): URL | null {
+  try {
+    const parsed = new URL(value);
+    return (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function splitAtFirst(value: string, separator: string): [string, string] {
+  const at = value.indexOf(separator);
+  return at < 0 ? [value, ""] : [value.slice(0, at), value.slice(at)];
+}
+
+function gptAuthorityAndTail(afterScheme: string): { authority: string; tail: string } {
+  const end = afterScheme.search(/[/?#]/);
+  return end < 0 ? { authority: afterScheme, tail: "" } : { authority: afterScheme.slice(0, end), tail: afterScheme.slice(end) };
+}
+
+function gptTailEquivalent(rawTail: string, parsed: URL): boolean {
+  const [beforeHash, rawHash] = splitAtFirst(rawTail, "#");
+  const [rawPath, rawQuery] = splitAtFirst(beforeHash, "?");
+  // 空路径由 WHATWG 补成「/」，请求目标相同；其余路径 / 查询 / 片段必须逐字保真（含签名编码的大小写）。
+  const pathEquivalent = rawPath === "" ? parsed.pathname === "/" : parsed.pathname === rawPath;
+  return pathEquivalent && parsed.search === rawQuery && parsed.hash === rawHash;
+}
+
+/**
+ * GPT Image 2.6 响应 URL 的安全归一：显式 http(s):// + 合法 authority；接受主机大小写与显式默认端口等价，
+ * 拒绝用户信息、反斜杠、控制字符/空白与非法 % 转义。归一后逐字校验路径、查询与片段：点段、被 WHATWG
+ * 重编码的字符或签名查询变化都不等价；唯一允许的其它改写是空路径补成「/」。返回交给下载器的规范化地址。
+ */
+function gptImageHttpUrl(value: unknown): string | null {
+  if (!gptUrlSyntaxValid(value)) return null;
+  const scheme = value.slice(0, value.indexOf(":")).toLowerCase();
+  const parsed = parseGptUrl(value);
+  if (!parsed) return null;
+  const { authority, tail } = gptAuthorityAndTail(value.slice(scheme.length + 3));
+  if (!gptAuthorityEquivalent(scheme, authority, parsed)) return null;
+  return gptTailEquivalent(tail, parsed) ? parsed.href : null;
+}
+
 /** MOSS 只接受实测确认的纯 url 项：自有属性 error 或 b64_json 存在（含 null/false/0/""）即拒绝。 */
 function mossItemUrl(item: unknown): string | null {
   if (!plainObject(item)) return null;
@@ -838,7 +1004,7 @@ function parseGptImage26(body: unknown): GeneratedImage[] {
     const bytes = decodeBase64(item.b64_json);
     if (bytes?.length) return [{ kind: "bytes", bytes }];
   }
-  const url = mossHttpUrl(item.url);
+  const url = gptImageHttpUrl(item.url);
   if (url !== null) return [{ kind: "url", url }];
   throw new GatewayError("invalid_response", "GPT Image 响应缺少合法 b64_json 或 URL");
 }

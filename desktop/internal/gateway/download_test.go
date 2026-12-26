@@ -477,6 +477,10 @@ func TestDownloadToFileRedirectsAndCredentialRedaction(t *testing.T) {
 		"LOOP_TOKEN_SECRET",
 		"sk-leak-check-777777",
 		"custom-secret-header-val",
+		origin.URL,
+		"127.0.0.1",
+		"/loop",
+		"http://",
 	}
 	for _, secret := range leaks {
 		if strings.Contains(loopOut.Message, secret) {

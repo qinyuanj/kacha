@@ -13,6 +13,7 @@ import {
   type SourceState,
   type SourceModelsCache,
 } from "../core/settings";
+import { ownRecordValue } from "../core/modelSources";
 import type { ThemeChoice } from "../core/theme";
 import { settingsFileProblem } from "./settingsPanelView";
 
@@ -33,7 +34,7 @@ export const initialSettingsState = (): SettingsState => ({
   file: "ok",
   fileProblem: null,
   settings: DEFAULT_SETTINGS,
-  sources: DEFAULT_SETTINGS.model_sources.map((source) => ({ source, keyConfigured: false, discovery: { source: "none" } })),
+  sources: DEFAULT_SETTINGS.model_sources.map((source) => ({ source, keyConfigured: false, credentialRevision: "", discovery: { source: "none" } })),
   cache: emptyModelsCaches(),
 });
 
@@ -71,15 +72,19 @@ export function mergeSavedSources(
   next: Settings,
   configured: Readonly<Record<string, boolean>>,
   clearedPrefixes: readonly string[],
+  revisions?: Readonly<Record<string, string>>,
 ): SourceState[] {
   const old = new Map(current.map((state) => [state.source.prefix, state]));
   const cleared = new Set(clearedPrefixes);
   return next.model_sources.map((source) => {
     const previous = old.get(source.prefix);
     const sameUrl = previous !== undefined && normalizeSourceBaseUrl(previous.source.base_url) === normalizeSourceBaseUrl(source.base_url);
-    const keyConfigured = configured[source.prefix] ?? previous?.keyConfigured ?? false;
+    const keyConfigured = ownRecordValue(configured, source.prefix) ?? previous?.keyConfigured ?? false;
     const reset = !previous || !sameUrl || cleared.has(source.prefix) || previous.keyConfigured !== keyConfigured;
-    return { source, keyConfigured, discovery: reset ? { source: "none" } : previous.discovery };
+    const savedRevision = revisions === undefined ? undefined : ownRecordValue(revisions, source.prefix);
+    const credentialRevision = savedRevision
+      ?? (previous && !cleared.has(source.prefix) && keyConfigured ? previous.credentialRevision ?? "" : "");
+    return { source, keyConfigured, credentialRevision, discovery: reset ? { source: "none" } : previous.discovery };
   });
 }
 
@@ -91,7 +96,7 @@ export function cacheAfterSave(current: ModelsCacheBook, next: Settings, cleared
     if (!prefixes.has(prefix) || clearedPrefixes.includes(prefix)) cache = removeSourceCache(cache, prefix);
   }
   for (const source of next.model_sources) {
-    const old = cache.sources[source.prefix];
+    const old = ownRecordValue(cache.sources, source.prefix);
     if (old && normalizeSourceBaseUrl(old.base_url) !== normalizeSourceBaseUrl(source.base_url)) cache = removeSourceCache(cache, source.prefix);
   }
   return cache;

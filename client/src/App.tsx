@@ -231,6 +231,7 @@ export function App({ version }: AppProps) {
       baseUrl: settings.settings.base_url, apiKey: "",
       sources: settings.settings.model_sources,
       sourceKeys: Object.fromEntries(settings.sources.map((state) => [state.source.prefix, state.keyConfigured])),
+      sourceCredentials: Object.fromEntries(settings.sources.map((state) => [state.source.prefix, state.credentialRevision ?? ""])),
       sourceStates: Object.fromEntries(settings.sources.map((state) => [state.source.prefix, state])),
     }),
     [boards, table, userRoot, settings.settings.base_url, settings.settings.model_sources, settings.sources],

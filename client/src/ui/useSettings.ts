@@ -41,14 +41,30 @@ interface SettingsRuntime {
   cacheRef: { current: ModelsCacheBook };
   stateRef: { current: SettingsState };
   setState: Dispatch<SetStateAction<SettingsState>>;
+  /** 保存与刷新共用的有序缓存写盘队列尾；每轮写盘时取执行刻的最新 cacheRef。 */
+  cacheWriteRef: { current: Promise<void> };
 }
 
 // ---- 刷新：版本隔离、合并缓存与状态提交拆成小步骤 ----
 
-function nextRefreshVersion(versions: Record<string, number>, prefix: string): number {
-  const version = (versions[prefix] ?? 0) + 1;
-  versions[prefix] = version;
+function nextRefreshVersion(versions: Map<string, number>, prefix: string): number {
+  const version = (versions.get(prefix) ?? 0) + 1;
+  versions.set(prefix, version);
   return version;
+}
+
+function publishState(runtime: SettingsRuntime, next: SettingsState): void {
+  runtime.stateRef.current = next;
+  runtime.setState(next);
+}
+
+/** 所有 models-cache.json 写入都经同一队列串行执行，避免保存与刷新在途写盘乱序覆盖。 */
+function enqueueCacheWrite(runtime: SettingsRuntime, ports: SettingsPorts): Promise<void> {
+  const write = runtime.cacheWriteRef.current.catch(() => undefined).then(async () => {
+    await ports.writeModelsCache(serializeModelsCaches(runtime.cacheRef.current)).catch(() => undefined);
+  });
+  runtime.cacheWriteRef.current = write;
+  return write;
 }
 
 function sameSourceState(state: SourceState, source: ModelSource): boolean {
@@ -62,12 +78,10 @@ function mergeRefreshedState(prev: SettingsState, source: ModelSource, discovery
   return { ...prev, sources, cache };
 }
 
-function applyRefreshedState(runtime: SettingsRuntime, source: ModelSource, refreshed: Awaited<ReturnType<typeof refreshSourceModels>>): void {
-  runtime.setState((prev) => {
-    const next = mergeRefreshedState(prev, source, refreshed.discovery, runtime.cacheRef.current);
-    if (next !== prev) runtime.stateRef.current = next;
-    return next;
-  });
+function publishRefreshedState(runtime: SettingsRuntime, source: ModelSource, refreshed: Awaited<ReturnType<typeof refreshSourceModels>>): void {
+  const prev = runtime.stateRef.current;
+  const next = mergeRefreshedState(prev, source, refreshed.discovery, runtime.cacheRef.current);
+  if (next !== prev) publishState(runtime, next);
 }
 
 async function commitRefreshed(input: SettingsRuntime & {
@@ -75,16 +89,20 @@ async function commitRefreshed(input: SettingsRuntime & {
   fresh: boolean;
   source: ModelSource;
   ports: SettingsPorts;
+  versions: Map<string, number>;
+  version: number;
 }): Promise<RefreshOneResult> {
-  const { refreshed, fresh, source, ports, cacheRef, stateRef } = input;
-  if (!fresh) return { result: connectionResultOf(refreshed), fresh };
-  const stillPresent = stateRef.current.sources.some((state) => sameSourceState(state, source));
-  if (!stillPresent) return { result: connectionResultOf(refreshed), fresh: false };
+  const { refreshed, fresh, source, ports, versions, version, cacheRef, stateRef } = input;
+  const stillCurrent = () => versions.get(source.prefix) === version
+    && stateRef.current.sources.some((state) => sameSourceState(state, source));
+  if (!fresh || !stillCurrent()) return { result: connectionResultOf(refreshed), fresh: false };
   if (refreshed.ok) {
     cacheRef.current = withSourceCache(cacheRef.current, source, refreshed.cache);
-    await ports.writeModelsCache(serializeModelsCaches(cacheRef.current)).catch(() => undefined);
+    await enqueueCacheWrite(input, ports);
+    // 写盘等待期间可能换了密钥/地址或发了新一轮刷新；失效则只落最新缓存，不发布旧发现态。
+    if (!stillCurrent()) return { result: connectionResultOf(refreshed), fresh: false };
   }
-  applyRefreshedState(input, source, refreshed);
+  publishRefreshedState(input, source, refreshed);
   return { result: connectionResultOf(refreshed), fresh };
 }
 
@@ -92,14 +110,14 @@ async function commitRefreshed(input: SettingsRuntime & {
 async function performSourceRefresh(input: {
   source: ModelSource;
   ports: SettingsPorts;
-  versions: Record<string, number>;
+  versions: Map<string, number>;
   runtime: SettingsRuntime;
 }): Promise<RefreshOneResult> {
   const { source, ports, versions, runtime } = input;
   const version = nextRefreshVersion(versions, source.prefix);
   const refreshed = await refreshSourceModels(ports, source, undefined, runtime.cacheRef.current, { persist: false });
-  const fresh = versions[source.prefix] === version;
-  return commitRefreshed({ ...runtime, refreshed, fresh, source, ports });
+  const fresh = versions.get(source.prefix) === version;
+  return commitRefreshed({ ...runtime, refreshed, fresh, source, ports, versions, version });
 }
 
 async function loadInitialSettings(input: {
@@ -123,14 +141,15 @@ async function loadInitialSettings(input: {
 function affectedPrefixes(current: SettingsState, applied: Settings, changes: readonly SourceKeyChange[]): string[] {
   const affected = new Set<string>(changes.map((change) => change.prefix));
   const oldUrls = new Map(current.sources.map((state) => [state.source.prefix, state.source.base_url]));
-  for (const source of applied.model_sources) {
+  for (const source of Array.isArray(applied.model_sources) ? applied.model_sources : []) {
+    if (!source || typeof source.base_url !== "string" || typeof source.prefix !== "string") continue;
     const before = oldUrls.get(source.prefix);
     if (before !== undefined && normalizeSourceBaseUrl(before) !== normalizeSourceBaseUrl(source.base_url)) affected.add(source.prefix);
   }
   return [...affected];
 }
 
-function invalidateRefreshVersions(versions: Record<string, number>, prefixes: readonly string[]): void {
+function invalidateRefreshVersions(versions: Map<string, number>, prefixes: readonly string[]): void {
   for (const prefix of prefixes) nextRefreshVersion(versions, prefix);
 }
 
@@ -155,35 +174,34 @@ function afterSaveState(current: SettingsState, applied: Settings, written: bool
   };
 }
 
-async function persistSavedCache(ports: SettingsPorts, written: boolean, cache: ModelsCacheBook): Promise<void> {
-  if (!written) return;
-  await ports.writeModelsCache(serializeModelsCaches(cache)).catch(() => undefined);
-}
-
 async function performSettingsSave(input: {
   ports: SettingsPorts;
   next: Settings;
   changes: readonly SourceKeyChange[];
-  versions: Record<string, number>;
+  versions: Map<string, number>;
   runtime: SettingsRuntime;
   refreshOne(source: ModelSource): void;
 }): Promise<string | null> {
   const { ports, next, changes, versions, runtime, refreshOne } = input;
-  const current = runtime.stateRef.current;
-  const result = await saveSettingsForSources(ports, { fileKind: current.file, configured: sourceStatesConfigured(current.sources) }, next, changes);
+  const before = runtime.stateRef.current;
+  // 提交前就使受影响来源的在途刷新失效：提交等待期间旧密钥/旧地址的刷新结果不得发布。
+  const invalidatedEarly = affectedPrefixes(before, next, changes);
+  invalidateRefreshVersions(versions, invalidatedEarly);
+  const result = await saveSettingsForSources(ports, { fileKind: before.file, configured: sourceStatesConfigured(before.sources) }, next, changes);
   if (!result.ok) return saveProblemOf(result);
-  const applied = result.settingsWritten ? next : current.settings;
-  const affected = affectedPrefixes(current, applied, changes);
-  // 使这些来源在保存前发出的在途刷新全部失效，避免旧地址/旧密钥的结果晚到后污染新配置。
-  invalidateRefreshVersions(versions, affected);
-  const sourceStates = mergeSavedSources(current.sources, applied, result.configured, affected);
-  const cache = cacheAfterSave(current.cache, applied, affected);
+  // 提交等待期间其它来源可能已完成刷新/保存：基于最新 stateRef/cacheRef 合并，不能拿提交前的快照重建。
+  const latest = runtime.stateRef.current;
+  const applied = result.settingsWritten ? next : latest.settings;
+  const affected = affectedPrefixes(latest, applied, changes);
+  const affectedSet = new Set([...invalidatedEarly, ...affected]);
+  invalidateRefreshVersions(versions, [...affectedSet]);
+  const sourceStates = mergeSavedSources(latest.sources, applied, result.configured, [...affectedSet], result.revisions);
+  const cache = cacheAfterSave(runtime.cacheRef.current, applied, [...affectedSet]);
   runtime.cacheRef.current = cache;
-  const after = afterSaveState(current, applied, result.settingsWritten, sourceStates, cache);
-  runtime.stateRef.current = after;
-  runtime.setState(after);
-  await persistSavedCache(ports, result.settingsWritten, cache);
-  for (const source of refreshableSources(applied, sourceStates, new Set(affected))) refreshOne(source);
+  const after = afterSaveState(latest, applied, result.settingsWritten, sourceStates, cache);
+  publishState(runtime, after);
+  if (result.settingsWritten) await enqueueCacheWrite(runtime, ports);
+  for (const source of refreshableSources(applied, sourceStates, affectedSet)) refreshOne(source);
   return null;
 }
 
@@ -202,8 +220,9 @@ export function useSettings() {
   const stateRef = useRef(state);
   stateRef.current = state;
   const cacheRef = useRef(state.cache);
-  const versionsRef = useRef<Record<string, number>>({});
-  const runtime: SettingsRuntime = { cacheRef, stateRef, setState };
+  const versionsRef = useRef<Map<string, number>>(new Map());
+  const cacheWriteRef = useRef<Promise<void>>(Promise.resolve());
+  const runtime: SettingsRuntime = { cacheRef, stateRef, setState, cacheWriteRef };
 
   const refreshOne = useCallback(
     (source: ModelSource) => performSourceRefresh({ source, ports: settingsPorts, versions: versionsRef.current, runtime }),

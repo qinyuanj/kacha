@@ -123,6 +123,28 @@ describe("设置、诊断、数据根与用量界面", () => {
     expect(diagnosticsMessageOf({ kind: "failed", message: "bad" })).toBe("bad");
   });
 
+  it("SettingsPanel 对 constructor 前缀只读自有密钥状态，不把原型属性当已配置", async () => {
+    const port = createFakePort();
+    const ctorSource = { prefix: "constructor", base_url: "https://constructor.example/v1", protocol: "openai-compatible" as const };
+    const settings = {
+      loaded: true, file: "ok" as const, fileProblem: null,
+      settings: { ...DEFAULT_SETTINGS, model_sources: [...DEFAULT_SETTINGS.model_sources, ctorSource] },
+      sources: [
+        { source: DEFAULT_SETTINGS.model_sources[0], keyConfigured: true, credentialRevision: "rev-team", discovery: { source: "none" as const } },
+        { source: ctorSource, keyConfigured: false, credentialRevision: "", discovery: { source: "none" as const } },
+      ],
+      cache: { version: 2 as const, sources: {} }, anyApiKeyConfigured: true,
+      save: vi.fn(async () => null), testSource: vi.fn(async () => ({ ok: true as const, count: 0 })),
+      clearApiKey: vi.fn(async () => null), setTheme: vi.fn(),
+    };
+    await renderIn(port, createElement(SettingsPanel, { settings: settings as never, onClose: vi.fn() }));
+    const card = container.querySelector('[data-source-prefix="constructor"]') as HTMLElement;
+    expect(card).toBeTruthy();
+    expect(card.textContent).toContain("未配置");
+    expect(card.textContent).not.toContain("已配置");
+    expect([...card.querySelectorAll("button")].some((button) => button.textContent?.includes("清除密钥"))).toBe(false);
+  });
+
   it("DataRootSection / UsageSection / UsageLimitRow / UsageRecycle / useUsageLimit", async () => {
     const port = createFakePort({ pickTargets: ["D:/moved"], moveFiles: 1 });
     port.usage.usage = async () => sampleUsage();
@@ -205,6 +227,35 @@ describe("设置、诊断、数据根与用量界面", () => {
     expect(Object.keys(emptied.sources)).toEqual(["lzxsvn"]);
     const deleted = cacheAfterSave(state.cache, { ...state.settings, model_sources: [state.settings.model_sources[0]] }, []);
     expect(Object.keys(deleted.sources)).toEqual(["lzxsvn"]);
+
+    // constructor 是合法前缀：配置/缓存索引只读自有键，不能命中原型链上的构造器。
+    const CTOR = { prefix: "constructor", base_url: "https://constructor.example/v1", protocol: "openai-compatible" as const };
+    const ctorSettings = { ...state.settings, model_sources: [...state.settings.model_sources, CTOR] };
+    const ctorMerged = mergeSavedSources(old.sources, ctorSettings, {}, []);
+    expect(ctorMerged.at(-1)).toMatchObject({ source: CTOR, keyConfigured: false, credentialRevision: "", discovery: { source: "none" } });
+    expect(mergeSavedSources(old.sources, ctorSettings, { constructor: true }, []).at(-1)?.keyConfigured).toBe(true);
+    expect(Object.keys(cacheAfterSave(state.cache, ctorSettings, []).sources)).toEqual(["lzxsvn"]);
+    const cacheWithCtor = {
+      version: 2 as const,
+      sources: { ...state.cache.sources, constructor: { prefix: "constructor", base_url: CTOR.base_url, fetched_at: "0", model_ids: ["m"] } },
+    };
+    expect(Object.keys(cacheAfterSave(cacheWithCtor, ctorSettings, []).sources)).toEqual(["lzxsvn", "constructor"]);
+    expect(Object.keys(cacheAfterSave(cacheWithCtor, ctorSettings, ["constructor"]).sources)).toEqual(["lzxsvn"]);
+
+    // 凭据修订：保存结果带 revisions 时更新；未给出的未变来源保留旧值；被清空/换钥的来源为空。
+    const revOld = old.sources.map((s) => s.source.prefix === "lzxsvn" ? { ...s, credentialRevision: "rev-1" } : s.source.prefix === "openai" ? { ...s, credentialRevision: "rev-openai" } : s);
+    const revMerged = mergeSavedSources(revOld, ctorSettings, { lzxsvn: true, openai: true }, [], { lzxsvn: "rev-2", constructor: "rev-ctor" });
+    expect(revMerged.find((s) => s.source.prefix === "lzxsvn")?.credentialRevision).toBe("rev-2");
+    expect(revMerged.find((s) => s.source.prefix === "openai")?.credentialRevision).toBe("rev-openai");
+    expect(revMerged.find((s) => s.source.prefix === "constructor")?.credentialRevision).toBe("rev-ctor");
+    const revCleared = mergeSavedSources(revOld, state.settings, { lzxsvn: true, openai: true }, ["openai"], { lzxsvn: "rev-3" });
+    expect(revCleared.find((s) => s.source.prefix === "openai")?.credentialRevision).toBe("");
+    const revLegacy = mergeSavedSources(revOld, ctorSettings, { lzxsvn: true, openai: true }, []);
+    expect(revLegacy.find((s) => s.source.prefix === "lzxsvn")?.credentialRevision).toBe("rev-1");
+    expect(revLegacy.find((s) => s.source.prefix === "openai")?.credentialRevision).toBe("rev-openai");
+    expect(revLegacy.find((s) => s.source.prefix === "constructor")?.credentialRevision).toBe("");
+    const revDeletedKey = mergeSavedSources(revOld, state.settings, { lzxsvn: true, openai: false }, ["openai"], { lzxsvn: "rev-4" });
+    expect(revDeletedKey.find((s) => s.source.prefix === "openai")?.credentialRevision).toBe("");
   });
   it("多来源设置端到端：草稿测连只留在面板且不写正式缓存，保存时原子提交协议族与密钥并用正式凭据刷新", async () => {
     const port = createFakePort();
@@ -334,5 +385,150 @@ describe("设置、诊断、数据根与用量界面", () => {
     expect(cacheWrites.join("\n")).not.toContain(DRAFT_ONLY);
     expect(cacheWrites.join("\n")).not.toContain("sk-unsaved-draft");
     expect(port.calls.writeApiKeyForSource).toEqual([]);
+  });
+
+  it("并发：保存 A 提交中 B 刷新完成，保存合并最新状态后保留 B 的发现与缓存", async () => {
+    const A_SOURCE = { prefix: "lzxsvn", base_url: "http://lzxsvn:3001", protocol: "openai-compatible" as const };
+    const B_SOURCE = { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-compatible" as const };
+    const B_MODEL = "gpt-image-2.6-sunburst";
+    const port = createFakePort({ configuredSources: ["openai"] });
+    port.core.settingsPorts.readSettings = async () => serializeSettings({ ...DEFAULT_SETTINGS, model_sources: [A_SOURCE, B_SOURCE] });
+    port.core.settingsPorts.readModelsCache = async () => null;
+    const cacheWrites: string[] = [];
+    port.core.settingsPorts.writeModelsCache = async (text) => { cacheWrites.push(text); };
+    const ok = (ids: string[]) => ({
+      status: 200,
+      headers: { get: () => "application/json" },
+      text: async () => JSON.stringify({ data: ids.map((id) => ({ id })) }),
+      arrayBuffer: async () => new ArrayBuffer(0),
+    });
+    let signalBStarted!: () => void;
+    let releaseBFetch!: () => void;
+    const bStarted = new Promise<void>((resolve) => { signalBStarted = resolve; });
+    const bGate = new Promise<void>((resolve) => { releaseBFetch = resolve; });
+    const fetchedPrefixes: string[] = [];
+    port.core.settingsPorts.fetch = async (_url, init) => {
+      const prefix = (init as unknown as { source?: { prefix?: string } }).source?.prefix ?? "";
+      fetchedPrefixes.push(prefix);
+      if (prefix === "openai") { signalBStarted(); await bGate; return ok([B_MODEL]); }
+      return ok(["qwen-image-3.0-pro"]);
+    };
+    let signalCommit!: () => void;
+    let releaseCommit!: () => void;
+    const commitStarted = new Promise<void>((resolve) => { signalCommit = resolve; });
+    const commitGate = new Promise<void>((resolve) => { releaseCommit = resolve; });
+    const applyCalls: Parameters<NonNullable<SettingsPorts["applySourceSettings"]>>[0][] = [];
+    port.core.settingsPorts.applySourceSettings = async (request) => {
+      applyCalls.push(request);
+      signalCommit();
+      await commitGate;
+      return { settingsWritten: request.writeSettings, configured: { lzxsvn: true, openai: true } };
+    };
+    const latestRef: { current: ReturnType<typeof useSettings> | null } = { current: null };
+    function Harness() { const settings = useSettings(); latestRef.current = settings; return null; }
+    await renderIn(port, createElement(Harness));
+    await vi.waitFor(() => expect(latestRef.current?.loaded).toBe(true));
+    await act(async () => { await bStarted; });
+    // B 的启动刷新停在网络探测；此时开始保存 A（更换团队网关密钥）。
+    let savePromise!: Promise<string | null>;
+    await act(async () => {
+      savePromise = latestRef.current!.save(latestRef.current!.settings, [{ prefix: "lzxsvn", action: "replace", key: "sk-team-new" }]);
+    });
+    await act(async () => { await commitStarted; });
+    expect(applyCalls).toHaveLength(1);
+    expect(applyCalls[0]).toMatchObject({ writeSettings: true, changes: [{ prefix: "lzxsvn", action: "replace", key: "sk-team-new" }] });
+    expect(latestRef.current?.sources.find((s) => s.source.prefix === "openai")?.discovery.source).toBe("none");
+    // 提交仍在等待时 B 的刷新完成并发布。
+    await act(async () => { releaseBFetch!(); });
+    await vi.waitFor(() => expect(latestRef.current?.sources.find((s) => s.source.prefix === "openai")?.discovery).toMatchObject({ source: "live", ids: [B_MODEL] }));
+    expect(latestRef.current?.cache.sources.openai?.model_ids).toEqual([B_MODEL]);
+    // 放行 A 的提交：保存不能拿提交前快照把 B 的发现/缓存回退。
+    let saveResult: string | null = "unset";
+    await act(async () => { releaseCommit!(); saveResult = await savePromise; });
+    expect(saveResult).toBeNull();
+    expect(latestRef.current?.sources.find((s) => s.source.prefix === "lzxsvn")?.keyConfigured).toBe(true);
+    expect(latestRef.current?.sources.find((s) => s.source.prefix === "openai")?.discovery).toMatchObject({ source: "live", ids: [B_MODEL] });
+    expect(latestRef.current?.cache.sources.openai?.model_ids).toEqual([B_MODEL]);
+    expect(JSON.parse(cacheWrites.at(-1)!).sources.openai.model_ids).toEqual([B_MODEL]);
+    // 保存后 A 用正式凭据刷新，B 的发现仍在。
+    await vi.waitFor(() => expect(latestRef.current?.sources.find((s) => s.source.prefix === "lzxsvn")?.discovery.source).toBe("live"));
+    expect(latestRef.current?.sources.find((s) => s.source.prefix === "openai")?.discovery).toMatchObject({ source: "live", ids: [B_MODEL] });
+    expect(fetchedPrefixes).toContain("lzxsvn");
+  });
+
+  it("并发：旧刷新写盘等待中换钥/保存，旧结果不发布且共用队列最终落新缓存", async () => {
+    const OLD_MODEL = "qwen-image-3.0-pro";
+    const NEW_MODEL = "gpt-image-2.6-flare";
+    const port = createFakePort({ configuredSources: ["lzxsvn"] });
+    port.core.settingsPorts.readSettings = async () => serializeSettings(DEFAULT_SETTINGS);
+    port.core.settingsPorts.readModelsCache = async () => null;
+    const cacheWrites: string[] = [];
+    let signalFirstWrite!: () => void;
+    let releaseFirstWrite!: () => void;
+    const firstWriteStarted = new Promise<void>((resolve) => { signalFirstWrite = resolve; });
+    const firstWriteGate = new Promise<void>((resolve) => { releaseFirstWrite = resolve; });
+    let writeCalls = 0;
+    port.core.settingsPorts.writeModelsCache = async (text) => {
+      writeCalls++;
+      cacheWrites.push(text);
+      if (writeCalls === 1) { signalFirstWrite(); await firstWriteGate; }
+    };
+    const ok = (ids: string[]) => ({
+      status: 200,
+      headers: { get: () => "application/json" },
+      text: async () => JSON.stringify({ data: ids.map((id) => ({ id })) }),
+      arrayBuffer: async () => new ArrayBuffer(0),
+    });
+    let fetchCalls = 0;
+    let releaseNewFetch!: () => void;
+    const newFetchGate = new Promise<void>((resolve) => { releaseNewFetch = resolve; });
+    port.core.settingsPorts.fetch = async (_url, init) => {
+      const prefix = (init as unknown as { source?: { prefix?: string } }).source?.prefix;
+      if (prefix !== "lzxsvn") return ok([]);
+      fetchCalls++;
+      if (fetchCalls === 1) return ok([OLD_MODEL]);
+      await newFetchGate;
+      return ok([NEW_MODEL]);
+    };
+    const latestRef: { current: ReturnType<typeof useSettings> | null } = { current: null };
+    function Harness() { const settings = useSettings(); latestRef.current = settings; return null; }
+    await renderIn(port, createElement(Harness));
+    await vi.waitFor(() => expect(latestRef.current?.loaded).toBe(true));
+    await act(async () => { await firstWriteStarted; });
+    // 旧刷新已完成探测并把旧发现合入 cacheRef，正卡在写盘等待。
+    expect(latestRef.current?.sources[0].discovery.source).toBe("none");
+    expect(writeCalls).toBe(1);
+    const initialRevision = latestRef.current?.sources[0].credentialRevision;
+    expect(initialRevision).toBeTruthy();
+    let savePromise!: Promise<string | null>;
+    await act(async () => {
+      savePromise = latestRef.current!.save(latestRef.current!.settings, [{ prefix: "lzxsvn", action: "replace", key: "sk-rotated" }]);
+    });
+    await vi.waitFor(() => {
+      expect(latestRef.current?.sources[0].keyConfigured).toBe(true);
+      expect(latestRef.current?.sources[0].discovery).toEqual({ source: "none" });
+      expect(latestRef.current?.sources[0].credentialRevision).toBeTruthy();
+      expect(latestRef.current?.sources[0].credentialRevision).not.toBe(initialRevision);
+    });
+    // 保存已发布新状态并把新缓存排进队列；旧写盘未结束时第二次写盘不得抢跑。
+    expect(writeCalls).toBe(1);
+    expect(latestRef.current?.cache.sources).toEqual({});
+    // 放行旧写盘：旧刷新写完再次校验发现版本已失效，不发布旧发现；随后保存的缓存写入落盘。
+    let saveResult: string | null = "unset";
+    await act(async () => { releaseFirstWrite!(); saveResult = await savePromise; });
+    expect(saveResult).toBeNull();
+    expect(latestRef.current?.sources[0].discovery.source).toBe("none");
+    expect(latestRef.current?.cache.sources).toEqual({});
+    expect(writeCalls).toBe(2);
+    expect(cacheWrites[1]).not.toContain(OLD_MODEL);
+    expect(JSON.parse(cacheWrites[1]).sources.lzxsvn).toBeUndefined();
+    // 保存后用新密钥发起的刷新仍停在探测；此时旧发现绝不能回来。
+    await vi.waitFor(() => expect(fetchCalls).toBe(2));
+    expect(latestRef.current?.sources[0].discovery.source).toBe("none");
+    await act(async () => { releaseNewFetch!(); });
+    await vi.waitFor(() => expect(latestRef.current?.sources[0].discovery).toMatchObject({ source: "live", ids: [NEW_MODEL] }));
+    await vi.waitFor(() => expect(writeCalls).toBe(3));
+    expect(JSON.parse(cacheWrites.at(-1)!).sources.lzxsvn.model_ids).toEqual([NEW_MODEL]);
+    expect(latestRef.current?.cache.sources.lzxsvn.model_ids).toEqual([NEW_MODEL]);
   });
 });

@@ -138,7 +138,8 @@ func TestBoundHidesPlaintextReadAndExposesSourceMethods(t *testing.T) {
 	}
 	for _, name := range []string{
 		"HasApiKey", "WriteApiKeyForSource", "DeleteApiKeyForSource", "ApplySourceSettings",
-		"RequestForSource", "Request", "DownloadToFile", "CancelDownload",
+		"RequestForSource", "RequestForFrozenSource", "SourceCredentialRevision",
+		"Request", "DownloadToFile", "CancelDownload",
 	} {
 		if !got[name] {
 			t.Fatalf("Gateway Bound 缺少导出方法 %s；现有 %v", name, got)

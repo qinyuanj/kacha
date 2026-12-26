@@ -686,7 +686,7 @@
             "tiers": {
               "1K": { "1:1": [1024, 1024], "3:2": [1536, 1024], "2:3": [1024, 1536] }
             },
-            "custom": { "min_total_pixels": 655360, "max_total_pixels": 8294400, "min_aspect_ratio": 0.3333333333333333, "max_aspect_ratio": 3, "max_edge": 3840 }
+            "custom": { "min_total_pixels": 655360, "max_total_pixels": 8294400, "min_aspect_ratio": 0.3333333333333333, "max_aspect_ratio": 3, "max_edge": 3840, "step": 16 }
           },
           "layer_decomposition": "unsupported",
           "transparent_rule": "native"
@@ -700,7 +700,7 @@
             "tiers": {
               "1K": { "1:1": [1024, 1024], "3:2": [1536, 1024], "2:3": [1024, 1536] }
             },
-            "custom": { "min_total_pixels": 655360, "max_total_pixels": 8294400, "min_aspect_ratio": 0.3333333333333333, "max_aspect_ratio": 3, "max_edge": 3840 }
+            "custom": { "min_total_pixels": 655360, "max_total_pixels": 8294400, "min_aspect_ratio": 0.3333333333333333, "max_aspect_ratio": 3, "max_edge": 3840, "step": 16 }
           },
           "layer_decomposition": "unsupported",
           "transparent_rule": "native"
@@ -743,7 +743,7 @@
             "tiers": {
               "1K": { "1:1": [1024, 1024], "3:2": [1536, 1024], "2:3": [1024, 1536] }
             },
-            "custom": { "min_total_pixels": 655360, "max_total_pixels": 8294400, "min_aspect_ratio": 0.3333333333333333, "max_aspect_ratio": 3, "max_edge": 3840 }
+            "custom": { "min_total_pixels": 655360, "max_total_pixels": 8294400, "min_aspect_ratio": 0.3333333333333333, "max_aspect_ratio": 3, "max_edge": 3840, "step": 16 }
           },
           "layer_decomposition": "unsupported",
           "transparent_rule": "native"
@@ -757,7 +757,7 @@
             "tiers": {
               "1K": { "1:1": [1024, 1024], "3:2": [1536, 1024], "2:3": [1024, 1536] }
             },
-            "custom": { "min_total_pixels": 655360, "max_total_pixels": 8294400, "min_aspect_ratio": 0.3333333333333333, "max_aspect_ratio": 3, "max_edge": 3840 }
+            "custom": { "min_total_pixels": 655360, "max_total_pixels": 8294400, "min_aspect_ratio": 0.3333333333333333, "max_aspect_ratio": 3, "max_edge": 3840, "step": 16 }
           },
           "layer_decomposition": "unsupported",
           "transparent_rule": "native"

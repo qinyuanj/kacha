@@ -87,6 +87,7 @@ function parseSucceeded(body: JsonRecord, requestId: string | null, apiKey: stri
     return {
       status: "succeeded",
       videoUrl: helpers.resolveUrl(contentPath),
+      requiresSourceAuth: true,
       ...(apiKey ? { downloadHeaders: { Authorization: `Bearer ${apiKey}` } } : {}),
       ...(meta ? { meta } : {}),
       requestId,
@@ -94,7 +95,7 @@ function parseSucceeded(body: JsonRecord, requestId: string | null, apiKey: stri
   }
   const direct = nonEmptyString(body.video_url);
   if (direct && /^https?:\/\//i.test(direct)) {
-    return { status: "succeeded", videoUrl: direct, ...(meta ? { meta } : {}), requestId };
+    return { status: "succeeded", videoUrl: direct, requiresSourceAuth: false, ...(meta ? { meta } : {}), requestId };
   }
   throw new GatewayError("invalid_response", "视频任务已完成但缺少可用下载地址", null, requestId);
 }

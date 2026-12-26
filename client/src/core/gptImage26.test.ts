@@ -13,7 +13,11 @@ import {
   type OutputOptions,
 } from "./gateway";
 import { PNG_1X1 } from "./testing/png";
-import { JPEG_1X1, PNG_1X1_OPAQUE, WEBP_1X1_ALPHA, WEBP_1X1_OPAQUE, realTestImageCodec } from "./testing/imageFixtures";
+import {
+  JPEG_1X1, PNG_1X1_OPAQUE, WEBP_1X1_ALPHA, WEBP_1X1_ALPHA_HINT_CLEARED, WEBP_1X1_ALPHA_HINT_ONLY,
+  WEBP_1X1_OPAQUE, realTestImageCodec,
+} from "./testing/imageFixtures";
+import { decodeVp8l } from "./testing/vp8l";
 import { prepareJob, writeJob, executeJob, type RunDeps } from "./run";
 import { readTaskRecord, taskFilePath } from "./taskDir";
 
@@ -161,6 +165,7 @@ describe("GPT Image 2.6 能力与请求", () => {
 
   it.each([
     ["普通 WebP", "webp", WEBP_1X1_OPAQUE, false],
+    ["头标志为 0 但实际像素半透明的 WebP", "webp", WEBP_1X1_ALPHA_HINT_CLEARED, true],
     ["普通 PNG", "png", PNG_1X1_OPAQUE, false],
     ["普通 JPEG", "jpeg", JPEG_1X1, false],
     ["原生透明 WebP", "webp", WEBP_1X1_ALPHA, true],
@@ -195,11 +200,38 @@ describe("GPT Image 2.6 能力与请求", () => {
     expect(files.get(`/root/${result.path}`)).toEqual(bytes);
   });
 
+  it("realTestImageCodec 按 VP8L 实际像素判定透明性而非头提示位，坏 RIFF 与坏 VP8L 直接抛错", async () => {
+    const vp8lPayload = (bytes: Uint8Array): Uint8Array => {
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      return bytes.subarray(20, 20 + view.getUint32(16, true));
+    };
+    const pixelsOf = (bytes: Uint8Array): string[] =>
+      [...decodeVp8l(vp8lPayload(bytes)).argb].map((pixel) => (pixel >>> 0).toString(16).padStart(8, "0"));
+
+    expect(pixelsOf(WEBP_1X1_ALPHA)).toEqual(["80ff0000"]);
+    expect(pixelsOf(WEBP_1X1_OPAQUE)).toEqual(["ffff0000"]);
+    // 受控夹具只翻转 VP8L 头的 alpha_is_used 提示位，解码像素必须与原图一致。
+    expect(pixelsOf(WEBP_1X1_ALPHA_HINT_ONLY)).toEqual(pixelsOf(WEBP_1X1_OPAQUE));
+    expect(pixelsOf(WEBP_1X1_ALPHA_HINT_CLEARED)).toEqual(pixelsOf(WEBP_1X1_ALPHA));
+    expect((await realTestImageCodec.decode(WEBP_1X1_ALPHA)).hasAlpha()).toBe(true);
+    expect((await realTestImageCodec.decode(WEBP_1X1_ALPHA_HINT_CLEARED)).hasAlpha()).toBe(true);
+    expect((await realTestImageCodec.decode(WEBP_1X1_OPAQUE)).hasAlpha()).toBe(false);
+    expect((await realTestImageCodec.decode(WEBP_1X1_ALPHA_HINT_ONLY)).hasAlpha()).toBe(false);
+
+    const badRiff = WEBP_1X1_OPAQUE.slice();
+    badRiff[4] = badRiff[4]! ^ 1;
+    await expect(realTestImageCodec.decode(badRiff)).rejects.toThrow(/riff/i);
+    const badVp8l = WEBP_1X1_OPAQUE.slice();
+    badVp8l[20] = 0;
+    await expect(realTestImageCodec.decode(badVp8l)).rejects.toThrow(/vp8l/i);
+  });
+
   it.each([
     ["普通 WebP 损坏数据（仅合法魔数）", "webp", CORRUPT_WEBP, false, "无法解码"],
     ["普通 PNG 损坏数据（仅合法魔数）", "png", CORRUPT_PNG, false, "无法解码"],
     ["普通 JPEG 损坏数据（仅合法魔数）", "jpeg", CORRUPT_JPEG, false, "无法解码"],
     ["透明 WebP 缺少透明像素", "webp", WEBP_1X1_OPAQUE, true, "未包含透明像素"],
+    ["透明 WebP 头声称含 alpha 但实际像素全不透明", "webp", WEBP_1X1_ALPHA_HINT_ONLY, true, "未包含透明像素"],
     ["透明 PNG 缺少透明像素", "png", PNG_1X1_OPAQUE, true, "未包含透明像素"],
     ["透明 WebP 损坏数据", "webp", CORRUPT_WEBP, true, "无法解码"],
   ] as const)("GPT 拒绝%s，绝不记成成功或落盘结果", async (_name, format, bytes, transparent, expectedMsg) => {
@@ -266,14 +298,16 @@ describe("GPT Image 2.6 能力与请求", () => {
     }
   });
 
-  it("Seedream 原生透明输出仍只允许 PNG，非原生透明编辑继续校验参考图 alpha", () => {
+  it("Seedream 显式 WebP 回落 PNG，原生透明输出仍只发 PNG，非原生透明编辑继续校验参考图 alpha", () => {
     const native = findModel(BUILTIN_TABLE, "doubao-seedream-5-5-261028")!;
     const nativeInput: GenerationInput = {
       model: native, text: "猫", nativeNegativePrompt: null, size: { width: 1024, height: 1024 }, references: [], transparentBackground: true,
       outputOptions: { output_format: "png", response_format: "url", watermark: false },
     };
     expect(buildGenerationRequest(nativeInput).body).toMatchObject({ background: "transparent" });
-    expect(() => buildGenerationRequest({ ...nativeInput, outputOptions: { ...nativeInput.outputOptions!, output_format: "webp" } })).toThrow("透明背景输出必须为 PNG");
+    const webpFallback = buildGenerationRequest({ ...nativeInput, outputOptions: { ...nativeInput.outputOptions!, output_format: "webp" } });
+    expect(webpFallback.body).toMatchObject({ background: "transparent", output_format: "png" });
+    expect(webpFallback.body.output_format).not.toBe("webp");
 
     const flash = findModel(BUILTIN_TABLE, "doubao-seedream-5-0-flash-260915")!;
     const editInput: GenerationInput = {

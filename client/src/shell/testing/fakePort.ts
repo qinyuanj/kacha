@@ -5,6 +5,7 @@ import type { VideoPosterExtractor } from "../../core/videoPoster";
 import { sha256Hex } from "../../core/sha256";
 import type { ThemeChoice } from "../../core/theme";
 import { emptySnapshot, type UpdateSnapshot } from "../../core/update";
+import { isModelSourceProtocol, validateSourceBaseUrl, validateSourcePrefix } from "../../core/modelSources";
 import {
   PortError, type BoardListing, type BoardStore, type BoardTexts, type BoardWriteOptions,
   type BrowserOptions, type ClipboardContent, type CorePorts, type DataRootMoveResult,
@@ -96,6 +97,7 @@ export interface FakeCalls {
   nativeTheme: ThemeChoice[];
   downloadToFile: DownloadToFileRequest[];
   hasApiKey: string[];
+  credentialRevision: string[];
   writeApiKeyForSource: { prefix: string; key: string }[];
   deleteApiKeyForSource: string[];
 }
@@ -105,6 +107,145 @@ export type FakePort = ShellPort & { calls: FakeCalls };
 const DEFAULT_FEEDBACK: FeedbackOutcome = { ok: true, kind: "ok", message: "已提交 #17", number: 17, url: "https://gitea.test/kacha-feedback/issues/17" };
 const fakeErr = (kind: PortFailureKind, message: string = kind) => new PortError({ kind, code: kind, message, status: kind === "conflict" ? 409 : 0 });
 const normPath = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
+
+// 真实 desktopGateway 经 localRun 把 Go 绑定返回的普通错误折成 failed/local，
+// 来源密钥/设置校验失败走同一条 RPC 错误路径。
+const sourceFailure = (message: string): PortError => new PortError({ kind: "failed", code: "local", message, status: 0 });
+const asSourceFailure = (error: unknown): PortError =>
+  error instanceof PortError ? error : sourceFailure(error instanceof Error ? error.message : String(error));
+
+const INVALID_SOURCE_PREFIX = "模型来源前缀无效：只能由小写字母、数字和中划线组成";
+
+function assertSourcePrefix(prefix: string): void {
+  if (typeof prefix !== "string" || validateSourcePrefix(prefix) !== null) throw sourceFailure(INVALID_SOURCE_PREFIX);
+}
+
+/** 与 Go gateway.parseSourceBaseURL 同判据，并复用客户端共享的 LAN/HTTPS 主机规则。 */
+function settingsSourceBaseUrlError(raw: string): string | null {
+  const text = raw.trim();
+  if (!text) return "来源基础地址为空";
+  const schemeMatch = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(text);
+  if (!schemeMatch) return "来源基础地址格式无效";
+  const rawScheme = schemeMatch[1]!;
+  const scheme = rawScheme.toLowerCase();
+  if (scheme !== "http" && scheme !== "https") return "来源只支持 HTTP 或 HTTPS 地址";
+  if (text.slice(rawScheme.length, rawScheme.length + 3) !== "://") return "来源地址缺少主机名";
+  if (/[\u0000-\u001f\u007f]/.test(text)) return "来源基础地址格式无效";
+  if (text.includes("?") || text.includes("#")) return "来源基础地址不能包含查询参数或片段";
+  if (text.includes("\\")) return "来源基础地址路径无效";
+  const afterScheme = text.slice(rawScheme.length + 3);
+  const slash = afterScheme.indexOf("/");
+  const authority = slash === -1 ? afterScheme : afterScheme.slice(0, slash);
+  if (!authority) return "来源地址缺少主机名";
+  if (slash !== -1) {
+    const rawPath = afterScheme.slice(slash);
+    if (rawPath.split("/").some((segment) => segment === "." || segment === "..")) return "来源基础地址路径无效";
+  }
+  return validateSourceBaseUrl(text);
+}
+
+/** 镜像 Go gateway.validateSettingsTextPayload，校验通过时返回 settings 中声明的来源前缀。 */
+function settingsSourcePrefixes(text: string): string[] {
+  if (typeof text !== "string" || text.trim() === "") throw sourceFailure("设置内容不能为空");
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw sourceFailure("设置内容不是有效的 JSON 对象");
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw sourceFailure("设置内容不是有效的 JSON 对象");
+  const top = raw as Record<string, unknown>;
+  const version = top.format_version;
+  if (typeof version !== "number" || !Number.isInteger(version) || version !== 1) throw sourceFailure("设置格式版本不受支持");
+  if (top.base_url !== undefined && top.base_url !== null && typeof top.base_url !== "string") throw sourceFailure("设置内容无法解析");
+  const rawSources = top.model_sources;
+  if (rawSources === undefined || rawSources === null) throw sourceFailure("内置 lzxsvn 来源必须存在且排在首位，不能删除或改名");
+  if (!Array.isArray(rawSources)) throw sourceFailure("设置内容无法解析");
+
+  const parsed: { prefix: string; baseUrl: string; protocol: string }[] = [];
+  for (const item of rawSources) {
+    if (item === null) {
+      parsed.push({ prefix: "", baseUrl: "", protocol: "" });
+      continue;
+    }
+    if (typeof item !== "object" || Array.isArray(item)) throw sourceFailure("设置内容无法解析");
+    const object = item as Record<string, unknown>;
+    const stringField = (name: string): string => {
+      const value = object[name];
+      if (value === undefined || value === null) return "";
+      if (typeof value !== "string") throw sourceFailure("设置内容无法解析");
+      return value;
+    };
+    parsed.push({ prefix: stringField("prefix"), baseUrl: stringField("base_url"), protocol: stringField("protocol") });
+  }
+  if (parsed.length === 0 || parsed[0]!.prefix !== "lzxsvn") {
+    throw sourceFailure("内置 lzxsvn 来源必须存在且排在首位，不能删除或改名");
+  }
+  const seen = new Set<string>();
+  for (const source of parsed) {
+    assertSourcePrefix(source.prefix);
+    const key = source.prefix.toLowerCase();
+    if (seen.has(key)) throw sourceFailure(`模型来源前缀重复：${source.prefix}`);
+    seen.add(key);
+    if (!isModelSourceProtocol(source.protocol)) throw sourceFailure(`来源 ${source.prefix} 的协议族不受支持`);
+    const urlError = settingsSourceBaseUrlError(source.baseUrl);
+    if (urlError) throw sourceFailure(`来源 ${source.prefix}：${urlError}`);
+  }
+  return parsed.map((source) => source.prefix);
+}
+
+interface NormalizedSourceKeyChange {
+  prefix: string;
+  action: "replace" | "delete";
+  key: string;
+}
+
+/** 镜像 Go gateway.normalizeSourceKeyChanges：校验全部输入、跳过空白 replace、同前缀后者生效且保留首次出现顺序。 */
+function normalizeSourceKeyChangesForFake(changes: readonly unknown[]): NormalizedSourceKeyChange[] {
+  const order: string[] = [];
+  const byPrefix = new Map<string, NormalizedSourceKeyChange>();
+  for (const item of changes) {
+    if (typeof item !== "object" || item === null) throw sourceFailure("设置内容无法解析");
+    const change = item as { prefix?: unknown; action?: unknown; key?: unknown };
+    const prefix = typeof change.prefix === "string" ? change.prefix : "";
+    assertSourcePrefix(prefix);
+    const action = change.action;
+    if (action === "replace") {
+      const key = typeof change.key === "string" ? change.key : "";
+      if (key.trim() === "") continue;
+      if (!byPrefix.has(prefix)) order.push(prefix);
+      byPrefix.set(prefix, { prefix, action: "replace", key });
+    } else if (action === "delete") {
+      if (!byPrefix.has(prefix)) order.push(prefix);
+      byPrefix.set(prefix, { prefix, action: "delete", key: "" });
+    } else {
+      throw sourceFailure(`未知的来源密钥操作：${JSON.stringify(action)}`);
+    }
+  }
+  return order.map((prefix) => byPrefix.get(prefix)!);
+}
+
+/** 镜像 Go gateway.collectRequestedPrefixes：先显式 prefixes，再补 settings 声明的来源，去重保序。 */
+function collectRequestedPrefixes(explicit: readonly string[], settingsPrefixes: readonly string[] | null): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const prefix of explicit) {
+    assertSourcePrefix(prefix);
+    if (!seen.has(prefix)) {
+      seen.add(prefix);
+      out.push(prefix);
+    }
+  }
+  if (settingsPrefixes) {
+    for (const prefix of settingsPrefixes) {
+      if (!seen.has(prefix)) {
+        seen.add(prefix);
+        out.push(prefix);
+      }
+    }
+  }
+  return out;
+}
 
 function toImportResult(o: FakeImportOutcome): ImportResult {
   if (o.kind === "done") return { kind: "done", summary: { ...o.summary }, written: o.written, writeError: o.writeError ?? null };
@@ -126,9 +267,23 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
     updateCheck: 0, updateInstall: 0, copyImage: [], copyText: [], pickImages: [], pickVideo: [], pickPackFile: [],
     saveCopyAs: [], openTaskDir: [], log: [], uploadReference: [], inspectImage: [], list: 0, uiStateWrites: [],
     exportDiagnostics: 0, feedback: [], diagnosticsPack: 0, nativeTheme: [], downloadToFile: [],
-    hasApiKey: [], writeApiKeyForSource: [], deleteApiKeyForSource: [],
+    hasApiKey: [], credentialRevision: [], writeApiKeyForSource: [], deleteApiKeyForSource: [],
   };
   const configuredKeys = new Set(options.configuredSources ?? []);
+  const revisionCounters = new Map<string, number>();
+  const revisions = new Map<string, string>();
+  for (const prefix of configuredKeys) {
+    revisionCounters.set(prefix, 0);
+    revisions.set(prefix, `fake-rev:${prefix}:0`);
+  }
+  const revisionOf = (prefix: string): string =>
+    configuredKeys.has(prefix) ? revisions.get(prefix) ?? `fake-rev:${prefix}:0` : "";
+  const bumpRevision = (prefix: string, configured: boolean): void => {
+    const next = (revisionCounters.get(prefix) ?? 0) + 1;
+    revisionCounters.set(prefix, next);
+    if (configured) revisions.set(prefix, `fake-rev:${prefix}:${next}`);
+    else revisions.delete(prefix);
+  };
   const slots = options.slots ?? { used: 0, total: 20 };
 
   const sameBoardPath = (a: string, b: string) => normPath(a).toLowerCase() === normPath(b).toLowerCase();
@@ -335,31 +490,66 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
     settingsPorts: {
       readSettings: meta.readSettings, defaultBaseUrl: async () => "http://lzxsvn:3001", writeSettings: meta.writeSettings,
       readModelsCache: meta.readModelsCache, writeModelsCache: meta.writeModelsCache,
-      hasApiKey: async (prefix) => { calls.hasApiKey.push(prefix); return configuredKeys.has(prefix); },
-      writeApiKeyForSource: async (prefix, key) => { calls.writeApiKeyForSource.push({ prefix, key }); configuredKeys.add(prefix); },
-      deleteApiKeyForSource: async (prefix) => { calls.deleteApiKeyForSource.push(prefix); configuredKeys.delete(prefix); },
+      hasApiKey: async (prefix) => {
+        assertSourcePrefix(prefix);
+        calls.hasApiKey.push(prefix);
+        return configuredKeys.has(prefix);
+      },
+      credentialRevision: async (prefix) => {
+        assertSourcePrefix(prefix);
+        calls.credentialRevision.push(prefix);
+        return revisionOf(prefix);
+      },
+      writeApiKeyForSource: async (prefix, key) => {
+        assertSourcePrefix(prefix);
+        calls.writeApiKeyForSource.push({ prefix, key });
+        if (key === "") {
+          configuredKeys.delete(prefix);
+          bumpRevision(prefix, false);
+        } else {
+          configuredKeys.add(prefix);
+          bumpRevision(prefix, true);
+        }
+      },
+      deleteApiKeyForSource: async (prefix) => {
+        assertSourcePrefix(prefix);
+        calls.deleteApiKeyForSource.push(prefix);
+        configuredKeys.delete(prefix);
+        bumpRevision(prefix, false);
+      },
       applySourceSettings: async (request) => {
+        // 与 Go ApplySourceSettings 相同的顺序：先把变更与设置全部验证完，再进入可回滚的提交阶段。
+        const changes = normalizeSourceKeyChangesForFake(request.changes ?? []);
+        const writeSettings = request.writeSettings === true;
+        const declaredPrefixes = writeSettings ? settingsSourcePrefixes(request.settingsText) : null;
+        const prefixes = collectRequestedPrefixes(request.prefixes ?? [], declaredPrefixes);
         const snapshotKeys = new Set(configuredKeys);
+        const snapshotRevisions = new Map(revisions);
+        const snapshotCounters = new Map(revisionCounters);
         const snapshotWriteCount = calls.writeApiKeyForSource.length;
         const snapshotDeleteCount = calls.deleteApiKeyForSource.length;
         try {
-          for (const change of request.changes) {
+          for (const change of changes) {
             if (change.action === "replace") {
-              if (!change.key.trim()) continue;
               await core.settingsPorts.writeApiKeyForSource!(change.prefix, change.key);
             } else {
               await core.settingsPorts.deleteApiKeyForSource!(change.prefix);
             }
           }
-          if (request.writeSettings) await core.settingsPorts.writeSettings(request.settingsText);
-          const configured = Object.fromEntries(request.prefixes.map((prefix) => [prefix, configuredKeys.has(prefix)]));
-          return { settingsWritten: request.writeSettings, configured };
+          if (writeSettings) await core.settingsPorts.writeSettings(request.settingsText);
+          const configured = Object.fromEntries(prefixes.map((prefix) => [prefix, configuredKeys.has(prefix)]));
+          const nextRevisions = Object.fromEntries(prefixes.map((prefix) => [prefix, revisionOf(prefix)]));
+          return { settingsWritten: writeSettings, configured, revisions: nextRevisions };
         } catch (e) {
           configuredKeys.clear();
           for (const k of snapshotKeys) configuredKeys.add(k);
+          revisions.clear();
+          for (const [k, v] of snapshotRevisions) revisions.set(k, v);
+          revisionCounters.clear();
+          for (const [k, v] of snapshotCounters) revisionCounters.set(k, v);
           calls.writeApiKeyForSource.length = snapshotWriteCount;
           calls.deleteApiKeyForSource.length = snapshotDeleteCount;
-          throw e;
+          throw asSourceFailure(e);
         }
       },
       fetch: async () => new Response(null, { status: 500 }), now: () => new Date(0), log: () => undefined,

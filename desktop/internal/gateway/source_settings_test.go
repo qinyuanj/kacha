@@ -267,4 +267,61 @@ func TestApplySourceSettingsAtomicCommitAndRollback(t *testing.T) {
 			t.Fatalf("迁移期 err = %v, want ErrMoving", err)
 		}
 	})
+
+	t.Run("旧团队网关 lzxsvn 允许任意主机 HTTP，公网 BYOK 仍强制 HTTPS，非法旧配置拒写并保留原文件", func(t *testing.T) {
+		root := t.TempDir()
+		svc := NewFollowing(dataroot.NewRoots(root))
+		settingsPath := filepath.Join(root, localstore.MetaDir, "settings.json")
+		if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		original := `{"format_version":1,"base_url":"http://legacy-team.example.com:3001"}`
+		if err := os.WriteFile(settingsPath, []byte(original), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. 内置 lzxsvn 使用旧公网 HTTP 地址 + BYOK 使用 HTTPS：允许保存。
+		validMigration := marshalTestSettings(t,
+			sourceSettingsTestEntry{Prefix: "lzxsvn", BaseURL: "http://legacy-team.example.com:3001", Protocol: "openai-compatible"},
+			sourceSettingsTestEntry{Prefix: "openai", BaseURL: "https://api.openai.com/v1", Protocol: "openai-standard"},
+		)
+		if _, err := svc.ApplySourceSettings(SourceSettingsRequest{
+			WriteSettings: true,
+			SettingsText:  validMigration,
+			Prefixes:      []string{"lzxsvn", "openai"},
+		}); err != nil {
+			t.Fatalf("lzxsvn legacy HTTP migration should succeed: %v", err)
+		}
+
+		// 2. 公网 BYOK 使用 HTTP：必须拒绝并保留磁盘原文件。
+		badBYOK := marshalTestSettings(t,
+			sourceSettingsTestEntry{Prefix: "lzxsvn", BaseURL: "http://legacy-team.example.com:3001", Protocol: "openai-compatible"},
+			sourceSettingsTestEntry{Prefix: "openai", BaseURL: "http://api.example.com/v1", Protocol: "openai-standard"},
+		)
+		if _, err := svc.ApplySourceSettings(SourceSettingsRequest{
+			WriteSettings: true,
+			SettingsText:  badBYOK,
+			Prefixes:      []string{"lzxsvn", "openai"},
+		}); err == nil || !strings.Contains(err.Error(), "HTTPS") {
+			t.Fatalf("public BYOK HTTP err = %v, want HTTPS rejection", err)
+		}
+		gotAfterBadBYOK, _ := os.ReadFile(settingsPath)
+		if string(gotAfterBadBYOK) != validMigration {
+			t.Fatalf("非法 BYOK 配置覆写了原设置文件: %q", string(gotAfterBadBYOK))
+		}
+
+		// 3. 非法旧顶层 base_url（带查询串/非法协议）必须给明确迁移失败原因并保留原文件。
+		badLegacyTop := `{"format_version":1,"base_url":"ftp://legacy-team.example.com:3001","model_sources":[{"prefix":"lzxsvn","base_url":"http://legacy-team.example.com:3001","protocol":"openai-compatible"}]}`
+		if _, err := svc.ApplySourceSettings(SourceSettingsRequest{
+			WriteSettings: true,
+			SettingsText:  badLegacyTop,
+			Prefixes:      []string{"lzxsvn"},
+		}); err == nil || !strings.Contains(err.Error(), "旧团队网关基础地址无效") {
+			t.Fatalf("invalid legacy base_url err = %v, want explicit migration error", err)
+		}
+		gotAfterBadLegacy, _ := os.ReadFile(settingsPath)
+		if string(gotAfterBadLegacy) != validMigration {
+			t.Fatalf("非法旧 base_url 覆写了原设置文件: %q", string(gotAfterBadLegacy))
+		}
+	})
 }

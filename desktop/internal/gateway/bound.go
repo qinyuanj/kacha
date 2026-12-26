@@ -30,6 +30,18 @@ func (b *Bound) RequestForSource(url, method string, headers map[string]string, 
 	return b.svc.RequestForSource(url, method, headers, body, sourcePrefix, draftApiKey)
 }
 
+// SourceCredentialRevision returns an opaque revision of the saved credential
+// for sourcePrefix ("" when no key is configured); it never exposes the key.
+func (b *Bound) SourceCredentialRevision(sourcePrefix string) (string, error) {
+	return b.svc.SourceCredentialRevision(sourcePrefix)
+}
+
+// RequestForFrozenSource only sends when the source still matches the frozen
+// base URL and credential revision captured by the caller.
+func (b *Bound) RequestForFrozenSource(url, method string, headers map[string]string, body, sourcePrefix, expectedBaseURL, expectedCredentialRevision string) (Response, error) {
+	return b.svc.RequestForFrozenSource(url, method, headers, body, sourcePrefix, expectedBaseURL, expectedCredentialRevision)
+}
+
 func (b *Bound) Request(url, method string, headers map[string]string, body string) (Response, error) {
 	return b.svc.Request(url, method, headers, body)
 }

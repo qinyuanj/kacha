@@ -39,7 +39,7 @@ import { actionHoverInfo, CANCELLED_HINT, portThumbHoverInfo, referenceHoverInfo
 import type { TaskStatus } from "../core/run";
 import type { SummaryTone } from "../core/runner";
 import { inputImageAdviceAll } from "../core/fitImage";
-import { isFlashShape, isLayerSize, LAYER_SIZES } from "../core/gateway";
+import { isFlashShape, isGptImageShape, isLayerSize, LAYER_SIZES } from "../core/gateway";
 import type { AvailableSourceModel } from "../core/settings";
 import { canonicalSourceModel, parseSourceModel } from "../core/modelSources";
 import { FIRST_FRAME_PORT, IMAGE_PORT_PREFIX, LAST_FRAME_PORT, type KeyframePort, type TaskPorts } from "../core/graph";
@@ -1091,6 +1091,13 @@ function commitLayerCount(draft: string | null, current: number, rule: { min: nu
   return next === current ? null : next;
 }
 
+/** 自定义宽高输入 → 保存值：空 / 非数字记为 null（由 size.ts 标红阻止提交），其余原样保存以便给出具体原因。 */
+function dimensionInputValue(raw: string): number | null {
+  if (raw.trim() === "") return null;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : null;
+}
+
 export function LayerCountInput({
   value,
   rule,
@@ -1303,7 +1310,20 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
   const tier = node.size_spec.tier;
   const ratios = rule && tier ? ratiosForSizeTier(rule, tier) : [];
   const isAuto = isAutoRatio(node.size_spec);
-  const setTier = (next: string) => apply({ kind: "setTier", taskId: node.id, tier: next });
+  const gptCustom = !videoModel && isGptImageShape(model);
+  const setTier = (next: string) => {
+    if (gptCustom && next === "") {
+      // 选「自定义」时以当前解析出的像素为起点，用户可继续改成任意合法宽高。
+      const seed = view.size;
+      apply({ kind: "setCustomSize", taskId: node.id, width: seed?.width ?? node.size_spec.width, height: seed?.height ?? node.size_spec.height });
+      return;
+    }
+    apply({ kind: "setTier", taskId: node.id, tier: next });
+  };
+  const setCustomWidth = (raw: string) =>
+    apply({ kind: "setCustomSize", taskId: node.id, width: dimensionInputValue(raw), height: node.size_spec.height });
+  const setCustomHeight = (raw: string) =>
+    apply({ kind: "setCustomSize", taskId: node.id, width: node.size_spec.width, height: dimensionInputValue(raw) });
   const pixels = view.size;
   const ratioUnsupported = view.ratioUnsupported;
   const hasError = reasons.some((r) => r.category === "error");
@@ -1451,13 +1471,44 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
         </div>
       ) : <div className="field size-field nodrag">
         <select value={tier ?? ""} onChange={(e) => setTier(e.target.value)} aria-label="分辨率档" disabled={locked}>
+          {gptCustom && <option value="">自定义</option>}
           {tier !== null && !tiers.includes(tier) && <option value={tier}>{tier}（不支持）</option>}
-          {tier === null && <option value="">自定义</option>}
+          {!gptCustom && tier === null && <option value="">自定义</option>}
           {tiers.map((t) => (
-            <option key={t}>{t}</option>
+            <option key={t} value={t}>{t}</option>
           ))}
         </select>
-        {rule && rule.custom !== null && tier !== null ? (
+        {gptCustom && tier === null ? (
+          <span className="custom-size-inputs">
+            <input
+              type="number"
+              className="nowheel"
+              aria-label="宽度"
+              placeholder="宽"
+              min={1}
+              max={rule?.custom?.max_edge ?? 3840}
+              step={rule?.custom?.step ?? 16}
+              title="自定义宽度（像素）"
+              value={node.size_spec.width ?? ""}
+              disabled={locked}
+              onChange={(e) => setCustomWidth(e.target.value)}
+            />
+            <span className="muted" aria-hidden="true">×</span>
+            <input
+              type="number"
+              className="nowheel"
+              aria-label="高度"
+              placeholder="高"
+              min={1}
+              max={rule?.custom?.max_edge ?? 3840}
+              step={rule?.custom?.step ?? 16}
+              title="自定义高度（像素）"
+              value={node.size_spec.height ?? ""}
+              disabled={locked}
+              onChange={(e) => setCustomHeight(e.target.value)}
+            />
+          </span>
+        ) : rule && rule.custom !== null && tier !== null ? (
           <RatioCombo rule={rule} spec={node.size_spec} ratios={ratios} unsupported={ratioUnsupported} disabled={locked} onPick={setRatio} />
         ) : (
           <select

@@ -391,4 +391,93 @@ describe("多来源异步视频来源固化与续查", () => {
     expect(cancel!.init.headers.Authorization).toBeUndefined();
     expect(calls.every((c) => !c.url.includes("team.example") && !c.url.includes("legacy.invalid"))).toBe(true);
   });
+
+  it("重开画板后按原 BYOK 来源定向续查并完成成片下载（不重新 POST，不串到团队网关）", async () => {
+    const table = tableWithTestVideoModels();
+    const harness = makeBoard(table, OPENAI_MODEL);
+    const fs = makeFs();
+    const clock = makeClock();
+    const session1Calls: { url: string; init: Parameters<RunDeps["fetch"]>[1] }[] = [];
+
+    // 会话 1：提交 BYOK 视频任务，创建远端任务并落盘 remote.json 后模拟关闭画板/重启
+    const runner1 = createRunner({
+      deps: {
+        readFile: fs.readFile, writeNewFile: fs.writeNewFile, isFile: fs.isFile,
+        fetch: async (url, init) => {
+          session1Calls.push({ url, init });
+          if (init.method === "POST") return jsonRes({ output: { task_id: "remote-byok-reopen", task_status: "PENDING" } });
+          return jsonRes({ output: { task_status: "RUNNING" } });
+        },
+        downloadToFile: async () => { throw new Error("session 1 should not download before reopen"); },
+        extractVideoPoster: async () => ({ posterBytes: JPG, durationSec: 5, resolution: "1280x720" }),
+        videoPollPolicy: POLICY, now: clock.now, schedule: clock.schedule,
+      },
+      apply: (_k, change) => harness.apply(change), log: () => undefined, concurrency: 1,
+    });
+    const t1 = target(table, { sourceCredentials: { lzxsvn: "rev-team", openai: "rev-openai-1" } });
+    expect(await runner1.submit(t1, harness.board(), [harness.taskId], { [harness.taskId]: 1 })).toEqual([]);
+    await clock.flush();
+    const taskId = harness.task().last_submitted!.task_id as string;
+    expect(session1Calls[0].init.method).toBe("POST");
+    expect(await readRemoteTask(fs, ROOT, taskId)).toMatchObject({
+      remote_task_id: "remote-byok-reopen",
+      source_prefix: "openai",
+      base_url: "https://video.example/v1",
+    });
+    runner1.closeBoard("b1");
+
+    // 会话 2：重开画板，经 storedStatuses 发现可续查 BYOK 任务，新运行器定向续查原 BYOK 来源并完成下载
+    const t2 = target(table, { sourceCredentials: { lzxsvn: "rev-team", openai: "rev-openai-2" } });
+    const stored = await storedStatuses(fs, harness.board(), new Set(), ROOT, "video.ugcboard.json", {
+      apiKeyConfigured: true,
+      awaitingResume: (request) => resumeNeedsSourceKey(t2, request.remote.model, request.remote, true),
+    });
+    expect(stored.resumable).toHaveLength(1);
+    expect(stored.resumable[0]).toMatchObject({ taskNodeId: harness.taskId, taskId });
+
+    const session2Calls: { url: string; init: Parameters<RunDeps["fetch"]>[1] }[] = [];
+    const downloads: DownloadToFileRequest[] = [];
+    const runner2 = createRunner({
+      deps: {
+        readFile: fs.readFile, writeNewFile: fs.writeNewFile, isFile: fs.isFile,
+        fetch: async (url, init) => {
+          session2Calls.push({ url, init });
+          if (init.method === "POST") throw new Error("重开续查不得重新 POST");
+          return jsonRes({
+            output: { task_status: "SUCCEEDED", video_url: "https://video.example/v1/files/reopened.mp4", duration_sec: 6 },
+          });
+        },
+        downloadToFile: async (req) => {
+          downloads.push(req);
+          await fs.writeNewFile(req.targetPath, MP4);
+          return { bytes: MP4.length, format: "mp4", status: 200 };
+        },
+        extractVideoPoster: async () => ({ posterBytes: JPG, durationSec: 6, resolution: "1280x720" }),
+        videoPollPolicy: POLICY, now: clock.now, schedule: clock.schedule,
+      },
+      apply: (_k, change) => harness.apply(change), log: () => undefined, concurrency: 1,
+    });
+    expect(await runner2.resume(t2, harness.board(), stored.resumable)).toEqual([]);
+    await clock.drain();
+
+    expect(session2Calls).toHaveLength(1);
+    expect(session2Calls[0].init.method).toBe("GET");
+    expect(session2Calls[0].url).toBe("https://video.example/v1/test-video/tasks/remote-byok-reopen");
+    expect(session2Calls[0].init.source).toEqual({
+      prefix: "openai",
+      baseUrl: "https://video.example/v1",
+      expectedBaseUrl: "https://video.example/v1",
+      expectedCredentialRevision: "rev-openai-2",
+    });
+    expect(downloads).toHaveLength(1);
+    expect(downloads[0]).toMatchObject({
+      url: "https://video.example/v1/files/reopened.mp4",
+      sourcePrefix: "openai",
+      expectedBaseUrl: "https://video.example/v1",
+      expectedCredentialRevision: "rev-openai-2",
+    });
+    expect(harness.results()).toHaveLength(1);
+    expect(harness.results()[0].task_id).toBe(taskId);
+    expect(harness.results()[0].record.model).toBe(OPENAI_MODEL);
+  });
 });

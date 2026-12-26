@@ -33,13 +33,13 @@ export function makeBridge(overrides: Partial<DesktopBridge> = {}): DesktopBridg
     listDir: vi.fn(async () => [{ name: "x.png", is_dir: false }]),
     fileSha256: vi.fn(async () => "sha1"),
     inspectImage: vi.fn(async () => ({ sha256: "s", bytes: 10, width: 1, height: 1, format: "png", has_alpha: false })),
-    readSettings: vi.fn(async () => ""),
+    readSettings: vi.fn(async (): Promise<string | null> => null),
     writeSettings: vi.fn(async () => OK),
     readUiState: vi.fn(async () => '{"active_board":null}'),
     writeUiState: vi.fn(async () => OK),
-    readModelsCache: vi.fn(async () => ""),
+    readModelsCache: vi.fn(async (): Promise<string | null> => null),
     writeModelsCache: vi.fn(async () => OK),
-    readCapabilityOverride: vi.fn(async () => ""),
+    readCapabilityOverride: vi.fn(async (): Promise<string | null> => null),
   };
   const clipboard: DesktopClipboardBridge = {
     read: vi.fn(async () => ({ kind: "text", text: "hi", images: [], reason: "", formats: [] })),
@@ -60,14 +60,17 @@ export function makeBridge(overrides: Partial<DesktopBridge> = {}): DesktopBridg
   const gateway: DesktopGatewayBridge = {
     request: vi.fn(async () => ({ status: 200, headers: { "Content-Type": "application/json" }, body: '{"ok":true}' })),
     requestForSource: vi.fn(async () => ({ status: 200, headers: { "Content-Type": "application/json" }, body: '{"ok":true}' })),
+    requestForFrozenSource: vi.fn(async () => ({ status: 200, headers: { "Content-Type": "application/json" }, body: '{"ok":true}' })),
     downloadToFile: vi.fn(async () => ({ ok: true, kind: "", message: "", status: 200, bytes: 1024, format: "mp4" })),
     cancelDownload: vi.fn(async () => true),
     hasApiKey: vi.fn(async () => true),
+    sourceCredentialRevision: vi.fn(async (prefix: string) => `rev-${prefix}`),
     writeApiKeyForSource: vi.fn(async () => undefined),
     deleteApiKeyForSource: vi.fn(async () => undefined),
     applySourceSettings: vi.fn(async (req) => ({
       settings_written: req.write_settings,
       configured: Object.fromEntries(req.prefixes.map((p: string) => [p, true])),
+      revisions: Object.fromEntries(req.prefixes.map((p: string) => [p, `rev-${p}`])),
     })),
   };
   const diagnostics: DesktopDiagnosticsBridge = {

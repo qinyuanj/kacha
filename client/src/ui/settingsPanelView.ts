@@ -1,8 +1,8 @@
-import { isPlainHttp, parseConcurrency } from "../core/settings";
+import { isPlainHttp, parseConcurrency, validateSourceBaseUrlForPrefix } from "../core/settings";
 import {
   isModelSourceProtocol,
   normalizeSourceBaseUrl,
-  validateSourceBaseUrl,
+  ownRecordValue,
   validateSourcePrefix,
   type ModelSource,
   type ModelSourceProtocol,
@@ -16,8 +16,8 @@ export const SOURCE_PROTOCOL_OPTIONS: readonly { value: ModelSourceProtocol; lab
 export function settingsFileProblem(kind: "ok" | "newer" | "corrupt" | "unreadable", _version?: number, reason?: string): string | null {
   if (kind === "ok") return null;
   if (kind === "newer") return "设置文件由更新版本创建，当前版本无法读取，本次使用默认设置且不会覆盖原文件";
-  if (kind === "corrupt") return `设置文件已损坏（${reason ?? ""}），本次使用默认设置`;
-  return "无法读取设置文件，本次使用默认设置且不会覆盖原文件；请重启后重试";
+  if (kind === "corrupt") return `设置文件无法解析（${reason ?? "未知原因"}），已保留原文件且不会覆盖；本次暂用默认设置，请修复或备份原文件后重启`;
+  return "无法读取设置文件，已保留原文件且不会覆盖；本次暂用默认设置，请检查文件权限后重启重试";
 }
 
 export const concurrencyOnBlur = (draft: string, savedConcurrency: number): string => String(parseConcurrency(draft, savedConcurrency));
@@ -141,7 +141,7 @@ export function sourceDraftView(input: DraftCheckInput): SourceDraftView {
   const { draft } = input;
   const existing = existingSourceOf(draft, input.sources);
   const prefixError = draftPrefixError(input, existing);
-  const urlError = validateSourceBaseUrl(draft.base_url);
+  const urlError = validateSourceBaseUrlForPrefix(existing?.prefix ?? draft.prefix.trim(), draft.base_url);
   const protocolError = draftProtocolError(draft.protocol);
   const changedSavedUrl = changedSavedUrlOf(existing, draft);
   const canTest = canTestDraft(input, prefixError, urlError, protocolError, changedSavedUrl);
@@ -176,7 +176,7 @@ export function sourcesDraftValid(input: {
     const view = sourceDraftView({
       draft,
       sources: input.sources,
-      keyConfigured: input.keyConfigured[draft.originalPrefix ?? draft.prefix.trim()] ?? false,
+      keyConfigured: ownRecordValue(input.keyConfigured, draft.originalPrefix ?? draft.prefix.trim()) ?? false,
       testing: input.testing,
       saving: input.saving,
       otherNewPrefixes,

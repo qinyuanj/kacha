@@ -14,6 +14,7 @@ import {
   type SourceKeyChange,
   type SourceState,
 } from "../core/settings";
+import { ownRecordValue } from "../core/modelSources";
 import { DataRootSection } from "./DataRootSection";
 import type { DataRootActions } from "./dataRootMove";
 import { DiagnosticsSection } from "./DiagnosticsSection";
@@ -124,7 +125,7 @@ function newPrefixesOf(drafts: readonly SourceDraft[], exceptKey?: string): stri
 }
 
 function configuredForDraft(keyConfigured: Readonly<Record<string, boolean>>, draft: SourceDraft): boolean {
-  return keyConfigured[draftPrefix(draft)] ?? false;
+  return ownRecordValue(keyConfigured, draftPrefix(draft)) ?? false;
 }
 
 function nonEmptyDraftKey(draft: SourceDraft): string | undefined {

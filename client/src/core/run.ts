@@ -3,14 +3,14 @@
 import type { Board, ResultRecord, TaskNode } from "./board";
 import { findModel, inputImageRuleOf, isRetiredModel, isSupported, isVideoModel, LITE_RETIRED_HINT, maxReferencesOf, transparentRuleOf, workflowFor, type CapabilityTable, type InputImageRule, type ModelCapability, type VideoCapability } from "./capabilities";
 import { fitImage, type FittedBytes, type ImageCodec } from "./fitImage";
-import { ERROR_CATEGORY_LABELS, fetchResultImage, GatewayError, generate, isFlashShape, isGptImageShape, type FetchLike, type GenerationInput, type LayerMetadata, validLayerBox } from "./gateway";
+import { ERROR_CATEGORY_LABELS, fetchResultImage, GatewayError, generate, isFlashShape, isGptImageShape, normalizedOutputOptionsForRegenerate, type FetchLike, type GenerationInput, type LayerMetadata, validLayerBox } from "./gateway";
 import { chainedEdit, chainedSubmission, imagePortSlots, imageSources, imageRuleViolations, keyframeEdges, referencePolicy, workflowOf, type KeyframePort } from "./graph";
 import type { RunResult } from "./layout";
 import { firstRegionOf, slotsFromReferences } from "./region";
 import { planSend, resolvePromptOptions } from "./sendPlan";
 import { isAutoRatio, resolveSize } from "./size";
 import { snapshotOf } from "./submission";
-import { layerSplitReferenceText, missingImageText, submissionBlockers } from "./taskView";
+import { layerSplitReferenceText, missingImageText, submissionBlockers, unshelvedModelReason } from "./taskView";
 import { LocalError, newTaskId, readSubmission, readTaskRecord, taskDirOfTaskId, saveLayers, saveResult, sniffImage, writeSubmission, type LayerRecord, type ReferenceSource, type SubmissionPlan, type TaskFailure, type TaskFs, type TaskRecord } from "./taskDir";
 import type { RemoteTaskRecord } from "./remoteTask";
 import { CancelledError, errorText } from "./errors";
@@ -43,6 +43,10 @@ export interface DownloadToFileRequest {
   signal?: AbortSignal;
   /** 同源视频成片下载时携带；外部 CDN / 临时图片地址不传。 */
   sourcePrefix?: string;
+  /** 提交或续查入队时冻结的来源基础地址；Go 侧精确比对防改址漂移。 */
+  expectedBaseUrl?: string;
+  /** 提交或续查入队时冻结的不透明凭据修订标识；Go 侧精确比对防同址换钥。 */
+  expectedCredentialRevision?: string;
 }
 
 export interface DownloadToFileResult {
@@ -328,6 +332,8 @@ export async function prepareJob(
 ): Promise<Prepared> {
   const { board, table, userRoot, taskNodeId } = args;
   const { task, snapshot, model } = submissionContext(board, table, taskNodeId);
+  const unshelved = unshelvedModelReason(model);
+  if (unshelved) throw new LocalError(unshelved.text);
   if (isVideoModel(model)) {
     return prepareVideoJob(deps, { board, table, tableSha256: args.tableSha256, userRoot, taskNodeId, task, snapshot, model, submittedAt: args.submittedAt });
   }
@@ -575,8 +581,11 @@ function regeneratedPlan(
   send: ReturnType<typeof planSend>,
   sized: Pick<SubmissionPlan, "sizeSpec" | "size">,
   references: SubmissionPlan["references"],
-  meta: { taskId: string; submittedAt: Date; table: CapabilityTable; tableSha256: string },
+  meta: { taskId: string; submittedAt: Date; table: CapabilityTable; tableSha256: string; model: ModelCapability },
 ): SubmissionPlan {
+  const outputOptions = previous.output_options
+    ? normalizedOutputOptionsForRegenerate(meta.model, previous.output_options)
+    : undefined;
   return {
     taskId: meta.taskId,
     submittedAt: meta.submittedAt,
@@ -587,7 +596,7 @@ function regeneratedPlan(
     ...sized,
     layerDecomposition: previous.layer_decomposition,
     ...layerOptions(previous.layer_decomposition, previous.layer_size, previous.layer_max_images, previous.layer_text_recognition),
-    ...(previous.output_options ? { outputOptions: previous.output_options } : {}),
+    ...(outputOptions ? { outputOptions } : {}),
     ...(previous.prompt_options ? { promptOptions: previous.prompt_options } : {}),
     ...(previous.optimize_prompt_mode ? { optimizePromptMode: previous.optimize_prompt_mode } : {}),
     transparentBackground: previous.transparent_background,
@@ -615,6 +624,8 @@ export async function prepareRegenerate(
   if (isRetiredModel(previous.model)) throw new LocalError(LITE_RETIRED_HINT);
   const model = findModel(args.table, previous.model);
   if (!model) throw new LocalError(`模型 ${previous.model} 已不在能力表内`);
+  const unshelved = unshelvedModelReason(model);
+  if (unshelved) throw new LocalError(unshelved.text);
   if (isVideoModel(model)) {
     return prepareVideoRegenerate(deps, { table: args.table, tableSha256: args.tableSha256, taskNodeId, last, fromTaskId: args.fromTaskId, model, previous, snapshots, submittedAt: args.submittedAt });
   }
@@ -632,9 +643,16 @@ export async function prepareRegenerate(
   const sized = regenerateSize(task, args.fromTaskId, model, send.workflow, previous);
   const submittedAt = args.submittedAt ?? deps.now();
   const taskId = newTaskId(submittedAt);
-  const plan = regeneratedPlan(previous, send, sized, references, { taskId, submittedAt, table: args.table, tableSha256: args.tableSha256 });
+  const plan = regeneratedPlan(previous, send, sized, references, { taskId, submittedAt, table: args.table, tableSha256: args.tableSha256, model });
   await validateTransparency(deps, plan, model);
-  const lastSubmitted = args.fromTaskId !== undefined ? undefined : { ...last!, task_id: taskId, size_spec: sized.sizeSpec };
+  const lastSubmitted = args.fromTaskId !== undefined
+    ? undefined
+    : {
+        ...last!,
+        task_id: taskId,
+        size_spec: sized.sizeSpec,
+        ...(plan.outputOptions ? { output_options: plan.outputOptions } : {}),
+      };
   return { job: jobOf(taskNodeId, plan, model, chained), lastSubmitted };
 }
 
@@ -779,6 +797,8 @@ export async function executeJob(
     apiKey: string;
     sourcePrefix?: string;
     managedCredential?: boolean;
+    expectedBaseUrl?: string;
+    expectedCredentialRevision?: string;
     signal?: AbortSignal;
     /** 结果下载结束（日志用）；取消不回调。 */
     onDownload?: (result: { ok: true; images: number } | { ok: false; error: unknown }) => void;
@@ -796,12 +816,25 @@ export async function executeJob(
       apiKey: args.apiKey,
       sourcePrefix: args.sourcePrefix,
       managedCredential: args.managedCredential,
+      expectedBaseUrl: args.expectedBaseUrl,
+      expectedCredentialRevision: args.expectedCredentialRevision,
       signal,
       callbacks: { ...args.video, onDownload: args.onDownload ?? args.video?.onDownload },
     });
   }
   // 网关侧的计算停不下来；取消只是不再等待、不落结果。
-  const { images } = await generate({ baseUrl: args.baseUrl, apiKey: args.apiKey, fetch: deps.fetch, sourcePrefix: args.sourcePrefix, managedCredential: args.managedCredential }, job.input);
+  const { images } = await generate(
+    {
+      baseUrl: args.baseUrl,
+      apiKey: args.apiKey,
+      fetch: deps.fetch,
+      sourcePrefix: args.sourcePrefix,
+      managedCredential: args.managedCredential,
+      ...(args.expectedBaseUrl ? { expectedBaseUrl: args.expectedBaseUrl } : {}),
+      ...(args.expectedCredentialRevision ? { expectedCredentialRevision: args.expectedCredentialRevision } : {}),
+    },
+    job.input,
+  );
   if (signal?.aborted) throw new CancelledError();
   const fetched = await downloadResults(deps, job, images, signal, args.onDownload);
   let saved: { file: string; path: string };

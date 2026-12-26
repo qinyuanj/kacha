@@ -70,7 +70,8 @@ func TestRealDesktopBinaryBlackBoxStartupAdmission(t *testing.T) {
 		}
 		for _, method := range []string{
 			"Gateway.HasApiKey", "Gateway.WriteApiKeyForSource", "Gateway.DeleteApiKeyForSource", "Gateway.ApplySourceSettings",
-			"Gateway.RequestForSource", "Gateway.Request", "Gateway.DownloadToFile", "Gateway.CancelDownload",
+			"Gateway.SourceCredentialRevision", "Gateway.RequestForSource", "Gateway.RequestForFrozenSource",
+			"Gateway.Request", "Gateway.DownloadToFile", "Gateway.CancelDownload",
 		} {
 			if !strings.Contains(bindings, `"`+method+`"`) {
 				t.Fatalf("真实 ./desktop MYGO_GENERATE 绑定缺少 RPC %s", method)

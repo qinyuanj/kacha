@@ -29,8 +29,9 @@ type SourceSettingsRequest struct {
 // SourceSettingsResult reports whether settings.json was written and the authoritative
 // post-commit configured state for requested source prefixes.
 type SourceSettingsResult struct {
-	SettingsWritten bool            `json:"settings_written"`
-	Configured      map[string]bool `json:"configured"`
+	SettingsWritten bool              `json:"settings_written"`
+	Configured      map[string]bool   `json:"configured"`
+	Revisions       map[string]string `json:"revisions,omitempty"`
 }
 
 type fileSnapshot struct {
@@ -109,8 +110,16 @@ func validateSettingsTextPayload(text string) (desktopSettings, error) {
 		if item.Protocol != "openai-compatible" && item.Protocol != "openai-standard" {
 			return parsed, fmt.Errorf("来源 %s 的协议族不受支持", item.Prefix)
 		}
-		if _, err := parseSourceBaseURL(item.BaseURL); err != nil {
+		if _, err := parseSourceBaseURLForSource(item.BaseURL, item.Prefix); err != nil {
 			return parsed, fmt.Errorf("来源 %s：%w", item.Prefix, err)
+		}
+	}
+	// Legacy top-level base_url belongs to the built-in team gateway; keep the
+	// arbitrary-HTTP legacy exception but reject malformed addresses with a
+	// clear migration reason instead of silently writing an unusable file.
+	if strings.TrimSpace(parsed.BaseURL) != "" {
+		if _, err := parseSourceBaseURLWithPolicy(parsed.BaseURL, true); err != nil {
+			return parsed, fmt.Errorf("旧团队网关基础地址无效：%w", err)
 		}
 	}
 	return parsed, nil
@@ -341,8 +350,34 @@ func (s *Service) ApplySourceSettings(req SourceSettingsRequest) (SourceSettings
 		key, loadErr := s.loadStoredSourceKey(root, prefix)
 		configured[prefix] = loadErr == nil && key != ""
 	}
+	revisionPrefixes := make([]string, 0, len(prefixes)+len(changes))
+	seenRevision := make(map[string]struct{}, len(prefixes)+len(changes))
+	for _, prefix := range prefixes {
+		if _, ok := seenRevision[prefix]; ok {
+			continue
+		}
+		seenRevision[prefix] = struct{}{}
+		revisionPrefixes = append(revisionPrefixes, prefix)
+	}
+	for _, change := range changes {
+		if _, ok := seenRevision[change.Prefix]; ok {
+			continue
+		}
+		seenRevision[change.Prefix] = struct{}{}
+		revisionPrefixes = append(revisionPrefixes, change.Prefix)
+	}
+	revisions := make(map[string]string, len(revisionPrefixes))
+	for _, prefix := range revisionPrefixes {
+		key, loadErr := s.loadStoredSourceKey(root, prefix)
+		if loadErr != nil || key == "" {
+			revisions[prefix] = ""
+			continue
+		}
+		revisions[prefix] = sourceCredentialRevision(prefix, key)
+	}
 	return SourceSettingsResult{
 		SettingsWritten: req.WriteSettings,
 		Configured:      configured,
+		Revisions:       revisions,
 	}, nil
 }
