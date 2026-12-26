@@ -17,7 +17,7 @@ import { editBoard, regionAutoCreateChange, type BoardChange, type EditResult } 
 import type { ExpandOverrides } from "../core/expand";
 import { LOCKED_HINT } from "../core/iterate";
 import { REGION_NO_AUTO_MODEL_TEXT } from "../core/regionEntry";
-import type { Discovery } from "../core/settings";
+import type { Discovery, SourceState } from "../core/settings";
 import { TEST_VIDEO_MODEL_ID } from "../core/testing/videoCapabilities";
 import type { ImageInfo } from "../shell/port";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
@@ -96,6 +96,7 @@ interface SetupOptions {
   board: Board;
   table?: CapabilityTable;
   discovery?: Discovery;
+  sources?: readonly SourceState[];
   selected?: readonly string[];
   locked?: readonly string[];
   missing?: readonly string[];
@@ -122,6 +123,7 @@ function setup(options: SetupOptions) {
     const res = editBoard(boardRef.current, change, {
       table,
       discovery,
+      sources: options.sources,
       locked: lockedRef.current,
       imageSize: () => [512, 512],
       newId: () => `n${++seq}`,
@@ -148,6 +150,7 @@ function setup(options: SetupOptions) {
     boardFile: "b.ugcboard.json",
     userRoot: ROOT,
     discovery,
+    sources: options.sources,
     concurrency: 3,
     apply,
     boardRef,
@@ -317,6 +320,32 @@ describe("canvasBoardActions.startRegionEdit：7 种前置状态", () => {
       expect(h.setExpandOverrides).not.toHaveBeenCalled();
       expect(h.expandMap.size).toBe(0);
     }
+  });
+
+  it("未连线自动创建走已配置的多来源区域模型并保留前缀；没有可用来源模型时不拿上架清单兜底", () => {
+    const configured: SourceState = {
+      source: { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-compatible" },
+      keyConfigured: true,
+      discovery: { source: "live", ids: [QWEN_PRO], fetchedAt: "0" },
+    };
+    const unconfigured: SourceState = {
+      source: { prefix: "lzxsvn", base_url: "http://lzxsvn:3001", protocol: "openai-compatible" },
+      keyConfigured: false,
+      discovery: { source: "none" },
+    };
+    const board = boardOf([refNode()], [], { last_model: QWEN_PRO });
+    const withSource = setup({ board, discovery: { source: "none" }, sources: [configured, unconfigured] });
+    withSource.actions.startRegionEdit("r1");
+    expect(newTaskOf(withSource.boardRef.current).model).toBe(`openai/${QWEN_PRO}`);
+    expect(withSource.expandMap.get(newTaskOf(withSource.boardRef.current).id)).toBe(true);
+    expect(withSource.showPreview).toHaveBeenCalledTimes(1);
+    expect(withSource.toast).not.toHaveBeenCalled();
+
+    const none = setup({ board, discovery: LIVE_DISCOVERY, sources: [unconfigured] });
+    none.actions.startRegionEdit("r1");
+    expect(none.toast).toHaveBeenCalledWith(REGION_NO_AUTO_MODEL_TEXT);
+    expect(none.apply).not.toHaveBeenCalled();
+    expect(none.showPreview).not.toHaveBeenCalled();
   });
 
   it("未连线自动创建：无正向提示词连线或无来源图片连线时不算成功并静默早退", () => {

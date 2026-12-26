@@ -2,6 +2,7 @@
 // 全部是 Board → 结果的纯函数；换模型绝不自动删线或改设置。不可运行原因见 taskView。
 import { findTask, isVideoResult, type Board, type BoardEdge, type BoardNode, type LayerRecord, type ResultRecord, type TaskNode, type VideoInputMode } from "./board";
 import {
+  acceptsNegativePrompt,
   findModel,
   inputImageRuleOf,
   isSupported,
@@ -419,7 +420,7 @@ function imageTaskPorts(board: Board, table: CapabilityTable, task: TaskNode, mo
   const maxReferences = referencePolicy(board, table, task.id)?.maxReferences ?? 0;
   const expanded = expandImageEdges(imageEdges(board, task.id), model).length;
   return {
-    negative: isSupported(wf.supports_negative_prompt) || hasNegativeEdge,
+    negative: acceptsNegativePrompt(wf) || hasNegativeEdge,
     // 空位露出同样按展开后名额：区域叠加图占满后不再给新空位。
     imageSlots: expanded < maxReferences ? count + 1 : count,
     maxReferences,

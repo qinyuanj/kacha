@@ -7,8 +7,8 @@ import { CancelledError, errorText } from "./errors";
 import { GatewayError, type GatewayConfig, type GatewayErrorCategory } from "./gateway";
 import type { RunResult } from "./layout";
 import { joinPath } from "./paths";
-import { readRemoteTask, writeRemoteTask, type RemoteTaskRecord } from "./remoteTask";
-import type { RunDeps, WrittenJob } from "./run";
+import { readRemoteTask, remoteSourcePrefix, writeRemoteTask, type RemoteTaskRecord } from "./remoteTask";
+import type { DownloadToFileRequest, RunDeps, WrittenJob } from "./run";
 import type { SizeSpec } from "./size";
 import { LocalError } from "./taskDir";
 import { defaultVideoParams, resolvedVideoAspectRatio, videoWatermarkFixed } from "./video";
@@ -22,6 +22,7 @@ import {
   type VideoTaskMeta,
 } from "./videoGateway";
 import { extractAndSaveVideoPoster, type VideoPosterOutcome } from "./videoPoster";
+import { normalizeSourceBaseUrl, sourcePrefixOf } from "./modelSources";
 
 /** 任务目录内视频成片文件名。 */
 export const VIDEO_RESULT_FILE = "result.mp4";
@@ -76,8 +77,11 @@ const HTTP_DOWNLOAD_CATEGORY: Record<number, GatewayErrorCategory> = {
 const DOWNLOAD_KIND_CATEGORY: Record<string, GatewayErrorCategory> = {
   timeout: "network",
   network: "network",
+  redirect: "network",
   tooLarge: "invalid_response",
   invalid: "invalid_response",
+  credentialLeak: "invalid_response",
+  sourceChanged: "config",
 };
 
 /** 按视频分辨率档与目标宽高比推导名义像素与 size_spec，供 task.json 与结果节点比例计算使用。 */
@@ -129,20 +133,21 @@ function mapHttpDownloadError(status: number, msg: string): GatewayError {
   return new GatewayError(category, msg, status);
 }
 
-function extractDownloadErrorFields(error: unknown): { kind: string; status: number | null; msg: string } {
-  const e = error as { kind?: unknown; status?: unknown; message?: unknown };
+function extractDownloadErrorFields(error: unknown): { kind: string; code: string; status: number | null; msg: string } {
+  const e = error as { kind?: unknown; code?: unknown; status?: unknown; message?: unknown };
   const kind = typeof e?.kind === "string" ? e.kind : "";
+  const code = typeof e?.code === "string" ? e.code : "";
   const status = typeof e?.status === "number" && e.status > 0 ? e.status : null;
   const msg = typeof e?.message === "string" && e.message.trim() ? e.message.trim() : errorText(error);
-  return { kind, status, msg };
+  return { kind, code, status, msg };
 }
 
 function mapDownloadError(error: unknown, signal?: AbortSignal): Error {
   if (signal?.aborted || error instanceof CancelledError) return new CancelledError();
   if (error instanceof GatewayError || error instanceof LocalError) return error;
-  const { kind, status, msg } = extractDownloadErrorFields(error);
+  const { kind, code, status, msg } = extractDownloadErrorFields(error);
   if (kind === "cancelled") return new CancelledError();
-  const kindCategory = DOWNLOAD_KIND_CATEGORY[kind];
+  const kindCategory = DOWNLOAD_KIND_CATEGORY[kind] ?? DOWNLOAD_KIND_CATEGORY[code];
   if (kindCategory) return new GatewayError(kindCategory, msg, status);
   if (status !== null && status >= 400) return mapHttpDownloadError(status, msg);
   return new LocalError(`保存视频成片失败：${msg}`);
@@ -167,6 +172,18 @@ function fireLateRemoteCancel(
   void cancelVideoTask(config, remote, model, deps.videoProtocol).catch(() => undefined);
 }
 
+/**
+ * 只有契约记载的内置团队网关 90% 保护码才表示未转发；BYOK 或通用 503 可能已在上游建单，付费 POST 一律不重放。
+ * 必须同时核对实际请求地址是内置团队网关：lzxsvn 来源地址可由 owner 修改，不能只凭前缀信任第三方响应。
+ */
+function isConfirmedTeamOverload(config: GatewayConfig, error: unknown): boolean {
+  const trustedTeam = normalizeSourceBaseUrl(config.baseUrl) === "http://lzxsvn:3001";
+  return trustedTeam
+    && error instanceof GatewayError
+    && error.status === 503
+    && /^HTTP 503：system_cpu_overloaded(?:：|$)/.test(error.message);
+}
+
 async function createWithOverloadBackoff(
   deps: RunDeps,
   config: GatewayConfig,
@@ -180,8 +197,8 @@ async function createWithOverloadBackoff(
     try {
       return await createVideoTask(config, input, deps.videoProtocol);
     } catch (e) {
-      // 仅对 HTTP 503（网关 90% CPU/内存保护，请求尚未发往上游）按退避重试，避免 500/502/504 重复建单扣费。
-      if (!(e instanceof GatewayError) || e.status !== 503 || retries >= policy.transientBackoffMs.length) throw e;
+      // 仅重试团队网关已证实未转发的过载错误；其它 5xx 与 BYOK 的 503 直接失败，防重复扣费。
+      if (!isConfirmedTeamOverload(config, e) || retries >= policy.transientBackoffMs.length) throw e;
       const waitMs = policy.transientBackoffMs[retries++];
       await sleepWithSignal(deps.schedule, waitMs, signal);
     }
@@ -200,6 +217,14 @@ async function ensureRemoteTask(
 ): Promise<RemoteTaskRecord> {
   const existing = callbacks.existingRemote ?? (await readRemoteTask(deps, userRoot, job.taskId));
   if (existing) {
+    const expectedPrefix = remoteSourcePrefix(existing);
+    const configuredPrefix = config.sourcePrefix ?? "lzxsvn";
+    if (expectedPrefix !== configuredPrefix) {
+      throw new GatewayError("config", `续查任务来源 ${expectedPrefix} 与当前路由 ${configuredPrefix} 不一致，不能换源续查`);
+    }
+    if (existing.base_url && normalizeSourceBaseUrl(existing.base_url) !== normalizeSourceBaseUrl(config.baseUrl)) {
+      throw new GatewayError("config", `模型来源 ${expectedPrefix} 的地址已变更，不再匹配原任务固化的来源地址`);
+    }
     callbacks.onRemoteTask?.(existing);
     return existing;
   }
@@ -220,6 +245,8 @@ async function ensureRemoteTask(
     submitted_at: deps.now().toISOString(),
     request_shape: model.request_shape,
     model: model.model_id,
+    source_prefix: config.sourcePrefix ?? sourcePrefixOf(job.plan.model),
+    base_url: normalizeSourceBaseUrl(config.baseUrl),
     ...(created.pollPath ? { poll_path: created.pollPath } : {}),
     ...(created.requestId !== null ? { request_id: created.requestId } : {}),
   };
@@ -298,6 +325,40 @@ async function pollUntilDone(
   }
 }
 
+function isSameSourceVideoUrl(videoUrl: string, baseUrl: string): boolean {
+  if (!/^https?:\/\//i.test(videoUrl)) return true;
+  try {
+    const target = new URL(videoUrl);
+    const base = new URL(baseUrl);
+    if (target.origin !== base.origin) return false;
+    const basePath = base.pathname.replace(/\/+$/, "");
+    if (!basePath) return true;
+    return target.pathname === basePath || target.pathname.startsWith(`${basePath}/`);
+  } catch {
+    return false;
+  }
+}
+
+function videoDownloadRequest(done: SucceededPoll, targetPath: string, signal: AbortSignal | undefined, config: GatewayConfig): DownloadToFileRequest {
+  // 优先遵守协议适配器声明：requiresSourceAuth === false 的签名直链即使同域也保持匿名，不触发来源前缀鉴权。
+  const needsSourceAuth = done.requiresSourceAuth !== undefined
+    ? done.requiresSourceAuth
+    : isSameSourceVideoUrl(done.videoUrl, config.baseUrl);
+  return {
+    url: done.videoUrl,
+    targetPath,
+    ...(done.downloadHeaders ? { headers: done.downloadHeaders } : {}),
+    ...(needsSourceAuth && config.sourcePrefix
+      ? {
+          sourcePrefix: config.sourcePrefix,
+          ...(config.expectedBaseUrl ? { expectedBaseUrl: config.expectedBaseUrl } : {}),
+          ...(config.expectedCredentialRevision ? { expectedCredentialRevision: config.expectedCredentialRevision } : {}),
+        }
+      : {}),
+    signal,
+  };
+}
+
 async function downloadVideoResult(
   deps: RunDeps,
   userRoot: string,
@@ -305,6 +366,7 @@ async function downloadVideoResult(
   done: SucceededPoll,
   signal: AbortSignal | undefined,
   onDownload: VideoExecutionCallbacks["onDownload"],
+  config: GatewayConfig,
 ): Promise<{ absPath: string; relPath: string; file: string }> {
   if (!deps.downloadToFile) {
     const err = new LocalError("当前环境不支持视频流式下载");
@@ -313,12 +375,8 @@ async function downloadVideoResult(
   }
   const absPath = joinPath(userRoot, ...relDir.split("/"), VIDEO_RESULT_FILE);
   try {
-    await deps.downloadToFile({
-      url: done.videoUrl,
-      targetPath: absPath,
-      ...(done.downloadHeaders ? { headers: done.downloadHeaders } : {}),
-      signal,
-    });
+    // 同源成片（相对地址或与来源同 origin）由壳层带着该来源的托管凭据下载；外链 CDN 不附加来源。
+    await deps.downloadToFile(videoDownloadRequest(done, absPath, signal, config));
     if (signal?.aborted) throw new CancelledError();
   } catch (e) {
     const mapped = mapDownloadError(e, signal);
@@ -351,13 +409,25 @@ export async function executeVideoJob(
     userRoot: string;
     baseUrl: string;
     apiKey: string;
+    sourcePrefix?: string;
+    managedCredential?: boolean;
+    expectedBaseUrl?: string;
+    expectedCredentialRevision?: string;
     signal?: AbortSignal;
     callbacks?: VideoExecutionCallbacks;
   },
 ): Promise<RunResult> {
   const { job, model, userRoot, signal } = args;
   const callbacks = args.callbacks ?? {};
-  const config: GatewayConfig = { baseUrl: args.baseUrl, apiKey: args.apiKey, fetch: deps.fetch };
+  const config: GatewayConfig = {
+    baseUrl: args.baseUrl,
+    apiKey: args.apiKey,
+    fetch: deps.fetch,
+    sourcePrefix: args.sourcePrefix,
+    managedCredential: args.managedCredential,
+    ...(args.expectedBaseUrl ? { expectedBaseUrl: args.expectedBaseUrl } : {}),
+    ...(args.expectedCredentialRevision ? { expectedCredentialRevision: args.expectedCredentialRevision } : {}),
+  };
   const policy = resolvePollPolicy(deps.videoPollPolicy);
 
   const absPath = joinPath(userRoot, ...job.relDir.split("/"), VIDEO_RESULT_FILE);
@@ -368,7 +438,7 @@ export async function executeVideoJob(
   if (!hasLocalVideo) {
     const remote = await ensureRemoteTask(deps, config, model, job, userRoot, policy, callbacks, signal);
     const done = await pollUntilDone(deps, config, remote, policy, callbacks, signal);
-    await downloadVideoResult(deps, userRoot, job.relDir, done, signal, callbacks.onDownload);
+    await downloadVideoResult(deps, userRoot, job.relDir, done, signal, callbacks.onDownload, config);
     pollMeta = done.meta;
   }
   const poster = await extractAndSaveVideoPoster(deps, {

@@ -27,7 +27,7 @@ import { effectiveRegionRender, type PortSlot } from "../core/region";
 import { regionMarksOf } from "../core/regionEntry";
 import type { TaskStatus } from "../core/run";
 import { nodeCopyDetail, nodeSummary, summaryTone, type NodeRunState } from "../core/runner";
-import { defaultTaskModel, type Discovery } from "../core/settings";
+import { defaultSourceTaskModel, defaultTaskModel, type Discovery, type SourceState } from "../core/settings";
 import { requestPreviewOf, sendPlanOf, taskView } from "../core/taskView";
 import type { ImageInfo } from "../shell/port";
 import type { ImagePortInfo, ImageSlotInfo, KeyframeSlotInfo, PromptReferenceGuideTask } from "./nodes";
@@ -59,6 +59,8 @@ export interface CanvasNodeInput {
   /** 节点 id → 是否带透明通道；不在 Map 里 = 未知。 */
   alphaByNode: ReadonlyMap<string, boolean>;
   discovery: Discovery;
+  /** 多来源状态；提供时任务原因/标签按任务自己的来源判断，默认模型也按来源可用性推导。 */
+  sources?: Readonly<Record<string, SourceState>>;
   /** 页面当前的并发上限：份数控件的可选上界。 */
   concurrency: number;
   /** 设置原地展开的任务节点。 */
@@ -148,7 +150,9 @@ function promptGuidesOf(input: IndexedCanvasInput, promptId: string): PromptRefe
 
 /** 图片节点的输入规则提示：接了任务按下游任务的场景与模型（拆分任务用拆分声明），未接线的按新建任务会用的默认模型。 */
 function rulesOf(input: CanvasNodeInput, id: string): InputImageRule[] {
-  const fallbackModel = defaultTaskModel(input.table, input.discovery, input.board.last_model);
+  const fallbackModel = input.sources
+    ? defaultSourceTaskModel(input.table, input.sources, input.board.last_model)
+    : defaultTaskModel(input.table, input.discovery, input.board.last_model);
   return inputRulesFor(input.board, input.table, id, fallbackModel);
 }
 
@@ -251,7 +255,7 @@ function keyframeSlotsOf(input: IndexedCanvasInput, taskId: string): KeyframeSlo
 /** 生成任务节点：端口、任务视图、锁定、工作流、端口槽、关键帧槽、区域渲染、状态摘要、展开与运行按钮（与菜单同一条目）。 */
 function taskNodeOf(input: IndexedCanvasInput, n: TaskNode): Node {
   // 节点用缓存事实；运行前 App 逐张重新探测，同样的事实得出同样的原因。
-  const view = taskView(input.board, input.table, n.id, { missingNodes: input.missing, alphaByNode: input.alphaByNode, discovery: input.discovery, concurrency: input.concurrency })!;
+  const view = taskView(input.board, input.table, n.id, { missingNodes: input.missing, alphaByNode: input.alphaByNode, discovery: input.discovery, concurrency: input.concurrency, ...(input.sources ? { sources: input.sources } : {}) })!;
   const render = effectiveRegionRender(findModel(input.table, n.model));
   const runState = input.runStateOf(n.id);
   const summary = nodeSummary(runState);

@@ -2,7 +2,7 @@
 // 任务目录是真源、画板只是视图；本模块只负责文件格式的读写、版本与未知字段保留、文件名派生。
 import policy from "../../../contracts/board-policy.json" with { type: "json" };
 import type { MediaType } from "./capabilities";
-import { isLayerSize, isOptimizePromptMode, LAYER_SIZES_TEXT, OPTIMIZE_PROMPT_MODES, type LayerSize, type OptimizePromptMode, type OutputOptions } from "./gateway";
+import { GPT_IMAGE_COMPLEXITIES, GPT_IMAGE_QUALITIES, isLayerSize, isOptimizePromptMode, LAYER_SIZES_TEXT, OPTIMIZE_PROMPT_MODES, type GptImageComplexity, type GptImageQuality, type LayerSize, type OptimizePromptMode, type OutputOptions } from "./gateway";
 import type { PromptOptions } from "./sendPlan";
 import type { AutoRatio, SizeSpec } from "./size";
 
@@ -285,9 +285,17 @@ function layerMaxImagesOf(raw: unknown): number {
 /** 画板里的输出选项做结构化校验；取值越界即损坏（与 gateway.outputOptions 同口径，但损坏归画板格式）。 */
 function outputOptionsOf(raw: unknown): OutputOptions {
   const o = need<Json>(isObject(raw), raw, "output_options 必须是对象");
-  const format = need<OutputOptions["output_format"]>(o.output_format === "png" || o.output_format === "jpeg", o.output_format, "output_options.output_format 必须是 png / jpeg");
+  const format = need<OutputOptions["output_format"]>(o.output_format === "png" || o.output_format === "jpeg" || o.output_format === "webp", o.output_format, "output_options.output_format 必须是 png / jpeg / webp");
   const response = need<OutputOptions["response_format"]>(o.response_format === "url" || o.response_format === "b64_json", o.response_format, "output_options.response_format 必须是 url / b64_json");
-  return { output_format: format, response_format: response, watermark: need<boolean>(typeof o.watermark === "boolean", o.watermark, "output_options.watermark 必须是布尔值") };
+  const quality = o.quality === undefined ? undefined : need<GptImageQuality>(GPT_IMAGE_QUALITIES.includes(o.quality as GptImageQuality), o.quality, "output_options.quality 无效");
+  const complexity = o.complexity === undefined ? undefined : need<GptImageComplexity>(GPT_IMAGE_COMPLEXITIES.includes(o.complexity as GptImageComplexity), o.complexity, "output_options.complexity 无效");
+  return {
+    output_format: format,
+    response_format: response,
+    watermark: need<boolean>(typeof o.watermark === "boolean", o.watermark, "output_options.watermark 必须是布尔值"),
+    ...(quality === undefined ? {} : { quality }),
+    ...(complexity === undefined ? {} : { complexity }),
+  };
 }
 
 /** 提示词组装与链式默认选项：四个布尔开关，允许旧文件局部缺省（缺省即 true），但类型错误视为损坏。 */

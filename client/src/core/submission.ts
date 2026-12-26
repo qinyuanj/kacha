@@ -1,6 +1,6 @@
 // 提交前的纯函数：脏判据快照、运行范围、二次确认清单。
 import type { OptimizePromptMode, OutputOptions } from "./gateway";
-import { defaultOptimizePromptMode, defaultOutputOptions, effectiveOutputOptions, isFlashShape, outputOptions, sameOutputOptionsValue, supportedOptimizePromptModes, supportsWatermarkParam } from "./gateway";
+import { defaultOptimizePromptMode, defaultOutputOptions, effectiveOutputOptions, isFlashShape, isGptImageShape, sameOutputOptionsValue, supportedOptimizePromptModes, supportsWatermarkParam } from "./gateway";
 import { findTask, copyTaskIds, runCopies, type Board, type Region, type TaskNode, type VideoInputMode, type VideoParams } from "./board";
 import { findModel, isVideoModel, type CapabilityTable, type VideoCapability } from "./capabilities";
 import { estimateBoardTaskCost, type TaskCostEstimate } from "./cost";
@@ -37,7 +37,13 @@ export interface Snapshot {
 }
 
 function snapshotOutputOptions(task: TaskNode, model: ReturnType<typeof findModel>): { output_options?: OutputOptions } {
-  if (isFlashShape(model)) return { output_options: outputOptions(task.output_options) };
+  // Flash 的默认输出也随快照固化（与既有格式一致），但必须取按模型归一后的值：历史 WebP 不能原样带进重跑基线。
+  if (isFlashShape(model)) return { output_options: effectiveOutputOptions(model, task.output_options) };
+  if (isGptImageShape(model)) {
+    if (!task.output_options) return {};
+    const effective = effectiveOutputOptions(model, task.output_options);
+    return sameOutputOptionsValue(effective, defaultOutputOptions(model)) ? {} : { output_options: effective };
+  }
   if (!model || !supportsWatermarkParam(model) || !task.output_options) return {};
   const effective = effectiveOutputOptions(model, task.output_options);
   return sameOutputOptionsValue(effective, defaultOutputOptions(model)) ? {} : { output_options: effective };
@@ -143,6 +149,13 @@ export function interruptedCandidates(board: Board, handled: ReadonlySet<string>
 
 /** 重开后推导出的一份的状态：有结局记录按记录，未配置 API 密钥的续查任务为待续查，没有 = 已中断。 */
 export type StoredStatus = TaskOutcome | { kind: "interrupted" } | { kind: "awaiting_resume"; detail: string };
+export type AwaitingResumePredicate = (request: ResumeRequest) => boolean;
+export interface StoredStatusOptions {
+  /** 旧单来源或未提供按来源谓词时的全局密钥布尔值。 */
+  apiKeyConfigured?: boolean;
+  /** 按 remote.json 的冻结来源/地址判断是否应等待配置密钥；false 表示交给运行器恢复或明确失败。 */
+  awaitingResume?: AwaitingResumePredicate;
+}
 
 /** 推导出已中断时要记的日志事件（task 类别）；「每个 task_id 只记一次」的去重见 createInterruptedLog。 */
 export interface InterruptedEvent {
@@ -196,7 +209,7 @@ export async function storedStatuses(
   handled: ReadonlySet<string>,
   userRoot: string,
   boardFile: string,
-  options?: { apiKeyConfigured?: boolean },
+  options?: StoredStatusOptions,
 ): Promise<{ statuses: Map<string, NodeRunState>; interruptedEvents: InterruptedEvent[]; resumable: ResumeRequest[] }> {
   const interruptedEvents: InterruptedEvent[] = [];
   const resumable: ResumeRequest[] = [];
@@ -208,7 +221,7 @@ export async function storedStatuses(
   for (const item of inspected) {
     if (item.kind === "resumable") {
       resumable.push(item.task);
-      if (!item.task.hasLocalVideo && options?.apiKeyConfigured === false) {
+      if (needsKeyBeforeResume(item.task, options)) {
         statusEntries.push({
           taskNodeId: item.task.taskNodeId,
           total: item.task.total ?? total(item.task.taskNodeId),
@@ -223,6 +236,11 @@ export async function storedStatuses(
     }
   }
   return { statuses: groupCopies(statusEntries), interruptedEvents, resumable };
+}
+
+function needsKeyBeforeResume(task: ResumeRequest, options?: StoredStatusOptions): boolean {
+  if (task.hasLocalVideo) return false;
+  return options?.awaitingResume ? options.awaitingResume(task) : options?.apiKeyConfigured === false;
 }
 
 /** 已中断日志的去重：本次运行里每个 task_id 只记一次（跨画板共用，一个应用实例一份）。 */

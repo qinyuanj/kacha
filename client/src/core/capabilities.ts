@@ -20,6 +20,7 @@ import {
   type VideoResolution,
   type VideoWorkflow,
 } from "./videoCapability";
+import { parseSourceModel, qualifySourceModel, upstreamModelId } from "./modelSources";
 
 export { MEDIA_TYPE_LABELS };
 export type {
@@ -37,7 +38,13 @@ export const CAPABILITY_FORMAT_VERSION = 1;
 
 export const RETIRED_LITE_MODEL = "doubao-seedream-5-0-lite-260128";
 export const LITE_RETIRED_HINT = "Lite 已停用，请切换到 Flash";
-export const isRetiredModel = (modelId: string): boolean => modelId === RETIRED_LITE_MODEL;
+export const isRetiredModel = (modelId: string): boolean => {
+  try {
+    return upstreamModelId(modelId) === RETIRED_LITE_MODEL;
+  } catch {
+    return false;
+  }
+};
 
 /** 三态：待测在 UI 上等同不支持，仅在模型说明浮层列出。 */
 export type TriState = "supported" | "unsupported" | "untested";
@@ -73,6 +80,8 @@ export interface PixelRange {
   min_edge?: number | null;
   /** 可选单边边长上限（正整数）；缺省 / null 表示不限制单边。 */
   max_edge?: number | null;
+  /** 可选宽高步长（正整数，如 16）：声明后自定义像素宽高都必须是它的整数倍；缺省 / null 表示不限制。 */
+  step?: number | null;
 }
 
 export interface SizeRule {
@@ -104,6 +113,8 @@ export interface LayerSplitRule {
 
 export interface WorkflowCapability {
   supports_negative_prompt: TriState;
+  /** 是否支持通过发送计划将负向提示词内联拼入正向正文（如 GPT Image 2.6 无原生字段但允许工作流内联）。 */
+  inline_negative_prompt?: boolean;
   min_references: number;
   max_references: number;
   size_rule: SizeRule;
@@ -164,6 +175,11 @@ export function isSupported(value: TriState): boolean {
   return value === "supported";
 }
 
+/** 该工作流是否允许接入负向提示词：原生字段支持，或显式声明支持通过发送计划内联。 */
+export function acceptsNegativePrompt(workflow: WorkflowCapability): boolean {
+  return isSupported(workflow.supports_negative_prompt) || workflow.inline_negative_prompt === true;
+}
+
 /** 模型的产出媒体类型；旧条目省略时兼容为 image。 */
 export function mediaTypeOf(model: Pick<ModelCapability, "media_type">): MediaType {
   return model.media_type ?? "image";
@@ -217,7 +233,13 @@ export function transparentRuleOf(model: ModelCapability, workflow: WorkflowName
 }
 
 export function findModel(table: CapabilityTable, modelId: string): ModelCapability | undefined {
-  return table.models.find((m) => m.model_id === modelId);
+  let upstream: string;
+  try {
+    upstream = upstreamModelId(modelId);
+  } catch {
+    return undefined;
+  }
+  return table.models.find((m) => m.model_id === upstream);
 }
 
 /** 模型的「标准 / 极速」配对：主模型与声明 speed_variant_of 指向它的极速变体成对返回。 */
@@ -225,18 +247,28 @@ export interface SpeedVariantPair {
   base: ModelCapability;
   fast: ModelCapability;
   isFast: boolean;
+  /** 当前来源下可直接写回节点的完整标识；能力对象本身仍保留裸上游 model_id。 */
+  sourcePrefix: string;
+  baseId: string;
+  fastId: string;
 }
 
 /** 查询当前模型所属的「标准 / 极速」配对；无对应极速变体时返回 null。 */
 export function speedVariantPair(table: CapabilityTable, modelId: string): SpeedVariantPair | null {
   const current = findModel(table, modelId);
   if (!current) return null;
+  const prefix = parseSourceModel(modelId).prefix;
+  const ids = (base: ModelCapability, fast: ModelCapability) => ({
+    sourcePrefix: prefix,
+    baseId: qualifySourceModel(prefix, base.model_id),
+    fastId: qualifySourceModel(prefix, fast.model_id),
+  });
   if (current.speed_variant_of) {
     const base = findModel(table, current.speed_variant_of);
-    return base ? { base, fast: current, isFast: true } : null;
+    return base ? { base, fast: current, isFast: true, ...ids(base, current) } : null;
   }
   const fast = table.models.find((m) => m.speed_variant_of === current.model_id && m.tier !== null);
-  return fast ? { base: current, fast, isFast: false } : null;
+  return fast ? { base: current, fast, isFast: false, ...ids(current, fast) } : null;
 }
 
 /** 模型选择器：只按模型档位分组展示上架模型（有模型档位 = 上架，ADR 0005）。 */
@@ -322,7 +354,7 @@ function checkPixelRange(value: unknown, path: string, errors: string[]): void {
   for (const key of ["min_total_pixels", "max_total_pixels", "min_aspect_ratio", "max_aspect_ratio"]) {
     checkNullableNumber(value[key] ?? null, `${path}.${key}`, errors);
   }
-  for (const key of ["min_edge", "max_edge"]) {
+  for (const key of ["min_edge", "max_edge", "step"]) {
     if (value[key] !== undefined && value[key] !== null) checkPositiveInt(value[key], `${path}.${key}`, errors);
   }
   if (isInt(value.min_edge) && isInt(value.max_edge) && value.min_edge > value.max_edge) {
@@ -395,6 +427,9 @@ function checkSizeRule(value: unknown, path: string, errors: string[]): void {
 function checkWorkflow(value: unknown, path: string, errors: string[]): void {
   if (!isObject(value)) return void errors.push(`${path} 必须是对象`);
   checkTri(value.supports_negative_prompt, `${path}.supports_negative_prompt`, errors);
+  if (value.inline_negative_prompt !== undefined && typeof value.inline_negative_prompt !== "boolean") {
+    errors.push(`${path}.inline_negative_prompt 必须是布尔值`);
+  }
   checkTri(value.layer_decomposition, `${path}.layer_decomposition`, errors);
   checkTransparentRule(value.transparent_rule, `${path}.transparent_rule`, errors);
   checkLayerMaxImages(value.layer_max_images, `${path}.layer_max_images`, errors);

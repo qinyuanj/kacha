@@ -1,12 +1,13 @@
 // 迭代动作：以此继续编辑、加为参考图；以及谱系高亮与通用复制粘贴。
 // 全部是 Board → Board 的纯函数；「生成变体」只是父任务按该结果的任务目录重跑，见 run.ts。
 import { isVideoResult, type Board, type BoardEdge, type BoardNode, type PromptNode, type ResultNode, type TaskNode } from "./board";
-import { findModel, isRetiredModel, isSupported, isVideoModel, type CapabilityTable, type ModelCapability } from "./capabilities";
+import { acceptsNegativePrompt, findModel, isRetiredModel, isVideoModel, type CapabilityTable, type ModelCapability } from "./capabilities";
 import { canConnect, connect, IMAGE_PORT_PREFIX, imageEdges, nextImageTargetHandle, sourceLayerRecord, syncImagePorts, type Verdict } from "./graph";
 import { COLUMN_GAP, placeNear, PROMPT_NODE_SIZE, ROW_GAP, TASK_NODE_SIZE } from "./layout";
-import { defaultEditModel, type Discovery } from "./settings";
+import { availableSourceModels, defaultEditModel, defaultSourceTaskModel, type Discovery, type SourceState } from "./settings";
 import { effectiveRegionRender, regionEditModel } from "./region";
 import { defaultSizeSpec, type SizeSpec } from "./size";
+import { canonicalSourceModel } from "./modelSources";
 
 export type Outcome = { ok: true; board: Board } | Extract<Verdict, { ok: false }>;
 
@@ -61,6 +62,47 @@ function editSizeSpec(
     return { ...inherited!.size_spec, auto_ratio: { ratio: inherited!.size_spec.ratio ?? "1:1", image: null, source: null } };
   }
   return defaultSizeSpec(model!.workflows.image_edit.size_rule, inherited?.size_spec.tier ?? null);
+}
+
+export interface EditChoice {
+  model: ModelCapability | null;
+  modelId: string;
+  retired: boolean;
+}
+
+function inheritedSourceEditChoice(
+  table: CapabilityTable,
+  inherited: { model: string; size_spec: SizeSpec } | null,
+  sources: readonly SourceState[] | Readonly<Record<string, SourceState>>,
+  requireRegion: boolean,
+): EditChoice | null {
+  if (inherited === null) return null;
+  if (isRetiredModel(inherited.model)) {
+    return requireRegion ? null : { model: null, modelId: inherited.model, retired: true };
+  }
+  const inheritedModel = findModel(table, inherited.model);
+  if (!canInheritEditModel(inheritedModel)) return null;
+  if (requireRegion && effectiveRegionRender(inheritedModel) === null) return null;
+  // 继承被点击任务自己的来源：该来源当前不可用时明确失败，不把编辑任务改投到别的来源。
+  const canonical = canonicalSourceModel(inherited.model);
+  const available = availableSourceModels(table, sources).find((item) => item.id === canonical);
+  return { model: available?.model ?? null, modelId: available?.id ?? "", retired: false };
+}
+
+/** 多来源模型选择：只在当前已配置、已发现且协议兼容的来源模型里选，候选 ID 始终保留完整来源前缀。 */
+export function availableSourceEditChoice(
+  table: CapabilityTable,
+  sources: readonly SourceState[] | Readonly<Record<string, SourceState>>,
+  lastModel: string | null | undefined,
+  requireRegion = false,
+): EditChoice {
+  const available = availableSourceModels(table, sources).filter(
+    (item) => canInheritEditModel(item.model) && (!requireRegion || effectiveRegionRender(item.model) !== null),
+  );
+  const toolbarId = defaultSourceTaskModel(table, sources, lastModel);
+  const toolbar = available.find((item) => item.id === toolbarId);
+  const chosen = toolbar ?? available[0];
+  return { model: chosen?.model ?? null, modelId: chosen?.id ?? "", retired: false };
 }
 
 type EditTarget = { model: string; size_spec: SizeSpec };
@@ -127,6 +169,23 @@ interface ResolvedEditConfig {
   size_spec: SizeSpec;
 }
 
+function resolveSourceEditConfig(
+  board: Board,
+  table: CapabilityTable,
+  sources: readonly SourceState[] | Readonly<Record<string, SourceState>>,
+  trigger: ImageSourceNode,
+  producer: TaskNode | undefined,
+  sourceCount: number,
+  requireRegion: boolean,
+): ResolvedEditConfig | Extract<Verdict, { ok: false }> {
+  const inherited = inheritedEditSpec(trigger, producer);
+  const inheritedChoice = inheritedSourceEditChoice(table, inherited, sources, requireRegion);
+  const choice = inheritedChoice ?? availableSourceEditChoice(table, sources, board.last_model, requireRegion);
+  const rejection = editConfigRejection(choice.model, choice.retired, requireRegion, sourceCount);
+  if (rejection !== null) return { ok: false, reason: rejection };
+  return { ok: true, modelId: choice.modelId, model: choice.model, retired: choice.retired, size_spec: editSizeSpec(inherited, choice.model, choice.retired) };
+}
+
 function resolveEditConfig(
   board: Board,
   table: CapabilityTable,
@@ -135,13 +194,19 @@ function resolveEditConfig(
   producer: TaskNode | undefined,
   sourceCount: number,
   requireRegion = false,
+  sources?: readonly SourceState[] | Readonly<Record<string, SourceState>>,
 ): ResolvedEditConfig | Extract<Verdict, { ok: false }> {
+  if (sources) return resolveSourceEditConfig(board, table, sources, trigger, producer, sourceCount, requireRegion);
   const inherited = inheritedEditSpec(trigger, producer);
   const retired = !requireRegion && inherited !== null && isRetiredModel(inherited.model);
   const model = resolveEditModel(board, table, discovery, inherited, retired, requireRegion);
   const rejection = editConfigRejection(model, retired, requireRegion, sourceCount);
   if (rejection !== null) return { ok: false, reason: rejection };
-  return { ok: true, modelId: retired ? inherited!.model : model!.model_id, model, retired, size_spec: editSizeSpec(inherited, model, retired) };
+  // 继承已选中的来源模型时保留画板里的完整来源标识；只有回落到工具栏默认时才取能力表裸 ID。
+  const inheritedModel = inherited ? findModel(table, inherited.model) : undefined;
+  const keepsInheritedId = retired || (model !== null && inherited !== null && model === inheritedModel);
+  const modelId = keepsInheritedId ? inherited!.model : model!.model_id;
+  return { ok: true, modelId, model, retired, size_spec: editSizeSpec(inherited, model, retired) };
 }
 
 function appendInheritedNegative(
@@ -171,6 +236,7 @@ export function continueEditing(
   sourceLayers: ReadonlyMap<string, number> | null = null,
   taskAt: [number, number] | null = null,
   requireRegion = false,
+  sourcesStates?: readonly SourceState[] | Readonly<Record<string, SourceState>>,
 ): Outcome {
   const sources = sourceIds.map((id) => board.nodes.find((n) => n.id === id)).filter(isImageNode);
   if (!sources.length) return { ok: false, reason: "先选中结果或参考图节点" };
@@ -179,7 +245,7 @@ export function continueEditing(
 
   const trigger = sources.find((n) => n.id === triggerId) ?? sources[0];
   const producer = trigger.type === "result" ? producerOf(board, trigger.id) : undefined;
-  const resolved = resolveEditConfig(board, table, discovery, trigger, producer, sources.length, requireRegion);
+  const resolved = resolveEditConfig(board, table, discovery, trigger, producer, sources.length, requireRegion, sourcesStates);
   if (!resolved.ok) return resolved;
 
   const right = Math.max(...sources.map((n) => n.pos[0] + n.size[0]));
@@ -210,7 +276,7 @@ export function continueEditing(
     userEdge(prompt.id, "out", task.id, "positive"),
     ...sources.map((s, i) => ({ ...userEdge(s.id, "out", task.id, `${IMAGE_PORT_PREFIX}${i}`), source_layer: sourceLayers?.get(s.id) ?? null })),
   ];
-  const allowNegative = resolved.retired || (resolved.model !== null && isSupported(resolved.model.workflows.image_edit.supports_negative_prompt));
+  const allowNegative = resolved.retired || (resolved.model !== null && acceptsNegativePrompt(resolved.model.workflows.image_edit));
   appendInheritedNegative(edges, board, producer, task.id, allowNegative);
 
   return { ok: true, board: syncImagePorts({ ...board, nodes: [...board.nodes, prompt, task], edges }) };

@@ -9,12 +9,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/qinyuanj/kacha/desktop/internal/pathguard"
-	"github.com/qinyuanj/kacha/desktop/internal/redaction"
 	"github.com/qinyuanj/kacha/desktop/internal/taskref"
 )
 
@@ -30,11 +29,14 @@ const (
 )
 
 type DownloadRequest struct {
-	URL        string            `json:"url"`
-	Headers    map[string]string `json:"headers,omitempty"`
-	TargetPath string            `json:"target_path"`
-	MaxBytes   int64             `json:"max_bytes,omitempty"`
-	DownloadID string            `json:"download_id,omitempty"`
+	URL                        string            `json:"url"`
+	Headers                    map[string]string `json:"headers,omitempty"`
+	TargetPath                 string            `json:"target_path"`
+	MaxBytes                   int64             `json:"max_bytes,omitempty"`
+	DownloadID                 string            `json:"download_id,omitempty"`
+	SourcePrefix               string            `json:"source_prefix,omitempty"`
+	ExpectedBaseURL            string            `json:"expected_base_url,omitempty"`
+	ExpectedCredentialRevision string            `json:"expected_credential_revision,omitempty"`
 }
 
 type DownloadOutcome struct {
@@ -85,7 +87,50 @@ func DownloadToFileWithContext(parentCtx context.Context, s *Service, req Downlo
 		return downloadFail("invalid", "目标文件扩展名不是受支持的视频格式", 0)
 	}
 
-	absTarget, err := s.resolveTaskTarget(req.TargetPath)
+	var unlockCredOnce sync.Once
+	s.credWriteMu.RLock()
+	unlockCred := func() { unlockCredOnce.Do(s.credWriteMu.RUnlock) }
+	defer unlockCred()
+
+	root, releaseRoot, rootErr := s.beginRootIO()
+	if rootErr != nil {
+		if errors.Is(rootErr, ErrMoving) {
+			return downloadFail("moving", "正在迁移数据位置，完成前不能写入", 0)
+		}
+		return downloadFail("failed", rootErr.Error(), 0)
+	}
+	defer releaseRoot()
+
+	effectiveHeaders := stripSensitiveHeaderMap(req.Headers)
+	managedSecrets, _ := s.storedSecretsAt(root)
+	var sourceBase *url.URL
+	if req.SourcePrefix != "" {
+		if err := validateSourcePrefix(req.SourcePrefix); err != nil {
+			return downloadFail("invalid", err.Error(), 0)
+		}
+		if strings.TrimSpace(req.ExpectedBaseURL) == "" || strings.TrimSpace(req.ExpectedCredentialRevision) == "" {
+			return downloadFail("invalid", fmt.Sprintf("来源 %q 下载缺少冻结的基础地址或凭据修订", req.SourcePrefix), 0)
+		}
+		base, key, err := s.loadFrozenSource(root, req.SourcePrefix, req.ExpectedBaseURL, req.ExpectedCredentialRevision)
+		if err != nil {
+			var frozenErr *frozenSourceError
+			if errors.As(err, &frozenErr) {
+				return downloadFail("sourceChanged", frozenErr.Error(), 0)
+			}
+			return downloadFail("invalid", err.Error(), 0)
+		}
+		sourceBase = base
+		if err := validateSourceDownloadURLWithPolicy(parsedURL, base, req.SourcePrefix == DefaultSourcePrefix); err != nil {
+			return downloadFail("invalid", err.Error(), 0)
+		}
+		if key == "" {
+			return downloadFail("unauthenticated", fmt.Sprintf("来源 %q 未配置 API 密钥", req.SourcePrefix), 0)
+		}
+		effectiveHeaders = injectSourceHeaders(req.Headers, key)
+		managedSecrets = append(managedSecrets, key)
+	}
+
+	absTarget, err := s.resolveTaskTargetAt(root, req.TargetPath)
 	if err != nil {
 		return downloadFail("invalid", err.Error(), 0)
 	}
@@ -100,8 +145,16 @@ func DownloadToFileWithContext(parentCtx context.Context, s *Service, req Downlo
 		return *preFail
 	}
 	defer release()
+	// beginDownload has incremented inFlight under the same service mutex, so
+	// active-download protection now keeps this pinned root from moving.
+	releaseRoot()
+	unlockCred()
 
-	resp, outcome := s.doDownloadRequest(ctx, parsedURL, req.Headers)
+	policy := redirectPolicy{mode: redirectAnonymousDownload}
+	if req.SourcePrefix != "" {
+		policy = redirectPolicy{mode: redirectSourceDownload, base: sourceBase, allowLegacyBaseHTTP: req.SourcePrefix == DefaultSourcePrefix}
+	}
+	resp, outcome := s.doDownloadRequest(ctx, parsedURL, effectiveHeaders, policy, req.SourcePrefix)
 	if outcome != nil {
 		return *outcome
 	}
@@ -111,7 +164,11 @@ func DownloadToFileWithContext(parentCtx context.Context, s *Service, req Downlo
 		return downloadFail("tooLarge", fmt.Sprintf("视频体积超过 %d 字节上限，已中止下载", limit), resp.StatusCode)
 	}
 
-	return s.streamAndCommit(ctx, resp, absTarget, expectedFormat, limit, req.Headers, req.URL)
+	scan := func(path string) (bool, error) {
+		secrets := extractHeaderSecrets(effectiveHeaders, managedSecrets...)
+		return fileContainsSecretPatterns(ctx, path, downloadSecretPatterns(secrets))
+	}
+	return s.streamAndCommit(ctx, resp, absTarget, expectedFormat, limit, req.SourcePrefix, scan)
 }
 
 func validateDownloadURL(raw string) (*url.URL, error) {
@@ -186,10 +243,17 @@ func (s *Service) resolveTaskTarget(targetPath string) (string, error) {
 	if s.roots == nil || strings.TrimSpace(s.roots.Current()) == "" {
 		return "", errors.New("数据根未初始化")
 	}
+	return s.resolveTaskTargetAt(filepath.Clean(s.roots.Current()), targetPath)
+}
+
+func (s *Service) resolveTaskTargetAt(root, targetPath string) (string, error) {
+	if strings.TrimSpace(root) == "" {
+		return "", errors.New("数据根未初始化")
+	}
 	if strings.TrimSpace(targetPath) == "" {
 		return "", errors.New("目标路径为空")
 	}
-	root := filepath.Clean(s.roots.Current())
+	root = filepath.Clean(root)
 	abs := targetPath
 	if !filepath.IsAbs(abs) {
 		abs = filepath.Join(root, filepath.FromSlash(targetPath))
@@ -259,35 +323,20 @@ func evalExistingPath(path string) (string, error) {
 	}
 }
 
-func (s *Service) doDownloadRequest(ctx context.Context, parsedURL *url.URL, headers map[string]string) (*http.Response, *DownloadOutcome) {
+func (s *Service) doDownloadRequest(ctx context.Context, parsedURL *url.URL, headers map[string]string, policy redirectPolicy, sourcePrefix string) (*http.Response, *DownloadOutcome) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsedURL.String(), nil)
 	if err != nil {
-		out := downloadFail("invalid", "构造下载请求失败："+sanitizeDownloadError(err, headers, parsedURL.String()), 0)
+		out := downloadFail("invalid", "构造下载请求失败：请求地址无效", 0)
 		return nil, &out
 	}
 	for name, value := range headers {
 		req.Header.Set(name, value)
 	}
 	client := s.newHTTPClient(0)
-	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
-		if len(via) >= maxDownloadRedirects {
-			return errors.New("重定向次数过多")
-		}
-		if next.URL.Scheme != "http" && next.URL.Scheme != "https" {
-			return errors.New("不支持的重定向协议")
-		}
-		origin := via[0].URL
-		prev := via[len(via)-1].URL
-		crossHost := !strings.EqualFold(next.URL.Host, origin.Host) || !strings.EqualFold(next.URL.Host, prev.Host)
-		downgrade := (origin.Scheme == "https" || prev.Scheme == "https") && next.URL.Scheme != "https"
-		if crossHost || downgrade {
-			stripSensitiveHeaders(next.Header)
-		}
-		return nil
-	}
+	client.CheckRedirect = policy.check
 	resp, err := client.Do(req)
 	if err != nil {
-		out := classifyDownloadError(ctx, err, headers, parsedURL.String())
+		out := classifyDownloadError(ctx, err, sourcePrefix)
 		return nil, &out
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -304,8 +353,8 @@ func (s *Service) streamAndCommit(
 	absTarget string,
 	expectedFormat string,
 	limit int64,
-	headers map[string]string,
-	rawURL string,
+	sourcePrefix string,
+	scan func(string) (bool, error),
 ) DownloadOutcome {
 	dir := filepath.Dir(absTarget)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -331,7 +380,7 @@ func (s *Service) streamAndCommit(
 	written, copyErr := io.CopyBuffer(tmp, io.LimitReader(resp.Body, limit+1), buf)
 	if copyErr != nil {
 		_ = tmp.Close()
-		return classifyDownloadError(ctx, copyErr, headers, rawURL)
+		return classifyDownloadError(ctx, copyErr, sourcePrefix)
 	}
 	if written > limit {
 		_ = tmp.Close()
@@ -371,11 +420,25 @@ func (s *Service) streamAndCommit(
 	}
 
 	if err := ctx.Err(); err != nil {
-		return classifyDownloadError(ctx, err, headers, rawURL)
+		return classifyDownloadError(ctx, err, sourcePrefix)
+	}
+
+	leaked, scanErr := scan(tmpPath)
+	if scanErr != nil {
+		if err := ctx.Err(); err != nil {
+			return classifyDownloadError(ctx, err, sourcePrefix)
+		}
+		return downloadFail("failed", "扫描下载内容失败", 0)
+	}
+	if leaked {
+		return downloadFail("credentialLeak", "下载内容包含受保护的凭据，已拦截", resp.StatusCode)
 	}
 
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return classifyDownloadError(ctx, err, sourcePrefix)
+	}
 	if s.moving() {
 		return downloadFail("moving", "正在迁移数据位置，完成前不能写入", 0)
 	}
@@ -408,14 +471,31 @@ func classifyHTTPStatus(status int) DownloadOutcome {
 	}
 }
 
-func classifyDownloadError(ctx context.Context, err error, headers map[string]string, rawURL string) DownloadOutcome {
+func downloadFailureMessage(sourcePrefix, category string) string {
+	if sourcePrefix != "" {
+		return fmt.Sprintf("来源 %q 下载失败：%s", sourcePrefix, category)
+	}
+	return "下载视频失败：" + category
+}
+
+func classifyDownloadError(ctx context.Context, err error, sourcePrefix string) DownloadOutcome {
 	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 		return downloadFail("cancelled", "已取消下载", 0)
 	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return downloadFail("timeout", "下载视频超时", 0)
+	if errors.Is(err, errRedirectDenied) {
+		return downloadFail("redirect", downloadFailureMessage(sourcePrefix, "重定向被拒绝"), 0)
 	}
-	return downloadFail("network", "下载视频失败："+sanitizeDownloadError(err, headers, rawURL), 0)
+	category := classifyRequestFailure(err)
+	if category == "重定向被拒绝" {
+		return downloadFail("redirect", downloadFailureMessage(sourcePrefix, "重定向被拒绝"), 0)
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) || category == "请求超时" {
+		return downloadFail("timeout", downloadFailureMessage(sourcePrefix, "请求超时"), 0)
+	}
+	if category == "请求已取消" {
+		return downloadFail("cancelled", "已取消下载", 0)
+	}
+	return downloadFail("network", downloadFailureMessage(sourcePrefix, category), 0)
 }
 
 func isSensitiveHeaderName(name string) bool {
@@ -427,61 +507,18 @@ func isSensitiveHeaderName(name string) bool {
 	return strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "key") || strings.Contains(lower, "auth")
 }
 
+// stripSensitiveOnRedirect is shared by ordinary/source requests and streaming
+// downloads: never carry credentials across hosts or from HTTPS to plain HTTP.
+func stripSensitiveOnRedirect(origin, prev, next *url.URL) bool {
+	crossHost := !strings.EqualFold(next.Host, origin.Host) || !strings.EqualFold(next.Host, prev.Host)
+	downgrade := (origin.Scheme == "https" || prev.Scheme == "https") && next.Scheme != "https"
+	return crossHost || downgrade
+}
+
 func stripSensitiveHeaders(h http.Header) {
 	for name := range h {
 		if isSensitiveHeaderName(name) {
 			h.Del(name)
 		}
 	}
-}
-
-var (
-	inlineURLPattern   = regexp.MustCompile(`https?://[^\s"'<>]+`)
-	signedQueryPattern = regexp.MustCompile(`(?i)\b(signature|x-amz-signature|x-oss-signature|ossaccesskeyid|security-token|access_token|auth|sig)\s*[:=]\s*[^\s&,"']+`)
-)
-
-func sanitizeURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return redaction.Marker
-	}
-	u.User = nil
-	if u.RawQuery != "" {
-		u.RawQuery = ""
-		return u.String() + "?" + redaction.Marker
-	}
-	return u.String()
-}
-
-func sanitizeDownloadError(err error, headers map[string]string, urls ...string) string {
-	text := err.Error()
-	for _, raw := range urls {
-		if raw != "" {
-			text = strings.ReplaceAll(text, raw, sanitizeURL(raw))
-		}
-	}
-	text = inlineURLPattern.ReplaceAllStringFunc(text, sanitizeURL)
-	for name, value := range headers {
-		if !isSensitiveHeaderName(name) {
-			continue
-		}
-		trimmed := strings.TrimSpace(value)
-		if trimmed != "" {
-			text = strings.ReplaceAll(text, trimmed, redaction.Marker)
-		}
-		for _, prefix := range []string{"Bearer ", "bearer ", "Basic ", "basic "} {
-			if strings.HasPrefix(trimmed, prefix) {
-				if tok := strings.TrimSpace(strings.TrimPrefix(trimmed, prefix)); tok != "" {
-					text = strings.ReplaceAll(text, tok, redaction.Marker)
-				}
-			}
-		}
-	}
-	text = redaction.BearerToken.ReplaceAllString(text, "${1}"+redaction.Marker)
-	text = redaction.StandaloneKey.ReplaceAllString(text, redaction.Marker)
-	text = redaction.SecretPlaceholder.ReplaceAllString(text, redaction.Marker)
-	text = redaction.BareHexToken.ReplaceAllString(text, redaction.Marker)
-	text = redaction.CredentialAssignment.ReplaceAllString(text, "$1="+redaction.Marker)
-	text = signedQueryPattern.ReplaceAllString(text, "$1="+redaction.Marker)
-	return text
 }

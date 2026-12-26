@@ -95,6 +95,9 @@ type Config struct {
 	OwnerRepo  string
 	Auth       FeedbackAuth
 	HTTPClient *http.Client
+	// Secrets optionally supplies process-local exact secrets (model-source keys)
+	// for redaction in addition to the generic pattern rules.
+	Secrets func() []string
 }
 
 type dedupEntry struct {
@@ -144,6 +147,17 @@ func New(cfg Config) *Service {
 
 func redact(text string) string {
 	return strings.TrimSpace(redaction.Redact(text))
+}
+
+func (s *Service) redact(text string) string {
+	if s.cfg.Secrets != nil {
+		for _, secret := range s.cfg.Secrets() {
+			if secret != "" {
+				text = strings.ReplaceAll(text, secret, redaction.Marker)
+			}
+		}
+	}
+	return redact(text)
 }
 
 func writeHashString(h hash.Hash, s string) {
@@ -277,9 +291,9 @@ func (s *Service) Send(spec Spec) Outcome {
 
 	safe := spec
 	safe.Category = category
-	safe.Title = redact(spec.Title)
-	safe.Body = redact(spec.Body)
-	safe.BoardName = redact(spec.BoardName)
+	safe.Title = s.redact(spec.Title)
+	safe.Body = s.redact(spec.Body)
+	safe.BoardName = s.redact(spec.BoardName)
 	fingerprint := contentFingerprint(token, safe)
 	call, startGen, existing, reused := s.beginSend(fingerprint)
 	if reused {

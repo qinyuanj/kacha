@@ -3,14 +3,14 @@
 import type { Board, ResultRecord, TaskNode } from "./board";
 import { findModel, inputImageRuleOf, isRetiredModel, isSupported, isVideoModel, LITE_RETIRED_HINT, maxReferencesOf, transparentRuleOf, workflowFor, type CapabilityTable, type InputImageRule, type ModelCapability, type VideoCapability } from "./capabilities";
 import { fitImage, type FittedBytes, type ImageCodec } from "./fitImage";
-import { ERROR_CATEGORY_LABELS, fetchResultImage, GatewayError, generate, isFlashShape, type FetchLike, type GenerationInput, type LayerMetadata, validLayerBox } from "./gateway";
+import { ERROR_CATEGORY_LABELS, fetchResultImage, GatewayError, generate, isFlashShape, isGptImageShape, normalizedOutputOptionsForRegenerate, type FetchLike, type GenerationInput, type LayerMetadata, validLayerBox } from "./gateway";
 import { chainedEdit, chainedSubmission, imagePortSlots, imageSources, imageRuleViolations, keyframeEdges, referencePolicy, workflowOf, type KeyframePort } from "./graph";
 import type { RunResult } from "./layout";
 import { firstRegionOf, slotsFromReferences } from "./region";
 import { planSend, resolvePromptOptions } from "./sendPlan";
 import { isAutoRatio, resolveSize } from "./size";
 import { snapshotOf } from "./submission";
-import { layerSplitReferenceText, missingImageText, submissionBlockers } from "./taskView";
+import { layerSplitReferenceText, missingImageText, submissionBlockers, unshelvedModelReason } from "./taskView";
 import { LocalError, newTaskId, readSubmission, readTaskRecord, taskDirOfTaskId, saveLayers, saveResult, sniffImage, writeSubmission, type LayerRecord, type ReferenceSource, type SubmissionPlan, type TaskFailure, type TaskFs, type TaskRecord } from "./taskDir";
 import type { RemoteTaskRecord } from "./remoteTask";
 import { CancelledError, errorText } from "./errors";
@@ -18,6 +18,7 @@ import { defaultVideoParams, videoModeOf } from "./video";
 import type { VideoGatewayProtocol } from "./videoGateway";
 import type { VideoPosterExtractor } from "./videoPoster";
 import { executeVideoJob, videoNominalSize, type VideoExecutionCallbacks, type VideoPollPolicy } from "./videoRun";
+import { canonicalSourceModel } from "./modelSources";
 
 export { CancelledError };
 
@@ -40,6 +41,12 @@ export interface DownloadToFileRequest {
   headers?: Record<string, string>;
   maxBytes?: number;
   signal?: AbortSignal;
+  /** 同源视频成片下载时携带；外部 CDN / 临时图片地址不传。 */
+  sourcePrefix?: string;
+  /** 提交或续查入队时冻结的来源基础地址；Go 侧精确比对防改址漂移。 */
+  expectedBaseUrl?: string;
+  /** 提交或续查入队时冻结的不透明凭据修订标识；Go 侧精确比对防同址换钥。 */
+  expectedCredentialRevision?: string;
 }
 
 export interface DownloadToFileResult {
@@ -151,13 +158,13 @@ async function validateLayerReference(deps: RunDeps, bytes: Uint8Array, rule: In
   } finally { decoded.close(); }
 }
 
-async function validateFlashOrdinaryOutput(deps: RunDeps, bytes: Uint8Array): Promise<void> {
-  if (!deps.imageCodec) throw new GatewayError("invalid_response", "Flash 结果需要实际图片解码校验");
+async function validateOrdinaryOutput(deps: RunDeps, bytes: Uint8Array, label: string): Promise<void> {
+  if (!deps.imageCodec) throw new GatewayError("invalid_response", `${label}结果需要实际图片解码校验`);
   let decoded;
   try { decoded = await deps.imageCodec.decode(bytes); }
-  catch { throw new GatewayError("invalid_response", "Flash 结果图片无法解码"); }
+  catch { throw new GatewayError("invalid_response", `${label}结果图片无法解码`); }
   try {
-    if (!validImageDimensions(decoded)) throw new GatewayError("invalid_response", "Flash 结果图片尺寸无效");
+    if (!validImageDimensions(decoded)) throw new GatewayError("invalid_response", `${label}结果图片尺寸无效`);
   } finally { decoded.close(); }
 }
 
@@ -299,7 +306,7 @@ async function prepareVideoJob(
   const plan: SubmissionPlan = {
     taskId,
     submittedAt,
-    model: model.model_id,
+    model: canonicalSourceModel(task.model),
     prompt: snapshot.prompt,
     negativePrompt: snapshot.negative_prompt,
     send,
@@ -325,6 +332,8 @@ export async function prepareJob(
 ): Promise<Prepared> {
   const { board, table, userRoot, taskNodeId } = args;
   const { task, snapshot, model } = submissionContext(board, table, taskNodeId);
+  const unshelved = unshelvedModelReason(model);
+  if (unshelved) throw new LocalError(unshelved.text);
   if (isVideoModel(model)) {
     return prepareVideoJob(deps, { board, table, tableSha256: args.tableSha256, userRoot, taskNodeId, task, snapshot, model, submittedAt: args.submittedAt });
   }
@@ -347,7 +356,7 @@ export async function prepareJob(
   const plan: SubmissionPlan = {
     taskId,
     submittedAt,
-    model: model.model_id,
+    model: canonicalSourceModel(snapshot.model),
     prompt: snapshot.prompt,
     negativePrompt: snapshot.negative_prompt,
     send: layerSend(send, flashLayers, snapshot.prompt, snapshot.negative_prompt),
@@ -383,7 +392,14 @@ async function assertReferenceAlpha(deps: RunDeps, bytes: Uint8Array): Promise<v
 }
 
 function nativeTransparent(plan: SubmissionPlan, model: ModelCapability): boolean {
-  return plan.references.length === 0 && transparentRuleOf(model, plan.send.workflow) === "native";
+  if (transparentRuleOf(model, plan.send.workflow) !== "native") return false;
+  return isGptImageShape(model) || plan.references.length === 0;
+}
+
+function transparentFormatError(model: ModelCapability, format: string): string | null {
+  if (format === "png") return null;
+  if (isGptImageShape(model)) return format === "webp" ? null : "透明背景输出必须为 PNG 或 WebP";
+  return "透明背景输出必须为 PNG";
 }
 
 /** 透明背景只对能力表支持它的模型生效；原生透明文生图只验 PNG，其余按实际快照确认 alpha。 */
@@ -392,7 +408,8 @@ async function validateTransparency(deps: RunDeps, plan: SubmissionPlan, model: 
   if (!isSupported(model.transparent_background)) throw new LocalError("模型不支持透明背景");
   const native = nativeTransparent(plan, model);
   if (!native && plan.references.length !== 1) throw new LocalError("透明背景需要恰好一张实际参考图");
-  if (outputFormatOf(plan, model) !== "png") throw new LocalError("透明背景输出必须为 PNG");
+  const formatError = transparentFormatError(model, outputFormatOf(plan, model));
+  if (formatError) throw new LocalError(formatError);
   if (!native) await assertReferenceAlpha(deps, plan.references[0].bytes);
 }
 
@@ -491,7 +508,7 @@ function prepareVideoRegenerate(
   const plan: SubmissionPlan = {
     taskId,
     submittedAt,
-    model: previous.model,
+    model: canonicalSourceModel(previous.model),
     prompt: previous.prompt,
     negativePrompt: previous.negative_prompt,
     send,
@@ -543,7 +560,7 @@ export async function prepareResumeJob(
   const plan: SubmissionPlan = {
     taskId: args.taskId,
     submittedAt: resumeSubmittedAt(previous, args.remote),
-    model: model.model_id,
+    model: canonicalSourceModel(modelId),
     prompt: previous.prompt,
     negativePrompt: previous.negative_prompt,
     send: videoSendPlanFromRecord(model, previous, video),
@@ -564,19 +581,22 @@ function regeneratedPlan(
   send: ReturnType<typeof planSend>,
   sized: Pick<SubmissionPlan, "sizeSpec" | "size">,
   references: SubmissionPlan["references"],
-  meta: { taskId: string; submittedAt: Date; table: CapabilityTable; tableSha256: string },
+  meta: { taskId: string; submittedAt: Date; table: CapabilityTable; tableSha256: string; model: ModelCapability },
 ): SubmissionPlan {
+  const outputOptions = previous.output_options
+    ? normalizedOutputOptionsForRegenerate(meta.model, previous.output_options)
+    : undefined;
   return {
     taskId: meta.taskId,
     submittedAt: meta.submittedAt,
-    model: previous.model,
+    model: canonicalSourceModel(previous.model),
     prompt: previous.prompt,
     negativePrompt: previous.negative_prompt,
     send,
     ...sized,
     layerDecomposition: previous.layer_decomposition,
     ...layerOptions(previous.layer_decomposition, previous.layer_size, previous.layer_max_images, previous.layer_text_recognition),
-    ...(previous.output_options ? { outputOptions: previous.output_options } : {}),
+    ...(outputOptions ? { outputOptions } : {}),
     ...(previous.prompt_options ? { promptOptions: previous.prompt_options } : {}),
     ...(previous.optimize_prompt_mode ? { optimizePromptMode: previous.optimize_prompt_mode } : {}),
     transparentBackground: previous.transparent_background,
@@ -604,6 +624,8 @@ export async function prepareRegenerate(
   if (isRetiredModel(previous.model)) throw new LocalError(LITE_RETIRED_HINT);
   const model = findModel(args.table, previous.model);
   if (!model) throw new LocalError(`模型 ${previous.model} 已不在能力表内`);
+  const unshelved = unshelvedModelReason(model);
+  if (unshelved) throw new LocalError(unshelved.text);
   if (isVideoModel(model)) {
     return prepareVideoRegenerate(deps, { table: args.table, tableSha256: args.tableSha256, taskNodeId, last, fromTaskId: args.fromTaskId, model, previous, snapshots, submittedAt: args.submittedAt });
   }
@@ -621,9 +643,16 @@ export async function prepareRegenerate(
   const sized = regenerateSize(task, args.fromTaskId, model, send.workflow, previous);
   const submittedAt = args.submittedAt ?? deps.now();
   const taskId = newTaskId(submittedAt);
-  const plan = regeneratedPlan(previous, send, sized, references, { taskId, submittedAt, table: args.table, tableSha256: args.tableSha256 });
+  const plan = regeneratedPlan(previous, send, sized, references, { taskId, submittedAt, table: args.table, tableSha256: args.tableSha256, model });
   await validateTransparency(deps, plan, model);
-  const lastSubmitted = args.fromTaskId !== undefined ? undefined : { ...last!, task_id: taskId, size_spec: sized.sizeSpec };
+  const lastSubmitted = args.fromTaskId !== undefined
+    ? undefined
+    : {
+        ...last!,
+        task_id: taskId,
+        size_spec: sized.sizeSpec,
+        ...(plan.outputOptions ? { output_options: plan.outputOptions } : {}),
+      };
   return { job: jobOf(taskNodeId, plan, model, chained), lastSubmitted };
 }
 
@@ -665,12 +694,17 @@ async function validateResultLayer(deps: RunDeps, job: WrittenJob, image: { laye
   return baseSize;
 }
 
-async function validateTransparentResult(deps: RunDeps, bytes: Uint8Array): Promise<void> {
-  if (sniffImage(bytes)?.ext !== "png" || !deps.imageCodec) throw new GatewayError("invalid_response", "透明背景结果必须为带透明通道的 PNG");
+async function validateTransparentResult(deps: RunDeps, bytes: Uint8Array, model: ModelCapability): Promise<void> {
+  const ext = sniffImage(bytes)?.ext;
+  const gpt = isGptImageShape(model);
+  if ((ext !== "png" && !(gpt && ext === "webp")) || !deps.imageCodec) {
+    throw new GatewayError("invalid_response", gpt ? "透明背景结果必须为带透明通道的 PNG 或 WebP" : "透明背景结果必须为带透明通道的 PNG");
+  }
   let decoded;
   try { decoded = await deps.imageCodec.decode(bytes); }
   catch { throw new GatewayError("invalid_response", "透明背景结果无法解码"); }
   try {
+    if (!validImageDimensions(decoded)) throw new GatewayError("invalid_response", "透明背景结果尺寸无效");
     if (decoded.hasAlpha() !== true) throw new GatewayError("invalid_response", "透明背景结果未包含透明像素");
   } finally { decoded.close(); }
 }
@@ -680,12 +714,29 @@ function headHex(bytes: Uint8Array): string {
   return Array.from(bytes.slice(0, 8), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+function assertGptResultFormat(job: WrittenJob, kind: NonNullable<ReturnType<typeof sniffImage>>): void {
+  if (!isGptImageShape(job.input.model)) return;
+  const format = outputFormatOf(job.plan, job.input.model);
+  const expected = format === "jpeg" ? "jpg" : format;
+  if (kind.ext !== expected) throw new GatewayError("invalid_response", "GPT Image 结果格式与输出选项不一致");
+}
+
+function ordinaryValidationLabel(job: WrittenJob): string | null {
+  if (job.plan.transparentBackground) return null;
+  if (isFlashShape(job.input.model) && !job.plan.layerDecomposition) return "Flash ";
+  if (isGptImageShape(job.input.model)) return "GPT Image ";
+  return null;
+}
+
 async function validateDownloadedImage(deps: RunDeps, job: WrittenJob, image: { layer?: LayerMetadata }, bytes: Uint8Array, baseSize: ImageDimensions | undefined): Promise<ImageDimensions | undefined> {
   const flashLayers = isFlashShape(job.input.model) && job.plan.layerDecomposition;
-  if (!sniffImage(bytes)) throw new GatewayError("invalid_response", `结果不是可识别的图片（${bytes.length} 字节，开头 ${headHex(bytes)}）`);
+  const kind = sniffImage(bytes);
+  if (!kind) throw new GatewayError("invalid_response", `结果不是可识别的图片（${bytes.length} 字节，开头 ${headHex(bytes)}）`);
+  assertGptResultFormat(job, kind);
   if (flashLayers) baseSize = await validateResultLayer(deps, job, image, bytes, baseSize);
-  if (job.plan.transparentBackground) await validateTransparentResult(deps, bytes);
-  if (isFlashShape(job.input.model) && !job.plan.layerDecomposition && !job.plan.transparentBackground) await validateFlashOrdinaryOutput(deps, bytes);
+  if (job.plan.transparentBackground) await validateTransparentResult(deps, bytes, job.input.model);
+  const ordinaryLabel = ordinaryValidationLabel(job);
+  if (ordinaryLabel !== null) await validateOrdinaryOutput(deps, bytes, ordinaryLabel);
   return baseSize;
 }
 
@@ -744,6 +795,10 @@ export async function executeJob(
     userRoot: string;
     baseUrl: string;
     apiKey: string;
+    sourcePrefix?: string;
+    managedCredential?: boolean;
+    expectedBaseUrl?: string;
+    expectedCredentialRevision?: string;
     signal?: AbortSignal;
     /** 结果下载结束（日志用）；取消不回调。 */
     onDownload?: (result: { ok: true; images: number } | { ok: false; error: unknown }) => void;
@@ -759,12 +814,27 @@ export async function executeJob(
       userRoot: args.userRoot,
       baseUrl: args.baseUrl,
       apiKey: args.apiKey,
+      sourcePrefix: args.sourcePrefix,
+      managedCredential: args.managedCredential,
+      expectedBaseUrl: args.expectedBaseUrl,
+      expectedCredentialRevision: args.expectedCredentialRevision,
       signal,
       callbacks: { ...args.video, onDownload: args.onDownload ?? args.video?.onDownload },
     });
   }
   // 网关侧的计算停不下来；取消只是不再等待、不落结果。
-  const { images } = await generate({ baseUrl: args.baseUrl, apiKey: args.apiKey, fetch: deps.fetch }, job.input);
+  const { images } = await generate(
+    {
+      baseUrl: args.baseUrl,
+      apiKey: args.apiKey,
+      fetch: deps.fetch,
+      sourcePrefix: args.sourcePrefix,
+      managedCredential: args.managedCredential,
+      ...(args.expectedBaseUrl ? { expectedBaseUrl: args.expectedBaseUrl } : {}),
+      ...(args.expectedCredentialRevision ? { expectedCredentialRevision: args.expectedCredentialRevision } : {}),
+    },
+    job.input,
+  );
   if (signal?.aborted) throw new CancelledError();
   const fetched = await downloadResults(deps, job, images, signal, args.onDownload);
   let saved: { file: string; path: string };

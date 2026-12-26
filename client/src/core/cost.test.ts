@@ -45,8 +45,8 @@ function makeTask(modelId: string, overrides: Partial<TaskNode> = {}): { task: T
 }
 
 describe("内置模型链接校准、计费规则 schema 与运行前成本预估契约", () => {
-  it("全部 9 个内置模型均具备免跳转官方模型页 help_url 与完整结构化 pricing", () => {
-    expect(BUILTIN_TABLE.models).toHaveLength(9);
+  it("全部 11 个内置模型具备官方 help_url；其余 9 个有结构化 CNY pricing，GPT Image 2.6 只展示官方美元 token 提示", () => {
+    expect(BUILTIN_TABLE.models).toHaveLength(11);
     for (const model of BUILTIN_TABLE.models) {
       expect(model.help_url, model.model_id).toMatch(/^https:\/\//);
       expect(model.help_url, model.model_id).not.toContain("/docs/82379/");
@@ -61,6 +61,14 @@ describe("内置模型链接校准、计费规则 schema 与运行前成本预�
         expect(model.help_url).toBe("https://docs.bailian.console.aliyun.com/zh/model-studio/happywan-guide");
       } else if (model.model_id.startsWith("moss-image-")) {
         expect(model.help_url).toMatch(/^https:\/\/platform\.moss\.cn\/docs\/models\/moss-image-(base|sft)-1\.0$/);
+      } else if (model.model_id.startsWith("gpt-image-2.6-")) {
+        expect(model.help_url).toBe("https://platform.openai.com/docs/guides/image-generation");
+        expect(model.pricing, model.model_id).toBeUndefined();
+        expect(modelPricingLines(model).join("\\n")).toContain("$30 / 百万 token");
+        expect(modelPricingLines(model).join("\\n")).toContain("缓存输入 $1.25");
+        const { task } = makeTask(model.model_id);
+        expect(estimateTaskCost({ task, model, workflow: "text_to_image", size: { width: 1024, height: 1024 }, sentImageCount: 0, concurrency: 3 })).toBeNull();
+        continue;
       } else {
         expect(model.help_url).toMatch(/^https:\/\/docs\.bailian\.console\.aliyun\.com\/zh\/model-studio\/qwen-image-/);
       }

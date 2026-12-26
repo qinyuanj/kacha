@@ -1,58 +1,217 @@
-// 高级设置的 React 接线：载入 / 保存 / 模型刷新的规则在 core/settings.ts（#128），这里只映射成 React 状态与提示文案，并在载入后静默刷新一次模型。
-// 文件状态的文案在 ui/settingsText.ts，各操作在 ui/useSettingsOps.ts（#137），这里只留接线。
-import { useCallback, useEffect, useRef, useState } from "react";
-import { type Discovery, type ModelsCache, type Settings } from "../core/settings";
+// 高级设置的 React 接线：多来源载入 / 保存 / 按 prefix 隔离刷新。
+// 前端只保存“是否已配置”的布尔态与本次输入草稿；已保存密钥永不回读。
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import {
+  normalizeSourceBaseUrl,
+  probeSourceModels,
+  refreshSourceModels,
+  saveSettingsForSources,
+  serializeModelsCaches,
+  withSourceCache,
+  type ModelsCacheBook,
+  type ModelSource,
+  type Settings,
+  type SettingsPorts,
+  type SourceKeyChange,
+  type SourceState,
+} from "../core/settings";
 import type { ThemeChoice } from "../core/theme";
 import { useShell } from "./shell";
 import {
-  discoveryApplies,
+  cacheAfterSave,
+  connectionResultOf,
   initialSettingsState,
   loadSettingsState,
-  refreshModelsState,
+  mergeSavedSources,
   saveProblemOf,
-  saveSettingsState,
   setThemeState,
+  sourceStatesConfigured,
   type ConnectionResult,
   type SettingsState,
 } from "./useSettingsOps";
 
 export type { ConnectionResult, SettingsState } from "./useSettingsOps";
 
-/** 模型刷新：刷新中的版本号用来丢弃过期的结果。 */
-function useModelRefresh(settingsPorts: ReturnType<typeof useShell>["core"]["settingsPorts"]) {
-  const cacheRef = useRef<ModelsCache | null>(null);
-  const refreshVersion = useRef(0);
-  const discoveryRef = useRef<Discovery>({ source: "none" });
-  const refreshModels = useCallback(
-    async (baseUrl: string, apiKey: string): Promise<{ result: ConnectionResult; fresh: boolean }> => {
-      const version = ++refreshVersion.current;
-      const refreshed = await refreshModelsState(settingsPorts, cacheRef.current, baseUrl, apiKey);
-      const fresh = version === refreshVersion.current;
-      if (fresh) {
-        if (refreshed.cache) cacheRef.current = refreshed.cache;
-        discoveryRef.current = refreshed.discovery;
-      }
-      return { result: refreshed.result, fresh };
-    },
-    [settingsPorts],
-  );
-  return { cacheRef, refreshVersion, discoveryRef, refreshModels };
+interface RefreshOneResult {
+  result: ConnectionResult;
+  fresh: boolean;
 }
 
-function mergeSavedState(prev: SettingsState, saved: SettingsState): SettingsState {
-  return { ...saved, settings: { ...saved.settings, theme: prev.settings.theme } };
+interface SettingsRuntime {
+  cacheRef: { current: ModelsCacheBook };
+  stateRef: { current: SettingsState };
+  setState: Dispatch<SetStateAction<SettingsState>>;
+  /** 保存与刷新共用的有序缓存写盘队列尾；每轮写盘时取执行刻的最新 cacheRef。 */
+  cacheWriteRef: { current: Promise<void> };
 }
 
-function applySavedInvalidation(
-  models: { cacheRef: { current: ModelsCache | null }; refreshVersion: { current: number } },
-  baseChanged: boolean,
-  credentialChanged: boolean,
-  apiKey: string,
-): boolean {
-  if (credentialChanged) models.cacheRef.current = null;
-  const invalidated = baseChanged || credentialChanged;
-  if (invalidated) models.refreshVersion.current++;
-  return Boolean(apiKey) && invalidated;
+// ---- 刷新：版本隔离、合并缓存与状态提交拆成小步骤 ----
+
+function nextRefreshVersion(versions: Map<string, number>, prefix: string): number {
+  const version = (versions.get(prefix) ?? 0) + 1;
+  versions.set(prefix, version);
+  return version;
+}
+
+function publishState(runtime: SettingsRuntime, next: SettingsState): void {
+  runtime.stateRef.current = next;
+  runtime.setState(next);
+}
+
+/** 所有 models-cache.json 写入都经同一队列串行执行，避免保存与刷新在途写盘乱序覆盖。 */
+function enqueueCacheWrite(runtime: SettingsRuntime, ports: SettingsPorts): Promise<void> {
+  const write = runtime.cacheWriteRef.current.catch(() => undefined).then(async () => {
+    await ports.writeModelsCache(serializeModelsCaches(runtime.cacheRef.current)).catch(() => undefined);
+  });
+  runtime.cacheWriteRef.current = write;
+  return write;
+}
+
+function sameSourceState(state: SourceState, source: ModelSource): boolean {
+  return state.source.prefix === source.prefix && normalizeSourceBaseUrl(state.source.base_url) === normalizeSourceBaseUrl(source.base_url);
+}
+
+function mergeRefreshedState(prev: SettingsState, source: ModelSource, discovery: SettingsState["sources"][number]["discovery"], cache: ModelsCacheBook): SettingsState {
+  const exists = prev.sources.some((state) => sameSourceState(state, source));
+  if (!exists) return prev;
+  const sources = prev.sources.map((state) => sameSourceState(state, source) ? { ...state, discovery } : state);
+  return { ...prev, sources, cache };
+}
+
+function publishRefreshedState(runtime: SettingsRuntime, source: ModelSource, refreshed: Awaited<ReturnType<typeof refreshSourceModels>>): void {
+  const prev = runtime.stateRef.current;
+  const next = mergeRefreshedState(prev, source, refreshed.discovery, runtime.cacheRef.current);
+  if (next !== prev) publishState(runtime, next);
+}
+
+async function commitRefreshed(input: SettingsRuntime & {
+  refreshed: Awaited<ReturnType<typeof refreshSourceModels>>;
+  fresh: boolean;
+  source: ModelSource;
+  ports: SettingsPorts;
+  versions: Map<string, number>;
+  version: number;
+}): Promise<RefreshOneResult> {
+  const { refreshed, fresh, source, ports, versions, version, cacheRef, stateRef } = input;
+  const stillCurrent = () => versions.get(source.prefix) === version
+    && stateRef.current.sources.some((state) => sameSourceState(state, source));
+  if (!fresh || !stillCurrent()) return { result: connectionResultOf(refreshed), fresh: false };
+  if (refreshed.ok) {
+    cacheRef.current = withSourceCache(cacheRef.current, source, refreshed.cache);
+    await enqueueCacheWrite(input, ports);
+    // 写盘等待期间可能换了密钥/地址或发了新一轮刷新；失效则只落最新缓存，不发布旧发现态。
+    if (!stillCurrent()) return { result: connectionResultOf(refreshed), fresh: false };
+  }
+  publishRefreshedState(input, source, refreshed);
+  return { result: connectionResultOf(refreshed), fresh };
+}
+
+/** 仅刷新已保存来源（不接受草稿密钥），通过版本校验后再合并写盘，杜绝草稿或过期结果污染缓存。 */
+async function performSourceRefresh(input: {
+  source: ModelSource;
+  ports: SettingsPorts;
+  versions: Map<string, number>;
+  runtime: SettingsRuntime;
+}): Promise<RefreshOneResult> {
+  const { source, ports, versions, runtime } = input;
+  const version = nextRefreshVersion(versions, source.prefix);
+  const refreshed = await refreshSourceModels(ports, source, undefined, runtime.cacheRef.current, { persist: false });
+  const fresh = versions.get(source.prefix) === version;
+  return commitRefreshed({ ...runtime, refreshed, fresh, source, ports, versions, version });
+}
+
+async function loadInitialSettings(input: {
+  ports: SettingsPorts;
+  isAlive(): boolean;
+  refreshOne(source: ModelSource): void;
+  runtime: SettingsRuntime;
+}): Promise<void> {
+  const loaded = await loadSettingsState(input.ports);
+  if (!input.isAlive()) return;
+  input.runtime.cacheRef.current = loaded.cache;
+  input.runtime.stateRef.current = loaded.state;
+  input.runtime.setState(loaded.state);
+  // 启动时对每个已配置密钥的来源静默刷新；各来源互不阻塞。
+  const configured = loaded.state.sources.filter((source) => source.keyConfigured);
+  for (const sourceState of configured) input.refreshOne(sourceState.source);
+}
+
+// ---- 保存：受影响来源/缓存清理/后续刷新拆成独立步骤 ----
+
+function affectedPrefixes(current: SettingsState, applied: Settings, changes: readonly SourceKeyChange[]): string[] {
+  const affected = new Set<string>(changes.map((change) => change.prefix));
+  const oldUrls = new Map(current.sources.map((state) => [state.source.prefix, state.source.base_url]));
+  for (const source of Array.isArray(applied.model_sources) ? applied.model_sources : []) {
+    if (!source || typeof source.base_url !== "string" || typeof source.prefix !== "string") continue;
+    const before = oldUrls.get(source.prefix);
+    if (before !== undefined && normalizeSourceBaseUrl(before) !== normalizeSourceBaseUrl(source.base_url)) affected.add(source.prefix);
+  }
+  return [...affected];
+}
+
+function invalidateRefreshVersions(versions: Map<string, number>, prefixes: readonly string[]): void {
+  for (const prefix of prefixes) nextRefreshVersion(versions, prefix);
+}
+
+function refreshableSources(applied: Settings, sourceStates: readonly SourceState[], affected: ReadonlySet<string>): ModelSource[] {
+  const out: ModelSource[] = [];
+  for (const source of applied.model_sources) {
+    if (!affected.has(source.prefix)) continue;
+    const configured = sourceStates.find((state) => state.source.prefix === source.prefix)?.keyConfigured;
+    if (configured) out.push(source);
+  }
+  return out;
+}
+
+function afterSaveState(current: SettingsState, applied: Settings, written: boolean, sources: SettingsState["sources"], cache: ModelsCacheBook): SettingsState {
+  return {
+    ...current,
+    file: written ? "ok" : current.file,
+    fileProblem: written ? null : current.fileProblem,
+    settings: applied,
+    sources,
+    cache,
+  };
+}
+
+async function performSettingsSave(input: {
+  ports: SettingsPorts;
+  next: Settings;
+  changes: readonly SourceKeyChange[];
+  versions: Map<string, number>;
+  runtime: SettingsRuntime;
+  refreshOne(source: ModelSource): void;
+}): Promise<string | null> {
+  const { ports, next, changes, versions, runtime, refreshOne } = input;
+  const before = runtime.stateRef.current;
+  if (!before.loaded) return "保存设置失败：设置尚未加载完成，请稍后重试";
+  // 提交前就使受影响来源的在途刷新失效：提交等待期间旧密钥/旧地址的刷新结果不得发布。
+  const invalidatedEarly = affectedPrefixes(before, next, changes);
+  invalidateRefreshVersions(versions, invalidatedEarly);
+  const result = await saveSettingsForSources(ports, { fileKind: before.file, configured: sourceStatesConfigured(before.sources) }, next, changes);
+  if (!result.ok) return saveProblemOf(result);
+  // 提交等待期间其它来源可能已完成刷新/保存：基于最新 stateRef/cacheRef 合并，不能拿提交前的快照重建。
+  const latest = runtime.stateRef.current;
+  const applied = result.settingsWritten ? next : latest.settings;
+  const affected = affectedPrefixes(latest, applied, changes);
+  const affectedSet = new Set([...invalidatedEarly, ...affected]);
+  invalidateRefreshVersions(versions, [...affectedSet]);
+  const sourceStates = mergeSavedSources(latest.sources, applied, result.configured, [...affectedSet], result.revisions);
+  const cache = cacheAfterSave(runtime.cacheRef.current, applied, [...affectedSet]);
+  runtime.cacheRef.current = cache;
+  const after = afterSaveState(latest, applied, result.settingsWritten, sourceStates, cache);
+  publishState(runtime, after);
+  if (result.settingsWritten) await enqueueCacheWrite(runtime, ports);
+  for (const source of refreshableSources(applied, sourceStates, affectedSet)) refreshOne(source);
+  return null;
+}
+
+function normalizedDraftKey(draftApiKey?: string): string | undefined {
+  return draftApiKey?.trim() || undefined;
+}
+
+function anyKeyConfigured(sources: readonly SourceState[]): boolean {
+  return sources.some((source) => source.keyConfigured);
 }
 
 export function useSettings() {
@@ -61,57 +220,56 @@ export function useSettings() {
   const [state, setState] = useState<SettingsState>(initialSettingsState());
   const stateRef = useRef(state);
   stateRef.current = state;
-  const models = useModelRefresh(settingsPorts);
+  const cacheRef = useRef(state.cache);
+  const versionsRef = useRef<Map<string, number>>(new Map());
+  const cacheWriteRef = useRef<Promise<void>>(Promise.resolve());
+  const runtime: SettingsRuntime = { cacheRef, stateRef, setState, cacheWriteRef };
 
-  const refreshModels = useCallback(
-    async (baseUrl: string, apiKey: string): Promise<ConnectionResult> => {
-      const { result, fresh } = await models.refreshModels(baseUrl, apiKey);
-      if (fresh) setState((s) => (discoveryApplies(s.settings.base_url, baseUrl) ? { ...s, discovery: models.discoveryRef.current } : s));
-      return result;
-    },
-    [models.refreshModels],
-  );
-
-  useEffect(() => {
-    void (async () => {
-      const loaded = await loadSettingsState(settingsPorts);
-      models.cacheRef.current = loaded.cache;
-      setState(loaded.state);
-      // 启动时静默刷新一次；失败保持缓存。
-      if (loaded.state.apiKey) void refreshModels(loaded.state.settings.base_url, loaded.state.apiKey);
-    })();
-  }, [refreshModels]);
-
-  /** 保存设置与密钥；返回错误说明，成功为 null。 */
-  const save = useCallback(
-    async (next: Settings, apiKey: string): Promise<string | null> => {
-      const current = stateRef.current;
-      const result = await saveSettingsState(settingsPorts, current, next, apiKey);
-      if (!result.ok) return saveProblemOf(result);
-      setState((prev) => mergeSavedState(prev, result.state));
-      if (applySavedInvalidation(models, result.baseChanged, apiKey !== current.apiKey, apiKey)) {
-        void refreshModels(next.base_url, apiKey);
-      }
-      return null;
-    },
-    [refreshModels],
-  );
-
-  /**
-   * 切主题（#221）：不走 save——那条路会连带处理密钥与模型发现，切个外观不该打网关。
-   * 写不写盘由 setThemeState 按 mayOverwriteSettings 判定。
-   */
-  const setTheme = useCallback(
-    async (choice: ThemeChoice): Promise<void> => {
-      await setThemeState(settingsPorts, stateRef.current, choice);
-      setState((prev) => {
-        const next: SettingsState = { ...prev, settings: { ...prev.settings, theme: choice } };
-        stateRef.current = next;
-        return next;
-      });
-    },
+  const refreshOne = useCallback(
+    (source: ModelSource) => performSourceRefresh({ source, ports: settingsPorts, versions: versionsRef.current, runtime }),
     [settingsPorts],
   );
 
-  return { ...state, save, testConnection: refreshModels, setTheme };
+  useEffect(() => {
+    let alive = true;
+    void loadInitialSettings({ ports: settingsPorts, isAlive: () => alive, refreshOne: (source) => void refreshOne(source), runtime });
+    return () => { alive = false; };
+  }, [refreshOne, settingsPorts]);
+
+  /** 保存完整设置和按来源的密钥变更；返回错误说明，成功为 null。 */
+  const save = useCallback(
+    (next: Settings, changes: SourceKeyChange[]) => performSettingsSave({ ports: settingsPorts, next, changes, versions: versionsRef.current, runtime, refreshOne: (source) => void refreshOne(source) }),
+    [refreshOne, settingsPorts],
+  );
+
+  /**
+   * 单源测试连接/刷新：
+   * - 传入草稿密钥、或测试未保存的新来源/已改地址草稿时，只做纯探测并把结果留给面板，绝不写正式缓存或修改当前发现态；
+   * - 测试已保存来源（无草稿密钥且地址未变）时，按正式凭据刷新其发现态与缓存。
+   */
+  const testSource = useCallback(async (source: ModelSource, draftApiKey?: string): Promise<ConnectionResult> => {
+    const normalized: ModelSource = { ...source, base_url: normalizeSourceBaseUrl(source.base_url) };
+    const draft = normalizedDraftKey(draftApiKey);
+    const isSavedSource = !draft && stateRef.current.sources.some((state) => sameSourceState(state, normalized));
+    if (!isSavedSource) {
+      return connectionResultOf(await probeSourceModels(settingsPorts, normalized, draft));
+    }
+    const result = await refreshOne(normalized);
+    return result.result;
+  }, [refreshOne, settingsPorts]);
+
+  const clearApiKey = useCallback(async (prefix: string): Promise<string | null> => {
+    return save(stateRef.current.settings, [{ prefix, action: "delete" }]);
+  }, [save]);
+
+  /**
+   * 切主题：不走 save——那条路会连带处理密钥与模型发现，切外观不该打网关。
+   */
+  const setTheme = useCallback(async (choice: ThemeChoice): Promise<void> => {
+    const next = await setThemeState(settingsPorts, stateRef.current, choice);
+    stateRef.current = next;
+    setState(next);
+  }, [settingsPorts]);
+
+  return { ...state, anyApiKeyConfigured: anyKeyConfigured(state.sources), save, testSource, clearApiKey, setTheme };
 }

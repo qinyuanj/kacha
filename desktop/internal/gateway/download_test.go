@@ -3,6 +3,8 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -433,7 +435,7 @@ func TestDownloadToFileRedirectsAndCredentialRedaction(t *testing.T) {
 		t.Fatalf("same-host redirect = %+v, want OK", out)
 	}
 
-	// 2. Cross-host redirect succeeds AND strips all sensitive auth headers before calling CDN.
+	// 2. 下载鉴权只由 Go 按 source 注入；无 source 时调用方塞入的敏感头连 origin 都不发送，跨源重定向后同样为空。
 	crossTarget := filepath.Join(root, "2026-12-11", "20261211T120006Z-00000002", "result.mp4")
 	crossOut := svc.DownloadToFile(DownloadRequest{
 		URL:        origin.URL + "/cross-hop?token=ORIGIN_QUERY_SECRET",
@@ -447,8 +449,8 @@ func TestDownloadToFileRedirectsAndCredentialRedaction(t *testing.T) {
 	if !crossOut.OK || crossOut.Format != "mp4" {
 		t.Fatalf("cross-host redirect = %+v, want OK", crossOut)
 	}
-	if originAuth != "Bearer sk-origin-secret-123456" {
-		t.Fatalf("origin did not receive Authorization header: %q", originAuth)
+	if originAuth != "" {
+		t.Fatalf("source-less download forwarded caller Authorization: %q", originAuth)
 	}
 	if gotAuth != "" || gotAPIKey != "" || gotCookie != "" {
 		t.Fatalf("cross-host redirect leaked credentials: auth=%q apiKey=%q cookie=%q", gotAuth, gotAPIKey, gotCookie)
@@ -477,6 +479,10 @@ func TestDownloadToFileRedirectsAndCredentialRedaction(t *testing.T) {
 		"LOOP_TOKEN_SECRET",
 		"sk-leak-check-777777",
 		"custom-secret-header-val",
+		origin.URL,
+		"127.0.0.1",
+		"/loop",
+		"http://",
 	}
 	for _, secret := range leaks {
 		if strings.Contains(loopOut.Message, secret) {
@@ -532,6 +538,42 @@ func TestDownloadToFileContextCancelAndTimeout(t *testing.T) {
 		t.Fatalf("timeout = %+v, want timeout", outTimeout)
 	}
 	assertNoTempFiles(t, filepath.Dir(targetTimeout))
+}
+
+func TestDownloadCancelledDuringFinalScan(t *testing.T) {
+	for _, phase := range []string{"during", "after"} {
+		t.Run(phase, func(t *testing.T) {
+			root := t.TempDir()
+			svc := NewFollowing(dataroot.NewRoots(root))
+			target := taskTarget(root, "cancel.mp4")
+			body := mp4Header()
+			resp := &http.Response{StatusCode: http.StatusOK, ContentLength: int64(len(body)), Body: io.NopCloser(bytes.NewReader(body))}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			scan := func(path string) (bool, error) {
+				if phase == "during" {
+					cancel()
+				}
+				leaked, err := fileContainsSecretPatterns(ctx, path, [][]byte{[]byte("fixture-key")})
+				if phase == "during" && !errors.Is(err, context.Canceled) {
+					t.Fatalf("scan ignored cancellation: %v", err)
+				}
+				if phase == "after" && (err != nil || leaked) {
+					t.Fatalf("expected a clean scan: leaked=%v err=%v", leaked, err)
+				}
+				cancel()
+				return leaked, err
+			}
+			out := svc.streamAndCommit(ctx, resp, target, "mp4", DefaultMaxDownloadBytes, "", scan)
+			if out.OK || out.Kind != "cancelled" {
+				t.Fatalf("cancelled download: %+v", out)
+			}
+			if _, err := os.Stat(target); !os.IsNotExist(err) {
+				t.Fatalf("cancelled download committed: %v", err)
+			}
+			assertNoTempFiles(t, filepath.Dir(target))
+		})
+	}
 }
 
 func TestDownloadToFileDefaultCeilingCannotBeBypassed(t *testing.T) {

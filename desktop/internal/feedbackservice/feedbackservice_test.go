@@ -55,7 +55,11 @@ func TestFeedbackSendAuthRedactionAndDedup(t *testing.T) {
 	defer gitea.Close()
 
 	auth := &stubAuth{}
-	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", Auth: auth})
+	const arbitrarySecret = "arbitrary-byok-feedback-secret-without-sk"
+	svc := New(Config{
+		GiteaBase: gitea.URL, OwnerRepo: "org/repo", Auth: auth,
+		Secrets: func() []string { return []string{arbitrarySecret} },
+	})
 
 	// 未授权与无效输入
 	if o := svc.Send(Spec{Category: "bug", Body: "hi"}); o.OK || o.Kind != "unauthorized" {
@@ -70,12 +74,12 @@ func TestFeedbackSendAuthRedactionAndDedup(t *testing.T) {
 	spec := Spec{
 		Title:       "崩溃 token=TitleCred789",
 		Category:    "bug",
-		Body:        "Bearer sk-secret-1234567890",
+		Body:        "Bearer sk-secret-1234567890\r\n粘贴的来源密钥：" + arbitrarySecret,
 		Version:     "1.8.6",
 		Screenshots: []Attachment{{Name: "a.png", ContentType: "image/png", Data: []byte("PNG")}},
 	}
 	o := svc.Send(spec)
-	if !o.OK || o.Number != 7 || !strings.Contains(authHeader, "tok-secret") || strings.Contains(issueTitle, "TitleCred789") || !strings.Contains(issueTitle, "[REDACTED]") || strings.Contains(issueBody, "sk-secret") || attachments != 1 {
+	if !o.OK || o.Number != 7 || !strings.Contains(authHeader, "tok-secret") || strings.Contains(issueTitle, "TitleCred789") || !strings.Contains(issueTitle, "[REDACTED]") || strings.Contains(issueBody, "sk-secret") || strings.Contains(issueBody, arbitrarySecret) || attachments != 1 {
 		t.Fatalf("Send = %+v, auth=%q title=%q body=%q att=%d", o, authHeader, issueTitle, issueBody, attachments)
 	}
 	if !strings.Contains(issueBody, "- 提交者：小画师（ID: 7）") || strings.Contains(issueBody, "匿名") {

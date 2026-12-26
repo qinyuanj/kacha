@@ -3,10 +3,10 @@
 import { isVideoResult, type Board, type BoardEdge, type BoardNode, type PortRef } from "./board";
 import { findModel, type CapabilityTable } from "./capabilities";
 import { imageEdges, imagePortIndex, isKeyframePort, keyframePortLabel } from "./graph";
-import { LOCKED_HINT } from "./iterate";
+import { LOCKED_HINT, availableSourceEditChoice } from "./iterate";
 import { effectiveRegionRender } from "./region";
 import { regionEditModel } from "./region";
-import type { Discovery } from "./settings";
+import type { Discovery, SourceState } from "./settings";
 
 /** 当前模型不支持框选修改区域时给用户的原因。 */
 export const REGION_UNSUPPORTED_TEXT = "当前模型不支持框选修改区域";
@@ -81,6 +81,8 @@ export interface RegionEntryFacts {
   /** 视频结果 / 缺图占位 / 归档只读画板：不提供区域入口。 */
   readOnly?: boolean;
   missing?: boolean;
+  /** 多来源状态；提供时自动创建按可用来源模型判断，不会误用未配置来源的兜底模型。 */
+  sources?: readonly SourceState[];
 }
 
 function isRegionEntryNode(node: BoardNode | undefined): node is Extract<BoardNode, { type: "reference" | "result" }> {
@@ -94,9 +96,10 @@ export function regionEntryHidden(node: BoardNode | undefined, facts: RegionEntr
   return !!(facts.readOnly || facts.missing);
 }
 
-function unconnectedEntry(table: CapabilityTable, discovery: Discovery | undefined): RegionEntryState {
-  const fallback = regionEditModel(table, discovery);
-  return fallback ? { kind: "unconnected", canAutoCreate: true, fallbackModelId: fallback.model_id } : { kind: "unconnected", canAutoCreate: false };
+function unconnectedEntry(table: CapabilityTable, discovery: Discovery | undefined, sources: readonly SourceState[] | undefined, lastModel: string | null | undefined): RegionEntryState {
+  const sourceChoice = sources ? availableSourceEditChoice(table, sources, lastModel, true) : null;
+  const fallbackId = sources ? sourceChoice?.modelId : regionEditModel(table, discovery)?.model_id;
+  return fallbackId ? { kind: "unconnected", canAutoCreate: true, fallbackModelId: fallbackId } : { kind: "unconnected", canAutoCreate: false };
 }
 
 function editableEntry(views: RegionTargetView[]): RegionEntryState | null {
@@ -134,7 +137,7 @@ export function regionEntryState(
   const node = board.nodes.find((n) => n.id === nodeId);
   if (regionEntryHidden(node, facts)) return { kind: "hidden" };
   const views = regionTargetViewsOf(board, table, locked, nodeId);
-  if (views.length === 0) return unconnectedEntry(table, discovery);
+  if (views.length === 0) return unconnectedEntry(table, discovery, facts.sources, board.last_model);
   return editableEntry(views) ?? lockedEntry(views) ?? unsupportedEntry(board, table, views, nodeId);
 }
 

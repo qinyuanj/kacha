@@ -8,11 +8,11 @@ import { continueEditingChange, regionAutoCreateChange, type BoardChange, type E
 import { modelSwitchConflict, videoModeSwitchConflict, type EdgeSwitchConflict } from "../core/videoSwitch";
 import { errorText } from "../core/errors";
 import type { ExpandOverrides } from "../core/expand";
-import { LOCKED_HINT, producerOf } from "../core/iterate";
+import { LOCKED_HINT, availableSourceEditChoice, producerOf } from "../core/iterate";
 import { basename, dirname, joinPath, resolveFromRoot, toRootRelative } from "../core/paths";
 import { REGION_NO_AUTO_MODEL_TEXT, regionEntryState, type RegionEntryState } from "../core/regionEntry";
 import { findReferenceFile, findResultFile } from "../core/relocate";
-import { availableModels, defaultEditModel, type Discovery } from "../core/settings";
+import { availableModels, availableSourceModels, defaultEditModel, type Discovery, type SourceState } from "../core/settings";
 import type { ImageInfo, ShellPort } from "../shell/port";
 import { RELOCATE_TEXT, REGION_TEXT, VARIANT_TEXT } from "./boardText";
 import { ARCHIVE_TEXT } from "./boardText";
@@ -37,6 +37,8 @@ export interface CanvasBoardActionsDeps {
   boardFile: string;
   userRoot: string;
   discovery: Discovery;
+  /** 多来源状态（每源是否已配密钥、发现与协议）；提供时节点模型选项用来源限定标识。 */
+  sources?: readonly SourceState[];
   concurrency: number;
   /** 画板写入：被拒或需告知时提示原因，并在有建议选中时切换选区。 */
   apply: (change: BoardChange) => EditResult | null;
@@ -145,6 +147,7 @@ function startRegionEditAction(deps: CanvasBoardActionsDeps): BoardActions["star
     const state = regionEntryState(board, deps.table, deps.discovery, deps.lockedRef.current, nodeId, {
       readOnly: deps.readOnly,
       missing: deps.missingRef?.current.has(nodeId),
+      sources: deps.sources,
     });
     handleRegionEntry(deps, board, nodeId, state);
   };
@@ -230,7 +233,9 @@ function autoSwitchedModelName(table: CapabilityTable, board: Board, taskId: str
 }
 
 function autoCreateRegionAndPreview(deps: CanvasBoardActionsDeps, board: Board, nodeId: string): void {
-  const prevDefault = defaultEditModel(deps.table, deps.discovery, board.last_model)?.model_id ?? null;
+  const prevDefault = deps.sources
+    ? availableSourceEditChoice(deps.table, deps.sources, board.last_model).modelId || null
+    : defaultEditModel(deps.table, deps.discovery, board.last_model)?.model_id ?? null;
   const created = applyAutoCreatedRegion(deps, nodeId);
   if (!created) return;
   deps.setExpandOverrides((o) => new Map([...o, [created.taskId, true]]));
@@ -440,6 +445,7 @@ export function canvasBoardActions(deps: CanvasBoardActionsDeps): BoardActions {
     table: deps.table,
     userRoot: deps.userRoot,
     availableModels: availableModels(deps.table, deps.discovery),
+    ...(deps.sources ? { availableSourceModels: availableSourceModels(deps.table, deps.sources) } : {}),
     concurrency: deps.concurrency,
     apply: (change) => deps.apply(change),
     switchModel: switchModelAction(deps),
