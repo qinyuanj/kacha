@@ -82,6 +82,20 @@ export function normalizeSourceBaseUrl(value: string): string {
   return value.trim().replace(/\/+$/, "");
 }
 
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function redactSourceAddress(text: string, baseUrl: string): string {
+  const marker = "[来源地址已脱敏]";
+  const withoutUrls = text.replace(/https?:\/\/[^\s"'<>，。；）)]+/gi, marker);
+  const source = URL.parse(baseUrl);
+  if (!source?.hostname) return baseUrl ? withoutUrls.replaceAll(baseUrl, marker) : withoutUrls;
+  const host = escapeRegExp(source.hostname.replace(/^\[|\]$/g, ""));
+  const address = new RegExp("(?<![a-z0-9-])\\[?" + host + "\\]?(?![a-z0-9-])(?::\\d+)?", "gi");
+  return withoutUrls.replace(address, marker);
+}
+
 function ipv4Parts(host: string): number[] | null {
   const parts = host.split(".");
   if (parts.length !== 4) return null;

@@ -46,7 +46,11 @@ func credentialPath(root, source string) (string, error) {
 	if source == DefaultSourcePrefix {
 		return filepath.Join(root, keyFile), nil
 	}
-	return filepath.Join(root, credentialsDir, source+".protected"), nil
+	name := source + ".protected"
+	if !filepath.IsLocal(name) {
+		name = "_" + name
+	}
+	return filepath.Join(root, credentialsDir, name), nil
 }
 
 // beginRootIO pins the current root for a short credential or path snapshot.

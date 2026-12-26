@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -261,19 +262,48 @@ func sanitizeOutcomeJSON(raw []byte) ([]byte, bool) {
 	return append(out, '\n'), true
 }
 
-// sanitizeRemoteJSON strips source base_url from packaged remote.json copies
-// and marks base_url_redacted=true so imported packs cannot silently resume
-// against a different host. Legacy records without base_url stay verbatim.
+func unsafeReceiptField(key string, raw json.RawMessage) bool {
+	var value string
+	if json.Unmarshal(raw, &value) != nil {
+		return true
+	}
+	if decoded, err := url.PathUnescape(value); err == nil {
+		value = decoded
+	}
+	if key == "request_id" {
+		return scrubNetworkEndpointText(value) != value
+	}
+	return endpointURLPattern.MatchString(value) || endpointHostPortPattern.MatchString(value)
+}
+
 func sanitizeRemoteJSON(raw []byte) ([]byte, bool) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
 		return nil, false
 	}
-	if _, hasBaseURL := fields["base_url"]; !hasBaseURL {
+	_, blockResume := fields["base_url"]
+	delete(fields, "base_url")
+	changed := false
+	for _, key := range []string{"request_id", "remote_task_id", "poll_path"} {
+		value, ok := fields[key]
+		if !ok || !unsafeReceiptField(key, value) {
+			continue
+		}
+		changed = true
+		if key == "remote_task_id" {
+			fields[key], _ = json.Marshal(redaction.Marker)
+		} else {
+			delete(fields, key)
+		}
+		if key != "request_id" {
+			blockResume = true
+		}
+	}
+	if blockResume {
+		fields["base_url_redacted"] = json.RawMessage("true")
+	} else if !changed {
 		return nil, false
 	}
-	delete(fields, "base_url")
-	fields["base_url_redacted"] = json.RawMessage("true")
 	out, err := json.MarshalIndent(fields, "", "  ")
 	if err != nil {
 		return nil, false

@@ -444,8 +444,10 @@ func TestPackExportScrubsLegacyOutcomeEndpointsInZIPAndPreservesDisk(t *testing.
 	}
 	write(tdDirty+"/task.json", []byte(`{"task_id":"20261226T102000Z-dddd0001"}`))
 	write(tdDirty+"/outcome.json", rawDirtyOutcome)
+	write(tdDirty+"/remote.json", []byte(`{"remote_task_id":"job/a-42","poll_path":"/v1/videos/job%2Fa-42","request_id":"trace-https://private-byok.internal:8443/v1"}`))
 	write(tdClean+"/task.json", []byte(`{"task_id":"20261226T102500Z-eeee0002"}`))
 	write(tdClean+"/outcome.json", rawCleanOutcome)
+	write(tdClean+"/remote.json", []byte(`{"base_url":"https://video.example/v1","remote_task_id":"https://video.example/v1/task/123","poll_path":"/v1/videos/https%3A%2F%2Fvideo.example%2Fv1%2Ftask%2F123"}`))
 
 	spec := Spec{
 		Texts: []TextEntry{
@@ -489,6 +491,17 @@ func TestPackExportScrubsLegacyOutcomeEndpointsInZIPAndPreservesDisk(t *testing.
 	}
 
 	dirtyPacked := entries[tdDirty+"/outcome.json"]
+	blocked := string(entries[tdClean+"/remote.json"])
+	if strings.Contains(blocked, "video.example") || !strings.Contains(blocked, "base_url_redacted") {
+		t.Fatalf("unsafe legacy remote task in pack: %s", blocked)
+	}
+	var receipt map[string]string
+	if err := json.Unmarshal(entries[tdDirty+"/remote.json"], &receipt); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(receipt["request_id"], "private-byok.internal") || receipt["remote_task_id"] != "job/a-42" || receipt["poll_path"] != "/v1/videos/job%2Fa-42" {
+		t.Fatalf("unsafe or unusable remote receipt: %v", receipt)
+	}
 	if len(dirtyPacked) == 0 {
 		t.Fatal("missing dirty outcome.json in zip")
 	}

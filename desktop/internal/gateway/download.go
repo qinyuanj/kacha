@@ -164,7 +164,11 @@ func DownloadToFileWithContext(parentCtx context.Context, s *Service, req Downlo
 		return downloadFail("tooLarge", fmt.Sprintf("视频体积超过 %d 字节上限，已中止下载", limit), resp.StatusCode)
 	}
 
-	return s.streamAndCommit(ctx, resp, absTarget, expectedFormat, limit, effectiveHeaders, managedSecrets, req.SourcePrefix)
+	scan := func(path string) (bool, error) {
+		secrets := extractHeaderSecrets(effectiveHeaders, managedSecrets...)
+		return fileContainsSecretPatterns(ctx, path, downloadSecretPatterns(secrets))
+	}
+	return s.streamAndCommit(ctx, resp, absTarget, expectedFormat, limit, req.SourcePrefix, scan)
 }
 
 func validateDownloadURL(raw string) (*url.URL, error) {
@@ -349,9 +353,8 @@ func (s *Service) streamAndCommit(
 	absTarget string,
 	expectedFormat string,
 	limit int64,
-	headers map[string]string,
-	managedSecrets []string,
 	sourcePrefix string,
+	scan func(string) (bool, error),
 ) DownloadOutcome {
 	dir := filepath.Dir(absTarget)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -420,13 +423,11 @@ func (s *Service) streamAndCommit(
 		return classifyDownloadError(ctx, err, sourcePrefix)
 	}
 
-	// Scan the complete temporary file before the rename commit. Any managed
-	// credential (raw, Base64 or an encoded/escaped form) fails the download and
-	// the deferred cleanup removes the temp file; the target never appears.
-	scanSecrets := append([]string(nil), managedSecrets...)
-	scanSecrets = append(scanSecrets, extractHeaderSecrets(headers)...)
-	leaked, scanErr := fileContainsSecretPatterns(tmpPath, downloadSecretPatterns(scanSecrets))
+	leaked, scanErr := scan(tmpPath)
 	if scanErr != nil {
+		if err := ctx.Err(); err != nil {
+			return classifyDownloadError(ctx, err, sourcePrefix)
+		}
 		return downloadFail("failed", "扫描下载内容失败", 0)
 	}
 	if leaked {
@@ -435,6 +436,9 @@ func (s *Service) streamAndCommit(
 
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return classifyDownloadError(ctx, err, sourcePrefix)
+	}
 	if s.moving() {
 		return downloadFail("moving", "正在迁移数据位置，完成前不能写入", 0)
 	}

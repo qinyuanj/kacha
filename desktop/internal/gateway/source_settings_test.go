@@ -268,6 +268,71 @@ func TestApplySourceSettingsAtomicCommitAndRollback(t *testing.T) {
 		}
 	})
 
+	t.Run("WriteSettings=true 拒绝覆盖较新或损坏的现有设置并保留原文件与凭据", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			content     string
+			wantErrPart string
+		}{
+			{name: "更新版本", content: `{"format_version":99}`, wantErrPart: "更新版本"},
+			{name: "损坏 JSON", content: `{"format_version":1,`, wantErrPart: "无法解析"},
+			{name: "损坏字段", content: `{"format_version":1,"concurrency":99,"model_sources":[{"prefix":"lzxsvn","base_url":"http://lzxsvn:3001","protocol":"openai-compatible"}]}`, wantErrPart: "原文件"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				root := t.TempDir()
+				svc := NewFollowing(dataroot.NewRoots(root))
+				settingsPath := filepath.Join(root, localstore.MetaDir, "settings.json")
+				if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(settingsPath, []byte(tc.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				oldKeys := map[string]string{"lzxsvn": "sk-team-old", "openai": "sk-openai-old"}
+				for prefix, secret := range oldKeys {
+					if err := svc.WriteApiKeyForSource(prefix, secret); err != nil {
+						t.Fatal(err)
+					}
+				}
+				nextSettings := marshalTestSettings(t,
+					sourceSettingsTestEntry{Prefix: "lzxsvn", BaseURL: "http://lzxsvn:3001", Protocol: "openai-compatible"},
+					sourceSettingsTestEntry{Prefix: "fresh", BaseURL: "https://fresh.example/v1", Protocol: "openai-compatible"},
+				)
+				res, err := svc.ApplySourceSettings(SourceSettingsRequest{
+					WriteSettings: true,
+					SettingsText:  nextSettings,
+					Changes: []SourceKeyChange{
+						{Prefix: "lzxsvn", Action: "replace", Key: "sk-team-new"},
+						{Prefix: "openai", Action: "delete"},
+						{Prefix: "fresh", Action: "replace", Key: "sk-fresh-new"},
+					},
+					Prefixes: []string{"lzxsvn", "openai", "fresh"},
+				})
+				if err == nil || !strings.Contains(err.Error(), tc.wantErrPart) {
+					t.Fatalf("ApplySourceSettings err = %v, want error containing %q", err, tc.wantErrPart)
+				}
+				if res.SettingsWritten || len(res.Configured) != 0 {
+					t.Fatalf("拒绝提交时不应返回已写入结果：%+v", res)
+				}
+				gotSettings, readErr := os.ReadFile(settingsPath)
+				if readErr != nil || string(gotSettings) != tc.content {
+					t.Fatalf("原设置文件被改动：err=%v got=%q want=%q", readErr, string(gotSettings), tc.content)
+				}
+				for prefix, want := range oldKeys {
+					got, loadErr := svc.loadSourceKey(prefix)
+					if loadErr != nil || got != want {
+						t.Fatalf("%s 旧凭据未保留：err=%v got=%q want=%q", prefix, loadErr, got, want)
+					}
+				}
+				if ok, keyErr := svc.HasApiKey("fresh"); keyErr != nil || ok {
+					t.Fatalf("失败的新增来源不应留下凭据：ok=%v err=%v", ok, keyErr)
+				}
+				assertNoStagedTempFiles(t, root)
+			})
+		}
+	})
+
 	t.Run("旧团队网关 lzxsvn 允许任意主机 HTTP，公网 BYOK 仍强制 HTTPS，非法旧配置拒写并保留原文件", func(t *testing.T) {
 		root := t.TempDir()
 		svc := NewFollowing(dataroot.NewRoots(root))
@@ -279,8 +344,11 @@ func TestApplySourceSettingsAtomicCommitAndRollback(t *testing.T) {
 		if err := os.WriteFile(settingsPath, []byte(original), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		if err := svc.WriteApiKeyForSource("lzxsvn", "sk-team-old"); err != nil {
+			t.Fatal(err)
+		}
 
-		// 1. 内置 lzxsvn 使用旧公网 HTTP 地址 + BYOK 使用 HTTPS：允许保存。
+		// 1. 内置 lzxsvn 使用旧公网 HTTP 地址 + BYOK 使用 HTTPS：允许保存且未变旧凭据保留。
 		validMigration := marshalTestSettings(t,
 			sourceSettingsTestEntry{Prefix: "lzxsvn", BaseURL: "http://legacy-team.example.com:3001", Protocol: "openai-compatible"},
 			sourceSettingsTestEntry{Prefix: "openai", BaseURL: "https://api.openai.com/v1", Protocol: "openai-standard"},
@@ -291,6 +359,9 @@ func TestApplySourceSettingsAtomicCommitAndRollback(t *testing.T) {
 			Prefixes:      []string{"lzxsvn", "openai"},
 		}); err != nil {
 			t.Fatalf("lzxsvn legacy HTTP migration should succeed: %v", err)
+		}
+		if key, err := svc.loadSourceKey("lzxsvn"); err != nil || key != "sk-team-old" {
+			t.Fatalf("旧团队网关凭据未保留：%q, %v", key, err)
 		}
 
 		// 2. 公网 BYOK 使用 HTTP：必须拒绝并保留磁盘原文件。

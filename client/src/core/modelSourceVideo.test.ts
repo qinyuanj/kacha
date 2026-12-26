@@ -190,6 +190,41 @@ describe("多来源异步视频来源固化与续查", () => {
     expect(remote).not.toHaveProperty("video_url");
   });
 
+  it("上游回显地址时只在续查专用 base_url 保存地址，仍能以原编号轮询并记录失败原因", async () => {
+    const table = tableWithTestVideoModels();
+    const harness = makeBoard(table, OPENAI_MODEL);
+    const fs = makeFs();
+    const clock = makeClock();
+    const source = "https://video.example/v1";
+    const logs: unknown[] = [];
+    const runner = createRunner({
+      deps: {
+        ...fs, now: clock.now, schedule: clock.schedule, videoPollPolicy: POLICY,
+        fetch: async (url, init) => {
+          if (init.method === "POST") {
+            return jsonRes({ output: { task_id: "job/a-42" }, request_id: source + "/trace" });
+          }
+          expect(url).toMatch(/job%2Fa-42$/);
+          return jsonRes({ error: { message: "额度不足 " + source } }, 403);
+        },
+      },
+      apply: (_key, change) => harness.apply(change),
+      log: (_kind, fields) => logs.push(fields), concurrency: 1,
+    });
+    expect(await runner.submit(target(table), harness.board(), [harness.taskId])).toEqual([]);
+    await clock.drain();
+    const json = (name: string) => {
+      const pair = [...fs.files].find(([path]) => path.endsWith("/" + name));
+      return JSON.parse(new TextDecoder().decode(pair?.[1]));
+    };
+    const { base_url, ...receipt } = json("remote.json");
+    expect(base_url).toBe(source);
+    expect(receipt.remote_task_id).toBe("job/a-42");
+    const outcome = json("outcome.json");
+    expect(outcome.detail).toContain("额度不足");
+    expect(JSON.stringify({ receipt, outcome, logs })).not.toContain("video.example");
+  });
+
   it("旧 remote.json 缺来源字段按 lzxsvn 兼容续查，不重新 POST", async () => {
     const table = tableWithTestVideoModels();
     const harness = makeBoard(table, TEAM_MODEL);

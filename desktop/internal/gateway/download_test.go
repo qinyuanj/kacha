@@ -3,6 +3,8 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -536,6 +538,42 @@ func TestDownloadToFileContextCancelAndTimeout(t *testing.T) {
 		t.Fatalf("timeout = %+v, want timeout", outTimeout)
 	}
 	assertNoTempFiles(t, filepath.Dir(targetTimeout))
+}
+
+func TestDownloadCancelledDuringFinalScan(t *testing.T) {
+	for _, phase := range []string{"during", "after"} {
+		t.Run(phase, func(t *testing.T) {
+			root := t.TempDir()
+			svc := NewFollowing(dataroot.NewRoots(root))
+			target := taskTarget(root, "cancel.mp4")
+			body := mp4Header()
+			resp := &http.Response{StatusCode: http.StatusOK, ContentLength: int64(len(body)), Body: io.NopCloser(bytes.NewReader(body))}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			scan := func(path string) (bool, error) {
+				if phase == "during" {
+					cancel()
+				}
+				leaked, err := fileContainsSecretPatterns(ctx, path, [][]byte{[]byte("fixture-key")})
+				if phase == "during" && !errors.Is(err, context.Canceled) {
+					t.Fatalf("scan ignored cancellation: %v", err)
+				}
+				if phase == "after" && (err != nil || leaked) {
+					t.Fatalf("expected a clean scan: leaked=%v err=%v", leaked, err)
+				}
+				cancel()
+				return leaked, err
+			}
+			out := svc.streamAndCommit(ctx, resp, target, "mp4", DefaultMaxDownloadBytes, "", scan)
+			if out.OK || out.Kind != "cancelled" {
+				t.Fatalf("cancelled download: %+v", out)
+			}
+			if _, err := os.Stat(target); !os.IsNotExist(err) {
+				t.Fatalf("cancelled download committed: %v", err)
+			}
+			assertNoTempFiles(t, filepath.Dir(target))
+		})
+	}
 }
 
 func TestDownloadToFileDefaultCeilingCannotBeBypassed(t *testing.T) {

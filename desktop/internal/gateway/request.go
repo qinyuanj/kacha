@@ -221,22 +221,32 @@ func (s *Service) requestWithPolicy(url string, method string, headers map[strin
 		return Response{}, fmt.Errorf("网关响应超过 %d 字节上限，已按失败处理，不保存截断结果", maxResponseBytes)
 	}
 	contentType := resp.Header.Get("Content-Type")
-	if !isTextResponse(contentType) && containsHeaderSecretBytes(data, headers) {
-		if sourcePrefix != "" {
-			return Response{}, fmt.Errorf("来源 %q 的非文本响应包含敏感凭据，已拦截", sourcePrefix)
-		}
-		return Response{}, errors.New("网关非文本响应包含敏感凭据，已拦截")
+	textResponse := isTextResponse(contentType)
+	var managedSecrets []string
+	if !textResponse || method == http.MethodPost || sourcePrefix == "" {
+		managedSecrets, _ = s.StoredSecrets()
 	}
+	secrets := extractHeaderSecrets(headers, managedSecrets...)
+	variants := buildSecretVariants(secrets)
 	result := Response{Status: resp.StatusCode, Headers: map[string]string{}}
 	for name, values := range resp.Header {
 		if isSensitiveHeaderName(name) || strings.EqualFold(name, "Set-Cookie") {
 			continue
 		}
-		result.Headers[name] = redactHeaderSecrets(strings.Join(values, ","), headers)
+		result.Headers[name] = redactTextSecrets(strings.Join(values, ","), variants)
 	}
-	if isTextResponse(contentType) {
-		result.Body = redactResponseText(string(data), contentType, extractHeaderSecrets(headers))
+	if textResponse {
+		result.Body, err = redactResponseText(string(data), contentType, secrets)
+		if err != nil {
+			return Response{}, err
+		}
 	} else {
+		if containsSecretBytes(data, downloadSecretPatterns(secrets)) {
+			if sourcePrefix != "" {
+				return Response{}, fmt.Errorf("来源 %q 的非文本响应包含敏感凭据，已拦截", sourcePrefix)
+			}
+			return Response{}, errors.New("网关非文本响应包含敏感凭据，已拦截")
+		}
 		result.BodyBase64 = base64.StdEncoding.EncodeToString(data)
 	}
 	return result, nil

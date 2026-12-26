@@ -9,6 +9,7 @@ import { createFakePort, type FakePort } from "../shell/testing/fakePort";
 import { DataRootSection } from "./DataRootSection";
 import { diagnosticsMessageOf } from "./DiagnosticsSection";
 import { SettingsPanel } from "./SettingsPanel";
+import { AppOverlays } from "./appDialogs";
 import { ShellProvider } from "./shell";
 import { UsageLimitRow } from "./UsageLimitRow";
 import { UsageRecycle } from "./UsageRecycle";
@@ -257,6 +258,82 @@ describe("设置、诊断、数据根与用量界面", () => {
     const revDeletedKey = mergeSavedSources(revOld, state.settings, { lzxsvn: true, openai: false }, ["openai"], { lzxsvn: "rev-4" });
     expect(revDeletedKey.find((s) => s.source.prefix === "openai")?.credentialRevision).toBe("");
   });
+
+  it("AppOverlays 等设置加载后才挂载面板，草稿与并发值来自已加载设置", async () => {
+    const port = createFakePort({ configuredSources: ["lzxsvn"] });
+    let releaseRead!: (text: string | null) => void;
+    const readGate = new Promise<string | null>((resolve) => { releaseRead = resolve; });
+    port.core.settingsPorts.readSettings = () => readGate;
+    const settingsWrites: string[] = [];
+    port.core.settingsPorts.writeSettings = async (text) => { settingsWrites.push(text); };
+    const onClose = vi.fn();
+    const latestRef: { current: ReturnType<typeof useSettings> | null } = { current: null };
+    function Harness() {
+      const settings = useSettings();
+      latestRef.current = settings;
+      return createElement(AppOverlays, {
+        settings, settingsOpen: true, onSettingsClose: onClose,
+        changelogOpen: false, version: "", onChangelogClose: vi.fn(), build: "",
+        feedbackOpen: false, onFeedbackClose: vi.fn(), feedbackBoardName: "",
+        confirm: null, onConfirmCancel: vi.fn(), onConfirm: vi.fn(),
+        sendText: null, onCopyText: vi.fn(), onSendTextClose: vi.fn(),
+        packDialog: null, toastText: null,
+      });
+    }
+    await renderIn(port, createElement(Harness));
+    expect(container.querySelector(".settings-dialog")).toBeNull();
+    const staleSave = await latestRef.current!.save(latestRef.current!.settings, [{ prefix: "lzxsvn", action: "replace", key: "sk-stale" }]);
+    expect(staleSave).toContain("尚未加载完成");
+    expect(settingsWrites).toEqual([]);
+    expect(port.calls.writeApiKeyForSource).toEqual([]);
+    const existing = serializeSettings({
+      ...DEFAULT_SETTINGS,
+      concurrency: 7,
+      model_sources: [
+        ...DEFAULT_SETTINGS.model_sources,
+        { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-standard" },
+      ],
+    });
+    await act(async () => { releaseRead(existing); });
+    await vi.waitFor(() => expect(container.querySelector(".settings-dialog")).not.toBeNull());
+    expect(container.querySelectorAll("[data-source-prefix]")).toHaveLength(2);
+    expect((container.querySelector('.settings-dialog input[type="number"]') as HTMLInputElement).value).toBe("7");
+    await act(async () => (container.querySelector(".modal-foot button.primary") as HTMLButtonElement).click());
+    expect(JSON.parse(settingsWrites.at(-1)!).concurrency).toBe(7);
+    expect(JSON.parse(settingsWrites.at(-1)!).model_sources.map((source: { prefix: string }) => source.prefix)).toEqual(["lzxsvn", "openai"]);
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it.each([
+    ["较新设置", '{"format_version":99}', "更新版本"],
+    ["损坏设置", '{"format_version":1,"model_sources":"bad"}', "无法解析"],
+  ] as const)("延迟读取：未加载时立即拒绝保存，加载后识别%s且不写入凭据", async (_label, existingText, expectedProblem) => {
+    const port = createFakePort({ configuredSources: ["lzxsvn", "openai"] });
+    let releaseRead!: (text: string | null) => void;
+    const readGate = new Promise<string | null>((resolve) => { releaseRead = resolve; });
+    port.core.settingsPorts.readSettings = () => readGate;
+    const settingsWrites: string[] = [];
+    port.core.settingsPorts.writeSettings = async (text) => { settingsWrites.push(text); };
+    const writes = () => [settingsWrites, port.calls.writeApiKeyForSource, port.calls.deleteApiKeyForSource];
+    const latestRef: { current: ReturnType<typeof useSettings> | null } = { current: null };
+    function Harness() {
+      latestRef.current = useSettings();
+      return null;
+    }
+    await renderIn(port, createElement(Harness));
+    expect(latestRef.current?.loaded).toBe(false);
+    let result: string | null = null;
+    await act(async () => {
+      result = await latestRef.current!.save(latestRef.current!.settings, [{ prefix: "lzxsvn", action: "replace", key: "sk-stale-draft" }]);
+    });
+    expect(result).toContain("尚未加载完成");
+    expect(writes()).toEqual([[], [], []]);
+    await act(async () => { releaseRead(existingText); });
+    await vi.waitFor(() => expect(latestRef.current?.loaded).toBe(true));
+    expect(latestRef.current?.fileProblem).toContain(expectedProblem);
+    expect(writes()).toEqual([[], [], []]);
+  });
+
   it("多来源设置端到端：草稿测连只留在面板且不写正式缓存，保存时原子提交协议族与密钥并用正式凭据刷新", async () => {
     const port = createFakePort();
     const sourceInits: Array<{ prefix?: string; baseUrl?: string; draftApiKey?: string }> = [];

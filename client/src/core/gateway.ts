@@ -4,6 +4,7 @@
 // 发什么由发送计划（sendPlan.ts）决定；这里只把发送文本与原生负向放进请求体。
 import { PIXEL_STEP, resolveSize, withinPixelRange } from "./size";
 import { inputImageRuleOf, isSupported, layerMaxImagesRuleOf, maxReferencesOf, textRecognitionSupported, transparentRuleOf, workflowFor, type ModelCapability } from "./capabilities";
+import { redactSourceAddress } from "./modelSources";
 import { errorText } from "./errors";
 import { imageRuleViolations } from "./imageRule";
 
@@ -724,8 +725,13 @@ export function gatewayEndpoint(baseUrl: string, path: string): string {
   return `${base}${normalizedPath}`;
 }
 
-function redact(text: string, apiKey: string): string {
-  return apiKey ? text.split(apiKey).join("[REDACTED]") : text;
+export function redactGatewayText(text: string, config: GatewayConfig): string {
+  const safe = config.apiKey ? text.split(config.apiKey).join("[REDACTED]") : text;
+  return redactSourceAddress(safe, config.baseUrl);
+}
+
+export function gatewayRequestId(id: string | null, config: GatewayConfig): string | null {
+  return id && redactGatewayText(id, config) === id ? id : null;
 }
 
 /** 未配置时直接给出可执行的提示，不必等网络层报错。 */
@@ -754,10 +760,14 @@ function httpFailure(response: FetchResponse, parsed: unknown, config: GatewayCo
   const error = (parsed as { error?: { code?: unknown; message?: unknown } } | undefined)?.error;
   const code = typeof error?.code === "string" ? error.code : "";
   const message = typeof error?.message === "string" ? error.message : "";
-  const text = message.slice(0, 120);
-  const reason = code && !text.includes(code) ? [code, text].filter(Boolean).join("：") : text;
-  const detail = reason ? `HTTP ${response.status}：${reason}` : `HTTP ${response.status}`;
-  return new GatewayError(categoryForStatus(response.status), redact(detail, config.apiKey), response.status, requestId);
+  const detail = gatewayErrorDetail(response.status, code, message, config);
+  return new GatewayError(categoryForStatus(response.status), detail, response.status, requestId);
+}
+
+export function gatewayErrorDetail(status: number, code: string, message: string, config: GatewayConfig): string {
+  const reason = code && !message.includes(code) ? [code, message].filter(Boolean).join("：") : message;
+  const detail = redactGatewayText(reason, config).slice(0, 120);
+  return detail ? `HTTP ${status}：${detail}` : `HTTP ${status}`;
 }
 
 function buildFetchSource(config: GatewayConfig): FetchSource | undefined {
@@ -789,14 +799,14 @@ async function fetchGatewayResponse(
   } catch (e) {
     // 壳层原文已带「无法连接网关：」前缀，别再叠一次——重复前缀会让人以为有两种错误。
     const reason = errorText(e).replace(/^无法连接网关：/, "");
-    throw new GatewayError("network", redact(`无法连接网关：${reason}`, config.apiKey));
+    throw new GatewayError("network", redactGatewayText(`无法连接网关：${reason}`, config));
   }
 }
 
 async function send(config: GatewayConfig, method: string, path: string, body?: unknown): Promise<{ body: object; requestId: string | null }> {
   requireGatewayConfig(config);
   const response = await fetchGatewayResponse(config, method, path, requestHeaders(config, body), body);
-  const requestId = response.headers.get("X-Oneapi-Request-Id");
+  const requestId = gatewayRequestId(response.headers.get("X-Oneapi-Request-Id"), config);
   const text = await response.text().catch(() => "");
   const parsed = parseResponseText(text);
   if (response.status >= 400) throw httpFailure(response, parsed, config, requestId);
@@ -994,15 +1004,15 @@ function parseMossImage(body: unknown): GeneratedImage[] {
   return [{ kind: "url", url }];
 }
 
-/** GPT Image 严格恰好一张：优先合法 b64_json，其次规范 http(s) URL；错误项或混合多项均拒绝。 */
 function parseGptImage26(body: unknown): GeneratedImage[] {
   const data = (body as { data?: unknown })?.data;
   if (!Array.isArray(data) || data.length !== 1) throw new GatewayError("invalid_response", "GPT Image 必须返回恰好一张图片");
   const item = data[0];
   if (!plainObject(item) || Object.prototype.hasOwnProperty.call(item, "error")) throw new GatewayError("invalid_response", "GPT Image 响应项无效");
-  if (typeof item.b64_json === "string") {
-    const bytes = decodeBase64(item.b64_json);
-    if (bytes?.length) return [{ kind: "bytes", bytes }];
+  if ("b64_json" in item) {
+    const bytes = typeof item.b64_json === "string" ? decodeBase64(item.b64_json) : null;
+    if (!bytes?.length) throw new GatewayError("invalid_response", "GPT Image 响应的 b64_json 无法解码");
+    return [{ kind: "bytes", bytes }];
   }
   const url = gptImageHttpUrl(item.url);
   if (url !== null) return [{ kind: "url", url }];

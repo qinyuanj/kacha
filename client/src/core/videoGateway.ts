@@ -2,9 +2,9 @@
 // 仅默认注册已通过团队网关实测夹具准入的协议（如 HappyWan）；未实测协议仍须通过注册或 RunDeps.videoProtocol 注入。
 import type { VideoParams } from "./board";
 import { isSupported, isVideoModel, type ModelCapability, type VideoCapability } from "./capabilities";
-import { gatewayEndpoint, GatewayError, type FetchResponse, type GatewayConfig, type GatewayErrorCategory } from "./gateway";
+import { gatewayEndpoint, gatewayErrorDetail, gatewayRequestId, redactGatewayText, GatewayError, type FetchResponse, type GatewayConfig, type GatewayErrorCategory } from "./gateway";
 import { HAPPYWAN_REQUEST_SHAPE, happywanProtocol } from "./happywanProtocol";
-import { registerCompatibleRequestShape } from "./modelSources";
+import { redactSourceAddress, registerCompatibleRequestShape } from "./modelSources";
 import type { RemoteTaskRecord } from "./remoteTask";
 
 export type VideoReferenceRole = "first_frame" | "last_frame" | "reference_image";
@@ -121,6 +121,7 @@ function helpersForConfig(config: GatewayConfig): VideoProtocolHelpers {
   const base = config.baseUrl.trim().replace(/\/+$/, "");
   return {
     ...protocolHelpers,
+    redactSecret: (text) => redactGatewayText(text, config),
     resolveUrl: (path) => (/^https?:\/\//i.test(path) ? path : gatewayEndpoint(base, path)),
   };
 }
@@ -176,14 +177,13 @@ function extractErrorFields(parsed: unknown): { code: string; msg: string } {
   const err = top?.error;
   const code = typeof err?.code === "string" && err.code ? err.code : typeof top?.code === "string" ? top.code : "";
   const rawMsg = typeof err?.message === "string" && err.message ? err.message : typeof top?.message === "string" ? top.message : "";
-  return { code, msg: rawMsg.slice(0, 120) };
+  return { code, msg: rawMsg };
 }
 
-function formatHttpError(response: FetchResponse, parsed: unknown, apiKey: string, requestId: string | null): GatewayError {
+function formatHttpError(response: FetchResponse, parsed: unknown, config: GatewayConfig, requestId: string | null): GatewayError {
   const { code, msg } = extractErrorFields(parsed);
-  const reason = code && !msg.includes(code) ? [code, msg].filter(Boolean).join("：") : msg || code;
-  const detail = reason ? `HTTP ${response.status}：${reason}` : `HTTP ${response.status}`;
-  return new GatewayError(categoryForStatus(response.status), redactSecret(detail, apiKey), response.status, requestId);
+  const detail = gatewayErrorDetail(response.status, code, msg, config);
+  return new GatewayError(categoryForStatus(response.status), detail, response.status, requestId);
 }
 
 function isTaskExpiredError(error: GatewayError): boolean {
@@ -220,9 +220,9 @@ function videoJsonInit(config: GatewayConfig, method: string, body: unknown, ext
   };
 }
 
-function videoNetworkError(error: unknown, apiKey: string): GatewayError {
+function videoNetworkError(error: unknown, config: GatewayConfig): GatewayError {
   const raw = (error instanceof Error ? error.message : String(error)).replace(/^无法连接网关：/, "");
-  return new GatewayError("network", redactSecret(`无法连接网关：${raw}`, apiKey));
+  return new GatewayError("network", redactGatewayText(`无法连接网关：${raw}`, config));
 }
 
 async function sendVideoJson(
@@ -237,11 +237,11 @@ async function sendVideoJson(
   try {
     response = await config.fetch(url, videoJsonInit(config, method, body, extraHeaders));
   } catch (e) {
-    throw videoNetworkError(e, config.apiKey);
+    throw videoNetworkError(e, config);
   }
-  const requestId = response.headers.get("X-Oneapi-Request-Id");
+  const requestId = gatewayRequestId(response.headers.get("X-Oneapi-Request-Id"), config);
   const parsed = await readJsonBody(response);
-  if (response.status >= 400) throw formatHttpError(response, parsed, config.apiKey, requestId);
+  if (response.status >= 400) throw formatHttpError(response, parsed, config, requestId);
   if (typeof parsed !== "object" || parsed === null) {
     throw new GatewayError("invalid_response", "网关返回了无法解析的响应", response.status, requestId);
   }
@@ -258,7 +258,11 @@ export async function createVideoTask(
   const helpers = helpersForConfig(config);
   const req = protocol.buildCreateRequest(input, helpers);
   const res = await sendVideoJson(config, "POST", req.path, req.body, req.headers);
-  return protocol.parseCreateResponse(res.body, res.requestId, config.apiKey, helpers);
+  const created = protocol.parseCreateResponse(res.body, res.requestId, config.apiKey, helpers);
+  if (redactSourceAddress(created.remoteTaskId, config.baseUrl) !== created.remoteTaskId) {
+    throw new GatewayError("invalid_response", "远端任务编号包含来源地址");
+  }
+  return { ...created, requestId: gatewayRequestId(created.requestId, config) };
 }
 
 /** 轮询异步视频任务当前状态；遇到 404/410 或 400 task_not_exist 视为远端任务不存在或已过期（expired）。 */

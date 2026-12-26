@@ -10,6 +10,7 @@ import {
   normalizeSourceBaseUrl,
   ownRecordValue,
   qualifySourceModel,
+  redactSourceAddress,
   supportsRequestShape,
   validateSourceBaseUrl,
   validateSourcePrefix,
@@ -679,35 +680,6 @@ export interface RefreshOptions {
   persist?: boolean;
 }
 
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/**
- * 防御性脱敏：失败文案/诊断日志可能回显来源 URL 或主机名，写日志与返回前统一抹掉。
- * 只替换当前来源地址的原文、规范化地址、origin/host/hostname，保留错误类别与状态码。
- */
-export function redactSourceAddress(text: string, source: Pick<ModelSource, "base_url">): string {
-  const variants = new Set<string>();
-  for (const value of [source.base_url.trim(), normalizeSourceBaseUrl(source.base_url)]) {
-    if (!value) continue;
-    variants.add(value);
-    try {
-      const url = new URL(value);
-      for (const candidate of [url.origin, url.href, url.host, url.hostname, url.hostname.replace(/^\[|\]$/g, "")]) {
-        if (candidate) variants.add(candidate);
-      }
-    } catch {
-      // 不是合法 URL 的文本按原文替换即可。
-    }
-  }
-  let result = text;
-  for (const variant of [...variants].sort((a, b) => b.length - a.length)) {
-    result = result.replace(new RegExp(escapeRegExp(variant), "gi"), "[来源地址已脱敏]");
-  }
-  return result;
-}
-
 /**
  * 纯探测单来源的 /v1/models（用于未保存草稿测连）：
  * 不写本机密钥库、不写 models-cache.json、不改动任何正式发现缓存。
@@ -737,7 +709,7 @@ export async function probeSourceModels(
     return { ok: true, ids, fetchedAt };
   } catch (e) {
     const gateway = e instanceof GatewayError ? e : null;
-    const redacted = redactSourceAddress(gateway?.message ?? String(e), normalizedSource);
+    const redacted = redactSourceAddress(gateway?.message ?? String(e), normalizedSource.base_url);
     ports.log("connection", {
       stage: "list_models", ok: false, source: normalizedSource.prefix,
       category: gateway?.category ?? "unknown", status_code: gateway?.status, message: redacted,

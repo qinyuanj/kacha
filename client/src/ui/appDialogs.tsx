@@ -59,7 +59,7 @@ export function AppOverlays({
 }) {
   return (
     <>
-      {settingsOpen && <SettingsPanel settings={settings} onClose={onSettingsClose} dataRoot={dataRoot} />}
+      {settingsOpen && settings.loaded && <SettingsPanel settings={settings} onClose={onSettingsClose} dataRoot={dataRoot} />}
       {changelogOpen && <ChangelogDialog currentVersion={version} onClose={onChangelogClose} />}
       {feedbackOpen && <FeedbackDialog version={version} build={build} boardName={feedbackBoardName} onClose={onFeedbackClose} />}
       {confirm && (

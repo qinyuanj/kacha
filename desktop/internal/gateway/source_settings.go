@@ -78,6 +78,30 @@ func normalizeSourceKeyChanges(changes []SourceKeyChange) ([]SourceKeyChange, er
 	return out, nil
 }
 
+func validateSettingsSourceList(sources []sourceSetting) error {
+	if len(sources) == 0 || sources[0].Prefix != DefaultSourcePrefix {
+		return errors.New("内置 lzxsvn 来源必须存在且排在首位，不能删除或改名")
+	}
+	seen := make(map[string]struct{}, len(sources))
+	for _, item := range sources {
+		if err := validateSourcePrefix(item.Prefix); err != nil {
+			return err
+		}
+		key := strings.ToLower(item.Prefix)
+		if _, dup := seen[key]; dup {
+			return fmt.Errorf("模型来源前缀重复：%s", item.Prefix)
+		}
+		seen[key] = struct{}{}
+		if item.Protocol != "openai-compatible" && item.Protocol != "openai-standard" {
+			return fmt.Errorf("来源 %s 的协议族不受支持", item.Prefix)
+		}
+		if _, err := parseSourceBaseURLForSource(item.BaseURL, item.Prefix); err != nil {
+			return fmt.Errorf("来源 %s：%w", item.Prefix, err)
+		}
+	}
+	return nil
+}
+
 func validateSettingsTextPayload(text string) (desktopSettings, error) {
 	var parsed desktopSettings
 	if strings.TrimSpace(text) == "" {
@@ -94,25 +118,8 @@ func validateSettingsTextPayload(text string) (desktopSettings, error) {
 	if err := json.Unmarshal([]byte(text), &parsed); err != nil {
 		return parsed, errors.New("设置内容无法解析")
 	}
-	if len(parsed.ModelSources) == 0 || parsed.ModelSources[0].Prefix != DefaultSourcePrefix {
-		return parsed, errors.New("内置 lzxsvn 来源必须存在且排在首位，不能删除或改名")
-	}
-	seen := make(map[string]struct{}, len(parsed.ModelSources))
-	for _, item := range parsed.ModelSources {
-		if err := validateSourcePrefix(item.Prefix); err != nil {
-			return parsed, err
-		}
-		key := strings.ToLower(item.Prefix)
-		if _, dup := seen[key]; dup {
-			return parsed, fmt.Errorf("模型来源前缀重复：%s", item.Prefix)
-		}
-		seen[key] = struct{}{}
-		if item.Protocol != "openai-compatible" && item.Protocol != "openai-standard" {
-			return parsed, fmt.Errorf("来源 %s 的协议族不受支持", item.Prefix)
-		}
-		if _, err := parseSourceBaseURLForSource(item.BaseURL, item.Prefix); err != nil {
-			return parsed, fmt.Errorf("来源 %s：%w", item.Prefix, err)
-		}
+	if err := validateSettingsSourceList(parsed.ModelSources); err != nil {
+		return parsed, err
 	}
 	// Legacy top-level base_url belongs to the built-in team gateway; keep the
 	// arbitrary-HTTP legacy exception but reject malformed addresses with a
@@ -123,6 +130,42 @@ func validateSettingsTextPayload(text string) (desktopSettings, error) {
 		}
 	}
 	return parsed, nil
+}
+
+func validateExistingSettingsPayload(data []byte) error {
+	var parsed struct {
+		FormatVersion *int            `json:"format_version"`
+		Concurrency   *int            `json:"concurrency"`
+		BaseURL       *string         `json:"base_url"`
+		ModelSources  json.RawMessage `json:"model_sources"`
+	}
+	if err := json.Unmarshal(data, &parsed); err != nil || parsed.FormatVersion == nil || *parsed.FormatVersion < 1 {
+		return errors.New("现有设置文件无法解析，已保留原文件")
+	}
+	if *parsed.FormatVersion > 1 {
+		return fmt.Errorf("现有设置由更新版本 %d 创建，当前版本不能覆盖", *parsed.FormatVersion)
+	}
+	if parsed.Concurrency != nil && (*parsed.Concurrency < 1 || *parsed.Concurrency > 10) {
+		return errors.New("现有设置文件无效，已保留原文件")
+	}
+	if parsed.ModelSources != nil {
+		var sources []sourceSetting
+		if err := json.Unmarshal(parsed.ModelSources, &sources); err != nil || len(sources) == 0 {
+			return errors.New("现有设置文件无效，已保留原文件")
+		}
+		if err := validateSettingsSourceList(sources); err != nil {
+			return fmt.Errorf("现有设置文件无效，已保留原文件：%w", err)
+		}
+		return nil
+	}
+	baseURL := defaultTeamBaseURL
+	if parsed.BaseURL != nil {
+		baseURL = *parsed.BaseURL
+	}
+	if _, err := parseSourceBaseURLWithPolicy(baseURL, true); err != nil {
+		return fmt.Errorf("现有设置文件的团队网关基础地址无效，已保留原文件：%w", err)
+	}
+	return nil
 }
 
 func (s *Service) encryptSecret(secret string) ([]byte, error) {
@@ -267,6 +310,7 @@ func (s *Service) ApplySourceSettings(req SourceSettingsRequest) (SourceSettings
 	}
 	defer release()
 
+	settingsPath := filepath.Join(root, localstore.MetaDir, "settings.json")
 	ops := make([]stagedFileOp, 0, len(changes)+1)
 	for _, change := range changes {
 		path, pathErr := credentialPath(root, change.Prefix)
@@ -294,7 +338,7 @@ func (s *Service) ApplySourceSettings(req SourceSettingsRequest) (SourceSettings
 	if req.WriteSettings {
 		ops = append(ops, stagedFileOp{
 			label: "保存设置文件失败",
-			path:  filepath.Join(root, localstore.MetaDir, "settings.json"),
+			path:  settingsPath,
 			data:  []byte(req.SettingsText),
 		})
 	}
@@ -313,6 +357,11 @@ func (s *Service) ApplySourceSettings(req SourceSettingsRequest) (SourceSettings
 		snap, snapErr := readSnapshot(ops[i].path)
 		if snapErr != nil {
 			return SourceSettingsResult{}, fmt.Errorf("%s：%w", ops[i].label, snapErr)
+		}
+		if snap.existed && snap.path == settingsPath {
+			if err := validateExistingSettingsPayload(snap.data); err != nil {
+				return SourceSettingsResult{}, err
+			}
 		}
 		ops[i].snap = snap
 		if !ops[i].remove {

@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/qinyuanj/kacha/desktop/internal/redaction"
 )
@@ -187,33 +189,73 @@ func redactJSONNode(value any, variants []string) (any, bool) {
 	}
 }
 
+func imageContainsSecret(node any, patterns [][]byte) bool {
+	switch value := node.(type) {
+	case map[string]any:
+		for key, child := range value {
+			if key == "b64_json" || key == "image" {
+				if payload, ok := child.(string); ok && encodedImageContainsSecret(payload, patterns) {
+					return true
+				}
+			}
+			if imageContainsSecret(child, patterns) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range value {
+			if imageContainsSecret(child, patterns) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func encodedImageContainsSecret(payload string, patterns [][]byte) bool {
+	if strings.HasPrefix(payload, "data:") {
+		_, payload, _ = strings.Cut(payload, ";base64,")
+	}
+	payload = strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || r == '\ufeff' {
+			return -1
+		}
+		return r
+	}, payload)
+	decoded, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(payload, "="))
+	return err == nil && containsSecretBytes(decoded, patterns)
+}
+
 // redactResponseText redacts credentials at the decoded JSON data boundary for
 // structured responses (covering JSON/unicode escaping and URL encoding in
 // string values and keys). Valid JSON with no secret is returned byte-for-byte
 // unchanged. Non-JSON text gets exact raw/encoded replacements.
-func redactResponseText(text, contentType string, secrets []string) string {
+func redactResponseText(text, contentType string, secrets []string) (string, error) {
 	variants := buildSecretVariants(secrets)
 	if len(variants) == 0 {
-		return text
+		return text, nil
 	}
 	trimmed := strings.TrimSpace(text)
 	looksJSON := strings.Contains(strings.ToLower(contentType), "json") ||
 		strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")
 	if looksJSON {
 		if value, ok := decodeJSONValue(text); ok {
+			if imageContainsSecret(value, downloadSecretPatterns(secrets)) {
+				return "", errors.New("图片结果包含敏感凭据，已拦截")
+			}
 			redacted, changed := redactJSONNode(value, variants)
 			if !changed {
-				return text
+				return text, nil
 			}
 			var buf bytes.Buffer
 			enc := json.NewEncoder(&buf)
 			enc.SetEscapeHTML(false)
 			if err := enc.Encode(redacted); err == nil {
-				return strings.TrimSuffix(buf.String(), "\n")
+				return strings.TrimSuffix(buf.String(), "\n"), nil
 			}
 		}
 	}
-	return redactTextSecrets(text, variants)
+	return redactTextSecrets(text, variants), nil
 }
 
 // downloadSecretPatterns are the byte sequences searched for in a streamed
@@ -252,7 +294,10 @@ func downloadSecretPatterns(secrets []string) [][]byte {
 
 // fileContainsSecretPatterns streams path in bounded chunks with an overlap of
 // the longest pattern so a credential cannot hide across a chunk boundary.
-func fileContainsSecretPatterns(path string, patterns [][]byte) (bool, error) {
+func fileContainsSecretPatterns(ctx context.Context, path string, patterns [][]byte) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	if len(patterns) == 0 {
 		return false, nil
 	}
@@ -274,13 +319,17 @@ func fileContainsSecretPatterns(path string, patterns [][]byte) (bool, error) {
 	buf := make([]byte, chunk+maxLen-1)
 	keep := 0
 	for {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		n, readErr := file.Read(buf[keep:])
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		total := keep + n
 		window := buf[:total]
-		for _, pattern := range patterns {
-			if len(pattern) > 0 && bytes.Contains(window, pattern) {
-				return true, nil
-			}
+		if containsSecretBytes(window, patterns) {
+			return true, nil
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {

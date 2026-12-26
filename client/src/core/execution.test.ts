@@ -842,6 +842,7 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     const apiKey = "sk-secret-moss-key-9999";
     const cases = [
       { status: 401, body: authBody, category: "auth", statusMatch: 401 },
+      { status: 403, body: { error: { code: "gw.test", message: "额度不足 https://gw.test/v1" } }, category: "rejected", statusMatch: 403 },
       { status: 401, body: { error: { code: "auth", message: `bad key ${apiKey}` } }, category: "auth", statusMatch: 401, mustRedact: true },
       { status: 429, body: { error: { message: "rate limit exceeded" } }, category: "rate_limited", statusMatch: 429 },
       { status: 400, body: { error: { code: "invalid_field_value", message: "invalid size" } }, category: "rejected", statusMatch: 400 },
@@ -854,6 +855,7 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
       expect(err).toBeInstanceOf(GatewayError);
       expect(err.category).toBe(c.category);
       expect(err.status).toBe(c.statusMatch);
+      expect(err.message).not.toContain("gw.test");
       expect(err.message).not.toContain(apiKey);
       if ("mustRedact" in c && c.mustRedact) expect(err.message).toContain("[REDACTED]");
       expect(fetch).toHaveBeenCalledTimes(1); // 生成层对 429/5xx 也不自动重发（429 退避由运行器统一管）

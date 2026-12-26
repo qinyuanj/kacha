@@ -184,6 +184,7 @@ async function performSettingsSave(input: {
 }): Promise<string | null> {
   const { ports, next, changes, versions, runtime, refreshOne } = input;
   const before = runtime.stateRef.current;
+  if (!before.loaded) return "保存设置失败：设置尚未加载完成，请稍后重试";
   // 提交前就使受影响来源的在途刷新失效：提交等待期间旧密钥/旧地址的刷新结果不得发布。
   const invalidatedEarly = affectedPrefixes(before, next, changes);
   invalidateRefreshVersions(versions, invalidatedEarly);

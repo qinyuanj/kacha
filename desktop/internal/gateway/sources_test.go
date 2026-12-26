@@ -84,6 +84,33 @@ func TestSourceCredentialIsolationAndLegacyCompatibility(t *testing.T) {
 	}
 }
 
+func TestBoundReservedSourcePrefixCredentialsRoundTrip(t *testing.T) {
+	roots := dataroot.NewRoots(t.TempDir())
+	port := NewBound(NewFollowing(roots))
+	sources := []string{"con", "prn", "aux", "nul", "com1", "com9", "lpt1", "lpt9", "con-team"}
+	for _, source := range sources {
+		if err := port.WriteApiKeyForSource(source, "fixture-"+source); err != nil {
+			t.Fatalf("save %s: %v", source, err)
+		}
+	}
+	svc := NewFollowing(roots)
+	reloaded := NewBound(svc)
+	for _, source := range sources {
+		if ok, err := reloaded.HasApiKey(source); err != nil || !ok {
+			t.Fatalf("reload %s: configured=%v err=%v", source, ok, err)
+		}
+		if key, err := svc.loadSourceKey(source); err != nil || key != "fixture-"+source {
+			t.Fatalf("wrong credential for %s: %v", source, err)
+		}
+		if err := reloaded.DeleteApiKeyForSource(source); err != nil {
+			t.Fatalf("delete %s: %v", source, err)
+		}
+		if ok, err := reloaded.HasApiKey(source); err != nil || ok {
+			t.Fatalf("after delete %s: configured=%v err=%v", source, ok, err)
+		}
+	}
+}
+
 func TestSourceCredentialMovingAndStoredSecrets(t *testing.T) {
 	roots := dataroot.NewRoots(t.TempDir())
 	svc := NewFollowing(roots)

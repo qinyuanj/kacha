@@ -123,6 +123,15 @@ describe("HappyWan 内置上架清单准入与输入图适配（#287 AC3）", ()
 });
 
 describe("HappyWan 请求构造与真实夹具回放（#287 AC1 / AC2）", () => {
+  it("丢弃含来源地址的回执头，保留合法任务编号并拒绝地址型任务编号", async () => {
+    const config = makeConfig(async () => jsonResponse(200, { id: "lzxsvn-job/42" }, "http://lzxsvn:3001/v1"));
+    expect(await createVideoTask(config, makeInput())).toEqual({
+      remoteTaskId: "lzxsvn-job/42", pollPath: "/v1/videos/lzxsvn-job%2F42", requestId: null,
+    });
+    const invalid = makeConfig(async () => jsonResponse(200, { id: "http://lzxsvn:3001/v1" }));
+    await expect(createVideoTask(invalid, makeInput())).rejects.toMatchObject({ category: "invalid_response" });
+  });
+
   it("文生视频与首帧/尾帧/首尾帧构造对齐真实夹具，不发 size 且拒绝多参考图", async () => {
     const calls: { url: string; body: Record<string, unknown>; headers: Record<string, string> }[] = [];
     const fetch: FetchLike = async (url, init) => {

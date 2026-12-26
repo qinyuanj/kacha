@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -359,25 +358,12 @@ func redactHeaderSecrets(text string, headers map[string]string, extra ...string
 	return redactTextSecrets(text, buildSecretVariants(extractHeaderSecrets(headers, extra...)))
 }
 
-func containsHeaderSecretBytes(data []byte, headers map[string]string, extra ...string) bool {
-	if len(data) == 0 {
+func containsSecretBytes(data []byte, patterns [][]byte) bool {
+	if len(data) == 0 || len(patterns) == 0 {
 		return false
 	}
-	secrets := extractHeaderSecrets(headers, extra...)
-	for _, secret := range secrets {
-		raw := []byte(secret)
-		if bytes.Contains(data, raw) {
-			return true
-		}
-		if b64 := base64.StdEncoding.EncodeToString(raw); bytes.Contains(data, []byte(b64)) {
-			return true
-		}
-		if rawB64 := base64.RawStdEncoding.EncodeToString(raw); rawB64 != "" && bytes.Contains(data, []byte(rawB64)) {
-			return true
-		}
-	}
-	for _, variant := range buildSecretVariants(secrets) {
-		if bytes.Contains(data, []byte(variant)) {
+	for _, pattern := range patterns {
+		if len(pattern) > 0 && bytes.Contains(data, pattern) {
 			return true
 		}
 	}
