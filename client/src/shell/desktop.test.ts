@@ -90,12 +90,8 @@ describe("port / bridge / boot", () => {
       },
     ];
     let releaseReset!: () => void;
-    let resetDone = false;
     const authReset = vi.fn(() => new Promise<void>((resolve) => {
-      releaseReset = () => {
-        resetDone = true;
-        resolve();
-      };
+      releaseReset = resolve;
     }));
     bridge.feedback.authReset = authReset;
     const { port } = await createDesktopPort(bridge);
@@ -113,17 +109,15 @@ describe("port / bridge / boot", () => {
     expect(bridge.feedback.authStart).toHaveBeenCalledTimes(startCases.length);
 
     let settled = false;
-    const resetPromise = port.feedback.authReset().then(() => { settled = true; });
+    const resetPromise = port.feedback.authReset();
+    resetPromise.then(() => { settled = true; }, () => { settled = true; });
     expect(authReset).toHaveBeenCalledTimes(1);
     await Promise.resolve();
     await Promise.resolve();
     expect(settled).toBe(false);
-    expect(resetDone).toBe(false);
 
     releaseReset();
-    await resetPromise;
-    expect(settled).toBe(true);
-    expect(resetDone).toBe(true);
+    await expect(resetPromise).resolves.toBeUndefined();
   });
 
   it("feedback.contributors 在 RPC 返回非法值时静默过滤或回退空数组", async () => {

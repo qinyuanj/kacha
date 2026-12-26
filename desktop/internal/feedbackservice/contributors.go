@@ -70,9 +70,16 @@ func (s *Service) Contributors() []string {
 	startGen := cache.gen
 	cache.mu.Unlock()
 
-	names, ok := s.fetchContributors()
+	ctx, cancel := context.WithTimeout(context.Background(), contributorsFetchTimeout)
+	defer cancel()
+
+	names, ok := s.fetchContributors(ctx)
 
 	cache.mu.Lock()
+	if !ok || ctx.Err() != nil {
+		names = []string{}
+		ok = false
+	}
 	if ok && cache.gen == startGen {
 		cache.names = append([]string{}, names...)
 		cache.at = s.now()
@@ -99,16 +106,14 @@ func (s *Service) invalidateContributors() {
 
 func (s *Service) contributorsHTTPClient() *http.Client {
 	client := *s.client
+	client.Jar = nil
 	client.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
 	return &client
 }
 
-func (s *Service) fetchContributors() ([]string, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), contributorsFetchTimeout)
-	defer cancel()
-
+func (s *Service) fetchContributors(ctx context.Context) ([]string, bool) {
 	client := s.contributorsHTTPClient()
 	issues := make([]contributorIssue, 0, contributorsPageSize)
 	remainingBytes := int64(contributorsTotalLimit)
@@ -130,11 +135,7 @@ func (s *Service) fetchContributors() ([]string, bool) {
 			break
 		}
 	}
-	names := contributorsFromIssues(issues)
-	if ctx.Err() != nil {
-		return []string{}, false
-	}
-	return names, true
+	return contributorsFromIssues(issues), true
 }
 
 func (s *Service) fetchContributorPage(ctx context.Context, client *http.Client, page int, pageLimit int64, maxRows int) (rows []contributorIssue, totalRows int, readBytes int64, hasNext bool, ok bool) {
@@ -149,6 +150,7 @@ func (s *Service) fetchContributorPage(ctx context.Context, client *http.Client,
 	if err != nil {
 		return nil, 0, 0, false, false
 	}
+	req.URL.User = nil
 	req.Header.Set("Accept", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
@@ -187,7 +189,7 @@ func (cr ctxReader) Read(p []byte) (int, error) {
 // element, rejecting null rows, trailing data, context cancellation, or any
 // response that actually reads more than limit bytes (including whitespace).
 func decodeContributorPage(ctx context.Context, r io.Reader, limit int64, maxRows int) ([]contributorIssue, int, int64, bool) {
-	if limit < 0 || ctx.Err() != nil {
+	if limit < 0 {
 		return nil, 0, 0, false
 	}
 	lr := &io.LimitedReader{R: ctxReader{ctx: ctx, r: r}, N: limit + 1}
@@ -207,9 +209,6 @@ func decodeContributorPage(ctx context.Context, r io.Reader, limit int64, maxRow
 	var scratchUser giteaUser
 	totalRows := 0
 	for dec.More() {
-		if ctx.Err() != nil {
-			return nil, 0, 0, false
-		}
 		if len(rows) < maxRows {
 			if len(rows) == cap(rows) {
 				nextCap := min(maxRows, max(cap(rows)*2, contributorsPageSize))
@@ -244,8 +243,9 @@ func decodeContributorPage(ctx context.Context, r io.Reader, limit int64, maxRow
 		return nil, 0, 0, false
 	}
 	// 排空解码器之外的剩余字节并核对真实读取量：恰好 limit 字节仍接纳，
-	// 实际读到 limit+1 字节（包括合法 JSON 后的超限尾随空白）一律拒绝。
-	if _, err := io.Copy(io.Discard, lr); err != nil || lr.N == 0 || ctx.Err() != nil {
+	// 实际读到 limit+1 字节（包括合法 JSON 后的超限尾随空白）一律拒绝；
+	// 即使数组已读完，这里通过 ctxReader 的读取也会同时校验上下文状态。
+	if _, err := io.Copy(io.Discard, lr); err != nil || lr.N == 0 {
 		return nil, 0, 0, false
 	}
 	return rows, totalRows, (limit + 1) - lr.N, true
@@ -333,38 +333,81 @@ func scanQuotedUntil(s string, delim byte) (int, bool) {
 	return len(s), !inQuotes
 }
 
-// linkParamsHaveNextRel inspects one link's semicolon-separated parameters.
-// Per RFC 8288 §3.3, only the first rel parameter decides the link entry.
+// linkParamsHaveNextRel validates all semicolon-separated parameters of one Link
+// entry and reports whether its first rel parameter contains "next". Any
+// malformed parameter invalidates the entry; valueless extension tokens are
+// allowed per RFC 8288 §3, while bare rel without a value is rejected.
 func linkParamsHaveNextRel(params string) bool {
 	rest := strings.TrimLeft(params, " \t")
 	if rest == "" || rest[0] != ';' {
 		return false
 	}
 	rest = rest[1:]
+	hasFirstRel := false
+	firstRelIsNext := false
 	for {
 		end, ok := scanQuotedUntil(rest, ';')
 		if !ok {
 			return false
 		}
-		key, rawVal, found := strings.Cut(rest[:end], "=")
-		if found && strings.EqualFold(strings.Trim(key, " \t"), "rel") {
+		key, rawVal, hasEq := strings.Cut(rest[:end], "=")
+		key = strings.Trim(key, " \t")
+		if !isHTTPToken(key) {
+			return false
+		}
+		isRel := strings.EqualFold(key, "rel")
+		if !hasEq {
+			if isRel {
+				return false
+			}
+		} else {
 			val, valid := decodeLinkParamValue(rawVal)
 			if !valid {
 				return false
 			}
-			for _, token := range strings.Fields(val) {
-				if strings.EqualFold(token, "next") {
-					return true
+			if isRel && !hasFirstRel {
+				hasFirstRel = true
+				for _, token := range strings.Fields(val) {
+					if strings.EqualFold(token, "next") {
+						firstRelIsNext = true
+						break
+					}
 				}
 			}
-			return false
 		}
 		if end >= len(rest) {
 			break
 		}
 		rest = rest[end+1:]
 	}
+	return firstRelIsNext
+}
+
+func isHTTPTokenChar(c byte) bool {
+	if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+		return true
+	}
+	switch c {
+	case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+		return true
+	}
 	return false
+}
+
+func isHTTPToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !isHTTPTokenChar(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isHTTPQuotedByte(c byte) bool {
+	return c == '\t' || (c >= 0x20 && c != 0x7f)
 }
 
 func decodeLinkParamValue(raw string) (string, bool) {
@@ -373,7 +416,7 @@ func decodeLinkParamValue(raw string) (string, bool) {
 		return "", false
 	}
 	if s[0] != '"' {
-		if strings.ContainsAny(s, "\"\\") || strings.IndexFunc(s, unicode.IsSpace) >= 0 {
+		if !isHTTPToken(s) {
 			return "", false
 		}
 		return s, true
@@ -386,7 +429,7 @@ func decodeLinkParamValue(raw string) (string, bool) {
 	for i := 1; i < len(s)-1; i++ {
 		switch s[i] {
 		case '\\':
-			if i+1 >= len(s)-1 {
+			if i+1 >= len(s)-1 || !isHTTPQuotedByte(s[i+1]) {
 				return "", false
 			}
 			i++
@@ -394,6 +437,9 @@ func decodeLinkParamValue(raw string) (string, bool) {
 		case '"':
 			return "", false
 		default:
+			if !isHTTPQuotedByte(s[i]) {
+				return "", false
+			}
 			b.WriteByte(s[i])
 		}
 	}
