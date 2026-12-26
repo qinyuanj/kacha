@@ -48,6 +48,7 @@ async function flushPromises() {
   await act(async () => {
     await Promise.resolve();
     await Promise.resolve();
+    await Promise.resolve();
   });
 }
 function deferred<T>() {
@@ -107,9 +108,8 @@ describe("可选桌面壳与实时致谢", () => {
 
   it("有 ShellProvider 时首帧先显示静态名单，实时贡献者到达后按序合并，连续同来源更新保留结果", async () => {
     const pending = deferred<string[]>();
-    const port = createFakePort();
     const contributors = vi.fn(() => pending.promise);
-    port.feedback.contributors = contributors;
+    const port = createFakePort({ feedbackContributors: contributors });
     await showWithPort(port, STATIC_THANKS_MARKDOWN);
 
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬");
@@ -128,12 +128,11 @@ describe("可选桌面壳与实时致谢", () => {
     const firstLive = deferred<string[]>();
     const secondLive = deferred<string[]>();
     const emptyLive = deferred<string[]>();
-    const port = createFakePort();
     const contributors = vi.fn()
       .mockReturnValueOnce(firstLive.promise)
       .mockReturnValueOnce(secondLive.promise)
       .mockReturnValueOnce(emptyLive.promise);
-    port.feedback.contributors = contributors;
+    const port = createFakePort({ feedbackContributors: contributors });
 
     await showWithPort(port, `${changelog.THANKS_PREFIX}甲画师`);
     firstLive.resolve(["旧实时"]);
@@ -157,14 +156,12 @@ describe("可选桌面壳与实时致谢", () => {
     const firstA = deferred<string[]>();
     const secondA = deferred<string[]>();
     const pendingB = deferred<string[]>();
-    const portA = createFakePort();
     const contributorsA = vi.fn()
       .mockReturnValueOnce(firstA.promise)
       .mockReturnValueOnce(secondA.promise);
-    portA.feedback.contributors = contributorsA;
-    const portB = createFakePort();
+    const portA = createFakePort({ feedbackContributors: contributorsA });
     const contributorsB = vi.fn(() => pendingB.promise);
-    portB.feedback.contributors = contributorsB;
+    const portB = createFakePort({ feedbackContributors: contributorsB });
 
     await showWithPort(portA, STATIC_THANKS_MARKDOWN);
     firstA.resolve(["旧A实时"]);
@@ -181,16 +178,15 @@ describe("可选桌面壳与实时致谢", () => {
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬");
     expect(contributorsA).toHaveBeenCalledTimes(2);
 
-    // A 第二次请求拒绝后仍保持静态名单，旧 A 结果不会重新出现。
-    secondA.reject(new Error("offline"));
+    // 本用例只守卫来源生命周期隔离（离线失败回退由独立用例负责）：A 新周期兑现空名单后仍保持静态名单。
+    secondA.resolve([]);
     await flushPromises();
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬");
   });
 
   it("静态名单为空时默认不渲染致谢栏，实时贡献者到达后渲染", async () => {
     const pending = deferred<string[]>();
-    const port = createFakePort();
-    port.feedback.contributors = vi.fn(() => pending.promise);
+    const port = createFakePort({ feedbackContributors: () => pending.promise });
     await showWithPort(port, "");
     expect(container.querySelector(".changelog-thanks")).toBeNull();
     pending.resolve(["小画师", "新画师"]);
@@ -198,15 +194,20 @@ describe("可选桌面壳与实时致谢", () => {
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "小画师、新画师");
   });
 
-  it("实时名单请求失败时静默保留静态名单，不显示错误提示", async () => {
-    const port = createFakePort();
-    const contributors = vi.fn(async () => { throw new Error("offline"); });
-    port.feedback.contributors = contributors;
+  it("实时名单底层请求失败时静默保留静态名单，不显示错误提示", async () => {
+    const pending = deferred<string[]>();
+    const contributors = vi.fn(() => pending.promise);
+    const port = createFakePort({ feedbackContributors: contributors });
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
     await showWithPort(port, STATIC_THANKS_MARKDOWN);
-    await flushPromises();
 
     expect(contributors).toHaveBeenCalledTimes(1);
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬");
+
+    // 底层回调拒绝经 createFakePort 转为 []，与桌面端口失败契约同形；弹窗静默保留静态回退且无错误提示。
+    pending.reject(new Error("offline"));
+    await flushPromises();
+
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬");
     expect(container.querySelector(".notice-warn")).toBeNull();
     expect(consoleError).not.toHaveBeenCalled();
@@ -215,11 +216,10 @@ describe("可选桌面壳与实时致谢", () => {
   it("StrictMode 清理后的过期响应不能更新致谢 DOM", async () => {
     const first = deferred<string[]>();
     const second = deferred<string[]>();
-    const port = createFakePort();
     const contributors = vi.fn()
       .mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(second.promise);
-    port.feedback.contributors = contributors;
+    const port = createFakePort({ feedbackContributors: contributors });
     await act(async () => root.render(createElement(StrictMode, null, createElement(ShellProvider, {
       port, children: createElement(ChangelogDialog, { currentVersion, markdown: STATIC_THANKS_MARKDOWN, onClose }),
     }))));
@@ -261,22 +261,23 @@ describe("更新说明弹窗", () => {
     expect(scroll).toHaveBeenCalledWith({ block: "start" });
     expect(document.activeElement?.getAttribute("aria-label")).toBe("关闭");
   });
-  it("只展示当前及更早版本，尚未发布版本不进入弹窗", async () => {
+  it("按 currentVersion 过滤可见版本，未发布条目不呈现、版本升级后可见", async () => {
+    // 版本比较边界矩阵由 core/changelog.test.ts 独占守卫；此处仅验证弹窗将 currentVersion 接入过滤呈现。
     const controlled = [
-      "# 1.6.0",
+      "# 2.0.0",
       `## ${changelog.GROUP_TITLES[0]}`,
-      "- 未来功能",
-      "# 1.5.0",
+      "- 未来条目-FUTURE-9C1E",
+      "# 1.0.0",
       `## ${changelog.GROUP_TITLES[1]}`,
-      "- 当前说明",
-      "# 1.4.0",
-      `## ${changelog.GROUP_TITLES[2]}`,
-      "- 旧版说明",
+      "- 当前条目-CURRENT-4A2B",
     ].join("\n");
-    await show("1.5.5", controlled);
-    const headings = [...container.querySelectorAll("section.changelog-release h2")].map((h) => h.textContent);
-    expect(headings).toEqual(["1.5.0", "1.4.0"]);
-    expect(container.textContent).not.toContain("未来功能");
+    await show("1.0.0", controlled);
+    expect(container.textContent).toContain("当前条目-CURRENT-4A2B");
+    expect(container.textContent).not.toContain("未来条目-FUTURE-9C1E");
+
+    await show("2.0.0", controlled);
+    expect(container.textContent).toContain("未来条目-FUTURE-9C1E");
+    expect(container.textContent).toContain("当前条目-CURRENT-4A2B");
   });
   it("当前版本未收录时仍展示已有说明，不误标当前版本", async () => {
     await show("dev");
