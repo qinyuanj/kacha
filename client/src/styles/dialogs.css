@@ -34,6 +34,7 @@
 .board-list li:hover { background: var(--control-hover); }
 .board-list-open { flex: 1 1 140px; min-width: 0; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; color: var(--text-1); background: none; border: none; cursor: pointer; }
 .board-list-open:hover { color: var(--accent); }
+.board-list-rename-input { flex: 1 1 140px; min-width: 0; padding: 2px 6px; font-size: inherit; }
 .board-list .board-list-size { margin-left: auto; font-size: 12px; color: var(--text-2); white-space: nowrap; }
 .board-list .board-list-size.size-warn { color: var(--warning-text); background: var(--warning-soft); border-radius: var(--radius-sm); padding: 0 4px; }
 .board-list .board-list-size.size-alert { color: var(--text-on-accent); background: var(--danger-fill); border-radius: var(--radius-sm); padding: 0 4px; }
@@ -75,6 +76,16 @@
 .preview-layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .preview-outline { position: absolute; border: 2px solid var(--region-1); background: transparent; pointer-events: none; }
 .preview-rect { position: absolute; border: 1px solid var(--region-1); cursor: move; }
+.preview-rect-readonly { cursor: default; pointer-events: none; }
+.preview-rect-stashed { border-style: dashed; border-width: 2px; }
+.preview-edit-toggle { margin-left: auto; }
+.preview-target-bar { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 0 8px; border-bottom: 1px solid var(--border-subtle); }
+.preview-target-tab { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--border-1); border-radius: var(--radius-md); background: var(--surface); color: var(--text-2); font-size: 12px; cursor: pointer; }
+.preview-target-tab:hover { background: var(--control-hover); color: var(--text-1); }
+.preview-target-tab-active { border-color: var(--accent); background: var(--accent-soft); color: var(--text-1); font-weight: 600; }
+.preview-target-tab-disabled { opacity: 0.7; border-style: dashed; }
+.preview-target-badge { padding: 0 5px; border-radius: var(--radius-sm); background: var(--surface-sunken); color: var(--text-2); font-size: 11px; }
+.preview-status-bar { margin: 4px 0 6px; font-size: 12px; }
 .preview-rect-label { position: absolute; left: 0; top: 0; padding: 0 4px; font-size: 12px; color: var(--text-on-media); text-shadow: 0 0 2px var(--media-shadow); pointer-events: none; white-space: nowrap; }
 .preview-rect-selected { outline: 2px solid var(--text-on-media); }
 .preview-handle { position: absolute; width: 10px; height: 10px; background: var(--text-on-media); border: 2px solid var(--region-1); border-radius: var(--radius-xs); }

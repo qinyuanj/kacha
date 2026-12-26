@@ -3,8 +3,9 @@
 // 两套序号：用户序号（「图N」，只数用户图片连线，不受区域影响）与发送序号（叠加图紧随原图的实际发送顺序）。
 // 区域编号是槽的属性：成像（叠加图上色、画板给框上色）与发送计划各自从同一份槽读 firstRegionOf。文本部分在发送计划（sendPlan.ts）。
 import type { Board, BoardEdge, PortRef, Region, RegionRender } from "./board";
-import { isSupported, type ModelCapability } from "./capabilities";
+import { isSupported, isVideoModel, type CapabilityTable, type ModelCapability } from "./capabilities";
 import { isFlashShape } from "./gateway";
+import { availableModels, type Discovery } from "./settings";
 
 /**
  * 客户端已实现的渲染方式，按优先级取模型支持的第一个。能力表记模型事实、不记客户端实现（ADR 0004）：
@@ -25,6 +26,14 @@ export function effectiveRegionRender(model: ModelCapability | undefined): Regio
  */
 export function coordinateRegionAvailable(model: ModelCapability | undefined): boolean {
   return effectiveRegionRender(model) !== null && isFlashShape(model) && isSupported(model.region_hint.bbox_tag);
+}
+
+/** 支持图片编辑与区域指示的模型：优先已发现可用清单，其次上架清单；没有则为 null。 */
+export function regionEditModel(table: CapabilityTable, discovery?: Discovery): ModelCapability | null {
+  const canRegionEdit = (m: ModelCapability) => !isVideoModel(m) && m.workflows.image_edit.max_references > 0 && effectiveRegionRender(m) !== null;
+  const available = discovery ? availableModels(table, discovery).filter(canRegionEdit) : [];
+  if (available.length > 0) return available[0];
+  return table.models.find(canRegionEdit) ?? null;
 }
 
 /** 展开后槽位的最小形状（重新生成时由 slotsFromReferences 从 task.json 重建，没有连线对象）。 */

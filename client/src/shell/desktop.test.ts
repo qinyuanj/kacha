@@ -88,6 +88,7 @@ describe("desktopStores / desktopClipboard / createDesktopPort", () => {
     expect((await port.board.read("p")).version).toBe("v1");
     await port.board.write("p", "{}", { version: "v1", createOnly: true });
     await port.board.rename("a", "b", "v1");
+    await port.board.renameText("a", "b", "{}", "v1");
     await port.board.remove("a", "v1");
     await port.board.archive("a", "b", "v1");
     await port.board.unarchive("a", "b");

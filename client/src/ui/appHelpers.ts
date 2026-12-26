@@ -60,9 +60,9 @@ export const usageNoticeVisible = (level: SizeTier | null, dismissed: SizeTier |
 
 export const modalOpenOf = (s: {
   settingsOpen: boolean; changelogOpen: boolean; boardListOpen: boolean; confirmOpen: boolean;
-  sendTextOpen: boolean; packDialogOpen: boolean; packMenuOpen?: boolean; feedbackOpen?: boolean;
+  sendTextOpen: boolean; packDialogOpen: boolean; packMenuOpen?: boolean; tabMenuOpen?: boolean; feedbackOpen?: boolean;
 }): boolean =>
-  Boolean(s.settingsOpen || s.changelogOpen || s.boardListOpen || s.confirmOpen || s.sendTextOpen || s.packDialogOpen || s.packMenuOpen || s.feedbackOpen);
+  Boolean(s.settingsOpen || s.changelogOpen || s.boardListOpen || s.confirmOpen || s.sendTextOpen || s.packDialogOpen || s.packMenuOpen || s.tabMenuOpen || s.feedbackOpen);
 
 export const packExportDisabled = (active: { status: string } | undefined): string | null =>
   !active ? "没有打开的画板" : active.status === "ok" ? null : "画板无法打开，不能导出";

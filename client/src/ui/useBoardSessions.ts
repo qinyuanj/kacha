@@ -19,6 +19,7 @@ import {
   deleteBoardSession,
   openBoardPath,
   reloadBoardSession,
+  renameBoardAtPath,
   renameBoardSession,
   travelHistory,
   unarchiveBoardSession,
@@ -238,6 +239,11 @@ export function useSessionArchive(options: {
     async (key: string, rawTitle: string) => renameBoardSession(store, ports, flush, apply, movedTo, readOnlyPath, movingSessions.current, key, rawTitle),
     [store, flush, apply, movedTo, readOnlyPath],
   );
+  /** 画板列表原地改名（支持未打开和已打开的画板）；成功返回 null，失败返回原因。 */
+  const renameBoardAt = useCallback(
+    async (path: string, rawTitle: string) => renameBoardAtPath(store, ports, flush, apply, movedTo, readOnlyPath, movingSessions.current, path, rawTitle),
+    [store, flush, apply, movedTo, readOnlyPath],
+  );
   const dismissNotice = useCallback((key: string) => store.patch(key, (x) => ({ ...x, notice: null })), [store]);
   /** 保存失败后显式重试：改动一直在页面里，这里只是再写一次。 */
   const retrySave = useCallback(async (key: string) => {
@@ -247,7 +253,7 @@ export function useSessionArchive(options: {
   }, [flush, store]);
   /** 冲突后由用户显式重新载入本机存储的画板；本页未保存的改动随之放弃（不做自动合并）。 */
   const reload = useCallback(async (key: string) => reloadBoardSession(store, ports, userRootRef.current, movingSessions.current, key), [store]);
-  return { closeBoard, deleteBoard, archiveBoard, unarchiveBoard, copyAsNewBoard, keyOf, renameBoard, dismissNotice, retrySave, reload };
+  return { closeBoard, deleteBoard, archiveBoard, unarchiveBoard, copyAsNewBoard, keyOf, renameBoard, renameBoardAt, dismissNotice, retrySave, reload };
 }
 
 export function useBoardSessions(userRoot: string | null, envSource: EnvSource) {
@@ -285,7 +291,7 @@ export function useBoardSessions(userRoot: string | null, envSource: EnvSource) 
   });
   const { check, apply, undoBoard, redoBoard, getBoard, boardFileName } = editing;
   const { closeAll, openPath, createBoard, openImportedBoard, dropSession } = life;
-  const { closeBoard, deleteBoard, archiveBoard, unarchiveBoard, copyAsNewBoard, keyOf, renameBoard, dismissNotice, retrySave, reload } = archive;
+  const { closeBoard, deleteBoard, archiveBoard, unarchiveBoard, copyAsNewBoard, keyOf, renameBoard, renameBoardAt, dismissNotice, retrySave, reload } = archive;
   life.closeBoardRef.current = closeBoard;
 
   return {
@@ -303,6 +309,7 @@ export function useBoardSessions(userRoot: string | null, envSource: EnvSource) 
     dropSession,
     keyOf,
     renameBoard,
+    renameBoardAt,
     apply,
     check,
     undoBoard,

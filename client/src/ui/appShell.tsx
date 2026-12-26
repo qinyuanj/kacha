@@ -19,9 +19,13 @@ import type { ThemeControl } from "./useTheme";
 import type { UpdateControl } from "./useUpdate";
 
 function AppTopBar(props: {
-  sessions: Session[]; activeKey: string | null;
-  onActivate(key: string): void; onClose(key: string): void; onRename(key: string, title: string): void;
+  sessions: Session[]; activeKey: string | null; userRoot: string | null;
+  renameRequest: { key: string; nonce: number } | null;
+  onActivate(key: string): void; onClose(key: string): void; onCloseOthers(key: string): void;
+  onRename(key: string, title: string): void;
   onCreate(): void; onExportPack(key: string): void;
+  onCopy(key: string): void; onArchive(key: string): void; onUnarchive(key: string): void; onNotify(message: string): void;
+  onTabMenuOpenChange?(open: boolean): void;
   updateNotice: string | null; onOpenChangelog(): void; onCloseUpdateNotice(): void;
 }) {
   const [noticeFocused, setNoticeFocused] = useState(false);
@@ -29,7 +33,23 @@ function AppTopBar(props: {
   return (
     <>
       <div className="topbar">
-        <TabBar sessions={props.sessions} activeKey={props.activeKey} onActivate={props.onActivate} onClose={props.onClose} onRename={props.onRename} onCreate={props.onCreate} onExportPack={props.onExportPack} />
+        <TabBar
+          sessions={props.sessions}
+          activeKey={props.activeKey}
+          userRoot={props.userRoot}
+          renameRequest={props.renameRequest}
+          onActivate={props.onActivate}
+          onClose={props.onClose}
+          onCloseOthers={props.onCloseOthers}
+          onRename={props.onRename}
+          onCreate={props.onCreate}
+          onExportPack={props.onExportPack}
+          onCopy={props.onCopy}
+          onArchive={props.onArchive}
+          onUnarchive={props.onUnarchive}
+          onNotify={props.onNotify}
+          onMenuOpenChange={props.onTabMenuOpenChange}
+        />
       </div>
       {props.updateNotice && (
         <div
@@ -112,16 +132,21 @@ export function AppWorkspace({ active, userRoot, ready, onCreate, onImportPack, 
 
 export function AppShell(props: {
   view: AppView; sessions: Session[]; activeKey: string | null; userRoot: string | null; ready: boolean;
+  renameRequest?: { key: string; nonce: number } | null;
   version: string | null; updateNotice: string | null; packMenu: { x: number; y: number } | null;
   boardListOpen: boolean; manageBoards: boolean; settingsLoaded: boolean;
   runIndicator: ComponentProps<typeof RunIndicator>; updateStatus: UpdateStatusView; update: UpdateControl; theme: ThemeControl;
   onDeferUpdate(): void; tableError: string | null; settingsFileProblem: string | null; settingsOpen: boolean;
   usageNotice: { level: "warn" | "alert"; total: number; limit: number } | null;
   canvasProps: ComponentProps<typeof BoardCanvas>;
-  onActivate(key: string): void; onCloseTab(key: string): void; onRename(key: string, title: string): void;
-  onCreate(): void; onOpenList(): void; onExportPack(key: string): void; onOpenChangelog(): void;
+  onActivate(key: string): void; onCloseTab(key: string): void; onCloseOtherTabs?(key: string): void;
+  onRename(key: string, title: string): void;
+  onCreate(): void; onOpenList(): void; onExportPack(key: string): void;
+  onCopyTab?(key: string): void; onArchiveTab?(key: string): void; onUnarchiveTab?(key: string): void; onNotify?(message: string): void;
+  onTabMenuOpenChange?(open: boolean): void;
+  onOpenChangelog(): void;
   onOpenFeedback(): void; onCloseUpdateNotice(): void; onOpenListItem(path: string): void; onCloseBoardList(): void;
-  onDeleteBoard(path: string): Promise<void>; onArchiveBoard(path: string): Promise<void>;
+  onDeleteBoard(path: string): Promise<void>; onRenameBoard?(path: string, title: string): Promise<string | null>; onArchiveBoard(path: string): Promise<void>;
   onUnarchiveBoard(path: string): Promise<string | null>; onCopyBoard(path: string): Promise<string | null>;
   onExportBoard(path: string): void; onTogglePackMenu(at: { x: number; y: number }): void;
   onPackMenuPick(action: "importPack" | "exportPack"): void; onPackMenuClose(): void;
@@ -149,10 +174,29 @@ export function AppShell(props: {
 
   return (
     <div className="app">
-      <AppTopBar sessions={sessions} activeKey={activeKey} onActivate={props.onActivate} onClose={props.onCloseTab} onRename={props.onRename} onCreate={props.onCreate} onExportPack={props.onExportPack} updateNotice={props.updateNotice} onOpenChangelog={props.onOpenChangelog} onCloseUpdateNotice={props.onCloseUpdateNotice} />
+      <AppTopBar
+        sessions={sessions}
+        activeKey={activeKey}
+        userRoot={userRoot}
+        renameRequest={props.renameRequest ?? null}
+        onActivate={props.onActivate}
+        onClose={props.onCloseTab}
+        onCloseOthers={(k) => props.onCloseOtherTabs?.(k)}
+        onRename={props.onRename}
+        onCreate={props.onCreate}
+        onExportPack={props.onExportPack}
+        onCopy={(k) => props.onCopyTab?.(k)}
+        onArchive={(k) => props.onArchiveTab?.(k)}
+        onUnarchive={(k) => props.onUnarchiveTab?.(k)}
+        onNotify={(m) => props.onNotify?.(m)}
+        onTabMenuOpenChange={props.onTabMenuOpenChange}
+        updateNotice={props.updateNotice}
+        onOpenChangelog={props.onOpenChangelog}
+        onCloseUpdateNotice={props.onCloseUpdateNotice}
+      />
       <AppToolbar setToolbarSlot={props.onToolbarSlot} canvasReady={view.openState === "ok"} runIndicator={props.runIndicator} packMenuOpen={props.packMenu !== null} packMenuDisabled={!userRoot} boardListOpen={props.boardListOpen} onTogglePackMenu={props.onTogglePackMenu} onOpenList={(t) => openBoardListAt(t, false)} version={props.version} onOpenChangelog={props.onOpenChangelog} onOpenFeedback={props.onOpenFeedback} settingsLoaded={props.settingsLoaded} onOpenSettings={props.onOpenSettings} update={props.update} theme={props.theme} />
       {props.boardListOpen && userRoot && (
-        <BoardListDialog openPaths={sessions.map((s) => s.path)} manage={props.manageBoards} at={boardListAnchor} trigger={boardListTrigger.current} onOpen={props.onOpenListItem} onDelete={props.onDeleteBoard} onArchive={props.onArchiveBoard} onUnarchive={props.onUnarchiveBoard} onCopy={props.onCopyBoard} onExport={props.onExportBoard} onClose={closeBoardList} />
+        <BoardListDialog openPaths={sessions.map((s) => s.path)} manage={props.manageBoards} at={boardListAnchor} trigger={boardListTrigger.current} onOpen={props.onOpenListItem} onDelete={props.onDeleteBoard} onRename={props.onRenameBoard} onArchive={props.onArchiveBoard} onUnarchive={props.onUnarchiveBoard} onCopy={props.onCopyBoard} onExport={props.onExportBoard} onClose={closeBoardList} />
       )}
       {props.packMenu && <AppPackMenu at={props.packMenu} exportDisabledReason={view.exportDisabled} onPick={props.onPackMenuPick} onClose={props.onPackMenuClose} />}
       <AppNotices failures={view.failures} tableError={props.tableError} settingsFileProblem={props.settingsFileProblem} settingsOpen={props.settingsOpen} usageNotice={props.usageNotice} activeArchived={view.activeArchived} boardNotice={view.boardNotice} updateStatus={props.updateStatus} onDeferUpdate={props.onDeferUpdate} onDismissTableError={props.onDismissTableError} onOpenSettings={props.onOpenSettings} onManageBoards={(t) => openBoardListAt(t, true)} onDismissUsage={props.onDismissUsage} onUnarchive={props.onUnarchive} onCopyArchived={props.onCopyArchived} onDismissBoardNotice={props.onDismissBoardNotice} onReload={props.onReload} onRetrySave={props.onRetrySave} onExportPack={props.onExportFailure} onCloseMissing={props.onCloseMissing} />

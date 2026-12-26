@@ -52,6 +52,8 @@ export function desktopBoardStore(local: DesktopLocalBridge, userRoot: string): 
     write: (path, text, options?: BoardWriteOptions) =>
       localRun(async () => checked(await local.writeBoard(path, text, { version: options?.version, create_only: options?.createOnly }))),
     rename: (from, to, version) => localRun(async () => checked(await local.renameBoard(from, to, version))),
+    renameText: (from, to, text, version) =>
+      localRun(async () => checked(await local.renameBoardText(from, to, version ?? "", text))),
     remove: (path, version) => localRun(async () => checked(await local.deleteBoard(path, version))),
     archive: (from, to, version) => localRun(async () => checked(await local.archiveBoard(from, to, version))),
     unarchive: (from, to) => localRun(async () => checked(await local.unarchiveBoard(from, to))),

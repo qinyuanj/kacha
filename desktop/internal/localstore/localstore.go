@@ -445,6 +445,93 @@ func (s *Store) RenameBoard(from, to string, version string) Result {
 	return ok("")
 }
 
+func (s *Store) RenameBoardText(from, to, version, text string) Result {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if out, moving := s.movingFailure(); moving {
+		return out
+	}
+	src, err := s.Resolve(from)
+	if err != nil {
+		return fail(KindInvalid, err.Error())
+	}
+	dst, err := s.Resolve(to)
+	if err != nil {
+		return fail(KindInvalid, err.Error())
+	}
+	if s.withinArchiveDir(src) {
+		return fail(KindArchived, "归档画板只读，不能改名")
+	}
+	if s.withinArchiveDir(dst) {
+		return fail(KindInvalid, "改名目标不能在归档目录里")
+	}
+	// 同一路径只改标题正文，仍走受版本约束的写入并保留 .bak
+	if filepath.Clean(src) == filepath.Clean(dst) {
+		return s.writeBoardLocked(to, text, WriteOptions{Version: version})
+	}
+	if !s.exists(src) {
+		return fail(KindMissing, "画板不存在")
+	}
+	if version != "" {
+		if got := s.checkVersion(src, version); !got.OK {
+			return got
+		}
+	}
+	if s.exists(dst) {
+		return fail(KindAlreadyExist, "目标已存在")
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return fail(KindFailed, err.Error())
+	}
+	// 保留旧正文与旧 .bak 的原始字节，失败回滚时按原样恢复
+	hadMain := isRegularFile(src)
+	var oldMain []byte
+	if hadMain {
+		data, err := os.ReadFile(src)
+		if err != nil {
+			return fail(KindFailed, err.Error())
+		}
+		oldMain = data
+	}
+	hadBak := isRegularFile(src + ".bak")
+	var oldBak []byte
+	if hadBak {
+		bak, err := os.ReadFile(src + ".bak")
+		if err != nil {
+			return fail(KindFailed, err.Error())
+		}
+		oldBak = bak
+	}
+	// 先写新路径正文；失败时源完全未动
+	newText := []byte(text)
+	if err := writeAtomic(dst, newText); err != nil {
+		return fail(KindFailed, err.Error())
+	}
+	// 旧 .bak 跟着画板走；失败就撤掉刚写的新正文
+	if hadBak {
+		if err := os.Rename(src+".bak", dst+".bak"); err != nil {
+			_ = os.Remove(dst)
+			return fail(KindFailed, err.Error())
+		}
+	}
+	// 删除旧正文；失败则把 .bak 与新正文一并撤回
+	if hadMain {
+		if err := os.Remove(src); err != nil {
+			if hadBak {
+				if renameErr := os.Rename(dst+".bak", src+".bak"); renameErr != nil {
+					_ = writeAtomic(src+".bak", oldBak)
+				}
+			}
+			_ = os.Remove(dst)
+			if !isRegularFile(src) {
+				_ = writeAtomic(src, oldMain)
+			}
+			return fail(KindFailed, err.Error())
+		}
+	}
+	return ok(hashOf(newText))
+}
+
 func (s *Store) ArchiveBoard(from, to, version string) Result {
 	s.mu.Lock()
 	defer s.mu.Unlock()

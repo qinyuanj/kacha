@@ -43,6 +43,7 @@ export interface DesktopLocalBridge {
   listBoardNames(dir: string): Promise<string[]>;
   listBoards(): Promise<DesktopBoardListing>;
   renameBoard(from: string, to: string, version?: string): Promise<DesktopOutcome>;
+  renameBoardText(from: string, to: string, version: string, text: string): Promise<DesktopOutcome>;
   deleteBoard(path: string, version?: string): Promise<DesktopOutcome>;
   archiveBoard(from: string, to: string, version?: string): Promise<DesktopOutcome>;
   unarchiveBoard(from: string, to: string): Promise<DesktopOutcome>;

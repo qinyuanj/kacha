@@ -138,6 +138,11 @@ func (s *Service) RenameBoard(from, to string, version string) Outcome {
 	return Outcome{OK: result.OK, Kind: result.Kind, Message: result.Message, Version: result.Version}
 }
 
+func (s *Service) RenameBoardText(from, to, version, text string) Outcome {
+	result := s.store.RenameBoardText(from, to, version, text)
+	return Outcome{OK: result.OK, Kind: result.Kind, Message: result.Message, Version: result.Version}
+}
+
 func (s *Service) DeleteBoard(path string, version string) Outcome {
 	result := s.store.RemoveBoard(path, version)
 	return Outcome{OK: result.OK, Kind: result.Kind, Message: result.Message, Version: result.Version}

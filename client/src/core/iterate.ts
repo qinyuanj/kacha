@@ -5,6 +5,7 @@ import { findModel, isRetiredModel, isSupported, isVideoModel, type CapabilityTa
 import { canConnect, connect, IMAGE_PORT_PREFIX, imageEdges, nextImageTargetHandle, sourceLayerRecord, syncImagePorts, type Verdict } from "./graph";
 import { COLUMN_GAP, placeNear, PROMPT_NODE_SIZE, ROW_GAP, TASK_NODE_SIZE } from "./layout";
 import { availableSourceModels, defaultEditModel, defaultSourceTaskModel, type Discovery, type SourceState } from "./settings";
+import { effectiveRegionRender, regionEditModel } from "./region";
 import { defaultSizeSpec, type SizeSpec } from "./size";
 import { canonicalSourceModel } from "./modelSources";
 
@@ -63,44 +64,126 @@ function editSizeSpec(
   return defaultSizeSpec(model!.workflows.image_edit.size_rule, inherited?.size_spec.tier ?? null);
 }
 
-interface EditChoice {
+export interface EditChoice {
   model: ModelCapability | null;
   modelId: string;
   retired: boolean;
 }
 
-function inheritedEditChoice(
+function inheritedSourceEditChoice(
   table: CapabilityTable,
   inherited: { model: string; size_spec: SizeSpec } | null,
-  sources?: readonly SourceState[] | Readonly<Record<string, SourceState>>,
+  sources: readonly SourceState[] | Readonly<Record<string, SourceState>>,
+  requireRegion: boolean,
 ): EditChoice | null {
   if (inherited === null) return null;
-  if (isRetiredModel(inherited.model)) return { model: null, modelId: inherited.model, retired: true };
+  if (isRetiredModel(inherited.model)) {
+    return requireRegion ? null : { model: null, modelId: inherited.model, retired: true };
+  }
   const inheritedModel = findModel(table, inherited.model);
   if (!canInheritEditModel(inheritedModel)) return null;
-  if (!sources) return { model: inheritedModel, modelId: inherited.model, retired: false };
+  if (requireRegion && effectiveRegionRender(inheritedModel) === null) return null;
   // 继承被点击任务自己的来源：该来源当前不可用时明确失败，不把编辑任务改投到别的来源。
   const canonical = canonicalSourceModel(inherited.model);
   const available = availableSourceModels(table, sources).find((item) => item.id === canonical);
   return { model: available?.model ?? null, modelId: available?.id ?? "", retired: false };
 }
 
-/** 多来源回落只在当前可用来源模型里选择，优先最近选择/工具栏默认，候选 ID 始终保留完整来源前缀。 */
-function availableEditChoice(
-  board: Board,
+/** 多来源模型选择：只在当前已配置、已发现且协议兼容的来源模型里选，候选 ID 始终保留完整来源前缀。 */
+export function availableSourceEditChoice(
   table: CapabilityTable,
   sources: readonly SourceState[] | Readonly<Record<string, SourceState>>,
+  lastModel: string | null | undefined,
+  requireRegion = false,
 ): EditChoice {
-  const available = availableSourceModels(table, sources);
-  const toolbarId = defaultSourceTaskModel(table, sources, board.last_model);
+  const available = availableSourceModels(table, sources).filter(
+    (item) => canInheritEditModel(item.model) && (!requireRegion || effectiveRegionRender(item.model) !== null),
+  );
+  const toolbarId = defaultSourceTaskModel(table, sources, lastModel);
   const toolbar = available.find((item) => item.id === toolbarId);
-  const chosen = toolbar && canInheritEditModel(toolbar.model) ? toolbar : available.find((item) => canInheritEditModel(item.model));
+  const chosen = toolbar ?? available[0];
   return { model: chosen?.model ?? null, modelId: chosen?.id ?? "", retired: false };
 }
 
-function legacyEditChoice(table: CapabilityTable, discovery: Discovery, lastModel: string | null | undefined): EditChoice {
-  const model = defaultEditModel(table, discovery, lastModel);
-  return { model, modelId: model?.model_id ?? "", retired: false };
+type EditTarget = { model: string; size_spec: SizeSpec };
+
+function chooseEditModel(
+  board: Board,
+  table: CapabilityTable,
+  discovery: Discovery,
+  inherited: EditTarget | null,
+  retired: boolean,
+): ModelCapability | null {
+  if (retired) return null;
+  const inheritedModel = inherited ? findModel(table, inherited.model) : undefined;
+  return canInheritEditModel(inheritedModel) ? inheritedModel : defaultEditModel(table, discovery, board.last_model);
+}
+
+function resolveEditModel(
+  board: Board,
+  table: CapabilityTable,
+  discovery: Discovery,
+  inherited: EditTarget | null,
+  retired: boolean,
+  requireRegion: boolean,
+): ModelCapability | null {
+  const chosen = chooseEditModel(board, table, discovery, inherited, retired);
+  if (requireRegion && (retired || effectiveRegionRender(chosen ?? undefined) === null)) return regionEditModel(table, discovery);
+  return chosen;
+}
+
+function regionEditBlocker(model: ModelCapability | null, requireRegion: boolean): string | null {
+  if (!requireRegion || (model !== null && effectiveRegionRender(model) !== null)) return null;
+  return "上架清单中没有支持框选修改区域的图片模型";
+}
+
+function missingEditModelBlocker(model: ModelCapability | null, retired: boolean): string | null {
+  if (!model && !retired) return "上架清单中没有支持图片编辑的模型";
+  return null;
+}
+
+function referenceLimitBlocker(model: ModelCapability | null, sourceCount: number): string | null {
+  const limit = model?.workflows.image_edit.max_references;
+  if (limit !== undefined && sourceCount > limit) return `${model!.display_name} 最多接 ${limit} 张参考图，选中了 ${sourceCount} 张`;
+  return null;
+}
+
+function editConfigRejection(
+  model: ModelCapability | null,
+  retired: boolean,
+  requireRegion: boolean,
+  sourceCount: number,
+): string | null {
+  const regionReason = regionEditBlocker(model, requireRegion);
+  if (regionReason !== null) return regionReason;
+  const missingReason = missingEditModelBlocker(model, retired);
+  if (missingReason !== null) return missingReason;
+  return referenceLimitBlocker(model, sourceCount);
+}
+
+interface ResolvedEditConfig {
+  ok: true;
+  modelId: string;
+  model: ModelCapability | null;
+  retired: boolean;
+  size_spec: SizeSpec;
+}
+
+function resolveSourceEditConfig(
+  board: Board,
+  table: CapabilityTable,
+  sources: readonly SourceState[] | Readonly<Record<string, SourceState>>,
+  trigger: ImageSourceNode,
+  producer: TaskNode | undefined,
+  sourceCount: number,
+  requireRegion: boolean,
+): ResolvedEditConfig | Extract<Verdict, { ok: false }> {
+  const inherited = inheritedEditSpec(trigger, producer);
+  const inheritedChoice = inheritedSourceEditChoice(table, inherited, sources, requireRegion);
+  const choice = inheritedChoice ?? availableSourceEditChoice(table, sources, board.last_model, requireRegion);
+  const rejection = editConfigRejection(choice.model, choice.retired, requireRegion, sourceCount);
+  if (rejection !== null) return { ok: false, reason: rejection };
+  return { ok: true, modelId: choice.modelId, model: choice.model, retired: choice.retired, size_spec: editSizeSpec(inherited, choice.model, choice.retired) };
 }
 
 function resolveEditConfig(
@@ -110,15 +193,20 @@ function resolveEditConfig(
   trigger: ImageSourceNode,
   producer: TaskNode | undefined,
   sourceCount: number,
+  requireRegion = false,
   sources?: readonly SourceState[] | Readonly<Record<string, SourceState>>,
-): { ok: true; modelId: string; model: ModelCapability | null; retired: boolean; size_spec: SizeSpec } | Extract<Verdict, { ok: false }> {
+): ResolvedEditConfig | Extract<Verdict, { ok: false }> {
+  if (sources) return resolveSourceEditConfig(board, table, sources, trigger, producer, sourceCount, requireRegion);
   const inherited = inheritedEditSpec(trigger, producer);
-  const inheritedChoice = inheritedEditChoice(table, inherited, sources);
-  const choice = inheritedChoice ?? (sources ? availableEditChoice(board, table, sources) : legacyEditChoice(table, discovery, board.last_model));
-  if (!choice.model && !choice.retired) return { ok: false, reason: "上架清单中没有支持图片编辑的模型" };
-  const limit = choice.model?.workflows.image_edit.max_references;
-  if (limit !== undefined && sourceCount > limit) return { ok: false, reason: `${choice.model!.display_name} 最多接 ${limit} 张参考图，选中了 ${sourceCount} 张` };
-  return { ok: true, modelId: choice.modelId, model: choice.model, retired: choice.retired, size_spec: editSizeSpec(inherited, choice.model, choice.retired) };
+  const retired = !requireRegion && inherited !== null && isRetiredModel(inherited.model);
+  const model = resolveEditModel(board, table, discovery, inherited, retired, requireRegion);
+  const rejection = editConfigRejection(model, retired, requireRegion, sourceCount);
+  if (rejection !== null) return { ok: false, reason: rejection };
+  // 继承已选中的来源模型时保留画板里的完整来源标识；只有回落到工具栏默认时才取能力表裸 ID。
+  const inheritedModel = inherited ? findModel(table, inherited.model) : undefined;
+  const keepsInheritedId = retired || (model !== null && inherited !== null && model === inheritedModel);
+  const modelId = keepsInheritedId ? inherited!.model : model!.model_id;
+  return { ok: true, modelId, model, retired, size_spec: editSizeSpec(inherited, model, retired) };
 }
 
 function appendInheritedNegative(
@@ -147,6 +235,7 @@ export function continueEditing(
   ids: { taskId: string; promptId: string },
   sourceLayers: ReadonlyMap<string, number> | null = null,
   taskAt: [number, number] | null = null,
+  requireRegion = false,
   sourcesStates?: readonly SourceState[] | Readonly<Record<string, SourceState>>,
 ): Outcome {
   const sources = sourceIds.map((id) => board.nodes.find((n) => n.id === id)).filter(isImageNode);
@@ -156,7 +245,7 @@ export function continueEditing(
 
   const trigger = sources.find((n) => n.id === triggerId) ?? sources[0];
   const producer = trigger.type === "result" ? producerOf(board, trigger.id) : undefined;
-  const resolved = resolveEditConfig(board, table, discovery, trigger, producer, sources.length, sourcesStates);
+  const resolved = resolveEditConfig(board, table, discovery, trigger, producer, sources.length, requireRegion, sourcesStates);
   if (!resolved.ok) return resolved;
 
   const right = Math.max(...sources.map((n) => n.pos[0] + n.size[0]));
