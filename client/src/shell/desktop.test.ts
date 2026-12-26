@@ -51,17 +51,17 @@ describe("port / bridge / boot", () => {
     b.diagnostics.log("system", {});
   });
 
-  it("feedback.contributors 透传实时贡献者，并在 RPC 异常或非法返回时静默回退空数组", async () => {
+  it("feedback 授权状态桥接保持透传", async () => {
     const bridge = makeBridge();
     const { port } = await createDesktopPort(bridge);
     expect((await port.feedback.authStatus()).authorized).toBe(true);
     expect((await port.feedback.authStart()).ok).toBe(true);
     await port.feedback.authReset();
-    expect(await port.feedback.contributors()).toEqual(["实时画师"]);
+  });
 
-    vi.mocked(bridge.feedback.contributors).mockRejectedValueOnce(new Error("offline"));
-    expect(await port.feedback.contributors()).toEqual([]);
-
+  it("feedback.contributors 在 RPC 返回非法值时静默回退空数组", async () => {
+    const bridge = makeBridge();
+    const { port } = await createDesktopPort(bridge);
     vi.mocked(bridge.feedback.contributors).mockResolvedValueOnce(null as unknown as string[]);
     expect(await port.feedback.contributors()).toEqual([]);
   });

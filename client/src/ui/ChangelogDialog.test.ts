@@ -52,8 +52,8 @@ function deferred<T>() {
   const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
   return { promise, resolve, reject };
 }
-function press(key: string): KeyboardEvent {
-  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+function press(key: string, init: KeyboardEventInit = {}): KeyboardEvent {
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
   container.querySelector('[role="dialog"]')!.dispatchEvent(event);
   return event;
 }
@@ -61,6 +61,11 @@ function press(key: string): KeyboardEvent {
 describe("mergeThanks 致谢合并", () => {
   it("静态基线在前，实时贡献者按序追加，并忽略大小写与重复项去重", () => {
     expect(changelog.mergeThanks("叶潇彬、Bob、叶潇彬", ["bob", "小画师", "ALICE", "叶潇彬", "小画师"])).toBe("叶潇彬、Bob、小画师、ALICE");
+  });
+
+  it("静态与实时来源按同一空白归一规则去重，并保留静态展示原名", () => {
+    expect(changelog.mergeThanks("Alice  Art", ["Alice Art", "ALICE   ART"])).toBe("Alice  Art");
+    expect(changelog.mergeThanks("Alice  Art", [])).toBe("Alice  Art");
   });
 
   it("清洗换行、控制字符、零宽字符与首尾分隔符，并限制单名长度", () => {
@@ -226,12 +231,16 @@ describe("更新说明弹窗", () => {
     container.querySelector(".modal-backdrop")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
     expect(onClose).toHaveBeenCalledTimes(3);
   });
-  it("Tab在关闭按钮和内容之间循环，卸载后恢复先前焦点", async () => {
+  it("Tab依次经过关闭按钮、致谢栏和正文并循环，卸载后恢复先前焦点", async () => {
     await show();
     expect(press("Tab").defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(container.querySelector(".changelog-thanks"));
+    press("Tab");
     expect(document.activeElement).toBe(container.querySelector(".changelog-releases"));
     press("Tab");
     expect(document.activeElement).toBe(container.querySelector("button"));
+    press("Tab", { shiftKey: true });
+    expect(document.activeElement).toBe(container.querySelector(".changelog-releases"));
     expect(press("ArrowDown").defaultPrevented).toBe(false);
     await act(async () => root.render(null));
     expect(document.activeElement).toBe(previous);

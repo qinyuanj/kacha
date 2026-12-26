@@ -307,6 +307,8 @@ func (s *Service) Send(spec Spec) Outcome {
 		outcome = outcomeForError(err)
 		return outcome
 	}
+	// 建单已经成功，贡献者名单应立即失效；后续附件或回填失败不改变这次发送的结局。
+	s.invalidateContributors()
 
 	uploads := make([]Attachment, 0, len(spec.Screenshots)+1)
 	uploads = append(uploads, spec.Screenshots...)
@@ -405,9 +407,6 @@ func (s *Service) finishSend(fingerprint string, call *inflightCall, startGen ui
 	}
 	if s.inflight[fingerprint] == call {
 		delete(s.inflight, fingerprint)
-	}
-	if created != nil {
-		s.invalidateContributors()
 	}
 	close(call.done)
 	s.mu.Unlock()

@@ -49,6 +49,11 @@ function cleanThanksName(value: string): string {
   return Array.from(compact).slice(0, MAX_THANKS_NAME_RUNES).join("").replace(THANKS_EDGE_SEPARATORS, "");
 }
 
+// 展示名保留各自来源的原样，去重键统一折叠空白并忽略大小写。
+function thanksKey(name: string): string {
+  return name.replace(/\s+/gu, " ").trim().toLowerCase();
+}
+
 /** 更新弹窗的致谢合并：静态基线保留原名，联网贡献者清洗去重后按序追加；空实时名单是离线回退。 */
 export function mergeThanks(staticThanks: string | null, liveContributors: readonly string[]): string | null {
   const baseline = (staticThanks ?? "").split(THANKS_SEPARATOR)
@@ -61,7 +66,7 @@ export function mergeThanks(staticThanks: string | null, liveContributors: reado
   const seen = new Set<string>();
   const append = (name: string): void => {
     if (name === "") return;
-    const key = name.toLowerCase();
+    const key = thanksKey(name);
     if (seen.has(key)) return;
     seen.add(key);
     merged.push(name);

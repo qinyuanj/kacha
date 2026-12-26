@@ -111,8 +111,8 @@
 .video-meta-prompt { flex-direction: column; gap: 2px; }
 .video-meta-prompt dd { white-space: pre-wrap; max-height: 140px; overflow: auto; padding: 6px 8px; background: var(--surface-sunken); border: 1px solid var(--border-1); border-radius: var(--radius-sm); }
 .changelog-dialog { overflow: hidden; }
-.changelog-thanks { flex-shrink: 0; margin: 0; padding-bottom: 10px; border-bottom: 1px solid var(--border-1); color: var(--text-2); font-size: 12px; line-height: 1.6; }
-.changelog-releases { overflow-y: auto; overscroll-behavior: contain; min-height: 0; padding-right: 4px; line-height: 1.75; }
+.changelog-thanks { flex-shrink: 0; max-height: min(120px, 24vh); margin: 0; padding-bottom: 10px; overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere; border-bottom: 1px solid var(--border-1); color: var(--text-2); font-size: 12px; line-height: 1.6; }
+.changelog-releases { flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; min-height: 0; padding-right: 4px; line-height: 1.75; }
 .changelog-release { scroll-margin-top: 8px; }
 .changelog-release + .changelog-release { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--border-1); }
 .changelog-release h2 { display: flex; align-items: baseline; flex-wrap: wrap; gap: 12px; margin: 0 0 4px; font-size: 18px; letter-spacing: 0.2px; }

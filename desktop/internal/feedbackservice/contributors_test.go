@@ -163,7 +163,12 @@ func TestContributorsStopsAtTenPages(t *testing.T) {
 }
 
 func TestContributorsSharesTotalDeadlineAcrossPages(t *testing.T) {
-	deadlines := make(chan time.Time, 2)
+	type pageRequest struct {
+		page     string
+		deadline time.Time
+	}
+	var mu sync.Mutex
+	var requests []pageRequest
 	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rows := make([]issueFixture, 1)
 		if r.URL.Query().Get("page") == "1" {
@@ -184,20 +189,35 @@ func TestContributorsSharesTotalDeadlineAcrossPages(t *testing.T) {
 		if !ok {
 			return nil, fmt.Errorf("contributor page request has no context deadline")
 		}
-		deadlines <- deadline
+		mu.Lock()
+		requests = append(requests, pageRequest{page: req.URL.Query().Get("page"), deadline: deadline})
+		mu.Unlock()
 		return base.RoundTrip(req)
 	})
 	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", HTTPClient: client})
+	started := time.Now()
 	got := svc.Contributors()
 	if len(got) != 1 || got[0] != "分页用户" {
 		t.Fatalf("Contributors() = %#v, want one name across both pages", got)
 	}
-	first, second := <-deadlines, <-deadlines
+	mu.Lock()
+	observed := append([]pageRequest(nil), requests...)
+	mu.Unlock()
+	if len(observed) != 2 {
+		t.Fatalf("page requests = %d (%v), want both pages", len(observed), observed)
+	}
+	if observed[0].page != "1" || observed[1].page != "2" {
+		t.Fatalf("requested pages = %q, %q; want %q, %q", observed[0].page, observed[1].page, "1", "2")
+	}
+	first, second := observed[0].deadline, observed[1].deadline
 	if !first.Equal(second) {
 		t.Fatalf("page deadlines differ: first %v, second %v; want one shared total timeout", first, second)
 	}
-	if remaining := time.Until(first); remaining <= 0 || remaining > contributorsFetchTimeout {
-		t.Fatalf("remaining shared deadline = %v, want within (0, %v]", remaining, contributorsFetchTimeout)
+	// 5 秒是工单写明的总期限，在这里手写独立期望，不复用生产代码的常量；只留 500ms 调度余量。
+	const wantTotalTimeout = 5 * time.Second
+	elapsed := first.Sub(started)
+	if elapsed < wantTotalTimeout || elapsed > wantTotalTimeout+500*time.Millisecond {
+		t.Fatalf("first page deadline is %v after fetch started, want %v total timeout", elapsed, wantTotalTimeout)
 	}
 }
 
@@ -297,6 +317,94 @@ func TestSendSuccessInvalidatesCachedContributors(t *testing.T) {
 	}
 }
 
+func TestCreateIssueInvalidatesContributorsBeforeAttachmentFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		uploadStatus int
+		patchStatus  int
+		wantUploads  int
+		wantPatches  int
+	}{
+		{name: "upload-fails", uploadStatus: http.StatusServiceUnavailable, patchStatus: http.StatusOK, wantUploads: 1},
+		{name: "link-patch-fails", uploadStatus: http.StatusCreated, patchStatus: http.StatusServiceUnavailable, wantUploads: 1, wantPatches: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			created := false
+			listRequests, uploads, patches := 0, 0, 0
+			gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user":
+					_, _ = w.Write([]byte(`{"id":7,"login":"artist","full_name":"美术"}`))
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/org/repo/labels":
+					_, _ = w.Write([]byte(`[]`))
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/org/repo/issues":
+					mu.Lock()
+					listRequests++
+					hasNewIssue := created
+					mu.Unlock()
+					if !hasNewIssue {
+						_, _ = w.Write([]byte(`[]`))
+						return
+					}
+					_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 9, State: "open", User: &giteaUser{Login: "new-artist", FullName: "新用户-美术"}}})
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/repos/org/repo/issues":
+					mu.Lock()
+					created = true
+					mu.Unlock()
+					w.WriteHeader(http.StatusCreated)
+					_, _ = w.Write([]byte(`{"number":9,"html_url":"http://gitea/issues/9"}`))
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/repos/org/repo/issues/9/assets":
+					mu.Lock()
+					uploads++
+					mu.Unlock()
+					w.WriteHeader(tc.uploadStatus)
+					if tc.uploadStatus < 300 {
+						_, _ = w.Write([]byte(`{"browser_download_url":"http://gitea/asset/1"}`))
+					}
+				case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/repos/org/repo/issues/9":
+					mu.Lock()
+					patches++
+					mu.Unlock()
+					w.WriteHeader(tc.patchStatus)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer gitea.Close()
+
+			svc := New(Config{
+				GiteaBase: gitea.URL, OwnerRepo: "org/repo",
+				Auth: &stubAuth{token: "tok-secret"}, HTTPClient: gitea.Client(),
+			})
+			if got := svc.Contributors(); got == nil || len(got) != 0 {
+				t.Fatalf("initial Contributors() = %#v, want cached empty slice", got)
+			}
+			out := svc.Send(Spec{
+				Category: "bug", Body: "带附件的反馈",
+				Screenshots: []Attachment{{Name: "a.png", ContentType: "image/png", Data: []byte("PNG")}},
+			})
+			if out.OK || out.Kind != KindRejected {
+				t.Fatalf("Send() = %+v, want existing rejection result after issue creation", out)
+			}
+			got := svc.Contributors()
+			if len(got) != 1 || got[0] != "新用户" {
+				t.Fatalf("Contributors() after failed attachment = %#v, want new contributor immediately visible", got)
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+			if listRequests != 2 {
+				t.Fatalf("list requests = %d, want initial fetch plus one post-invalidation fetch", listRequests)
+			}
+			if uploads != tc.wantUploads || patches != tc.wantPatches {
+				t.Fatalf("uploads = %d, patches = %d; want uploads %d, patches %d", uploads, patches, tc.wantUploads, tc.wantPatches)
+			}
+		})
+	}
+}
+
 func TestSendSuccessDuringContributorsFetchInvalidatesInFlightRead(t *testing.T) {
 	var mu sync.Mutex
 	created := false
@@ -305,7 +413,6 @@ func TestSendSuccessDuringContributorsFetchInvalidatesInFlightRead(t *testing.T)
 	releaseFirstList := make(chan struct{})
 	var releaseOnce sync.Once
 	releaseFirst := func() { releaseOnce.Do(func() { close(releaseFirstList) }) }
-	defer releaseFirst()
 
 	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -341,7 +448,10 @@ func TestSendSuccessDuringContributorsFetchInvalidatesInFlightRead(t *testing.T)
 			http.NotFound(w, r)
 		}
 	}))
-	defer gitea.Close()
+	defer func() {
+		releaseFirst()
+		gitea.Close()
+	}()
 
 	svc := New(Config{
 		GiteaBase: gitea.URL, OwnerRepo: "org/repo",
@@ -360,6 +470,17 @@ func TestSendSuccessDuringContributorsFetchInvalidatesInFlightRead(t *testing.T)
 
 	newResult := make(chan []string, 1)
 	go func() { newResult <- svc.Contributors() }()
+
+	select {
+	case got := <-newResult:
+		if len(got) != 1 || got[0] != "新用户" {
+			t.Fatalf("post-Send Contributors() = %#v, want fresh contributor immediately visible", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("post-Send contributors request did not finish before the old response was released")
+	}
+
+	// 先让建单后的新读取返回新名单，再释放旧响应，确保旧响应无法抢先结束而漏检等待保护。
 	releaseFirst()
 
 	select {
@@ -370,13 +491,8 @@ func TestSendSuccessDuringContributorsFetchInvalidatesInFlightRead(t *testing.T)
 	case <-time.After(2 * time.Second):
 		t.Fatal("initial contributors request did not finish")
 	}
-	select {
-	case got := <-newResult:
-		if len(got) != 1 || got[0] != "新用户" {
-			t.Fatalf("post-Send Contributors() = %#v, want fresh contributor immediately visible", got)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("post-Send contributors request did not finish")
+	if cached := svc.Contributors(); len(cached) != 1 || cached[0] != "新用户" {
+		t.Fatalf("Contributors() after old response = %#v, want fresh cached contributor preserved", cached)
 	}
 
 	mu.Lock()
