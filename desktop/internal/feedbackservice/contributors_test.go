@@ -32,6 +32,32 @@ type issueFixture struct {
 	User        *giteaUser     `json:"user"`
 }
 
+// repeatedByteReader 以 O(1) 内存产出重复字节，供大响应流式用例构造正文与尾随空白。
+type repeatedByteReader struct {
+	value     byte
+	remaining int64
+}
+
+func (r *repeatedByteReader) Read(p []byte) (int, error) {
+	if r.remaining <= 0 {
+		return 0, io.EOF
+	}
+	n := len(p)
+	if int64(n) > r.remaining {
+		n = int(r.remaining)
+	}
+	for i := 0; i < n; i++ {
+		p[i] = r.value
+	}
+	r.remaining -= int64(n)
+	return n, nil
+}
+
+// paddedJSON 把合法 JSON 前缀流式补空格到 total 字节，不分配整页大小的切片。
+func paddedJSON(prefix []byte, total int64) io.Reader {
+	return io.MultiReader(bytes.NewReader(prefix), &repeatedByteReader{value: ' ', remaining: total - int64(len(prefix))})
+}
+
 func TestContributorsAggregatesAnonymousAuthorsAndCaches(t *testing.T) {
 	pageOne := []issueFixture{
 		{Number: 20, State: "open", User: &giteaUser{Login: "alice-art", FullName: "   "}},
@@ -158,14 +184,15 @@ func TestContributorsCacheExpiresAfterFiveMinutes(t *testing.T) {
 }
 
 func TestContributorsEnforcesResponseLimit(t *testing.T) {
-	// 单页响应上限为 4 MiB 是实现选择，这里手写独立期望，不复用生产常量。
-	const responseLimit = 4 << 20
+	// 单页响应上限为 32 MiB、跨页总读上限为 64 MiB 是实现选择，这里手写独立期望，不复用生产常量。
+	const responseLimit = 32 << 20
+	const totalLimit = 64 << 20
 	const paddedName = "上限内画师"
 	const recoveryName = "恢复正常画师"
 
 	for _, tc := range []struct {
 		name         string
-		bodySize     int
+		bodySize     int64
 		wantAccepted bool
 	}{
 		{name: "exactly-at-limit-is-accepted", bodySize: responseLimit, wantAccepted: true},
@@ -180,19 +207,20 @@ func TestContributorsEnforcesResponseLimit(t *testing.T) {
 				return body
 			}
 			prefix := fixture(paddedName)
-			// 正常 JSON 数组后只跟合法尾随空白，超过上限时前 4 MiB 本身仍是可完整解析的有姓名名单。
-			padded := append(append([]byte(nil), prefix...), bytes.Repeat([]byte(" "), tc.bodySize-len(prefix))...)
 			recovered := fixture(recoveryName)
 			var requests atomic.Int32
 			client := &http.Client{Transport: feedbackRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-				body := recovered
+				var body io.Reader
 				if requests.Add(1) == 1 {
-					body = padded
+					// 正常 JSON 数组后只跟合法尾随空白，流式补到目标字节数；不分配 32 MiB 整页切片。
+					body = paddedJSON(prefix, tc.bodySize)
+				} else {
+					body = bytes.NewReader(recovered)
 				}
 				return &http.Response{
 					StatusCode: http.StatusOK,
 					Header:     http.Header{"Content-Type": []string{"application/json"}},
-					Body:       io.NopCloser(bytes.NewReader(body)),
+					Body:       io.NopCloser(body),
 					Request:    req,
 				}, nil
 			})}
@@ -226,6 +254,208 @@ func TestContributorsEnforcesResponseLimit(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("across-pages-over-total-limit-is-rejected", func(t *testing.T) {
+		const rowsPerPage = 50
+		budgetPage := func(page int) []byte {
+			rows := make([]issueFixture, rowsPerPage)
+			for i := range rows {
+				rows[i] = issueFixture{Number: page*1000 + i, State: "open", User: &giteaUser{Login: fmt.Sprintf("budget-artist-%02d-%02d", page, i+1), FullName: fmt.Sprintf("预算第%02d页画师%02d", page, i+1)}}
+			}
+			body, err := json.Marshal(rows)
+			if err != nil {
+				t.Fatalf("marshal budget page %d: %v", page, err)
+			}
+			return body
+		}
+		thirdPage, err := json.Marshal([]issueFixture{{Number: 9001, State: "open", User: &giteaUser{Login: "third-page-artist", FullName: "第三页不应泄露"}}})
+		if err != nil {
+			t.Fatalf("marshal third page: %v", err)
+		}
+		recovered, err := json.Marshal([]issueFixture{{Number: 2, State: "open", User: &giteaUser{Login: "recovered-budget-artist", FullName: recoveryName}}})
+		if err != nil {
+			t.Fatalf("marshal recovery page: %v", err)
+		}
+		// 前两页各消耗约 32 MiB（各留 1 MiB 余量），第三页只剩 2 MiB 总预算可用。
+		const pageBudgetUsed = responseLimit - 1<<20
+		const remainingAfterFirstTwo = totalLimit - 2*pageBudgetUsed
+		firstTwoPages := [][]byte{budgetPage(1), budgetPage(2)}
+		var requests atomic.Int32
+		client := &http.Client{Transport: feedbackRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			var body io.Reader
+			requestNo := requests.Add(1)
+			switch requestNo {
+			case 1, 2:
+				body = paddedJSON(firstTwoPages[requestNo-1], pageBudgetUsed)
+			case 3:
+				// 第三页合法 JSON 前缀本身很小，但尾随空白让实际读取达到剩余总预算 +1 字节。
+				body = paddedJSON(thirdPage, remainingAfterFirstTwo+1)
+			default:
+				body = bytes.NewReader(recovered)
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(body),
+				Request:    req,
+			}, nil
+		})}
+		svc := New(Config{GiteaBase: "http://gitea.test", OwnerRepo: testOwnerRepo, HTTPClient: client})
+
+		got := svc.Contributors()
+		if got == nil || len(got) != 0 {
+			t.Fatalf("Contributors() when page 3 exceeds total %d-byte budget = %#v, want non-nil empty fallback without leaking earlier pages", totalLimit, got)
+		}
+		if requests.Load() != 3 {
+			t.Fatalf("requests before total-budget rejection = %d, want 3 (two full pages plus rejected third page)", requests.Load())
+		}
+		next := svc.Contributors()
+		if len(next) != 1 || next[0] != recoveryName {
+			t.Fatalf("Contributors() after total-budget rejection = %#v, want [%q]", next, recoveryName)
+		}
+		if requests.Load() != 4 {
+			t.Fatalf("requests after total-budget rejection and normal retry = %d, want 4 (rejected batch must not be cached)", requests.Load())
+		}
+	})
+}
+
+func TestContributorsAcceptsValidPageOverFourMiB(t *testing.T) {
+	const (
+		pageIssues = 50
+		bodyBytes  = 104 << 10 // 每条约 100 KiB 合法正文，整页约 5.1 MiB，超过旧的 4 MiB 上限。
+	)
+	readers := make([]io.Reader, 0, pageIssues*3+1)
+	readers = append(readers, strings.NewReader("["))
+	want := make([]string, 0, pageIssues)
+	for i := 1; i <= pageIssues; i++ {
+		if i > 1 {
+			readers = append(readers, strings.NewReader(","))
+		}
+		name := fmt.Sprintf("大页画师%02d", i)
+		want = append(want, name)
+		user, err := json.Marshal(&giteaUser{Login: fmt.Sprintf("big-page-artist-%02d", i), FullName: name})
+		if err != nil {
+			t.Fatalf("marshal large-page author %d: %v", i, err)
+		}
+		readers = append(readers,
+			strings.NewReader(fmt.Sprintf(`{"number":%d,"state":"open","body":"`, i)),
+			&repeatedByteReader{value: 'x', remaining: bodyBytes},
+			strings.NewReader(`","user":`+string(user)+`}`),
+		)
+	}
+	readers = append(readers, strings.NewReader("]"))
+	page := io.MultiReader(readers...)
+
+	var requests atomic.Int32
+	var servedBytes atomic.Int64
+	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != testIssuesPath {
+			http.NotFound(w, r)
+			return
+		}
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("page") != "1" {
+			// 满页后客户端会自然探测下一页；空数组结束翻页，让请求数断言只观察缓存是否命中。
+			_, _ = w.Write([]byte("[]"))
+			return
+		}
+		written, _ := io.Copy(w, page)
+		servedBytes.Store(written)
+	}))
+	defer gitea.Close()
+
+	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, HTTPClient: gitea.Client()})
+	got := svc.Contributors()
+	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("Contributors() from valid large page = %#v, want all %d distinct authors %#v", got, pageIssues, want)
+	}
+	if servedBytes.Load() <= 4<<20 {
+		t.Fatalf("large-page fixture served %d bytes, want a valid page over the old 4 MiB limit", servedBytes.Load())
+	}
+	if requests.Load() != 2 {
+		t.Fatalf("requests for valid large page = %d, want page 1 plus terminating empty page 2", requests.Load())
+	}
+	again := svc.Contributors()
+	if strings.Join(again, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("cached Contributors() from valid large page = %#v, want all %d authors", again, pageIssues)
+	}
+	if requests.Load() != 2 {
+		t.Fatalf("requests after rereading cached valid large page = %d, want 2 (cache hit must not request again)", requests.Load())
+	}
+}
+
+func TestContributorsFollowsLinkNextHintWithoutTrustingLinkURL(t *testing.T) {
+	pageOne := make([]issueFixture, 20)
+	for i := range pageOne {
+		pageOne[i] = issueFixture{Number: i + 1, State: "open", User: &giteaUser{Login: fmt.Sprintf("linked-page1-%02d", i+1), FullName: fmt.Sprintf("短页第一页画师%02d", i+1)}}
+	}
+	pageTwo := make([]issueFixture, 5)
+	for i := range pageTwo {
+		pageTwo[i] = issueFixture{Number: 100 + i, State: "open", User: &giteaUser{Login: fmt.Sprintf("linked-page2-%02d", i+1), FullName: fmt.Sprintf("短页第二页画师%02d", i+1)}}
+	}
+	want := make([]string, 0, len(pageOne)+len(pageTwo))
+	for _, row := range append(append([]issueFixture(nil), pageOne...), pageTwo...) {
+		want = append(want, row.User.FullName)
+	}
+
+	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != testIssuesPath {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("page") {
+		case "1":
+			w.Header().Set("Link", `<http://evil.invalid/hijack?a=1,2>; rel="next", <http://evil.invalid/last>; rel="last"`)
+			_ = json.NewEncoder(w).Encode(pageOne)
+		case "2":
+			w.Header().Set("Link", `<http://evil.invalid/trap?rel="next">; rel="prev", <http://evil.invalid/first>; rel="first"`)
+			_ = json.NewEncoder(w).Encode(pageTwo)
+		default:
+			w.Header().Set("Link", `<http://evil.invalid/unexpected>; rel="next"`)
+			_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 999, State: "open", User: &giteaUser{Login: "unexpected-third-page", FullName: "不应请求的第三页画师"}}})
+		}
+	}))
+	defer gitea.Close()
+
+	type requestTarget struct {
+		scheme string
+		host   string
+		path   string
+		page   string
+	}
+	var mu sync.Mutex
+	var requested []requestTarget
+	client := gitea.Client()
+	base := client.Transport
+	client.Transport = feedbackRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		mu.Lock()
+		requested = append(requested, requestTarget{scheme: req.URL.Scheme, host: req.URL.Host, path: req.URL.Path, page: req.URL.Query().Get("page")})
+		mu.Unlock()
+		return base.RoundTrip(req)
+	})
+	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, HTTPClient: client})
+
+	got := svc.Contributors()
+	if len(got) != len(want) || strings.Join(got, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("Contributors() with Link next hints = %#v, want all %d authors %#v", got, len(want), want)
+	}
+	mu.Lock()
+	observed := append([]requestTarget(nil), requested...)
+	mu.Unlock()
+	if len(observed) != 2 {
+		t.Fatalf("requests with Link next hints = %d (%+v), want exactly 2 pages", len(observed), observed)
+	}
+	wantHost := strings.TrimPrefix(gitea.URL, "http://")
+	for i, req := range observed {
+		if req.scheme != "http" || req.host != wantHost || req.path != testIssuesPath {
+			t.Fatalf("request %d went to %s://%s%s, want fixed test host http://%s%s", i+1, req.scheme, req.host, req.path, wantHost, testIssuesPath)
+		}
+		if req.page != strconv.Itoa(i+1) {
+			t.Fatalf("request %d asked page %q, want %q", i+1, req.page, strconv.Itoa(i+1))
+		}
+	}
 }
 
 func TestContributorsLiteralEmptyArrayIsCachedSuccess(t *testing.T) {
@@ -234,9 +464,13 @@ func TestContributorsLiteralEmptyArrayIsCachedSuccess(t *testing.T) {
 		requests.Add(1)
 		return &http.Response{
 			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(strings.NewReader("[]")),
-			Request:    req,
+			Header: http.Header{
+				"Content-Type": []string{"application/json"},
+				// 伪造的下一页提示不得让空页继续翻页，也不能破坏空名单的成功缓存。
+				"Link": []string{`<http://evil.invalid/next>; rel="next"`},
+			},
+			Body:    io.NopCloser(strings.NewReader("[]")),
+			Request: req,
 		}, nil
 	})}
 	svc := New(Config{GiteaBase: "http://gitea.test", OwnerRepo: testOwnerRepo, HTTPClient: client})
@@ -258,6 +492,7 @@ func TestContributorsLiteralEmptyArrayIsCachedSuccess(t *testing.T) {
 }
 
 func TestContributorsStopsAtTenPages(t *testing.T) {
+	// 每页 50 条时第 10 页恰好达到 500 条处理上限；满页场景仍在 10 次请求后停止。
 	var requests atomic.Int32
 	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
@@ -281,7 +516,73 @@ func TestContributorsStopsAtTenPages(t *testing.T) {
 		t.Fatalf("Contributors() first = %q, last = %q; want %q .. %q", got[0], got[len(got)-1], "第01页画师01", "第10页画师50")
 	}
 	if requests.Load() != 10 {
-		t.Fatalf("requests = %d, want pagination capped at 10 pages", requests.Load())
+		t.Fatalf("requests = %d, want full 50-row pages to stop after 10 pages at the 500-issue cap", requests.Load())
+	}
+}
+
+func TestContributorsStopsAtMaxPagesForShortLinkedPages(t *testing.T) {
+	const wantMaxPages = 25
+	var requests atomic.Int32
+	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != testIssuesPath {
+			http.NotFound(w, r)
+			return
+		}
+		requests.Add(1)
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Link", `<http://evil.invalid/next>; rel="next"`)
+		row := issueFixture{Number: page, State: "open", User: &giteaUser{Login: fmt.Sprintf("short-linked-%02d", page), FullName: fmt.Sprintf("短页链式画师%02d", page)}}
+		_ = json.NewEncoder(w).Encode([]issueFixture{row})
+	}))
+	defer gitea.Close()
+
+	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, HTTPClient: gitea.Client()})
+	got := svc.Contributors()
+	if len(got) != wantMaxPages {
+		t.Fatalf("Contributors() from 1-row linked pages returned %d names, want %d pages", len(got), wantMaxPages)
+	}
+	if got[0] != "短页链式画师01" || got[len(got)-1] != "短页链式画师25" {
+		t.Fatalf("Contributors() first = %q, last = %q; want %q .. %q", got[0], got[len(got)-1], "短页链式画师01", "短页链式画师25")
+	}
+	if requests.Load() != wantMaxPages {
+		t.Fatalf("requests = %d, want pagination strictly capped at %d linked pages even when every page is short", requests.Load(), wantMaxPages)
+	}
+}
+
+func TestContributorsCapsIssuesWhenServerReturnsOversizedPages(t *testing.T) {
+	const (
+		rowsPerPage = 60
+		wantIssues  = 500
+		wantPages   = 9
+	)
+	var requests atomic.Int32
+	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != testIssuesPath {
+			http.NotFound(w, r)
+			return
+		}
+		requests.Add(1)
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		rows := make([]issueFixture, rowsPerPage)
+		for i := range rows {
+			rows[i] = issueFixture{Number: page*1000 + i, State: "open", User: &giteaUser{Login: fmt.Sprintf("oversized-page-%02d-%02d", page, i+1), FullName: fmt.Sprintf("超页第%02d页画师%02d", page, i+1)}}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(rows)
+	}))
+	defer gitea.Close()
+
+	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, HTTPClient: gitea.Client()})
+	got := svc.Contributors()
+	if len(got) != wantIssues {
+		t.Fatalf("Contributors() when server ignores limit=50 and returns %d rows per page = %d names, want exactly %d", rowsPerPage, len(got), wantIssues)
+	}
+	if got[0] != "超页第01页画师01" || got[len(got)-1] != "超页第09页画师20" {
+		t.Fatalf("Contributors() first = %q, last = %q; want %q .. %q", got[0], got[len(got)-1], "超页第01页画师01", "超页第09页画师20")
+	}
+	if requests.Load() != wantPages {
+		t.Fatalf("requests = %d, want %d pages to reach the strict %d-issue cap", requests.Load(), wantPages, wantIssues)
 	}
 }
 
@@ -841,6 +1142,32 @@ func TestContributorsFailuresReturnNonNilEmptySlice(t *testing.T) {
 		}
 		if requests.Load() != 2 {
 			t.Fatalf("requests after malformed JSON = %d, want failed parse not cached and a second request", requests.Load())
+		}
+	})
+
+	t.Run("trailing-garbage-after-array", func(t *testing.T) {
+		var requests atomic.Int32
+		gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if requests.Add(1) == 1 {
+				// 数组本身合法且有姓名，但后面的第二段 JSON 必须让整页解码失败，不能接纳已读到的前缀。
+				_, _ = w.Write([]byte(`[{"number":1,"state":"open","user":{"login":"garbage-artist","full_name":"不应显示"}}]{}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 2, State: "open", User: &giteaUser{Login: "recovered-artist", FullName: "恢复用户"}}})
+		}))
+		defer gitea.Close()
+		svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, HTTPClient: gitea.Client()})
+		got := svc.Contributors()
+		if got == nil || len(got) != 0 {
+			t.Fatalf("Contributors() on valid array followed by trailing garbage = %#v, want non-nil empty slice", got)
+		}
+		recovered := svc.Contributors()
+		if len(recovered) != 1 || recovered[0] != "恢复用户" {
+			t.Fatalf("Contributors() after trailing garbage = %#v, want retry to return %#v", recovered, []string{"恢复用户"})
+		}
+		if requests.Load() != 2 {
+			t.Fatalf("requests after trailing garbage = %d, want failed parse not cached and a second request", requests.Load())
 		}
 	})
 
