@@ -21,11 +21,26 @@
 .reference-guide-help { color: var(--muted); margin-bottom: 5px; }
 .reference-guide-thumbs { display: flex; flex-wrap: wrap; gap: 6px; }
 .reference-guide-thumb { position: relative; display: inline-flex; flex-direction: column; align-items: center; gap: 2px; border: 0; background: transparent; padding: 0; cursor: pointer; }
-.reference-guide-thumb img { width: 42px; height: 42px; object-fit: cover; border: 1px solid var(--border); border-radius: 5px; display: block; }
-.reference-guide-thumb:hover img { border-color: var(--accent-strong); }
+.reference-guide-thumb-box { width: 42px; height: 42px; display: flex; align-items: center; justify-content: center; overflow: hidden; border: 1px solid var(--border); border-radius: 5px; background: var(--surface-sunken); }
+.reference-guide-thumb-stage { position: relative; display: inline-flex; max-width: 100%; max-height: 100%; line-height: 0; }
+.reference-guide-thumb-stage img { display: block; max-width: 40px; max-height: 40px; width: auto; height: auto; }
+.reference-guide-thumb:hover .reference-guide-thumb-box { border-color: var(--accent-strong); }
 .reference-guide-rect { position: absolute; box-sizing: border-box; border: 1px solid var(--guide-outline); background: var(--guide-fill); pointer-events: none; }
+.reference-guide-rect-active { border-width: 2px; box-shadow: 0 0 0 1px var(--text-on-media); }
 .reference-guide-port { color: var(--muted); }
+.reference-guide-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.reference-guide-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border: 1px solid var(--border-1); border-radius: 999px; background: var(--surface); color: var(--text-1); font-size: 11px; line-height: 16px; cursor: pointer; }
+.reference-guide-chip:hover { border-color: var(--accent); background: var(--accent-soft); }
+.reference-guide-chip-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.reference-guide-chips-pulse .reference-guide-chip { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.reference-guide-unmentioned { margin-top: 4px; font-size: 11px; color: var(--warning-text); }
 .node.node-image { width: 100%; height: 100%; padding: 0; overflow: visible; }
+.image-node-toolbar { position: absolute; left: 50%; bottom: calc(100% + 12px); transform: translateX(-50%); z-index: 6; display: inline-flex; align-items: center; gap: 4px; padding: 4px; border: 1px solid var(--border-1); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: var(--shadow-popover); white-space: nowrap; }
+.image-node-action { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 8px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--text-1); font-size: 12px; cursor: pointer; }
+.image-node-action:hover { background: var(--control-hover); border-color: var(--border-1); }
+.image-region-marks { position: absolute; top: 4px; right: 4px; display: inline-flex; align-items: center; gap: 3px; padding: 2px 6px; border-radius: 999px; background: var(--surface-raised); border: 1px solid var(--border-1); pointer-events: none; font-size: 10px; color: var(--text-1); }
+.image-region-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.image-region-count { font-variant-numeric: tabular-nums; font-weight: 600; }
 .node-image > .thumb { width: 100%; height: 100%; max-height: none; border-radius: 7px; }
 .node-image > .thumb-missing { height: auto; }
 .node.node-image.node-warn { border: 2px solid var(--danger); background: var(--surface); }
@@ -99,7 +114,8 @@ body[data-port-drag="ok"] * { cursor: grabbing !important; }
 .react-flow__edge.selected .react-flow__edge-path { stroke-width: 4.5; }
 .edge-midpoint { position: absolute; display: flex; gap: 4px; align-items: center; pointer-events: all; }
 .canvas.connecting .edge-midpoint { opacity: 0.35; }
-.edge-badge { padding: 1px 6px; border-radius: 2px; background: var(--surface); border: 1.5px solid var(--port-image); font-size: 11px; }
+.edge-badge { padding: 2px 8px; border-radius: 999px; background: var(--surface); border: 1.5px solid var(--port-image); color: var(--text-1); font-size: 11px; line-height: 16px; cursor: pointer; }
+.edge-badge:hover { background: var(--accent-soft); border-color: var(--accent); }
 .edge-cut { width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 1px solid var(--danger); background: var(--surface); color: var(--danger-inline-text); line-height: 18px; cursor: pointer; }
 .status { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; padding: 0 6px; border-radius: 10px; font-size: 11px; font-weight: normal; }
 .status-queued { background: var(--control-active); color: var(--text-2); }
@@ -124,6 +140,12 @@ body[data-port-drag="ok"] * { cursor: grabbing !important; }
 .port-thumb { position: relative; flex-shrink: 0; width: 28px; height: 28px; padding: 0; border: none; background: none; line-height: 0; cursor: pointer; }
 .port-region { position: relative; flex-shrink: 0; color: var(--accent); }
 .port-region[aria-disabled="true"] { color: var(--text-3); cursor: default; }
+.port-region-pill { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 8px; border: 1px solid var(--border-1); border-radius: 999px; background: var(--surface); color: var(--text-1); font-size: 11px; line-height: 1; white-space: nowrap; cursor: pointer; }
+.port-region-pill:hover:not([aria-disabled="true"]) { border-color: var(--accent); background: var(--accent-soft); }
+.port-region-unsupported { border-style: dashed; color: var(--text-2); background: var(--surface-sunken); }
+.port-region-locked { color: var(--text-3); background: var(--surface-sunken); }
+.port-region-dots { display: inline-flex; align-items: center; gap: 2px; }
+.port-region-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
 .port-region-count { position: absolute; top: -4px; right: -2px; min-width: 12px; padding: 0 3px; border-radius: 6px; background: var(--accent-fill); color: var(--text-on-accent); font-size: 9px; line-height: 12px; text-align: center; }
 .port-thumb img { width: 100%; height: 100%; object-fit: contain; background: repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0 / 8px 8px; border: 1px solid var(--border); border-radius: 4px; }
 .port-thumb-rect { position: absolute; background: var(--region-1-half); border: 1px solid var(--region-1); pointer-events: none; }

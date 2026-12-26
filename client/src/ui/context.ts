@@ -2,7 +2,7 @@ import { createContext, useEffect, useMemo, useState } from "react";
 import type { Board, PortRef, VideoInputMode } from "../core/board";
 import type { CapabilityTable, ModelCapability } from "../core/capabilities";
 import type { BoardAction, MenuTarget } from "../core/contextMenu";
-import type { BoardChange } from "../core/edit";
+import type { BoardChange, EditResult } from "../core/edit";
 import type { NodeImage } from "../core/graph";
 import type { NodeRunState } from "../core/runner";
 import { createInterruptedLog, interruptedCandidates, storedStatuses } from "../core/submission";
@@ -17,7 +17,7 @@ export interface BoardActions {
   userRoot: string;
   availableModels: ModelCapability[];
   concurrency: number;
-  apply: (change: BoardChange) => void;
+  apply: (change: BoardChange) => EditResult | null;
   switchModel: (taskId: string, model: string) => void;
   switchVideoMode: (taskId: string, mode: VideoInputMode) => void;
   continueEditing: (nodeId: string, sourceLayer?: number | null, at?: { x: number; y: number }) => void;
@@ -26,6 +26,10 @@ export interface BoardActions {
   relocate: (nodeId: string, mode: "pick" | "search") => void;
   previewNode: (nodeId: string) => void;
   editRegion: (taskId: string, ref: { from: PortRef; to: PortRef }) => void;
+  /** 图片节点入口：按 7 种前置状态直达框选 / 自动建任务连线 / 给出原因。 */
+  startRegionEdit: (nodeId: string) => void;
+  /** 预览弹窗保存区域后触发，驱动关联提示词的「区域N」芯片脉冲提示。 */
+  onRegionSaved?: (taskId: string) => void;
   perform: (action: BoardAction, target: MenuTarget, at?: { x: number; y: number }) => void;
   setPromptDraft: (promptId: string, text: string | null) => void;
   takePromptFocus: (promptId: string) => boolean;

@@ -62,6 +62,7 @@ export interface FlowHandlerDeps {
   nav: FlowNav;
   setMeasured: Dispatch<SetStateAction<Record<string, { width?: number; height?: number }>>>;
   setSelectedNodes: Dispatch<SetStateAction<ReadonlySet<string>>>;
+  onResizingChange?: (resizing: boolean) => void;
   performDragCreate: MutableRefObject<(action: BoardAction, from: DragFrom, at: { x: number; y: number }) => void>;
   screenToFlowPosition: (client: { x: number; y: number }) => { x: number; y: number };
   setCenter: (x: number, y: number, options: { zoom: number; duration: number }) => Promise<boolean>;
@@ -125,8 +126,14 @@ function nodesChangeAction(deps: FlowHandlerDeps): (changes: NodeChange[]) => vo
     const facts = nodeChangeFacts(changes);
     deps.nav.selectNodes(facts.selects);
     if (facts.measured.size) mergeMeasured(deps, facts.measured);
-    if (facts.resizeEnded) deps.refs.resizeId = 0;
-    if (facts.resized.size) applyResize(deps, facts);
+    if (facts.resizeEnded) {
+      deps.refs.resizeId = 0;
+      deps.onResizingChange?.(false);
+    }
+    if (facts.resized.size) {
+      deps.onResizingChange?.(true);
+      applyResize(deps, facts);
+    }
     if (facts.moves.size) applyMove(deps, facts.moves);
   };
 }

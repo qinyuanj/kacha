@@ -123,7 +123,10 @@ const toggleSettingsCommand: CommandFactory = (deps) => onNode(deps, (d, id) => 
 const deleteCommand: CommandFactory = (deps) => onSelection(deps, (d, ids) => void d.flow.deleteElements({ nodes: ids.map((id) => ({ id })) }));
 
 const disconnectCommand: CommandFactory = (deps) => onEdge(deps, (d, edge) => void d.flow.deleteElements({ edges: [{ id: edgeIdOf(edge) }] }));
-const editRegionCommand: CommandFactory = (deps) => onEdge(deps, (d, edge) => d.actions.editRegion(edge.to[0], { from: edge.from, to: edge.to }));
+const editRegionCommand: CommandFactory = (deps) => (target) => {
+  if (target.kind === "edge") deps.actions.editRegion(target.edge.to[0], { from: target.edge.from, to: target.edge.to });
+  else if (target.kind === "node") deps.actions.startRegionEdit(target.nodeId);
+};
 
 /**
  * 按 action 执行：与工具栏 / 节点按钮同一套逻辑（删除、断开走 React Flow 删除流程，规则同 Delete 键）。

@@ -82,6 +82,7 @@ export interface BoardStore {
   read(path: string): Promise<BoardTexts>;
   write(path: string, text: string, options?: BoardWriteOptions): Promise<void>;
   rename(from: string, to: string, version?: string): Promise<void>;
+  renameText(from: string, to: string, text: string, version?: string): Promise<void>;
   remove(path: string, version?: string): Promise<void>;
   archive(from: string, to: string, version?: string): Promise<void>;
   unarchive(from: string, to: string): Promise<void>;

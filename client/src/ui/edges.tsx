@@ -2,7 +2,9 @@
 import { BaseEdge, EdgeLabelRenderer, getBezierPath, useReactFlow, type EdgeProps, type EdgeTypes } from "@xyflow/react";
 import { memo } from "react";
 import type { HoverInfo } from "../core/hoverInfo";
-import { HoverSpan } from "./hoverInfo";
+import type { PortRef } from "../core/board";
+import { useBoardActions } from "./context";
+import { HoverButton } from "./hoverInfo";
 import { CloseIcon } from "./icons";
 
 const BoardEdgeView = memo(function BoardEdgeView({
@@ -22,8 +24,10 @@ const BoardEdgeView = memo(function BoardEdgeView({
   data,
 }: EdgeProps) {
   const flow = useReactFlow();
+  const { editRegion } = useBoardActions();
   const [path, labelX, labelY] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
   const showCut = selected && deletable !== false;
+  const edgeRef = data?.edgeRef as { from: PortRef; to: PortRef } | undefined;
   return (
     <>
       <BaseEdge id={id} path={path} style={style} markerEnd={markerEnd} interactionWidth={interactionWidth} />
@@ -31,9 +35,19 @@ const BoardEdgeView = memo(function BoardEdgeView({
         <EdgeLabelRenderer>
           <div className="edge-midpoint nodrag nopan" style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}>
             {label && (
-              <HoverSpan className="edge-badge" info={(data?.hover as HoverInfo | undefined) ?? null}>
+              <HoverButton
+                type="button"
+                className="edge-badge nodrag nopan"
+                aria-label={`编辑连线区域（${String(label)}）`}
+                info={(data?.hover as HoverInfo | undefined) ?? null}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (edgeRef) editRegion(edgeRef.to[0], edgeRef);
+                }}
+              >
                 {label}
-              </HoverSpan>
+              </HoverButton>
             )}
             {showCut && (
               <button className="edge-cut" aria-label="断开连线" onClick={() => void flow.deleteElements({ edges: [{ id }] })}>

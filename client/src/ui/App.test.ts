@@ -351,4 +351,59 @@ describe("App 工作台集成", () => {
       unregister();
     }
   });
+
+  it("F2 快捷键触发当前标签原地重命名；修饰键、弹窗打开或归档画板时按契约拦截", async () => {
+    const activePath = "/~/画板/主画板.ugcboard.json";
+    const archPath = "/~/画板/归档/旧档.ugcboard.json";
+    const port = createFakePort({
+      boards: [
+        { path: activePath, main: serializeBoard(newBoard("主画板")), version: "v1" },
+        { path: archPath, main: serializeBoard(newBoard("旧档")), version: "v1" },
+      ],
+    });
+    port.meta.readUiState = async () => JSON.stringify({ open_boards: [activePath, archPath], active_board: activePath });
+    port.board.list = async () => listing([
+      { name: "主画板.ugcboard.json", path: activePath, archived: false, bytes: 10 },
+      { name: "旧档.ugcboard.json", path: archPath, archived: true, bytes: 10 },
+    ]);
+
+    await renderApp(port);
+    expect(container.textContent).toContain("主画板");
+
+    // 非 F2 与带修饰键不触发重命名
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", ctrlKey: true, bubbles: true }));
+    });
+    expect(container.querySelector(".tab input")).toBeNull();
+
+    // 打开弹窗时 F2 被屏蔽
+    await act(async () => (container.querySelector('button[aria-label="高级设置"]') as HTMLButtonElement).click());
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true })); });
+    expect(container.querySelector(".tab input")).toBeNull();
+    await act(async () => (container.querySelector('.settings-dialog button[aria-label="关闭"]') as HTMLButtonElement).click());
+
+    // 正常 F2 进入当前标签原地重命名，Escape 退出
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true })); });
+    expect(container.querySelector(".tab input")).not.toBeNull();
+    await act(async () => {
+      container.querySelector(".tab input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(container.querySelector(".tab input")).toBeNull();
+
+    // 切到归档标签后按 F2：不进入输入框并提示只读
+    const archTab = [...container.querySelectorAll<HTMLElement>(".tab")].find((t) => t.textContent?.includes("旧档"))!;
+    await act(async () => archTab.click());
+    // 按键前不应已有 toast（只读横幅本身不是按键后的新提示）
+    expect(container.querySelector(".toast")).toBeNull();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true })); });
+    expect(container.querySelector(".tab input")).toBeNull();
+    expect(container.querySelector(".toast")?.textContent).toContain("只读");
+
+    // 打开标签右键菜单期间画布进入 modalOpen 守卫，关闭后恢复
+    await act(async () => { archTab.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 10, clientY: 10 })); });
+    expect(canvas.props?.modalOpen).toBe(true);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(canvas.props?.modalOpen).toBe(false);
+  });
 });

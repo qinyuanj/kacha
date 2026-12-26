@@ -18,6 +18,7 @@ export function makeBridge(overrides: Partial<DesktopBridge> = {}): DesktopBridg
     listBoardNames: vi.fn(async () => ["a.ugcboard.json"]),
     listBoards: vi.fn(async () => ({ boards: [{ name: "a.ugcboard.json", path: "画板/a.ugcboard.json", archived: false, bytes: 10 }], slots: { used: 1, total: 20 }, size_lines: { warn: 1, alert: 2 } })),
     renameBoard: vi.fn(async () => OK),
+    renameBoardText: vi.fn(async () => OK),
     deleteBoard: vi.fn(async () => OK),
     archiveBoard: vi.fn(async () => OK),
     unarchiveBoard: vi.fn(async () => OK),

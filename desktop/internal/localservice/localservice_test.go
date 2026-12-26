@@ -337,3 +337,48 @@ func TestLocalServicePickVideo(t *testing.T) {
 		t.Fatalf("PickVideo moving = %+v, %v", o, err)
 	}
 }
+
+func TestLocalServiceRenameBoardText(t *testing.T) {
+	root := t.TempDir()
+	svc := New(localstore.New(root))
+
+	firstBody := `{"format_version":2,"title":"旧名","nodes":[],"edges":[]}`
+	created := svc.CreateBoard("旧名", firstBody)
+	if !created.OK || created.Path == "" || created.Version == "" {
+		t.Fatalf("CreateBoard = %+v", created)
+	}
+	updatedBody := `{"format_version":2,"title":"旧名-v2","nodes":[],"edges":[]}`
+	updated := svc.WriteBoard(created.Path, updatedBody, BoardWriteOptions{Version: created.Version})
+	if !updated.OK {
+		t.Fatalf("WriteBoard = %+v", updated)
+	}
+	newBody := `{"format_version":2,"title":"新名","nodes":[],"edges":[]}`
+	dst := filepath.Join(svc.BoardsDir(), "新名.ugcboard.json")
+	sum := sha256.Sum256([]byte(newBody))
+	wantVersion := hex.EncodeToString(sum[:])
+
+	// 冲突：旧版本返回 KindConflict，原路径、正文与 .bak 不变，目标未创建
+	if o := svc.RenameBoardText(created.Path, dst, created.Version, newBody); o.OK || o.Kind != localstore.KindConflict {
+		t.Fatalf("stale RenameBoardText = %+v", o)
+	}
+	if _, err := os.Stat(dst); !os.IsNotExist(err) {
+		t.Fatalf("stale rename created target: err=%v", err)
+	}
+	before, err := svc.ReadBoard(created.Path)
+	if err != nil || before.Main == nil || *before.Main != updatedBody || before.Bak == nil || *before.Bak != firstBody || before.Version == nil || *before.Version != updated.Version {
+		t.Fatalf("ReadBoard after stale = %+v, err=%v", before, err)
+	}
+
+	// 成功：改名与改标题一次提交，版本为新正文哈希，.bak 跟随
+	renamed := svc.RenameBoardText(created.Path, dst, updated.Version, newBody)
+	if !renamed.OK || renamed.Version != wantVersion {
+		t.Fatalf("RenameBoardText = %+v, want version %s", renamed, wantVersion)
+	}
+	if _, err := os.Stat(created.Path); !os.IsNotExist(err) {
+		t.Fatalf("old path still exists: err=%v", err)
+	}
+	after, err := svc.ReadBoard(dst)
+	if err != nil || after.Main == nil || *after.Main != newBody || after.Bak == nil || *after.Bak != firstBody || after.Version == nil || *after.Version != renamed.Version {
+		t.Fatalf("ReadBoard after rename = %+v, err=%v", after, err)
+	}
+}

@@ -24,6 +24,7 @@ interface Options {
   modalOpen?: boolean;
   apply: (change: BoardChange) => EditResult | null;
   isEditableTarget: (target: EventTarget | null) => boolean;
+  onStartRegionEdit?: (nodeId: string) => void;
 }
 
 const NONE: { nodes: Ids; edges: Ids } = { nodes: new Set(), edges: new Set() };
@@ -40,6 +41,7 @@ const ZOOM_ACTIONS: Record<"fitView" | "actualSize" | "zoomIn" | "zoomOut", (flo
 interface KeyCommandDeps {
   flow: Flow;
   apply: (change: BoardChange) => EditResult | null;
+  onStartRegionEdit?: (nodeId: string) => void;
   selected: readonly string[];
   setNodes: Dispatch<SetStateAction<Ids>>;
   setEdges: Dispatch<SetStateAction<Ids>>;
@@ -49,6 +51,10 @@ function runKeyCommand(cmd: NonNullable<CanvasKeyCommand>, e: KeyboardEvent, dep
   if (cmd.kind !== "clearSelection") e.preventDefault();
   if (cmd.kind === "nudge") {
     deps.apply({ kind: "nudge", ids: cmd.ids, delta: cmd.delta });
+    return;
+  }
+  if (cmd.kind === "editRegion") {
+    deps.onStartRegionEdit?.(cmd.id);
     return;
   }
   if (cmd.kind === "duplicate") {
@@ -84,7 +90,7 @@ function isKeyBlocked(
   return isEditableTarget(target) || blocked || !el?.isConnected;
 }
 
-export function useCanvasInteraction({ wrapper, boardRef, selection, dialogOpen, modalOpen = false, apply, isEditableTarget }: Options) {
+export function useCanvasInteraction({ wrapper, boardRef, selection, dialogOpen, modalOpen = false, apply, isEditableTarget, onStartRegionEdit }: Options) {
   const flow = useReactFlow();
   const store = useStoreApi();
 
@@ -157,11 +163,11 @@ export function useCanvasInteraction({ wrapper, boardRef, selection, dialogOpen,
       const ctx: KeyContext = { selected: [...selection.nodes.current], connectionInProgress: store.getState().connection.inProgress };
       const cmd = canvasKeyCommand(e, ctx);
       if (!cmd) return;
-      runKeyCommand(cmd, e, { flow, apply, selected: ctx.selected, setNodes: selection.setNodes, setEdges: selection.setEdges });
+      runKeyCommand(cmd, e, { flow, apply, onStartRegionEdit, selected: ctx.selected, setNodes: selection.setNodes, setEdges: selection.setEdges });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [wrapper, flow, store, selection, dialogOpen, modalOpen, apply, isEditableTarget]);
+  }, [wrapper, flow, store, selection, dialogOpen, modalOpen, apply, isEditableTarget, onStartRegionEdit]);
 
   return { flowProps: canvasFlowProps, selectNodes, selectEdges, startDrag, stopDrag, onPointerDownCapture, onPointerUpCapture };
 }

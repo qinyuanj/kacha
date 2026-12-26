@@ -5,6 +5,7 @@ import { findModel, type CapabilityTable } from "./capabilities";
 import { imagePortIndex } from "./graph";
 import { countLabel } from "./history";
 import { effectiveRegionRender } from "./region";
+import { regionEntryHidden } from "./regionEntry";
 import { addAsReferenceTarget, LOCKED_HINT, regenerateBlocker, variantBlocker } from "./iterate";
 
 export type MenuTarget = { kind: "pane" } | { kind: "node"; nodeId: string } | { kind: "edge"; edge: BoardEdge };
@@ -53,6 +54,8 @@ export interface MenuFacts {
   locked: ReadonlySet<string>;
   /** 设置已原地展开的任务节点（不存盘）。 */
   expanded: ReadonlySet<string>;
+  /** 缺图节点 id 集合：与浮条 / 快捷键共用缺图判断，隐藏区域入口。 */
+  missing?: ReadonlySet<string>;
   undoLabel: string | null;
   redoLabel: string | null;
 }
@@ -96,9 +99,15 @@ function nodeMenuItems(nodeId: string, facts: MenuFacts): MenuItem[] {
   const { board, selected, locked } = facts;
   const node = board.nodes.find((n) => n.id === nodeId);
   if (selected.size > 1 && selected.has(nodeId)) return selectionMenuItems(node, facts);
+  const regionItems = regionEntryHidden(node, { missing: facts.missing?.has(nodeId) }) ? [] : [item("editRegion", "框选修改区域…")];
   switch (node?.type) {
     case "reference":
-      return grouped([item("copy", "复制")], [item("preview", "放大预览"), item("saveAs", "另存为…")], [item("delete", "删除")]);
+      return grouped(
+        [...regionItems, item("continueEditing", "以此继续编辑")],
+        [item("copy", "复制")],
+        [item("preview", "放大预览"), item("saveAs", "另存为…")],
+        [item("delete", "删除")],
+      );
     case "result":
       if (isVideoResult(node)) {
         return grouped(
@@ -108,6 +117,7 @@ function nodeMenuItems(nodeId: string, facts: MenuFacts): MenuItem[] {
         );
       }
       return grouped(
+        [...regionItems, item("continueEditing", "以此继续编辑")],
         [item("copy", "复制"), ...generateVariantIfApplicable(board, node.id, locked)],
         [item("preview", "放大预览"), item("saveAs", "另存为…")],
         [item("delete", "删除")],
@@ -144,7 +154,8 @@ function edgeMenuItems(edge: BoardEdge, facts: MenuFacts): MenuItem[] {
   if (edge.system) return [];
   const reason = facts.locked.has(edge.to[0]) ? LOCKED_HINT : null;
   const task = facts.board.nodes.find((n) => n.id === edge.to[0]);
-  const regionable = imagePortIndex(edge.to[1]) !== null && task?.type === "task" && effectiveRegionRender(findModel(facts.table, task.model)) !== null;
+  const missingSource = Boolean(facts.missing?.has(edge.from[0]));
+  const regionable = !missingSource && imagePortIndex(edge.to[1]) !== null && task?.type === "task" && effectiveRegionRender(findModel(facts.table, task.model)) !== null;
   return grouped(regionable ? [item("editRegion", "框选修改区域", reason)] : [], [item("disconnect", "断开", reason)]);
 }
 

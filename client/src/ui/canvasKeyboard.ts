@@ -46,6 +46,7 @@ export interface KeyInput { key: string; ctrlKey: boolean; metaKey: boolean; alt
 export interface KeyContext { selected: readonly string[]; connectionInProgress: boolean }
 export type CanvasKeyCommand =
   | { kind: "nudge"; ids: string[]; delta: [number, number] }
+  | { kind: "editRegion"; id: string }
   | { kind: "fitView" } | { kind: "actualSize" } | { kind: "zoomIn" } | { kind: "zoomOut" } | { kind: "duplicate" } | { kind: "clearSelection" }
   | null;
 
@@ -58,6 +59,10 @@ const arrowNudge = (e: KeyInput, ctx: KeyContext, mod: boolean): CanvasKeyComman
 };
 const escClear = (e: KeyInput, ctx: KeyContext): CanvasKeyCommand =>
   e.key === "Escape" && !ctx.connectionInProgress ? { kind: "clearSelection" } : null;
+const regionShortcut = (e: KeyInput, ctx: KeyContext): CanvasKeyCommand =>
+  !e.shiftKey && e.key.toLowerCase() === "r" && ctx.selected.length === 1 && !ctx.connectionInProgress
+    ? { kind: "editRegion", id: ctx.selected[0] }
+    : null;
 
 export function canvasKeyCommand(e: KeyInput, ctx: KeyContext): CanvasKeyCommand {
   const mod = e.ctrlKey || e.metaKey;
@@ -65,7 +70,8 @@ export function canvasKeyCommand(e: KeyInput, ctx: KeyContext): CanvasKeyCommand
   if (nudge) return nudge;
   if (e.defaultPrevented) return null;
   if (mod && !e.altKey && !e.shiftKey) return MOD_KEYS[e.key.toLowerCase()] ?? null;
-  return mod || e.altKey ? null : escClear(e, ctx);
+  if (mod || e.altKey) return null;
+  return escClear(e, ctx) ?? regionShortcut(e, ctx);
 }
 
 export const wheelPansCanvas = (e: WheelLike, inNoWheel: boolean): boolean => isTrackpadPan(e) && !inNoWheel;
