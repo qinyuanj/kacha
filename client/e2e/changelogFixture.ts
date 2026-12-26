@@ -1,5 +1,5 @@
 // 更新内容弹窗 E2E 的受控致谢与版本文案：只撑开窄窗口布局，不读取会随发版变化的正式更新说明。
-import { THANKS_PREFIX } from "../src/core/changelog";
+import { GROUP_TITLES, THANKS_PREFIX } from "../src/core/changelog";
 
 export const CONTROLLED_THANKS_BASELINE = "可控基线画师";
 export const CONTROLLED_RELEASE_MARK = "受控版本长文案";
@@ -13,7 +13,8 @@ export const CONTROLLED_CONTRIBUTOR_FIRST = CONTROLLED_CONTRIBUTORS[0];
 export const CONTROLLED_CONTRIBUTOR_LAST = CONTROLLED_CONTRIBUTORS[CONTROLLED_CONTRIBUTORS.length - 1];
 
 const sentence = "这是一段用于验证窄窗口版本正文能够独立滚动到末尾的足够长测试说明，不依赖正式更新日志。";
-const groupPlan = [["新增", 3], ["改进", 3], ["修复", 2]] as const;
+// 三组标题取自生产解析器的同一词汇表；条数只为撑开窄窗口布局。
+const groupPlan = [[GROUP_TITLES[0], 3], [GROUP_TITLES[1], 3], [GROUP_TITLES[2], 2]] as const;
 
 function controlledRelease(index: number): string {
   const version = `0.0.${index}`;

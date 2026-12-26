@@ -29,7 +29,7 @@ export const NOTICE_PREFIX = "注意：";
 export const THANKS_PREFIX = "感谢反馈：";
 const VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
 const HEADING = /^(#+)\s+(.*)$/;
-const GROUP_TITLES: readonly string[] = ["新增", "改进", "修复"] satisfies ChangelogGroupTitle[];
+export const GROUP_TITLES: readonly string[] = ["新增", "改进", "修复"] satisfies ChangelogGroupTitle[];
 
 /** 新用户（没有记录）不显示，由调用方直接记下当前版本；记录与当前版本不同才显示。 */
 export function shouldShowUpdateNotice(currentVersion: string, lastSeenVersion?: string): boolean {

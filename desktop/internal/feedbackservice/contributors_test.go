@@ -1,6 +1,7 @@
 package feedbackservice
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -52,6 +53,8 @@ func TestContributorsAggregatesAnonymousAuthorsAndCaches(t *testing.T) {
 	pageTwo := []issueFixture{
 		{Number: 4, State: "closed", User: &giteaUser{Login: "early-login"}},
 		{Number: 5, State: "open", User: &giteaUser{Login: "小画师", FullName: "小画师"}},
+		// 第二页才出现的别名仍要与第一页的 frank 忽略大小写去重；跨页去重只由本聚合用例负责。
+		{Number: 45, State: "open", User: &giteaUser{Login: "second-page-frank", FullName: "FRANK"}},
 	}
 
 	var mu sync.Mutex
@@ -145,13 +148,115 @@ func TestContributorsCacheExpiresAfterFiveMinutes(t *testing.T) {
 	}
 }
 
+func TestContributorsEnforcesResponseLimit(t *testing.T) {
+	// 工单写明单页响应上限为 4 MiB，这里手写独立期望，不复用生产常量。
+	const responseLimit = 4 << 20
+	const paddedName = "上限内画师"
+	const recoveryName = "恢复正常画师"
+
+	for _, tc := range []struct {
+		name         string
+		bodySize     int
+		wantAccepted bool
+	}{
+		{name: "exactly-at-limit-is-accepted", bodySize: responseLimit, wantAccepted: true},
+		{name: "over-limit-valid-prefix-is-rejected", bodySize: responseLimit + 1, wantAccepted: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := func(name string) []byte {
+				body, err := json.Marshal([]issueFixture{{Number: 1, State: "open", User: &giteaUser{Login: "artist", FullName: name}}})
+				if err != nil {
+					t.Fatalf("marshal fixture: %v", err)
+				}
+				return body
+			}
+			prefix := fixture(paddedName)
+			// 正常 JSON 数组后只跟合法尾随空白，超过上限时前 4 MiB 本身仍是可完整解析的有姓名名单。
+			padded := append(append([]byte(nil), prefix...), bytes.Repeat([]byte(" "), tc.bodySize-len(prefix))...)
+			recovered := fixture(recoveryName)
+			var requests atomic.Int32
+			client := &http.Client{Transport: feedbackRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				body := recovered
+				if requests.Add(1) == 1 {
+					body = padded
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewReader(body)),
+					Request:    req,
+				}, nil
+			})}
+			svc := New(Config{GiteaBase: "http://gitea.test", OwnerRepo: "org/repo", HTTPClient: client})
+
+			got := svc.Contributors()
+			if tc.wantAccepted {
+				if len(got) != 1 || got[0] != paddedName {
+					t.Fatalf("Contributors() for exactly %d-byte response = %#v, want [%q]", tc.bodySize, got, paddedName)
+				}
+				if cached := svc.Contributors(); len(cached) != 1 || cached[0] != paddedName {
+					t.Fatalf("cached Contributors() for at-limit response = %#v, want [%q]", cached, paddedName)
+				}
+				if requests.Load() != 1 {
+					t.Fatalf("requests for at-limit response across two reads = %d, want 1 (accepted list cached)", requests.Load())
+				}
+				return
+			}
+			if got == nil || len(got) != 0 {
+				t.Fatalf("Contributors() for %d-byte response with valid JSON prefix = %#v, want non-nil empty fallback", tc.bodySize, got)
+			}
+			if requests.Load() != 1 {
+				t.Fatalf("requests after rejected oversized response = %d, want 1", requests.Load())
+			}
+			next := svc.Contributors()
+			if len(next) != 1 || next[0] != recoveryName {
+				t.Fatalf("Contributors() on next normal call = %#v, want [%q]", next, recoveryName)
+			}
+			if requests.Load() != 2 {
+				t.Fatalf("requests after oversized response and normal retry = %d, want 2 (oversized response must not be cached)", requests.Load())
+			}
+		})
+	}
+}
+
+func TestContributorsLiteralEmptyArrayIsCachedSuccess(t *testing.T) {
+	var requests atomic.Int32
+	client := &http.Client{Transport: feedbackRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests.Add(1)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader("[]")),
+			Request:    req,
+		}, nil
+	})}
+	svc := New(Config{GiteaBase: "http://gitea.test", OwnerRepo: "org/repo", HTTPClient: client})
+
+	got := svc.Contributors()
+	if got == nil || len(got) != 0 {
+		t.Fatalf("Contributors() on literal [] = %#v, want non-nil empty slice", got)
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("requests after first literal [] read = %d, want 1", requests.Load())
+	}
+	again := svc.Contributors()
+	if again == nil || len(again) != 0 {
+		t.Fatalf("Contributors() second read of literal [] = %#v, want non-nil empty slice", again)
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("requests after second read of literal [] = %d, want 1 (successful empty list is a cache hit)", requests.Load())
+	}
+}
+
 func TestContributorsStopsAtTenPages(t *testing.T) {
 	var requests atomic.Int32
 	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		rows := make([]issueFixture, 50)
 		for i := range rows {
-			rows[i] = issueFixture{Number: 1000 + i, State: "open", User: &giteaUser{Login: "artist", FullName: "重复的名字"}}
+			// 每行姓名都不同：本用例只守住页数上限，不依赖去重把重复名单收缩成一条。
+			rows[i] = issueFixture{Number: page*1000 + i, State: "open", User: &giteaUser{Login: "artist", FullName: fmt.Sprintf("第%02d页画师%02d", page, i+1)}}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(rows)
@@ -160,8 +265,11 @@ func TestContributorsStopsAtTenPages(t *testing.T) {
 
 	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", HTTPClient: gitea.Client()})
 	got := svc.Contributors()
-	if len(got) != 1 || got[0] != "重复的名字" {
-		t.Fatalf("Contributors() = %#v, want one deduplicated name", got)
+	if len(got) != 500 {
+		t.Fatalf("Contributors() returned %d names, want all 500 distinct names from pages 1..10", len(got))
+	}
+	if got[0] != "第01页画师01" || got[len(got)-1] != "第10页画师50" {
+		t.Fatalf("Contributors() first = %q, last = %q; want %q .. %q", got[0], got[len(got)-1], "第01页画师01", "第10页画师50")
 	}
 	if requests.Load() != 10 {
 		t.Fatalf("requests = %d, want pagination capped at 10 pages", requests.Load())
@@ -176,12 +284,14 @@ func TestContributorsSharesTotalDeadlineAcrossPages(t *testing.T) {
 	var mu sync.Mutex
 	var requests []pageRequest
 	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		rows := make([]issueFixture, 1)
-		if r.URL.Query().Get("page") == "1" {
+		if page == 1 {
 			rows = make([]issueFixture, 50)
 		}
 		for i := range rows {
-			rows[i] = issueFixture{Number: 1000 + i, State: "open", User: &giteaUser{Login: "artist", FullName: "分页用户"}}
+			// 两页姓名各不相同：本用例只守住两页共享同一绝对期限，不依赖重复名去重。
+			rows[i] = issueFixture{Number: page*1000 + i, State: "open", User: &giteaUser{Login: "artist", FullName: fmt.Sprintf("期限第%02d页画师%02d", page, i+1)}}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(rows)
@@ -203,8 +313,11 @@ func TestContributorsSharesTotalDeadlineAcrossPages(t *testing.T) {
 	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", HTTPClient: client})
 	started := time.Now()
 	got := svc.Contributors()
-	if len(got) != 1 || got[0] != "分页用户" {
-		t.Fatalf("Contributors() = %#v, want one name across both pages", got)
+	if len(got) != 51 {
+		t.Fatalf("Contributors() returned %d names, want 50 names from page 1 plus 1 from page 2", len(got))
+	}
+	if got[0] != "期限第01页画师01" || got[49] != "期限第01页画师50" || got[50] != "期限第02页画师01" {
+		t.Fatalf("Contributors() = %#v, want all distinct names from both pages in issue order", got)
 	}
 	mu.Lock()
 	observed := append([]pageRequest(nil), requests...)
@@ -565,6 +678,119 @@ func TestSendSuccessDuringContributorsFetchInvalidatesInFlightRead(t *testing.T)
 	}
 }
 
+func TestSendSuccessDuringContributorsFetchOldFinishesWhileNewReadInFlight(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		oldStarted := make(chan struct{})
+		releaseOld := make(chan struct{})
+		newStarted := make(chan struct{})
+		releaseNew := make(chan struct{})
+		var releaseOldOnce, releaseNewOnce sync.Once
+		releaseOldRead := func() { releaseOldOnce.Do(func() { close(releaseOld) }) }
+		releaseNewRead := func() { releaseNewOnce.Do(func() { close(releaseNew) }) }
+		// 失败路径先放行两个阻塞的传输层回调，避免 synctest 因残留阻塞 goroutine 再报 deadlock。
+		defer releaseOldRead()
+		defer releaseNewRead()
+		var requests atomic.Int32
+
+		oldBody, err := json.Marshal([]issueFixture{})
+		if err != nil {
+			t.Fatalf("marshal old fixture: %v", err)
+		}
+		newBody, err := json.Marshal([]issueFixture{{Number: 9, State: "open", User: &giteaUser{Login: "new-artist", FullName: "新用户-美术"}}})
+		if err != nil {
+			t.Fatalf("marshal new fixture: %v", err)
+		}
+		respond := func(req *http.Request, status int, body []byte) *http.Response {
+			return &http.Response{
+				StatusCode: status,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(bytes.NewReader(body)),
+				Request:    req,
+			}
+		}
+		client := &http.Client{Transport: feedbackRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			switch {
+			case req.Method == http.MethodGet && req.URL.Path == "/api/v1/user":
+				return respond(req, http.StatusOK, []byte(`{"id":7,"login":"artist","full_name":"美术"}`)), nil
+			case req.Method == http.MethodGet && req.URL.Path == "/api/v1/repos/org/repo/labels":
+				return respond(req, http.StatusOK, []byte(`[]`)), nil
+			case req.Method == http.MethodPost && req.URL.Path == "/api/v1/repos/org/repo/issues":
+				return respond(req, http.StatusCreated, []byte(`{"number":9,"html_url":"http://gitea/issues/9"}`)), nil
+			case req.Method == http.MethodGet && req.URL.Path == "/api/v1/repos/org/repo/issues":
+				switch requests.Add(1) {
+				case 1:
+					close(oldStarted)
+					<-releaseOld
+					return respond(req, http.StatusOK, oldBody), nil
+				case 2:
+					close(newStarted)
+					<-releaseNew
+					return respond(req, http.StatusOK, newBody), nil
+				default:
+					// 旧读取若错误地清掉新请求的 loading，第三个调用会走到这里另发请求；立即返回让断言失败而不是挂起。
+					return respond(req, http.StatusOK, []byte(`[]`)), nil
+				}
+			default:
+				return respond(req, http.StatusNotFound, []byte(`{"message":"not found"}`)), nil
+			}
+		})}
+
+		svc := New(Config{
+			GiteaBase: "http://gitea.test", OwnerRepo: "org/repo",
+			Auth: &stubAuth{token: "tok-secret"}, HTTPClient: client,
+		})
+
+		oldResult := make(chan []string, 1)
+		go func() { oldResult <- svc.Contributors() }()
+		<-oldStarted
+
+		if out := svc.Send(Spec{Category: "bug", Body: "新反馈"}); !out.OK {
+			t.Fatalf("Send() = %+v, want success", out)
+		}
+
+		newResult := make(chan []string, 1)
+		go func() { newResult <- svc.Contributors() }()
+		<-newStarted
+
+		// 先让建单前的旧请求结束；新请求仍被阻塞在传输层，旧读取不能清掉它的 loading。
+		releaseOldRead()
+		if got := <-oldResult; got == nil || len(got) != 0 {
+			t.Fatalf("pre-Send Contributors() = %#v, want old empty snapshot", got)
+		}
+		synctest.Wait()
+		if got := requests.Load(); got != 2 {
+			t.Fatalf("list requests after old read finished = %d, want 2 (old read must not clear the new in-flight read)", got)
+		}
+
+		// 旧请求已经结束，第三个调用这时才发起，必须加入仍在途的新读取而不是另发请求。
+		thirdResult := make(chan []string, 1)
+		go func() { thirdResult <- svc.Contributors() }()
+		synctest.Wait()
+		if got := requests.Load(); got != 2 {
+			t.Fatalf("list requests after third call while post-Send read in flight = %d, want 2 (third call must join the new in-flight read)", got)
+		}
+		select {
+		case got := <-thirdResult:
+			t.Fatalf("third Contributors() = %#v before the post-Send read completed; want it to keep waiting on the new read", got)
+		default:
+		}
+
+		releaseNewRead()
+		if got := <-newResult; len(got) != 1 || got[0] != "新用户" {
+			t.Fatalf("post-Send Contributors() = %#v, want [\"新用户\"]", got)
+		}
+		if got := <-thirdResult; len(got) != 1 || got[0] != "新用户" {
+			t.Fatalf("third Contributors() joined post-Send read = %#v, want [\"新用户\"]", got)
+		}
+		if cached := svc.Contributors(); len(cached) != 1 || cached[0] != "新用户" {
+			t.Fatalf("Contributors() after both reads = %#v, want fresh cached contributor", cached)
+		}
+		if got := requests.Load(); got != 2 {
+			t.Fatalf("list requests = %d, want old in-flight fetch plus one fresh post-Send fetch", got)
+		}
+	})
+}
+
 func TestContributorsFailuresReturnNonNilEmptySlice(t *testing.T) {
 	t.Run("non-200", func(t *testing.T) {
 		gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -586,7 +812,9 @@ func TestContributorsFailuresReturnNonNilEmptySlice(t *testing.T) {
 		gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			if requests.Add(1) == 1 {
-				_, _ = w.Write([]byte(`{broken`))
+				// 数组里的姓名可被解码，但 number 字段类型不兼容会令 Unmarshal 返回错误并留下部分结果；
+				// 只保留 rows == nil 守卫而漏掉错误守卫时，这里会把「不应部分显示」当作有效名单。
+				_, _ = w.Write([]byte(`[{"number":"not-a-number","state":"open","user":{"login":"partial-artist","full_name":"不应部分显示"}}]`))
 				return
 			}
 			// 解析失败后的下一次请求立刻返回合法人员：若坏 JSON 被当成空名单缓存，恢复读取会命中旧缓存。

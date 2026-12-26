@@ -134,8 +134,12 @@ func (s *Service) fetchContributorPage(ctx context.Context, page int) ([]contrib
 	if resp.StatusCode != http.StatusOK {
 		return nil, false
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, contributorsResponseLimit))
+	// 多读一个字节以区分「恰好达到上限」和「响应被截断」：截断后的合法 JSON 前缀不能被当作完整名单接纳。
+	data, err := io.ReadAll(io.LimitReader(resp.Body, contributorsResponseLimit+1))
 	if err != nil {
+		return nil, false
+	}
+	if len(data) > contributorsResponseLimit {
 		return nil, false
 	}
 	var rows []contributorIssue

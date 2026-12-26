@@ -71,8 +71,9 @@ describe("port / bridge / boot", () => {
       url: "http://lzxsvn:3000/login/oauth/authorize?state=passthrough",
       message: "回调端口暂时不可用",
     };
-    vi.mocked(bridge.feedback.authStatus).mockResolvedValueOnce(authStatusValue);
-    vi.mocked(bridge.feedback.authStart).mockResolvedValueOnce(authStartValue);
+    // 字段都是平面原始值：传给 mock 独立浅拷贝，期望值保留初始化对象；适配器若原地删改返回对象，断言就会失败。
+    vi.mocked(bridge.feedback.authStatus).mockResolvedValueOnce({ ...authStatusValue });
+    vi.mocked(bridge.feedback.authStart).mockResolvedValueOnce({ ...authStartValue });
     let resets = 0;
     const authReset = vi.fn(async () => { resets += 1; });
     bridge.feedback.authReset = authReset;

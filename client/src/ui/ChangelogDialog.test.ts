@@ -187,13 +187,13 @@ describe("更新说明弹窗", () => {
   it("只展示当前及更早版本，尚未发布版本不进入弹窗；无致谢时不渲染致谢栏", async () => {
     const controlled = [
       "# 1.6.0",
-      "## 新增",
+      `## ${changelog.GROUP_TITLES[0]}`,
       "- 未来功能",
       "# 1.5.0",
-      "## 改进",
+      `## ${changelog.GROUP_TITLES[1]}`,
       "- 当前说明",
       "# 1.4.0",
-      "## 修复",
+      `## ${changelog.GROUP_TITLES[2]}`,
       "- 旧版说明",
     ].join("\n");
     await show("1.5.5", controlled);
@@ -242,7 +242,7 @@ describe("更新说明弹窗", () => {
     expect(onClose).toHaveBeenCalledOnce();
 
     vi.spyOn(changelog, "parseChangelog").mockImplementationOnce(() => { throw "说明读取异常"; });
-    await show(currentVersion, "# 1.0.0\n## 新增\n- 条目");
+    await show(currentVersion, ["# 1.0.0", `## ${changelog.GROUP_TITLES[0]}`, "- 条目"].join("\n"));
     expect(container.querySelector(".notice-warn")?.textContent).toContain("说明读取异常");
   });
 });
