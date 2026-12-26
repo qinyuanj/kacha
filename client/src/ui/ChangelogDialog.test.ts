@@ -71,10 +71,10 @@ describe("mergeThanks 致谢合并", () => {
     ])).toBe("林溪画师、Bob、Alice  Art、小画师、ALICE");
   });
 
-  it("合并实时名单时不截断超过 32 字符的静态长名，并忽略清洗后为空的实时条目", () => {
+  it("合并实时名单时不截断超过 32 字符的静态长名，保留原始分段文本，并忽略清洗后为空的实时条目", () => {
     const longStatic = "静".repeat(40);
     expect(changelog.mergeThanks(` ${longStatic} 、Bob 、`, ["  ", "、", "Cindy"])).toBe(
-      `${longStatic}、Bob、Cindy`,
+      ` ${longStatic} 、Bob 、Cindy`,
     );
   });
 
@@ -111,6 +111,15 @@ describe("mergeThanks 致谢合并", () => {
     const staticBaseline = `Alice 、 Bob、${"静".repeat(40)}`;
     expect(changelog.mergeThanks(staticBaseline, [])).toBe(staticBaseline);
     expect(changelog.mergeThanks(staticBaseline, ["  ", "、", "\u200b"])).toBe(staticBaseline);
+  });
+
+  it("静态合法分段含边缘标点时，重复实时响应及追加新实时名均不改写原静态文本，且纯标点静态名单判空", () => {
+    expect(changelog.mergeThanks("Alice；", ["Alice"])).toBe("Alice；");
+    expect(changelog.mergeThanks("Alice；", ["Alice", "Bob"])).toBe("Alice；、Bob");
+    expect(changelog.mergeThanks("Alice；、Bob,", ["alice", "Cindy"])).toBe("Alice；、Bob,、Cindy");
+    expect(changelog.mergeThanks("Alice；", [])).toBe("Alice；");
+    expect(changelog.mergeThanks("；", [])).toBeNull();
+    expect(changelog.mergeThanks("；", ["新画师"])).toBe("新画师");
   });
 
   it("实时昵称内部顿号在展示层转为全角逗号以区分名单分隔，且与等价全角逗号昵称去重并保留静态优先", () => {

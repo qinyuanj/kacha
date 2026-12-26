@@ -106,7 +106,7 @@ function parseStaticThanksEntries(staticThanks: string | null): { display: strin
     const normalized = sanitizeThanksText(part);
     if (normalized === "") continue;
     entries.push({
-      display: part.replace(THANKS_EDGE_SEPARATORS, ""),
+      display: part,
       key: thanksKey(normalized),
     });
   }

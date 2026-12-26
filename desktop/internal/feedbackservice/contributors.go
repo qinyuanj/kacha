@@ -367,10 +367,12 @@ func decodeContributorPage(ctx context.Context, r io.Reader, limit int64, maxRow
 }
 
 // parseLinkHasNext scans Link header values linearly for an entry with a
-// syntactically valid URI-reference target and a valid first rel parameter
-// containing "next". Target and extension relation URIs are checked for
-// syntax only and are never followed or resolved as request targets; malformed
-// entries are skipped so later valid entries or headers can still match.
+// syntactically valid URI-reference target, no explicit anchor parameter
+// (per RFC 8288 §3.2, since this parser does not resolve link contexts), and
+// a valid first rel parameter containing "next". Target and extension relation
+// URIs are checked for syntax only and are never followed or resolved as
+// request targets; malformed or anchored entries are skipped so later valid
+// entries or headers can still match.
 func parseLinkHasNext(values []string) bool {
 	for _, value := range values {
 		rest := value
@@ -710,7 +712,8 @@ func scanQuotedUntil(s string, delim byte) (int, bool) {
 
 // linkParamsHaveNextRel validates all semicolon-separated parameters of one Link
 // entry and reports whether its first rel parameter contains "next". Any
-// malformed parameter invalidates the entry; valueless extension tokens are
+// malformed parameter or explicit anchor parameter (case-insensitive, per
+// RFC 8288 §3.2) invalidates the entry; valueless extension tokens are
 // allowed per RFC 8288 §3, a bare first rel is rejected and cannot be rescued
 // by a later rel, while a subsequent bare rel after a valid first rel is
 // ignored per RFC 8288 §3.3 as valid valueless parameter syntax.
@@ -730,6 +733,9 @@ func linkParamsHaveNextRel(params string) bool {
 		key, rawVal, hasEq := strings.Cut(rest[:end], "=")
 		key = strings.Trim(key, " \t")
 		if !isHTTPToken(key) {
+			return false
+		}
+		if strings.EqualFold(key, "anchor") {
 			return false
 		}
 		isRel := strings.EqualFold(key, "rel")

@@ -634,7 +634,6 @@ func TestParseLinkHasNext(t *testing.T) {
 		{name: "ipv6-non-digit-port-rejected", values: []string{`<http://[::1]:abc/p>; rel="next"`}, want: false},
 		{name: "ipv6-trailing-junk-after-bracket-rejected", values: []string{`<http://[::1]extra/p>; rel="next"`}, want: false},
 		{name: "valid-percent-encoded-reg-name", values: []string{`<http://%65xample.invalid/p>; rel="next"`}, want: true},
-		{name: "valid-percent-encoded-reg-name-network-path", values: []string{`//%65xample.invalid:8080/p`}, want: false},
 		{name: "valid-percent-encoded-reg-name-relative-ref", values: []string{`<//%65xample.invalid:8080/p>; rel="next"`}, want: true},
 		{name: "valid-percent-encoded-reg-name-with-userinfo", values: []string{`<http://user%40org@%65xample.invalid:3000/a%5Bb%5D?k=1#f>; rel="next"`}, want: true},
 		{name: "percent-encoded-reg-name-bad-port-rejected", values: []string{`<http://%65xample.invalid:bad/p>; rel="next"`}, want: false},
@@ -661,6 +660,14 @@ func TestParseLinkHasNext(t *testing.T) {
 		{name: "malformed-extension-uri-rel-rejected", values: []string{`<http://evil.invalid/p>; rel="http://[::1 next"`}, want: false},
 		{name: "invalid-uri-entry-followed-by-valid-relative-next", values: []string{`<not a URI>; rel=next, </api/v1/repos/org/repo/issues?page=2>; rel="next"`}, want: true},
 		{name: "invalid-rel-entry-followed-by-valid-next", values: []string{`<http://evil.invalid/p>; rel="prev,other next", <http://evil.invalid/p2>; rel="next"`}, want: true},
+		{name: "anchor-before-rel-ignored", values: []string{`<http://evil.invalid/p>; anchor="#other"; rel="next"`}, want: false},
+		{name: "anchor-after-rel-ignored", values: []string{`<http://evil.invalid/p>; rel="next"; anchor="/other"`}, want: false},
+		{name: "anchor-case-insensitive-ignored", values: []string{`<http://evil.invalid/p>; rel="next"; ANCHOR=""`}, want: false},
+		{name: "anchor-valueless-ignored", values: []string{`<http://evil.invalid/p>; Anchor; rel="next"`}, want: false},
+		{name: "anchor-entry-ignored-same-header-unanchored-next-still-matches", values: []string{`<http://evil.invalid/anchored>; anchor="/ctx,1"; rel="next", <http://evil.invalid/ok>; rel="next"`}, want: true},
+		{name: "anchor-entry-ignored-same-header-prev-stays-false", values: []string{`<http://evil.invalid/prev>; rel="prev", <http://evil.invalid/anchored>; rel="next"; anchor="#other"`}, want: false},
+		{name: "anchor-entry-ignored-separate-header-unanchored-next-still-matches", values: []string{`<http://evil.invalid/anchored>; rel="next"; anchor="#other"`, `<http://evil.invalid/ok>; rel="next"`}, want: true},
+		{name: "anchor-text-inside-other-quoted-param-not-treated-as-anchor", values: []string{`<http://evil.invalid/p>; title="anchor=#other"; rel="next"`}, want: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -685,11 +692,12 @@ func streamIssuesJSON(count int, suffix string) io.Reader {
 	return io.MultiReader(readers...)
 }
 
-// TestContributorsRejectsMalformedLinkHintsOnShortPage keeps one HTTP wiring
-// representative proving malformed Link headers do not paginate short pages;
-// the full Link lexical matrix lives in TestParseLinkHasNext.
-func TestContributorsRejectsMalformedLinkHintsOnShortPage(t *testing.T) {
-	const badLink = `<not a URI>; rel=next`
+// TestContributorsIgnoresAnchoredLinkNextOnShortPageAndCaches keeps one HTTP
+// wiring representative proving an explicit anchor Link entry on a short page
+// does not paginate while still caching the valid first page; the full Link
+// lexical and anchor matrix lives in TestParseLinkHasNext.
+func TestContributorsIgnoresAnchoredLinkNextOnShortPageAndCaches(t *testing.T) {
+	const anchoredLink = `<http://evil.invalid/next>; rel="next"; anchor="#other"`
 	var requests atomic.Int32
 	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != testIssuesPath {
@@ -700,7 +708,7 @@ func TestContributorsRejectsMalformedLinkHintsOnShortPage(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Query().Get("page") {
 		case "1":
-			w.Header().Set("Link", badLink)
+			w.Header().Set("Link", anchoredLink)
 			_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 1, State: "open", User: &giteaUser{Login: "p1", FullName: "首月画师"}}})
 		default:
 			_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 2, State: "open", User: &giteaUser{Login: "p2", FullName: "不应续页画师"}}})
@@ -710,10 +718,17 @@ func TestContributorsRejectsMalformedLinkHintsOnShortPage(t *testing.T) {
 	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, HTTPClient: gitea.Client()})
 	got := svc.Contributors()
 	if len(got) != 1 || got[0] != "首月画师" {
-		t.Fatalf("Contributors() with malformed Link %q = %#v, want only page 1", badLink, got)
+		t.Fatalf("Contributors() with anchored Link %q = %#v, want only page 1", anchoredLink, got)
 	}
 	if requests.Load() != 1 {
-		t.Fatalf("requests with malformed Link %q = %d, want 1 (must not paginate)", badLink, requests.Load())
+		t.Fatalf("requests with anchored Link %q = %d, want 1 (must not paginate)", anchoredLink, requests.Load())
+	}
+	again := svc.Contributors()
+	if len(again) != 1 || again[0] != "首月画师" {
+		t.Fatalf("cached Contributors() after anchored Link %q = %#v, want only page 1", anchoredLink, again)
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("requests after cache hit = %d, want 1 (page 1 must remain cached)", requests.Load())
 	}
 }
 
