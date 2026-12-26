@@ -87,25 +87,39 @@ describe("mergeThanks 致谢合并", () => {
   it("与 Go 共用 contracts/contributor-thanks.json 的实时清洗、限长与 Unicode White_Space/Cc/Cf/FEFF 契约", () => {
     expect(contributorThanksContract.cases.length).toBeGreaterThan(0);
     for (const tc of contributorThanksContract.cases) {
-      const expected = tc.want === "" ? null : tc.want;
-      expect(changelog.mergeThanks(null, [tc.raw]), tc.name).toBe(expected);
+      expect(changelog.cleanThanksName(tc.raw), tc.name).toBe(tc.want);
     }
   });
 
-  it("与 Go 共用 contracts/contributor-thanks.json 的 Unicode 去重契约（含 Σ/σ/ς 与 U+0130）及静态/实时合并去重", () => {
+  it("与 Go 共用 contracts/contributor-thanks.json 的固定版本 Unicode 大小写折叠去重契约（含 Σ/σ/ς、U+0130 与 Unicode 17 U+A7CE）", () => {
     expect(contributorThanksContract.dedup_cases.length).toBeGreaterThan(0);
     for (const tc of contributorThanksContract.dedup_cases) {
       expect(changelog.mergeThanks(null, tc.inputs), tc.name).toBe(tc.want.join("、"));
     }
-    expect(changelog.mergeThanks("ΟΔΥΣΣΕΥΣ、\u0130STANBUL", ["οδυσσευς", "οδυσσευσ", "istanbul", "新画师"])).toBe(
-      "ΟΔΥΣΣΕΥΣ、\u0130STANBUL、新画师",
+    expect(changelog.mergeThanks("ΟΔΥΣΣΕΥΣ、\u0130STANBUL、\uA7CEArt", ["οδυσσευς", "οδυσσευσ", "istanbul", "\uA7CFart", "新画师"])).toBe(
+      "ΟΔΥΣΣΕΥΣ、\u0130STANBUL、\uA7CEArt、新画师",
     );
     expect(changelog.mergeThanks("ος", ["ΟΣ", "οσ"])).toBe("ος");
   });
 
-  it("实时名单为空数组时原样保留静态基线（含分隔符两侧空格与超 32 字符长名）", () => {
+  it("静态基线与实时名单共用未限长文本清理做去重与判空，不重写或截断静态原文", () => {
+    expect(changelog.mergeThanks("A\u200bB", ["AB"])).toBe("A\u200bB");
+    expect(changelog.mergeThanks("\u0085", [])).toBeNull();
+    expect(changelog.mergeThanks("\u200b\u0000\ufeff", [])).toBeNull();
+    expect(changelog.mergeThanks("\u0085、\u200b", ["  ", "\u200b"])).toBeNull();
+    expect(changelog.mergeThanks("\u0085", ["新画师"])).toBe("新画师");
     const staticBaseline = `Alice 、 Bob、${"静".repeat(40)}`;
     expect(changelog.mergeThanks(staticBaseline, [])).toBe(staticBaseline);
+    expect(changelog.mergeThanks(staticBaseline, ["  ", "、", "\u200b"])).toBe(staticBaseline);
+  });
+
+  it("实时昵称内部顿号在展示层转为全角逗号以区分名单分隔，且与等价全角逗号昵称去重并保留静态优先", () => {
+    // 呈现约定：名单条目间继续用「、」连接，单个实时昵称内部「、」在展示层转为全角逗号「，」，不拆成多个人也不吞字。
+    expect(changelog.mergeThanks("静态画师", ["甲、乙", "丙"])).toBe("静态画师、甲，乙、丙");
+    expect(changelog.mergeThanks(null, ["甲、乙", "甲，乙"])).toBe("甲，乙");
+    expect(changelog.mergeThanks(null, ["甲，乙", "甲、乙"])).toBe("甲，乙");
+    expect(changelog.mergeThanks("甲，乙", ["甲、乙"])).toBe("甲，乙");
+    expect(changelog.mergeThanks("甲，乙", ["甲、乙", "丁"])).toBe("甲，乙、丁");
   });
 });
 
@@ -136,12 +150,12 @@ describe("可选桌面壳与实时致谢", () => {
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME);
     expect(contributors).toHaveBeenCalledTimes(1);
 
-    pending.resolve(["新画师", "ALICE", "小画师"]);
+    pending.resolve(["新画师", "甲、乙", "甲，乙", "ALICE", "小画师"]);
     await flushPromises();
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME + "、新画师、ALICE、小画师");
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME + "、新画师、甲，乙、ALICE、小画师");
 
     await showWithPort(port, STATIC_THANKS_MARKDOWN, "dev");
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME + "、新画师、ALICE、小画师");
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME + "、新画师、甲，乙、ALICE、小画师");
     expect(contributors).toHaveBeenCalledTimes(1);
   });
 

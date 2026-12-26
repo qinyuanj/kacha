@@ -590,7 +590,9 @@ func TestParseLinkHasNext(t *testing.T) {
 		{name: "valueless-extension-param-allowed", values: []string{`<http://evil.invalid/p>; crossorigin; rel="next"`}, want: true},
 		{name: "bare-rel-invalid", values: []string{`<http://evil.invalid/p>; rel`}, want: false},
 		{name: "bare-rel-before-valid-next-invalid", values: []string{`<http://evil.invalid/p>; rel; rel="next"`}, want: false},
-		{name: "bare-rel-after-valid-next-invalid", values: []string{`<http://evil.invalid/p>; rel="next"; rel`}, want: false},
+		{name: "bare-rel-after-valid-next-allowed", values: []string{`<http://evil.invalid/p>; rel="next"; rel`}, want: true},
+		{name: "bare-rel-after-unquoted-next-allowed", values: []string{`<http://evil.invalid/p>; rel=next; rel`}, want: true},
+		{name: "bare-rel-after-valid-prev-keeps-prev", values: []string{`<http://evil.invalid/p>; rel="prev"; rel`}, want: false},
 		{name: "empty-rel-value-before-next-invalid", values: []string{`<http://evil.invalid/p>; rel=; rel="next"`}, want: false},
 		{name: "empty-rel-value-after-next-invalid", values: []string{`<http://evil.invalid/p>; rel="next"; rel=`}, want: false},
 		{name: "quoted-trailing-junk-before-next-invalid", values: []string{`<http://evil.invalid/p>; title="a"junk; rel="next"`}, want: false},
@@ -627,6 +629,27 @@ func TestParseLinkHasNext(t *testing.T) {
 		{name: "valid-relative-uri-gitea", values: []string{`</api/v1/repos/org/repo/issues?page=2&limit=50>; rel="next"`}, want: true},
 		{name: "valid-query-relative-uri", values: []string{`<?page=2>; rel=next`}, want: true},
 		{name: "valid-ipv6-uri", values: []string{`<http://[::1]:3000/api/v1/repos/org/repo/issues?page=2>; rel="next"`}, want: true},
+		{name: "valid-ipv6-embedded-ipv4", values: []string{`<http://[2001:db8::192.0.2.1]:443/p>; rel="next"`}, want: true},
+		{name: "ipv6-zone-id-rejected-by-rfc3986", values: []string{`<http://[fe80::1%25eth0]/p>; rel="next"`}, want: false},
+		{name: "ipv6-non-digit-port-rejected", values: []string{`<http://[::1]:abc/p>; rel="next"`}, want: false},
+		{name: "ipv6-trailing-junk-after-bracket-rejected", values: []string{`<http://[::1]extra/p>; rel="next"`}, want: false},
+		{name: "valid-percent-encoded-reg-name", values: []string{`<http://%65xample.invalid/p>; rel="next"`}, want: true},
+		{name: "valid-percent-encoded-reg-name-network-path", values: []string{`//%65xample.invalid:8080/p`}, want: false},
+		{name: "valid-percent-encoded-reg-name-relative-ref", values: []string{`<//%65xample.invalid:8080/p>; rel="next"`}, want: true},
+		{name: "valid-percent-encoded-reg-name-with-userinfo", values: []string{`<http://user%40org@%65xample.invalid:3000/a%5Bb%5D?k=1#f>; rel="next"`}, want: true},
+		{name: "percent-encoded-reg-name-bad-port-rejected", values: []string{`<http://%65xample.invalid:bad/p>; rel="next"`}, want: false},
+		{name: "valid-percent-encoded-reg-name-in-extension-rel", values: []string{`<http://example.invalid/p>; rel="http://%65xample.invalid/rel next"`}, want: true},
+		{name: "valid-ipvfuture-lowercase-v", values: []string{`<http://[v1.foo]/p>; rel="next"`}, want: true},
+		{name: "valid-ipvfuture-uppercase-v-with-subdelims-colon", values: []string{`<http://[V1aF.foo:bar_1~!$&=+;,]/p>; rel="next"`}, want: true},
+		{name: "valid-ipvfuture-with-userinfo-and-port", values: []string{`<http://user%40org@[v1.foo]:8080/p?a=1#b>; rel="next"`}, want: true},
+		{name: "valid-ipvfuture-in-extension-rel", values: []string{`<http://example.invalid/p>; rel="http://[v1.foo]/rel next"`}, want: true},
+		{name: "ipvfuture-missing-hex-rejected", values: []string{`<http://[v.foo]/p>; rel="next"`}, want: false},
+		{name: "ipvfuture-non-hex-version-rejected", values: []string{`<http://[vG.foo]/p>; rel="next"`}, want: false},
+		{name: "ipvfuture-missing-suffix-rejected", values: []string{`<http://[v1.]/p>; rel="next"`}, want: false},
+		{name: "ipvfuture-percent-encoding-rejected", values: []string{`<http://[v1.foo%20]/p>; rel="next"`}, want: false},
+		{name: "ipvfuture-trailing-junk-rejected", values: []string{`<http://[v1.foo]junk/p>; rel="next"`}, want: false},
+		{name: "non-ascii-host-rejected-rfc3986-ascii-only", values: []string{`<http://例え.invalid/p>; rel="next"`}, want: false},
+		{name: "non-ascii-path-rejected-rfc3986-ascii-only", values: []string{`<http://example.invalid/路径>; rel="next"`}, want: false},
 		{name: "comma-in-rel-token-rejected", values: []string{`<http://evil.invalid/p>; rel="prev,other next"`}, want: false},
 		{name: "digit-leading-rel-token-rejected", values: []string{`<http://evil.invalid/p>; rel="1bad next"`}, want: false},
 		{name: "hyphen-leading-rel-token-rejected", values: []string{`<http://evil.invalid/p>; rel="-bad next"`}, want: false},
@@ -662,41 +685,35 @@ func streamIssuesJSON(count int, suffix string) io.Reader {
 	return io.MultiReader(readers...)
 }
 
+// TestContributorsRejectsMalformedLinkHintsOnShortPage keeps one HTTP wiring
+// representative proving malformed Link headers do not paginate short pages;
+// the full Link lexical matrix lives in TestParseLinkHasNext.
 func TestContributorsRejectsMalformedLinkHintsOnShortPage(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		link string
-	}{
-		{name: "invalid-uri-reference", link: `<not a URI>; rel=next`},
-		{name: "comma-in-rel-token", link: `<http://evil.invalid/p2>; rel="prev,other next"`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var requests atomic.Int32
-			gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != testIssuesPath {
-					http.NotFound(w, r)
-					return
-				}
-				requests.Add(1)
-				w.Header().Set("Content-Type", "application/json")
-				switch r.URL.Query().Get("page") {
-				case "1":
-					w.Header().Set("Link", tc.link)
-					_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 1, State: "open", User: &giteaUser{Login: "p1", FullName: "首月画师"}}})
-				default:
-					_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 2, State: "open", User: &giteaUser{Login: "p2", FullName: "不应续页画师"}}})
-				}
-			}))
-			defer gitea.Close()
-			svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, HTTPClient: gitea.Client()})
-			got := svc.Contributors()
-			if len(got) != 1 || got[0] != "首月画师" {
-				t.Fatalf("Contributors() with malformed Link %q = %#v, want only page 1", tc.link, got)
-			}
-			if requests.Load() != 1 {
-				t.Fatalf("requests with malformed Link %q = %d, want 1 (must not paginate)", tc.link, requests.Load())
-			}
-		})
+	const badLink = `<not a URI>; rel=next`
+	var requests atomic.Int32
+	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != testIssuesPath {
+			http.NotFound(w, r)
+			return
+		}
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("page") {
+		case "1":
+			w.Header().Set("Link", badLink)
+			_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 1, State: "open", User: &giteaUser{Login: "p1", FullName: "首月画师"}}})
+		default:
+			_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 2, State: "open", User: &giteaUser{Login: "p2", FullName: "不应续页画师"}}})
+		}
+	}))
+	defer gitea.Close()
+	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, HTTPClient: gitea.Client()})
+	got := svc.Contributors()
+	if len(got) != 1 || got[0] != "首月画师" {
+		t.Fatalf("Contributors() with malformed Link %q = %#v, want only page 1", badLink, got)
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("requests with malformed Link %q = %d, want 1 (must not paginate)", badLink, requests.Load())
 	}
 }
 

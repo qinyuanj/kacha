@@ -431,52 +431,130 @@ func isASCIIHex(c byte) bool {
 	return isASCIIDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
 
-func isRFC3986Char(c byte) bool {
-	if isASCIIAlpha(c) || isASCIIDigit(c) {
-		return true
-	}
+func isRFC3986Unreserved(c byte) bool {
+	return isASCIIAlpha(c) || isASCIIDigit(c) || c == '-' || c == '.' || c == '_' || c == '~'
+}
+
+func isRFC3986SubDelim(c byte) bool {
 	switch c {
-	case '-', '.', '_', '~',
-		':', '/', '?', '#', '[', ']', '@',
-		'!', '$', '&', '\'', '(', ')', '*', '+', ',', ';', '=':
+	case '!', '$', '&', '\'', '(', ')', '*', '+', ',', ';', '=':
 		return true
 	}
 	return false
 }
 
-func parseValidURIReference(raw string) (*url.URL, bool) {
+func isRFC3986Char(c byte) bool {
+	if isRFC3986Unreserved(c) || isRFC3986SubDelim(c) {
+		return true
+	}
+	switch c {
+	case ':', '/', '?', '#', '[', ']', '@':
+		return true
+	}
+	return false
+}
+
+func isASCIIDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if !isASCIIDigit(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidURIScheme(s string) bool {
+	if s == "" || !isASCIIAlpha(s[0]) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !isASCIIAlpha(c) && !isASCIIDigit(c) && c != '+' && c != '-' && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+// isValidIPvFuture checks RFC 3986 §3.2.2:
+// IPvFuture = "v" 1*HEXDIG "." 1*( unreserved / sub-delims / ":" ).
+func isValidIPvFuture(s string) bool {
+	if len(s) < 4 || (s[0] != 'v' && s[0] != 'V') {
+		return false
+	}
+	i := 1
+	for i < len(s) && isASCIIHex(s[i]) {
+		i++
+	}
+	if i == 1 || i >= len(s) || s[i] != '.' || i+1 >= len(s) {
+		return false
+	}
+	for j := i + 1; j < len(s); j++ {
+		c := s[j]
+		if !isRFC3986Unreserved(c) && !isRFC3986SubDelim(c) && c != ':' {
+			return false
+		}
+	}
+	return true
+}
+
+// isValidPctRun checks an already percent-validated slice against
+// *( unreserved / pct-encoded / sub-delims [ / ":" ] ).
+func isValidPctRun(s string, allowColon bool) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '%' {
+			i += 2
+			continue
+		}
+		if isRFC3986Unreserved(c) || isRFC3986SubDelim(c) || (allowColon && c == ':') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// parseValidURIReference checks RFC 3986 ASCII URI-reference syntax only;
+// it never returns a parsed URL or influences any HTTP request target.
+func parseValidURIReference(raw string) (hasScheme bool, ok bool) {
 	seenHash := false
 	for i := 0; i < len(raw); i++ {
 		c := raw[i]
 		if c == '%' {
 			if i+2 >= len(raw) || !isASCIIHex(raw[i+1]) || !isASCIIHex(raw[i+2]) {
-				return nil, false
+				return false, false
 			}
 			i += 2
 			continue
 		}
 		if c == '#' {
 			if seenHash {
-				return nil, false
+				return false, false
 			}
 			seenHash = true
 		}
 		if !isRFC3986Char(c) {
-			return nil, false
+			return false, false
 		}
 	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return nil, false
-	}
+	scheme := ""
 	afterScheme := raw
-	if u.Scheme != "" {
-		if len(raw) <= len(u.Scheme) || raw[len(u.Scheme)] != ':' {
-			return nil, false
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == '/' || raw[i] == '?' || raw[i] == '#' {
+			break
 		}
-		afterScheme = raw[len(u.Scheme)+1:]
+		if raw[i] == ':' {
+			if !isValidURIScheme(raw[:i]) {
+				return false, false
+			}
+			scheme = raw[:i]
+			afterScheme = raw[i+1:]
+			break
+		}
 	}
 	rawRest := afterScheme
+	checkURI := raw
 	if strings.HasPrefix(afterScheme, "//") {
 		rawAuth := afterScheme[2:]
 		rawRest = ""
@@ -484,36 +562,66 @@ func parseValidURIReference(raw string) (*url.URL, bool) {
 			rawRest = rawAuth[end:]
 			rawAuth = rawAuth[:end]
 		}
-		if !isValidRawAuthority(rawAuth, u) {
-			return nil, false
+		if !isValidRawAuthority(rawAuth) {
+			return false, false
 		}
+		// Go net/url.Parse rejects valid RFC 3986 percent-encoded reg-names and
+		// IPvFuture literals. After strict raw authority validation above, pass
+		// a fixed placeholder host strictly for stdlib syntax validation of the
+		// remaining components; this synthetic string is never used for requests.
+		prefix := ""
+		if scheme != "" {
+			prefix = scheme + ":"
+		}
+		checkURI = prefix + "//example.invalid" + rawRest
 	}
 	if strings.ContainsAny(rawRest, "[]") {
-		return nil, false
+		return false, false
 	}
-	return u, true
+	if _, err := url.Parse(checkURI); err != nil {
+		return false, false
+	}
+	return scheme != "", true
 }
 
-func isValidRawAuthority(rawAuth string, u *url.URL) bool {
+func isValidRawAuthority(rawAuth string) bool {
 	if strings.Count(rawAuth, "@") > 1 {
 		return false
 	}
 	rawHostPort := rawAuth
 	if rawUser, rest, hasUser := strings.Cut(rawAuth, "@"); hasUser {
-		if strings.ContainsAny(rawUser, "[]") {
+		if !isValidPctRun(rawUser, true) {
 			return false
 		}
 		rawHostPort = rest
 	}
 	if strings.HasPrefix(rawHostPort, "[") {
 		closeIdx := strings.IndexByte(rawHostPort, ']')
-		if closeIdx <= 1 || strings.ContainsAny(rawHostPort[1:closeIdx], "[]") || strings.ContainsAny(rawHostPort[closeIdx+1:], "[]") {
+		if closeIdx <= 1 {
 			return false
 		}
-		addr, err := netip.ParseAddr(u.Hostname())
-		return err == nil && addr.Is6()
+		literal := rawHostPort[1:closeIdx]
+		afterBracket := rawHostPort[closeIdx+1:]
+		if afterBracket != "" && (afterBracket[0] != ':' || !isASCIIDigits(afterBracket[1:])) {
+			return false
+		}
+		if isValidIPvFuture(literal) {
+			return true
+		}
+		if strings.ContainsAny(literal, "%[]") {
+			return false
+		}
+		addr, err := netip.ParseAddr(literal)
+		return err == nil && addr.Is6() && addr.Zone() == ""
 	}
-	return !strings.ContainsAny(rawHostPort, "[]")
+	rawHost := rawHostPort
+	if host, port, hasPort := strings.Cut(rawHostPort, ":"); hasPort {
+		if !isASCIIDigits(port) {
+			return false
+		}
+		rawHost = host
+	}
+	return isValidPctRun(rawHost, false)
 }
 
 func isValidLinkTargetURI(raw string) bool {
@@ -542,8 +650,8 @@ func isValidRelType(s string) bool {
 	if isRegRelType(s) {
 		return true
 	}
-	u, ok := parseValidURIReference(s)
-	return ok && u.Scheme != ""
+	hasScheme, ok := parseValidURIReference(s)
+	return ok && hasScheme
 }
 
 func parseRelHasNext(val string) (hasNext bool, valid bool) {
@@ -603,7 +711,9 @@ func scanQuotedUntil(s string, delim byte) (int, bool) {
 // linkParamsHaveNextRel validates all semicolon-separated parameters of one Link
 // entry and reports whether its first rel parameter contains "next". Any
 // malformed parameter invalidates the entry; valueless extension tokens are
-// allowed per RFC 8288 §3, while bare rel without a value is rejected.
+// allowed per RFC 8288 §3, a bare first rel is rejected and cannot be rescued
+// by a later rel, while a subsequent bare rel after a valid first rel is
+// ignored per RFC 8288 §3.3 as valid valueless parameter syntax.
 func linkParamsHaveNextRel(params string) bool {
 	rest := strings.TrimLeft(params, " \t")
 	if rest == "" || rest[0] != ';' {
@@ -624,7 +734,7 @@ func linkParamsHaveNextRel(params string) bool {
 		}
 		isRel := strings.EqualFold(key, "rel")
 		if !hasEq {
-			if isRel {
+			if isRel && !hasFirstRel {
 				return false
 			}
 		} else {
@@ -738,20 +848,14 @@ func contributorsFromIssues(issues []contributorIssue) []string {
 }
 
 // contributorDedupKey normalizes contributor names for cross-language
-// deduplication using per-code-point simple lowercasing and folding Greek
-// final sigma (U+03C2) to medial sigma (U+03C3), matching client simpleLowerKey.
+// deduplication using the pinned Unicode CaseFolding table shared with the
+// TypeScript client; unlisted code points stay unchanged without unicode.ToLower.
 func contributorDedupKey(name string) string {
-	return strings.Map(func(r rune) rune {
-		r = unicode.ToLower(r)
-		if r == '\u03c2' {
-			return '\u03c3'
-		}
-		return r
-	}, name)
+	return contracts.FoldCase(name)
 }
 
 func contributorName(user giteaUser) (string, bool) {
-	switch strings.ToLower(strings.TrimSpace(user.Login)) {
+	switch contracts.FoldCase(strings.TrimSpace(user.Login)) {
 	case "qinyuanj", "admin", "root":
 		return "", false
 	}
@@ -764,7 +868,7 @@ func contributorName(user giteaUser) (string, bool) {
 		candidate = first
 	}
 	candidate = cleanContributorName(candidate)
-	switch strings.ToLower(candidate) {
+	switch contracts.FoldCase(candidate) {
 	case "", "覃远杰", "qinyuanj", "匿名":
 		return "", false
 	}

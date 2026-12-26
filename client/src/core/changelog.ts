@@ -3,6 +3,7 @@
 // 其余只允许「- 」列表与 HTML 注释；任何不符都抛错并指出行号，由守护测试在日常验证时发现，页面上只降级为提示、不显示乱码。
 
 import contributorThanksPolicy from "../../../contracts/contributor-thanks.json" with { type: "json" };
+import unicodeCaseFolding from "../../../contracts/unicode-case-folding.json" with { type: "json" };
 
 export type ChangelogGroupTitle = "新增" | "改进" | "修复";
 
@@ -39,6 +40,9 @@ export function shouldShowUpdateNotice(currentVersion: string, lastSeenVersion?:
 }
 
 const THANKS_SEPARATOR = "、";
+// 展示层呈现约定：名单分隔继续用「、」；仅在已清理的实时昵称内部出现「、」时转为显示专用全角逗号「，」，
+// 保持一个昵称对应一个条目、不拆成多个人也不吞字。
+const THANKS_LIVE_INTERNAL_COMMA = "，";
 // 实时单名上限与边缘分隔符由 contracts/contributor-thanks.json 唯一声明，Go 经 //go:embed 消费，避免前后端配置漂移。
 const MAX_THANKS_NAME_RUNES = contributorThanksPolicy.max_runes;
 const THANKS_EDGE_CLASS = contributorThanksPolicy.edge_separators.replace(/[\\\]^-]/g, "\\$&");
@@ -47,53 +51,85 @@ const THANKS_EDGE_SEPARATORS = new RegExp(`^[${THANKS_EDGE_CLASS}]+|[${THANKS_ED
 // 再把 Unicode White_Space（含 U+0085、不含 U+FEFF）折叠为单空格。
 const THANKS_INVISIBLE = /(?!\p{White_Space})[\p{Cc}\p{Cf}]/gu;
 const THANKS_WHITESPACE = /\p{White_Space}+/gu;
-const THANKS_EDGE_WHITESPACE = /^\p{White_Space}+|\p{White_Space}+$/gu;
 
-function cleanThanksName(value: string): string {
-  const compact = value
-    .replace(THANKS_INVISIBLE, "")
-    .replace(THANKS_WHITESPACE, " ")
-    .replace(THANKS_EDGE_SEPARATORS, "");
-  return Array.from(compact).slice(0, MAX_THANKS_NAME_RUNES).join("").replace(THANKS_EDGE_SEPARATORS, "");
+function buildCaseFoldMap(table: {
+  ranges: readonly (readonly number[])[];
+  singles: readonly (readonly number[])[];
+}): ReadonlyMap<number, number> {
+  const map = new Map<number, number>();
+  for (const [start, end, step, delta] of table.ranges) {
+    for (let cp = start; cp <= end; cp += step) map.set(cp, cp + delta);
+  }
+  for (const [from, to] of table.singles) map.set(from, to);
+  return map;
 }
 
-// 与 Go contributorDedupKey 保持同一按码点简单小写规则：
-// 逐码点小写避开 JS 词尾 Final_Sigma 上下文分支，显式把 U+0130 映射为 "i"（与 Go unicode.ToLower 一致），
-// 并把词尾 sigma U+03C2 统一到 U+03C3，确保 Σ/σ/ς 与 İ/i 在两端去重结果一致。
-function simpleLowerKey(value: string): string {
+// 固定版本 Unicode 17.0.0 大小写折叠表（含 U+0130→i），与 Go contracts.FoldCase 共用同一份数据；
+// 未列入码点保持原样，不退回运行时版本相关的 String.prototype.toLowerCase。
+const CASE_FOLD_MAP = buildCaseFoldMap(unicodeCaseFolding);
+
+function foldCase(value: string): string {
   let out = "";
   for (const ch of value) {
-    const lower = ch === "\u0130" ? "i" : ch.toLowerCase();
-    out += lower === "\u03c2" ? "\u03c3" : lower;
+    const mapped = CASE_FOLD_MAP.get(ch.codePointAt(0)!);
+    out += mapped === undefined ? ch : String.fromCodePoint(mapped);
   }
   return out;
 }
 
-// 展示名保留各自来源的原样，去重键统一折叠 Unicode 空白并按跨端一致的简单小写规则归一。
-function thanksKey(name: string): string {
-  return simpleLowerKey(name.replace(THANKS_WHITESPACE, " ").replace(THANKS_EDGE_WHITESPACE, ""));
+/** 未限长的致谢文本清理：供静态比较/判空与实时清洗共用，不裁切长度、不重写静态展示原文。 */
+function sanitizeThanksText(value: string): string {
+  return value
+    .replace(THANKS_INVISIBLE, "")
+    .replace(THANKS_WHITESPACE, " ")
+    .replace(THANKS_EDGE_SEPARATORS, "");
 }
 
-/** 更新弹窗的致谢合并：静态基线保留原名，联网贡献者清洗去重后按序追加；空实时名单是离线回退。 */
+/** 实时贡献者清洗（与 Go cleanContributorName 共用限长与边缘分隔符契约，保留昵称内部标点）。 */
+export function cleanThanksName(value: string): string {
+  const compact = sanitizeThanksText(value);
+  return Array.from(compact).slice(0, MAX_THANKS_NAME_RUNES).join("").replace(THANKS_EDGE_SEPARATORS, "");
+}
+
+function formatLiveThanksDisplay(cleaned: string): string {
+  return cleaned.replaceAll(THANKS_SEPARATOR, THANKS_LIVE_INTERNAL_COMMA);
+}
+
+// 去重键对已清理文本统一展示等价标点（内部「、」与「，」）并按固定版本共享表做大小写折叠。
+function thanksKey(normalized: string): string {
+  return foldCase(normalized.replaceAll(THANKS_SEPARATOR, THANKS_LIVE_INTERNAL_COMMA));
+}
+
+function parseStaticThanksEntries(staticThanks: string | null): { display: string; key: string }[] {
+  const entries: { display: string; key: string }[] = [];
+  for (const part of (staticThanks ?? "").split(THANKS_SEPARATOR)) {
+    const normalized = sanitizeThanksText(part);
+    if (normalized === "") continue;
+    entries.push({
+      display: part.replace(THANKS_EDGE_SEPARATORS, ""),
+      key: thanksKey(normalized),
+    });
+  }
+  return entries;
+}
+
+/** 更新弹窗的致谢合并：静态基线保留原名与静态优先，联网贡献者清洗、展示转义与去重后按序追加；无可用实时条目时保留合法静态原文。 */
 export function mergeThanks(staticThanks: string | null, liveContributors: readonly string[]): string | null {
-  const baseline = (staticThanks ?? "").split(THANKS_SEPARATOR)
-    .map((name) => name.replace(THANKS_EDGE_SEPARATORS, ""))
-    .filter((name) => name !== "");
-  // 实时端口在离线、超时或异常时兑现空数组；此时必须原样保留首帧已经展示的静态基线。
-  if (liveContributors.length === 0) return baseline.length > 0 ? staticThanks : null;
+  const baseline = parseStaticThanksEntries(staticThanks);
+  const liveEntries = liveContributors.map(cleanThanksName).filter((name) => name !== "");
+  // 实时端口离线、超时、异常或无可用实时条目时，原样保留合法静态基线；仅空白/控制/格式符的静态名单判空。
+  if (liveEntries.length === 0) return baseline.length > 0 ? staticThanks : null;
 
   const merged: string[] = [];
   const seen = new Set<string>();
-  const append = (name: string): void => {
-    if (name === "") return;
-    const key = thanksKey(name);
+  const append = (display: string, key: string): void => {
     if (seen.has(key)) return;
     seen.add(key);
-    merged.push(name);
+    merged.push(display);
   };
-  for (const name of baseline) append(name);
-  for (const name of liveContributors) append(cleanThanksName(name));
-  return merged.length > 0 ? merged.join(THANKS_SEPARATOR) : null;
+  for (const entry of baseline) append(entry.display, entry.key);
+  for (const cleaned of liveEntries) append(formatLiveThanksDisplay(cleaned), thanksKey(cleaned));
+  return merged.join(THANKS_SEPARATOR);
 }
 
 type VersionParts = [number, number, number];

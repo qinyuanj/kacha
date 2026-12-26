@@ -75,6 +75,11 @@
       "want": ["\u0130STANBUL"]
     },
     {
+      "name": "unicode-17-latin-a7ce",
+      "inputs": ["\uA7CE", "\uA7CF", "\uA7CEArt", "\uA7CFart"],
+      "want": ["\uA7CE", "\uA7CEArt"]
+    },
+    {
       "name": "whitespace-and-ascii-case-folding",
       "inputs": ["Alice  Art", "alice art", "ALICE\u0085ART", "Bob"],
       "want": ["Alice Art", "Bob"]
