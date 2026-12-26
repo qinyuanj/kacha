@@ -71,11 +71,10 @@ describe("mergeThanks 致谢合并", () => {
     ])).toBe("林溪画师、Bob、Alice  Art、小画师、ALICE");
   });
 
-  it("清洗换行、控制字符、零宽字符与首尾分隔符，并限制实时单名长度且不截断静态长名", () => {
+  it("合并实时名单时不截断超过 32 字符的静态长名，并忽略清洗后为空的实时条目", () => {
     const longStatic = "静".repeat(40);
-    const longLive = "画".repeat(40);
-    expect(changelog.mergeThanks(` ${longStatic} 、Bob 、`, [" \n、 Alice\t Smith 、\x00", "A\u200bB", longLive, "  ", "、", "Cindy"])).toBe(
-      `${longStatic}、Bob、Alice Smith、AB、${"画".repeat(32)}、Cindy`,
+    expect(changelog.mergeThanks(` ${longStatic} 、Bob 、`, ["  ", "、", "Cindy"])).toBe(
+      `${longStatic}、Bob、Cindy`,
     );
   });
 
@@ -91,6 +90,17 @@ describe("mergeThanks 致谢合并", () => {
       const expected = tc.want === "" ? null : tc.want;
       expect(changelog.mergeThanks(null, [tc.raw]), tc.name).toBe(expected);
     }
+  });
+
+  it("与 Go 共用 contracts/contributor-thanks.json 的 Unicode 去重契约（含 Σ/σ/ς 与 U+0130）及静态/实时合并去重", () => {
+    expect(contributorThanksContract.dedup_cases.length).toBeGreaterThan(0);
+    for (const tc of contributorThanksContract.dedup_cases) {
+      expect(changelog.mergeThanks(null, tc.inputs), tc.name).toBe(tc.want.join("、"));
+    }
+    expect(changelog.mergeThanks("ΟΔΥΣΣΕΥΣ、\u0130STANBUL", ["οδυσσευς", "οδυσσευσ", "istanbul", "新画师"])).toBe(
+      "ΟΔΥΣΣΕΥΣ、\u0130STANBUL、新画师",
+    );
+    expect(changelog.mergeThanks("ος", ["ΟΣ", "οσ"])).toBe("ος");
   });
 
   it("实时名单为空数组时原样保留静态基线（含分隔符两侧空格与超 32 字符长名）", () => {

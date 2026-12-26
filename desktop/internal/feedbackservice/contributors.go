@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strconv"
@@ -42,14 +43,24 @@ func (l *ctxLock) lock() {
 	l.token() <- struct{}{}
 }
 
-func (l *ctxLock) lockContext(ctx context.Context) bool {
+func contextExpired(ctx context.Context) bool {
 	if ctx.Err() != nil {
+		return true
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return true
+	}
+	return false
+}
+
+func (l *ctxLock) lockContext(ctx context.Context) bool {
+	if contextExpired(ctx) {
 		return false
 	}
 	sem := l.token()
 	select {
 	case sem <- struct{}{}:
-		if ctx.Err() != nil {
+		if contextExpired(ctx) {
 			<-sem
 			return false
 		}
@@ -100,17 +111,27 @@ func (s *Service) contributorsWithContext(ctx context.Context) []string {
 	if !cache.lock.lockContext(ctx) {
 		return []string{}
 	}
-	if cache.valid && s.now().Before(cache.at.Add(contributorsTTL)) {
-		names := append([]string{}, cache.names...)
-		cache.lock.unlock()
-		return names
+	if cache.valid {
+		now := s.now()
+		if contextExpired(ctx) {
+			cache.lock.unlock()
+			return []string{}
+		}
+		if now.Before(cache.at.Add(contributorsTTL)) {
+			names := append([]string{}, cache.names...)
+			cache.lock.unlock()
+			if contextExpired(ctx) {
+				return []string{}
+			}
+			return names
+		}
 	}
 	if cache.loading != nil {
 		select {
 		case <-cache.loading.done:
 			cache.loading = nil
 		default:
-			if cache.loading.ctx.Err() != nil {
+			if contextExpired(cache.loading.ctx) {
 				cache.loading = nil
 			}
 		}
@@ -139,10 +160,14 @@ func (s *Service) contributorsWithContext(ctx context.Context) []string {
 
 	select {
 	case <-fetch.done:
-		if !fetch.ok || ctx.Err() != nil {
+		if !fetch.ok || contextExpired(ctx) {
 			return []string{}
 		}
-		return append([]string{}, fetch.names...)
+		names := append([]string{}, fetch.names...)
+		if contextExpired(ctx) {
+			return []string{}
+		}
+		return names
 	case <-ctx.Done():
 		return []string{}
 	}
@@ -153,11 +178,18 @@ func (s *Service) runContributorFetch(fetch *contributorFetch, startGen uint64) 
 
 	names, ok := s.fetchContributors(fetch.ctx)
 
-	if ok && fetch.ctx.Err() == nil && s.contributors.lock.lockContext(fetch.ctx) {
-		if fetch.ctx.Err() == nil {
-			if s.contributors.gen == startGen {
-				s.contributors.names = append([]string{}, names...)
-				s.contributors.at = s.now()
+	if ok && !contextExpired(fetch.ctx) && s.contributors.lock.lockContext(fetch.ctx) {
+		sameGen := s.contributors.gen == startGen
+		var cachedNames []string
+		var cachedAt time.Time
+		if sameGen && !contextExpired(fetch.ctx) {
+			cachedNames = append([]string{}, names...)
+			cachedAt = s.now()
+		}
+		if !contextExpired(fetch.ctx) {
+			if sameGen {
+				s.contributors.names = cachedNames
+				s.contributors.at = cachedAt
 				s.contributors.valid = true
 			}
 			fetch.names = names
@@ -171,12 +203,9 @@ func (s *Service) runContributorFetch(fetch *contributorFetch, startGen uint64) 
 		return
 	}
 
+	// 失败或期限已过时直接关闭 done 并退出，不再无期限等待缓存锁；
+	// 至多一个已完结的 loading 由后续入口或失效逻辑回收，且绝不干扰后起刷新。
 	close(fetch.done)
-	s.contributors.lock.lock()
-	if s.contributors.loading == fetch {
-		s.contributors.loading = nil
-	}
-	s.contributors.lock.unlock()
 }
 
 func (s *Service) invalidateContributors() {
@@ -440,16 +469,54 @@ func parseValidURIReference(raw string) (*url.URL, bool) {
 	if err != nil {
 		return nil, false
 	}
-	if strings.ContainsAny(u.Path, "[]") || strings.ContainsAny(u.RawQuery, "[]") || strings.ContainsAny(u.Fragment, "[]") || strings.ContainsAny(u.Opaque, "[]") {
+	afterScheme := raw
+	if u.Scheme != "" {
+		if len(raw) <= len(u.Scheme) || raw[len(u.Scheme)] != ':' {
+			return nil, false
+		}
+		afterScheme = raw[len(u.Scheme)+1:]
+	}
+	rawRest := afterScheme
+	if strings.HasPrefix(afterScheme, "//") {
+		rawAuth := afterScheme[2:]
+		rawRest = ""
+		if end := strings.IndexAny(rawAuth, "/?#"); end >= 0 {
+			rawRest = rawAuth[end:]
+			rawAuth = rawAuth[:end]
+		}
+		if !isValidRawAuthority(rawAuth, u) {
+			return nil, false
+		}
+	}
+	if strings.ContainsAny(rawRest, "[]") {
 		return nil, false
 	}
 	return u, true
 }
 
-func isValidLinkTargetURI(raw string) bool {
-	if raw == "" {
+func isValidRawAuthority(rawAuth string, u *url.URL) bool {
+	if strings.Count(rawAuth, "@") > 1 {
 		return false
 	}
+	rawHostPort := rawAuth
+	if rawUser, rest, hasUser := strings.Cut(rawAuth, "@"); hasUser {
+		if strings.ContainsAny(rawUser, "[]") {
+			return false
+		}
+		rawHostPort = rest
+	}
+	if strings.HasPrefix(rawHostPort, "[") {
+		closeIdx := strings.IndexByte(rawHostPort, ']')
+		if closeIdx <= 1 || strings.ContainsAny(rawHostPort[1:closeIdx], "[]") || strings.ContainsAny(rawHostPort[closeIdx+1:], "[]") {
+			return false
+		}
+		addr, err := netip.ParseAddr(u.Hostname())
+		return err == nil && addr.Is6()
+	}
+	return !strings.ContainsAny(rawHostPort, "[]")
+}
+
+func isValidLinkTargetURI(raw string) bool {
 	_, ok := parseValidURIReference(raw)
 	return ok
 }
@@ -480,18 +547,23 @@ func isValidRelType(s string) bool {
 }
 
 func parseRelHasNext(val string) (hasNext bool, valid bool) {
-	tokens := strings.FieldsFunc(val, func(r rune) bool {
-		return r == ' ' || r == '\t'
-	})
-	if len(tokens) == 0 {
+	if val == "" || val[0] == ' ' || val[len(val)-1] == ' ' {
 		return false, false
 	}
-	for _, token := range tokens {
+	for i := 0; i < len(val); {
+		start := i
+		for i < len(val) && val[i] != ' ' {
+			i++
+		}
+		token := val[start:i]
 		if !isValidRelType(token) {
 			return false, false
 		}
 		if strings.EqualFold(token, "next") {
 			hasNext = true
+		}
+		for i < len(val) && val[i] == ' ' {
+			i++
 		}
 	}
 	return hasNext, true
@@ -655,7 +727,7 @@ func contributorsFromIssues(issues []contributorIssue) []string {
 		if !ok {
 			continue
 		}
-		key := strings.ToLower(name)
+		key := contributorDedupKey(name)
 		if _, exists := seen[key]; exists {
 			continue
 		}
@@ -663,6 +735,19 @@ func contributorsFromIssues(issues []contributorIssue) []string {
 		names = append(names, name)
 	}
 	return names
+}
+
+// contributorDedupKey normalizes contributor names for cross-language
+// deduplication using per-code-point simple lowercasing and folding Greek
+// final sigma (U+03C2) to medial sigma (U+03C3), matching client simpleLowerKey.
+func contributorDedupKey(name string) string {
+	return strings.Map(func(r rune) rune {
+		r = unicode.ToLower(r)
+		if r == '\u03c2' {
+			return '\u03c3'
+		}
+		return r
+	}, name)
 }
 
 func contributorName(user giteaUser) (string, bool) {

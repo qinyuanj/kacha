@@ -70,8 +70,6 @@ func TestContributorsAggregatesAnonymousAuthorsAndCaches(t *testing.T) {
 		{Number: 22, State: "open", User: &giteaUser{Login: "bob"}},
 		{Number: 24, State: "closed", User: &giteaUser{Login: "artist", FullName: "叶潇彬-美术"}},
 		{Number: 26, State: "open", User: &giteaUser{Login: "frank", FullName: "   "}},
-		{Number: 28, State: "open", User: &giteaUser{Login: "weird", FullName: " \n、 Alice\t \x00  Art、 "}},
-		{Number: 30, State: "open", User: &giteaUser{Login: "long", FullName: strings.Repeat("画", 40)}},
 		{Number: 32, State: "open", User: &giteaUser{Login: "alias-bob", FullName: "BOB"}},
 		{Number: 33, State: "open", User: &giteaUser{Login: "alias-alice", FullName: "ALICE"}},
 		{Number: 34, State: "open", User: &giteaUser{Login: "alias-ye", FullName: "叶潇彬"}},
@@ -127,7 +125,7 @@ func TestContributorsAggregatesAnonymousAuthorsAndCaches(t *testing.T) {
 	defer gitea.Close()
 
 	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, HTTPClient: gitea.Client()})
-	want := []string{"early", "小画师", "alice", "bob", "叶潇彬", "frank", "Alice Art", strings.Repeat("画", 32), "旧版用户"}
+	want := []string{"early", "小画师", "alice", "bob", "叶潇彬", "frank", "旧版用户"}
 	got := svc.Contributors()
 	if got == nil {
 		t.Fatal("Contributors() returned nil, want non-nil slice")
@@ -413,7 +411,7 @@ func TestContributorsFollowsLinkNextHintWithoutTrustingLinkURL(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Query().Get("page") {
 		case "1":
-			w.Header().Set("Link", `<http://evil.invalid/hijack?a=1,2>; rel="next", <http://evil.invalid/last>; rel="last"`)
+			w.Header().Set("Link", `<http://user%40org@[::1]:3000/hijack%5B1%5D?a=1,2&k=%5Bv%5D#frag%5B2%5D>; rel="next", <http://evil.invalid/last>; rel="last"`)
 			_ = json.NewEncoder(w).Encode(pageOne)
 		case "2":
 			w.Header().Set("Link", `<http://evil.invalid/trap?rel="next">; rel="prev", <http://evil.invalid/first>; rel="first"`)
@@ -450,8 +448,15 @@ func TestContributorsFollowsLinkNextHintWithoutTrustingLinkURL(t *testing.T) {
 	mu.Lock()
 	observed := append([]requestTarget(nil), requested...)
 	mu.Unlock()
+	again := svc.Contributors()
+	if len(again) != len(want) || strings.Join(again, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("cached Contributors() after Link next pagination = %#v, want %#v", again, want)
+	}
+	mu.Lock()
+	observed = append([]requestTarget(nil), requested...)
+	mu.Unlock()
 	if len(observed) != 2 {
-		t.Fatalf("requests with Link next hints = %d (%+v), want exactly 2 pages", len(observed), observed)
+		t.Fatalf("requests with Link next hints + cache hit = %d (%+v), want exactly 2 pages", len(observed), observed)
 	}
 	wantHost := strings.TrimPrefix(gitea.URL, "http://")
 	for i, req := range observed {
@@ -562,7 +567,11 @@ func TestParseLinkHasNext(t *testing.T) {
 		want   bool
 	}{
 		{name: "standard-next", values: []string{`<http://evil.invalid/p?a=1,2>; rel="next", <http://evil.invalid/last>; rel="last"`}, want: true},
-		{name: "case-insensitive-multi-token", values: []string{`<http://evil.invalid/p>; REL="start	NEXT"`}, want: true},
+		{name: "case-insensitive-multi-token-sp", values: []string{`<http://evil.invalid/p>; REL="start NEXT"`}, want: true},
+		{name: "multi-sp-rel-allowed", values: []string{`<http://evil.invalid/p>; rel="start   next"`}, want: true},
+		{name: "tab-in-rel-rejected", values: []string{`<http://evil.invalid/p>; REL="start	NEXT"`}, want: false},
+		{name: "leading-space-in-rel-rejected", values: []string{`<http://evil.invalid/p>; rel=" next"`}, want: false},
+		{name: "trailing-space-in-rel-rejected", values: []string{`<http://evil.invalid/p>; rel="next "`}, want: false},
 		{name: "unquoted-next", values: []string{`<http://evil.invalid/p>; Rel=Next`}, want: true},
 		{name: "quoted-pair-unescape", values: []string{`<http://evil.invalid/p>; rel="ne\xt"`}, want: true},
 		{name: "quoted-pair-multi-token", values: []string{`<http://evil.invalid/p>; rel="prev \n\e\x\t"`}, want: true},
@@ -598,10 +607,23 @@ func TestParseLinkHasNext(t *testing.T) {
 		{name: "bare-rel-bad-entry-followed-by-good-next-same-header", values: []string{`<http://evil.invalid/bad>; rel; rel="next", <http://evil.invalid/ok>; rel="next"`}, want: true},
 		{name: "bad-next-entry-followed-by-good-next-separate-header", values: []string{`<http://evil.invalid/bad>; rel="next"; title="a"junk`, `<http://evil.invalid/ok>; rel="next"`}, want: true},
 		{name: "invalid-uri-with-spaces", values: []string{`<not a URI>; rel=next`}, want: false},
-		{name: "empty-uri-target-rejected", values: []string{`<>; rel=next`}, want: false},
+		{name: "empty-uri-target-allowed-with-valid-rel", values: []string{`<>; rel=next`}, want: true},
+		{name: "empty-uri-target-with-prev-rel", values: []string{`<>; rel="prev"`}, want: false},
+		{name: "empty-uri-target-with-empty-rel", values: []string{`<>; rel=""`}, want: false},
 		{name: "invalid-percent-encoding-in-uri", values: []string{`<http://evil.invalid/%zz>; rel="next"`}, want: false},
+		{name: "truncated-percent-encoding-in-uri", values: []string{`<http://evil.invalid/%2>; rel="next"`}, want: false},
 		{name: "invalid-ipv6-host-in-uri", values: []string{`<http://[::1/p>; rel="next"`}, want: false},
+		{name: "invalid-ipv6-literal-content-rejected", values: []string{`<http://[not-ip]/p>; rel="next"`}, want: false},
+		{name: "ipv4-inside-brackets-rejected", values: []string{`<http://[127.0.0.1]/p>; rel="next"`}, want: false},
 		{name: "invalid-brackets-in-uri-path", values: []string{`<http://evil.invalid/a[b]>; rel="next"`}, want: false},
+		{name: "invalid-brackets-in-uri-query", values: []string{`<http://evil.invalid/?a[0]=1>; rel="next"`}, want: false},
+		{name: "invalid-brackets-in-uri-fragment", values: []string{`<http://evil.invalid/#sec[1]>; rel="next"`}, want: false},
+		{name: "invalid-brackets-in-opaque-uri", values: []string{`<urn:foo:bar[1]>; rel="next"`}, want: false},
+		{name: "invalid-brackets-in-userinfo", values: []string{`<http://user[1]@evil.invalid/p>; rel="next"`}, want: false},
+		{name: "extra-raw-at-in-authority-rejected", values: []string{`<http://a@b@evil.invalid/p>; rel="next"`}, want: false},
+		{name: "valid-percent-encoded-brackets-path-query-fragment", values: []string{`</api/a%5Bb%5D?k=%5B1%5D#sec%5B2%5D>; rel="next"`}, want: true},
+		{name: "valid-percent-encoded-at-in-userinfo", values: []string{`<http://user%40domain@evil.invalid/p>; rel="next"`}, want: true},
+		{name: "valid-percent-encoded-at-with-ipv6", values: []string{`<http://user%40domain@[::1]:3000/a%5Bb%5D#sec%5B1%5D>; rel="next"`}, want: true},
 		{name: "valid-relative-uri-gitea", values: []string{`</api/v1/repos/org/repo/issues?page=2&limit=50>; rel="next"`}, want: true},
 		{name: "valid-query-relative-uri", values: []string{`<?page=2>; rel=next`}, want: true},
 		{name: "valid-ipv6-uri", values: []string{`<http://[::1]:3000/api/v1/repos/org/repo/issues?page=2>; rel="next"`}, want: true},
@@ -686,6 +708,27 @@ func TestCleanContributorNameMatchesSharedContract(t *testing.T) {
 		t.Run(tc.Name, func(t *testing.T) {
 			if got := cleanContributorName(tc.Raw); got != tc.Want {
 				t.Fatalf("cleanContributorName(%q) = %q, want %q", tc.Raw, got, tc.Want)
+			}
+		})
+	}
+}
+
+func TestContributorsDedupMatchesSharedContract(t *testing.T) {
+	if len(contracts.ContributorThanks.DedupCases) == 0 {
+		t.Fatal("shared contributor-thanks contract has no dedup cases")
+	}
+	for _, tc := range contracts.ContributorThanks.DedupCases {
+		t.Run(tc.Name, func(t *testing.T) {
+			issues := make([]contributorIssue, 0, len(tc.Inputs))
+			for i, raw := range tc.Inputs {
+				issues = append(issues, contributorIssue{
+					Number: i + 1,
+					User:   &giteaUser{Login: fmt.Sprintf("u%d", i+1), FullName: raw},
+				})
+			}
+			got := contributorsFromIssues(issues)
+			if strings.Join(got, "\x00") != strings.Join(tc.Want, "\x00") {
+				t.Fatalf("contributorsFromIssues(%q) = %#v, want %#v", tc.Inputs, got, tc.Want)
 			}
 		})
 	}
@@ -1236,6 +1279,219 @@ func TestContributorsEnforcesDeadlineDuringDecodeAndBeforeCaching(t *testing.T) 
 			synctest.Wait()
 			if cached := svc.Contributors(); len(cached) != 1 || cached[0] != "跟随恢复画师" {
 				t.Fatalf("cached Contributors() after stuck fetch finally released = %#v, want [%q]", cached, "跟随恢复画师")
+			}
+		})
+	})
+
+	t.Run("expires-while-holding-commit-lock-before-publish", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var requests atomic.Int32
+			fetchStarted := make(chan struct{})
+			releaseFetch := make(chan struct{})
+			inCommitNow := make(chan struct{})
+			releaseCommitNow := make(chan struct{})
+			var releaseFetchOnce, releaseNowOnce sync.Once
+			defer func() {
+				releaseFetchOnce.Do(func() { close(releaseFetch) })
+				releaseNowOnce.Do(func() { close(releaseCommitNow) })
+			}()
+			client := &http.Client{Transport: feedbackRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if requests.Add(1) == 1 {
+					close(fetchStarted)
+					<-releaseFetch
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`[{"number":1,"state":"open","user":{"login":"stale","full_name":"发布前超时不应泄露"}}]`)),
+						Request:    req,
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`[{"number":2,"state":"open","user":{"login":"fresh","full_name":"发布超时恢复画师"}}]`)),
+					Request:    req,
+				}, nil
+			})}
+			svc := New(Config{GiteaBase: "http://gitea.test", OwnerRepo: testOwnerRepo, HTTPClient: client})
+			var nowCalls atomic.Int32
+			svc.now = func() time.Time {
+				if nowCalls.Add(1) == 1 {
+					close(inCommitNow)
+					<-releaseCommitNow
+				}
+				return time.Now()
+			}
+
+			leaderStart := time.Now()
+			leaderRes := make(chan []string, 1)
+			go func() { leaderRes <- svc.Contributors() }()
+			<-fetchStarted
+
+			// 晚 2 秒加入的跟随者自身期限为 t=7s；若 leader 已持锁但在发布前于 t=5s 跨期，
+			// 过期结果既不能落缓存，也不能在 t=5s+1ms 交给仍有期限的跟随者。
+			time.Sleep(2 * time.Second)
+			followerStart := time.Now()
+			followerRes := make(chan []string, 1)
+			go func() { followerRes <- svc.Contributors() }()
+			synctest.Wait()
+
+			releaseFetchOnce.Do(func() { close(releaseFetch) })
+			<-inCommitNow
+			if elapsed := time.Since(leaderStart); elapsed >= wantTotalTimeout {
+				t.Fatalf("entered commit s.now at %v, want before %v", elapsed, wantTotalTimeout)
+			}
+
+			time.Sleep(wantTotalTimeout - time.Since(leaderStart) + time.Millisecond)
+			synctest.Wait()
+			if gotLeader := <-leaderRes; gotLeader == nil || len(gotLeader) != 0 {
+				t.Fatalf("leader Contributors() after commit-prep deadline = %#v, want non-nil empty slice", gotLeader)
+			}
+
+			releaseNowOnce.Do(func() { close(releaseCommitNow) })
+			gotFollower := <-followerRes
+			if gotFollower == nil || len(gotFollower) != 0 {
+				t.Fatalf("late follower Contributors() received expired publish = %#v, want non-nil empty slice", gotFollower)
+			}
+			if elapsed := time.Since(followerStart); elapsed >= wantTotalTimeout {
+				t.Fatalf("late follower waited %v, want immediate wake from expired fetch before its own %v deadline", elapsed, wantTotalTimeout)
+			}
+			if requests.Load() != 1 {
+				t.Fatalf("requests after expired commit publish = %d, want 1", requests.Load())
+			}
+
+			recovered := svc.Contributors()
+			if len(recovered) != 1 || recovered[0] != "发布超时恢复画师" {
+				t.Fatalf("Contributors() after expired publish = %#v, want [%q]", recovered, "发布超时恢复画师")
+			}
+			if requests.Load() != 2 {
+				t.Fatalf("requests after recovery = %d, want 2 (expired commit must not populate cache)", requests.Load())
+			}
+		})
+	})
+
+	t.Run("expires-during-cache-hit-read", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var requests atomic.Int32
+			client := &http.Client{Transport: feedbackRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requests.Add(1)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`[{"number":1,"state":"open","user":{"login":"cached","full_name":"缓存已有画师"}}]`)),
+					Request:    req,
+				}, nil
+			})}
+			svc := New(Config{GiteaBase: "http://gitea.test", OwnerRepo: testOwnerRepo, HTTPClient: client})
+			if first := svc.Contributors(); len(first) != 1 || first[0] != "缓存已有画师" {
+				t.Fatalf("seed Contributors() = %#v, want [%q]", first, "缓存已有画师")
+			}
+
+			inHitNow := make(chan struct{})
+			releaseHitNow := make(chan struct{})
+			var releaseOnce sync.Once
+			defer releaseOnce.Do(func() { close(releaseHitNow) })
+			var hitNowCalls atomic.Int32
+			svc.now = func() time.Time {
+				if hitNowCalls.Add(1) == 1 {
+					close(inHitNow)
+					<-releaseHitNow
+				}
+				return time.Now()
+			}
+
+			resCh := make(chan []string, 1)
+			go func() { resCh <- svc.Contributors() }()
+			<-inHitNow
+			time.Sleep(wantTotalTimeout + time.Millisecond)
+			synctest.Wait()
+			releaseOnce.Do(func() { close(releaseHitNow) })
+
+			if got := <-resCh; got == nil || len(got) != 0 {
+				t.Fatalf("cache-hit Contributors() after crossing caller deadline = %#v, want non-nil empty slice", got)
+			}
+			if requests.Load() != 1 {
+				t.Fatalf("requests after expired cache-hit read = %d, want 1", requests.Load())
+			}
+
+			if cached := svc.Contributors(); len(cached) != 1 || cached[0] != "缓存已有画师" {
+				t.Fatalf("subsequent Contributors() from intact cache = %#v, want [%q]", cached, "缓存已有画师")
+			}
+			if requests.Load() != 1 {
+				t.Fatalf("requests after intact cache hit = %d, want 1", requests.Load())
+			}
+		})
+	})
+
+	t.Run("failed-fetch-exits-without-blocking-on-cleanup-lock-and-recovers", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var requests atomic.Int32
+			fetchStarted := make(chan struct{})
+			releaseFail := make(chan struct{})
+			reqCtxCh := make(chan context.Context, 1)
+			var releaseOnce sync.Once
+			client := &http.Client{Transport: feedbackRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if requests.Add(1) == 1 {
+					reqCtxCh <- req.Context()
+					close(fetchStarted)
+					<-releaseFail
+					return &http.Response{
+						StatusCode: http.StatusInternalServerError,
+						Header:     http.Header{},
+						Body:       io.NopCloser(strings.NewReader("err")),
+						Request:    req,
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`[{"number":2,"state":"open","user":{"login":"ok","full_name":"失败清理恢复画师"}}]`)),
+					Request:    req,
+				}, nil
+			})}
+			svc := New(Config{GiteaBase: "http://gitea.test", OwnerRepo: testOwnerRepo, HTTPClient: client})
+			lockHeld := false
+			unlockCache := func() {
+				if lockHeld {
+					lockHeld = false
+					svc.contributors.lock.unlock()
+				}
+			}
+			defer func() {
+				releaseOnce.Do(func() { close(releaseFail) })
+				unlockCache()
+			}()
+
+			leaderRes := make(chan []string, 1)
+			go func() { leaderRes <- svc.Contributors() }()
+			<-fetchStarted
+			reqCtx := <-reqCtxCh
+
+			// 持有缓存锁的同时让失败请求返回：失败路径必须在 close(done) 后直接退出（触发 defer fetch.cancel），
+			// 不得无期限阻塞等待缓存锁，并在放锁后由下一次入口逻辑安全回收 loading 并恢复。
+			svc.contributors.lock.lock()
+			lockHeld = true
+			releaseOnce.Do(func() { close(releaseFail) })
+			if got := <-leaderRes; got == nil || len(got) != 0 {
+				t.Fatalf("failed Contributors() = %#v, want non-nil empty slice", got)
+			}
+			synctest.Wait()
+			select {
+			case <-reqCtx.Done():
+				if reqCtx.Err() != context.Canceled {
+					t.Fatalf("failed fetch ctx err = %v, want context.Canceled from immediate exit", reqCtx.Err())
+				}
+			default:
+				t.Fatal("failed fetch goroutine remained blocked waiting for cache lock after closing done")
+			}
+
+			unlockCache()
+			recovered := svc.Contributors()
+			if len(recovered) != 1 || recovered[0] != "失败清理恢复画师" {
+				t.Fatalf("Contributors() after failed loading reclaimed = %#v, want [%q]", recovered, "失败清理恢复画师")
+			}
+			if requests.Load() != 2 {
+				t.Fatalf("requests after recovery = %d, want 2", requests.Load())
 			}
 		})
 	})

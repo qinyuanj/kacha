@@ -57,9 +57,21 @@ function cleanThanksName(value: string): string {
   return Array.from(compact).slice(0, MAX_THANKS_NAME_RUNES).join("").replace(THANKS_EDGE_SEPARATORS, "");
 }
 
-// 展示名保留各自来源的原样，去重键统一折叠 Unicode 空白并忽略大小写。
+// 与 Go contributorDedupKey 保持同一按码点简单小写规则：
+// 逐码点小写避开 JS 词尾 Final_Sigma 上下文分支，显式把 U+0130 映射为 "i"（与 Go unicode.ToLower 一致），
+// 并把词尾 sigma U+03C2 统一到 U+03C3，确保 Σ/σ/ς 与 İ/i 在两端去重结果一致。
+function simpleLowerKey(value: string): string {
+  let out = "";
+  for (const ch of value) {
+    const lower = ch === "\u0130" ? "i" : ch.toLowerCase();
+    out += lower === "\u03c2" ? "\u03c3" : lower;
+  }
+  return out;
+}
+
+// 展示名保留各自来源的原样，去重键统一折叠 Unicode 空白并按跨端一致的简单小写规则归一。
 function thanksKey(name: string): string {
-  return name.replace(THANKS_WHITESPACE, " ").replace(THANKS_EDGE_WHITESPACE, "").toLowerCase();
+  return simpleLowerKey(name.replace(THANKS_WHITESPACE, " ").replace(THANKS_EDGE_WHITESPACE, ""));
 }
 
 /** 更新弹窗的致谢合并：静态基线保留原名，联网贡献者清洗去重后按序追加；空实时名单是离线回退。 */

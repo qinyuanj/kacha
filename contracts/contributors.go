@@ -15,12 +15,21 @@ type ContributorThanksCase struct {
 	Want string `json:"want"`
 }
 
+// ContributorThanksDedupCase is a cross-language Unicode deduplication sample
+// shared by Go and TypeScript tests.
+type ContributorThanksDedupCase struct {
+	Name   string   `json:"name"`
+	Inputs []string `json:"inputs"`
+	Want   []string `json:"want"`
+}
+
 // ContributorThanksPolicy is the single source of truth for live contributor name
 // truncation limit and edge separators shared between Go and TypeScript.
 type ContributorThanksPolicy struct {
-	MaxRunes       int                     `json:"max_runes"`
-	EdgeSeparators string                  `json:"edge_separators"`
-	Cases          []ContributorThanksCase `json:"cases"`
+	MaxRunes       int                          `json:"max_runes"`
+	EdgeSeparators string                       `json:"edge_separators"`
+	Cases          []ContributorThanksCase      `json:"cases"`
+	DedupCases     []ContributorThanksDedupCase `json:"dedup_cases"`
 }
 
 // ContributorThanks holds the parsed shared policy embedded from contributor-thanks.json.

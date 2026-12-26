@@ -49,7 +49,7 @@ export interface FeedbackPortHarness {
 /** 真实端口与内存替身共用这一组断言：失败是返回值，不靠异常或 HTTP 状态分支。 */
 export function feedbackPortContract(
   name: string,
-  createHarness: (outcome: FeedbackOutcome, contributors?: readonly string[]) => Promise<FeedbackPortHarness> | FeedbackPortHarness,
+  createHarness: (outcome: FeedbackOutcome, contributors?: string[]) => Promise<FeedbackPortHarness> | FeedbackPortHarness,
 ): void {
   describe(`${name} 的 Feedback.send 端口契约（#205）`, () => {
     it("成功与失败都返回 ok/kind/message/number/url 同形结局", async () => {
@@ -77,6 +77,7 @@ export function feedbackPortContract(
       expect(got).toEqual(expected);
       expect(got).not.toBe(input);
       got.push("调用方篡改");
+      expect(input).toEqual(expected);
       expect(await port.feedback.contributors()).toEqual(expected);
     });
 

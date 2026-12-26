@@ -57,5 +57,27 @@
       "raw": " ﻿​、、\u0000 ",
       "want": ""
     }
+  ],
+  "dedup_cases": [
+    {
+      "name": "greek-sigma-final-and-medial",
+      "inputs": ["ΟΣ", "ος", "οσ", "Σ", "σ", "ς"],
+      "want": ["ΟΣ", "Σ"]
+    },
+    {
+      "name": "greek-word-final-sigma-order",
+      "inputs": ["οδυσσευς", "ΟΔΥΣΣΕΥΣ", "οδυσσευσ"],
+      "want": ["οδυσσευς"]
+    },
+    {
+      "name": "turkish-dotted-i-u0130",
+      "inputs": ["\u0130STANBUL", "istanbul", "ISTANBUL"],
+      "want": ["\u0130STANBUL"]
+    },
+    {
+      "name": "whitespace-and-ascii-case-folding",
+      "inputs": ["Alice  Art", "alice art", "ALICE\u0085ART", "Bob"],
+      "want": ["Alice Art", "Bob"]
+    }
   ]
 }
