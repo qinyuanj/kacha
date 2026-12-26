@@ -155,6 +155,7 @@ export interface FeedbackPort {
   authStatus(): Promise<FeedbackAuthStatus>;
   authStart(): Promise<FeedbackAuthStart>;
   authReset(): Promise<void>;
+  contributors(): Promise<string[]>;
 }
 
 export type DiagnosticsOutcome =

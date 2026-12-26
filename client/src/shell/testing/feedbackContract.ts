@@ -62,5 +62,12 @@ export function feedbackPortContract(name: string, createHarness: (outcome: Feed
       await harness.port.feedback.send(FEEDBACK_SPEC);
       expect(harness.lastSpec()).toEqual(FEEDBACK_SPEC);
     });
+
+    it("contributors() 返回字符串数组，不把联网异常抛给调用方", async () => {
+      const { port } = await createHarness(FEEDBACK_SUCCESS);
+      const got = await port.feedback.contributors();
+      expect(Array.isArray(got)).toBe(true);
+      expect(got.every((name) => typeof name === "string")).toBe(true);
+    });
   });
 }

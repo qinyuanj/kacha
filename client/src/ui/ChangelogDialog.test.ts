@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
-import { act, createElement } from "react";
+import { act, createElement, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as changelog from "../core/changelog";
+import { createFakePort } from "../shell/testing/fakePort";
 import { ChangelogDialog } from "./ChangelogDialog";
+import { ShellProvider, useOptionalShell } from "./shell";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let container: HTMLDivElement;
@@ -35,11 +37,127 @@ afterEach(async () => {
 async function show(version = currentVersion) {
   await act(async () => root.render(createElement(ChangelogDialog, { currentVersion: version, onClose })));
 }
+async function showWithPort(port: ReturnType<typeof createFakePort>, version = currentVersion) {
+  await act(async () => root.render(createElement(ShellProvider, { port, children: createElement(ChangelogDialog, { currentVersion: version, onClose }) })));
+}
+async function flushPromises() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
 function press(key: string): KeyboardEvent {
   const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
   container.querySelector('[role="dialog"]')!.dispatchEvent(event);
   return event;
 }
+
+describe("mergeThanks 致谢合并", () => {
+  it("静态基线在前，实时贡献者按序追加，并忽略大小写与重复项去重", () => {
+    expect(changelog.mergeThanks("叶潇彬、Bob、叶潇彬", ["bob", "小画师", "ALICE", "叶潇彬", "小画师"])).toBe("叶潇彬、Bob、小画师、ALICE");
+  });
+
+  it("清洗换行、控制字符、零宽字符与首尾分隔符，并限制单名长度", () => {
+    const longName = "画".repeat(40);
+    expect(changelog.mergeThanks(" 叶潇彬 、", [" \n、 Alice\t Smith 、\x00", "A\u200bB", longName, "  ", "、"])).toBe(
+      "叶潇彬、Alice Smith、AB、" + "画".repeat(32),
+    );
+  });
+
+  it("两边都为空或只有空白分隔符时返回 null，只有静态或只有实时时仍正常拼接", () => {
+    expect(changelog.mergeThanks(null, [])).toBeNull();
+    expect(changelog.mergeThanks("", ["  ", "、、", "\n"])).toBeNull();
+    expect(changelog.mergeThanks(null, ["小画师"])).toBe("小画师");
+    expect(changelog.mergeThanks("叶潇彬", [])).toBe("叶潇彬");
+  });
+});
+
+describe("可选桌面壳与实时致谢", () => {
+  it("useOptionalShell 在没有 Provider 时返回 null，在 Provider 内返回注入的端口", async () => {
+    const seen: Array<unknown> = [];
+    function Probe() {
+      seen.push(useOptionalShell());
+      return null;
+    }
+    await act(async () => root.render(createElement(Probe)));
+    expect(seen.at(-1)).toBeNull();
+    const port = createFakePort();
+    await act(async () => root.render(createElement(ShellProvider, { port, children: createElement(Probe) })));
+    expect(seen.at(-1)).toBe(port);
+  });
+
+  it("有 ShellProvider 时首帧先显示静态名单，实时贡献者到达后按序合并", async () => {
+    vi.spyOn(changelog, "parseChangelog").mockReturnValue({ thanks: "叶潇彬", versions: [] });
+    const pending = deferred<string[]>();
+    const port = createFakePort();
+    const contributors = vi.fn(() => pending.promise);
+    port.feedback.contributors = contributors;
+    await showWithPort(port);
+
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe("感谢反馈：叶潇彬");
+    expect(contributors).toHaveBeenCalledTimes(1);
+
+    pending.resolve(["叶潇彬", "新画师", "ALICE"]);
+    await flushPromises();
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe("感谢反馈：叶潇彬、新画师、ALICE");
+  });
+
+  it("静态名单为空但实时贡献者非空时也渲染致谢栏", async () => {
+    vi.spyOn(changelog, "parseChangelog").mockReturnValue({ thanks: null, versions: [] });
+    const port = createFakePort({ feedbackContributors: ["小画师", "新画师"] });
+    await showWithPort(port);
+    await flushPromises();
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe("感谢反馈：小画师、新画师");
+  });
+
+  it("实时名单请求失败时静默保留静态名单，不显示错误提示", async () => {
+    vi.spyOn(changelog, "parseChangelog").mockReturnValue({ thanks: "叶潇彬", versions: [] });
+    const port = createFakePort();
+    const contributors = vi.fn(async () => { throw new Error("offline"); });
+    port.feedback.contributors = contributors;
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await showWithPort(port);
+    await flushPromises();
+
+    expect(contributors).toHaveBeenCalledTimes(1);
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe("感谢反馈：叶潇彬");
+    expect(container.querySelector(".notice-warn")).toBeNull();
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it("StrictMode 清理后的过期响应被忽略，卸载后不残留错误", async () => {
+    vi.spyOn(changelog, "parseChangelog").mockReturnValue({ thanks: "叶潇彬", versions: [] });
+    const first = deferred<string[]>();
+    const second = deferred<string[]>();
+    const port = createFakePort();
+    const contributors = vi.fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    port.feedback.contributors = contributors;
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await act(async () => root.render(createElement(StrictMode, null, createElement(ShellProvider, {
+      port, children: createElement(ChangelogDialog, { currentVersion, onClose }),
+    }))));
+    expect(contributors).toHaveBeenCalledTimes(2);
+
+    first.resolve(["清理前的旧画师"]);
+    await flushPromises();
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe("感谢反馈：叶潇彬");
+
+    second.resolve(["新画师"]);
+    await flushPromises();
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe("感谢反馈：叶潇彬、新画师");
+
+    await act(async () => root.render(null));
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+});
 
 describe("更新说明弹窗", () => {
   it("加载产品说明，在滚动区上方常驻显示反馈致谢，标出当前版本与注意事项并定位到当前版本", async () => {

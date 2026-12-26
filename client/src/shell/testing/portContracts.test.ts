@@ -82,6 +82,7 @@ feedbackPortContract("桌面壳", async (outcome: FeedbackOutcome) => {
       authStatus: async () => ({ authorized: true, pending: false, message: "" }),
       authStart: async () => ({ ok: true, url: "", message: "" }),
       authReset: async () => undefined,
+      contributors: async () => [],
     },
   }));
   return { port, lastSpec: () => sent };

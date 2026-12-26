@@ -36,6 +36,36 @@ export function shouldShowUpdateNotice(currentVersion: string, lastSeenVersion?:
   return lastSeenVersion !== undefined && lastSeenVersion !== currentVersion;
 }
 
+const MAX_THANKS_NAME_RUNES = 32;
+const THANKS_SEPARATOR = "、";
+const THANKS_EDGE_SEPARATORS = /^[ \t\r\n、,，;；]+|[ \t\r\n、,，;；]+$/gu;
+const THANKS_INVISIBLE = /(?!\s)[\p{Cc}\p{Cf}]/gu;
+
+function cleanThanksName(value: string): string {
+  const compact = value
+    .replace(THANKS_INVISIBLE, "")
+    .replace(/\s+/gu, " ")
+    .replace(THANKS_EDGE_SEPARATORS, "");
+  return Array.from(compact).slice(0, MAX_THANKS_NAME_RUNES).join("").replace(THANKS_EDGE_SEPARATORS, "");
+}
+
+/** 更新弹窗的致谢合并：离线静态名单在前，联网贡献者清洗去重后按序追加。 */
+export function mergeThanks(staticThanks: string | null, liveContributors: readonly string[]): string | null {
+  const merged: string[] = [];
+  const seen = new Set<string>();
+  const append = (raw: string): void => {
+    const name = cleanThanksName(raw);
+    if (name === "") return;
+    const key = name.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    merged.push(name);
+  };
+  for (const name of (staticThanks ?? "").split(THANKS_SEPARATOR)) append(name);
+  for (const name of liveContributors) append(name);
+  return merged.length > 0 ? merged.join(THANKS_SEPARATOR) : null;
+}
+
 type VersionParts = [number, number, number];
 
 function versionParts(value: string): VersionParts | null {

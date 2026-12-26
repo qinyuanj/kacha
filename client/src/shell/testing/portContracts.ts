@@ -93,6 +93,7 @@ export function makeBridge(overrides: Partial<DesktopBridge> = {}): DesktopBridg
     authStatus: vi.fn(async () => ({ authorized: true, pending: false, message: "" })),
     authStart: vi.fn(async () => ({ ok: true, url: "http://auth", message: "" })),
     authReset: vi.fn(async () => undefined),
+    contributors: vi.fn(async () => ["实时画师"]),
   };
   return { info: async () => TEST_INFO, setTheme: vi.fn(async () => undefined), local, clipboard, pack, gateway, diagnostics, usage, update, dataRoot, feedback, ...overrides };
 }

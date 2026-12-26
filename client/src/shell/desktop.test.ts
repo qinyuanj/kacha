@@ -43,11 +43,27 @@ describe("port / bridge / boot", () => {
     await b.diagnostics.pack();
     b.diagnostics.log("system", { a: "1" });
     await b.feedback.authStatus();
+    await b.feedback.contributors();
     await b.dataRoot.status();
     const names = runtime.call.mock.calls.map((c) => c[0]);
-    expect(names).toEqual(expect.arrayContaining(["Shell.Info", "Shell.SetTheme", "Local.ReadBoard", "Local.PickVideo", "Local.OpenTaskDir", "Clipboard.Read", "Pack.Export", "Gateway.ReadApiKey", "Gateway.DownloadToFile", "Gateway.CancelDownload", "Usage.Usage", "Update.Check", "Diagnostics.Export", "Diagnostics.Bundle", "Diagnostics.Log", "Feedback.AuthStatus", "Storage.Status"]));
+    expect(names).toEqual(expect.arrayContaining(["Shell.Info", "Shell.SetTheme", "Local.ReadBoard", "Local.PickVideo", "Local.OpenTaskDir", "Clipboard.Read", "Pack.Export", "Gateway.ReadApiKey", "Gateway.DownloadToFile", "Gateway.CancelDownload", "Usage.Usage", "Update.Check", "Diagnostics.Export", "Diagnostics.Bundle", "Diagnostics.Log", "Feedback.AuthStatus", "Feedback.Contributors", "Storage.Status"]));
     runtime.call.mockRejectedValueOnce(new Error("ignore"));
     b.diagnostics.log("system", {});
+  });
+
+  it("feedback.contributors 透传实时贡献者，并在 RPC 异常或非法返回时静默回退空数组", async () => {
+    const bridge = makeBridge();
+    const { port } = await createDesktopPort(bridge);
+    expect((await port.feedback.authStatus()).authorized).toBe(true);
+    expect((await port.feedback.authStart()).ok).toBe(true);
+    await port.feedback.authReset();
+    expect(await port.feedback.contributors()).toEqual(["实时画师"]);
+
+    vi.mocked(bridge.feedback.contributors).mockRejectedValueOnce(new Error("offline"));
+    expect(await port.feedback.contributors()).toEqual([]);
+
+    vi.mocked(bridge.feedback.contributors).mockResolvedValueOnce(null as unknown as string[]);
+    expect(await port.feedback.contributors()).toEqual([]);
   });
 
   it("desktopBoot 缺少 MyGo 时拒绝，就绪后缓存端口", async () => {

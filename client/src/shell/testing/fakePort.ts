@@ -51,6 +51,7 @@ export interface FakePortOptions {
   feedbackAuthStatus?: FeedbackAuthStatus;
   feedbackAuthStart?: FeedbackAuthStart;
   feedbackSend?: (spec: FeedbackSpec) => Promise<FeedbackOutcome> | FeedbackOutcome;
+  feedbackContributors?: string[] | (() => Promise<string[]> | string[]);
   diagnosticsPackOutcome?: DiagnosticsPackOutcome;
   downloadToFile?: DownloadToFileLike;
   extractVideoPoster?: VideoPosterExtractor;
@@ -342,6 +343,10 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
       authStatus: async () => options.feedbackAuthStatus ?? { authorized: true, pending: false, message: "已授权" },
       authStart: async () => { calls.feedbackAuthStart = (calls.feedbackAuthStart ?? 0) + 1; return options.feedbackAuthStart ?? { ok: true, url: "", message: "已开始授权" }; },
       authReset: async () => { calls.feedbackAuthReset = (calls.feedbackAuthReset ?? 0) + 1; },
+      contributors: async () => {
+        const source = options.feedbackContributors;
+        return typeof source === "function" ? await source() : [...(source ?? [])];
+      },
     },
   };
 }

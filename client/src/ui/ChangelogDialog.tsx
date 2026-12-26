@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, type KeyboardEvent } from "react";
-import { NOTICE_PREFIX, THANKS_PREFIX, parseChangelog, visibleReleases, type ChangelogDocument } from "../core/changelog";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { NOTICE_PREFIX, THANKS_PREFIX, mergeThanks, parseChangelog, visibleReleases, type ChangelogDocument } from "../core/changelog";
 import changelogText from "../../../docs/release/changelog.md?raw";
 import { CloseIcon } from "./icons";
+import { useOptionalShell } from "./shell";
 import { closeOnBackdrop, useModalFocus } from "./useModalFocus";
 
 // 格式错误只让弹窗显示提示，不让整个页面在加载时崩溃；日常验证由守护测试抓。
@@ -21,8 +22,25 @@ function handleTabCycle(event: KeyboardEvent<HTMLDivElement>, close: HTMLButtonE
   next?.focus();
 }
 
+function useChangelogThanks(staticThanks: string | null): string | null {
+  const shell = useOptionalShell();
+  const [thanks, setThanks] = useState(staticThanks);
+
+  useEffect(() => {
+    if (!shell) return;
+    let active = true;
+    void shell.feedback.contributors()
+      .then((live) => { if (active) setThanks(mergeThanks(staticThanks, live)); })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [shell, staticThanks]);
+
+  return thanks;
+}
+
 export function ChangelogDialog({ currentVersion, onClose }: { currentVersion: string; onClose: () => void }) {
   const { doc, error } = useMemo(loadChangelog, []);
+  const thanks = useChangelogThanks(doc.thanks);
   const contentRef = useRef<HTMLDivElement>(null);
   const currentRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -44,7 +62,7 @@ export function ChangelogDialog({ currentVersion, onClose }: { currentVersion: s
           <h2 id="changelog-title">更新内容</h2>
           <button ref={closeRef} className="icon-button" aria-label="关闭" onClick={onClose}><CloseIcon /></button>
         </div>
-        {doc.thanks && <p className="changelog-thanks">{THANKS_PREFIX}{doc.thanks}</p>}
+        {thanks && <p className="changelog-thanks">{THANKS_PREFIX}{thanks}</p>}
         <div ref={contentRef} className="changelog-releases" tabIndex={0} aria-label="各版本更新说明">
           {error && <div className="notice notice-warn">更新说明暂时显示不了：{error}</div>}
           {!error && doc.versions.length === 0 && <div className="muted">暂无更新说明</div>}

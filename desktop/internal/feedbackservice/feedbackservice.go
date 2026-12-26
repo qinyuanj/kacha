@@ -123,6 +123,8 @@ type Service struct {
 	userTokenHash [32]byte
 	cachedUser    giteaUser
 	hasCachedUser bool
+
+	contributors contributorCache
 }
 
 func New(cfg Config) *Service {
@@ -403,6 +405,9 @@ func (s *Service) finishSend(fingerprint string, call *inflightCall, startGen ui
 	}
 	if s.inflight[fingerprint] == call {
 		delete(s.inflight, fingerprint)
+	}
+	if created != nil {
+		s.invalidateContributors()
 	}
 	close(call.done)
 	s.mu.Unlock()
