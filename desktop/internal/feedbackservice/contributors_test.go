@@ -2,6 +2,7 @@ package feedbackservice
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,6 +24,7 @@ const (
 	testRepoAPIPath = "/api/v1/repos/" + testOwnerRepo
 	testIssuesPath  = testRepoAPIPath + "/issues"
 	testLabelsPath  = testRepoAPIPath + "/labels"
+	testUserPath    = "/api/v1/user"
 )
 
 type issueFixture struct {
@@ -458,6 +460,312 @@ func TestContributorsFollowsLinkNextHintWithoutTrustingLinkURL(t *testing.T) {
 	}
 }
 
+func TestContributorsRejectsRedirectWithoutFollowingTarget(t *testing.T) {
+	var issuesHits, redirectHits atomic.Int32
+	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case testIssuesPath:
+			if issuesHits.Add(1) == 1 {
+				w.Header().Set("Location", "/redirect-target")
+				w.WriteHeader(http.StatusFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 2, State: "open", User: &giteaUser{Login: "direct-artist", FullName: "直连恢复画师"}}})
+		case "/redirect-target":
+			redirectHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			// 若误跟随 302，这里返回的合法名单会直接通过解码并泄露。
+			_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 1, State: "open", User: &giteaUser{Login: "redirect-artist", FullName: "重定向泄露画师"}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer gitea.Close()
+
+	client := gitea.Client()
+	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, HTTPClient: client})
+
+	got := svc.Contributors()
+	if got == nil || len(got) != 0 {
+		t.Fatalf("Contributors() on 302 redirect = %#v, want non-nil empty fallback", got)
+	}
+	if redirectHits.Load() != 0 {
+		t.Fatalf("redirect target hits = %d, want 0 (anonymous pagination must not follow 3xx)", redirectHits.Load())
+	}
+	if client.CheckRedirect != nil {
+		t.Fatal("shared HTTPClient.CheckRedirect was mutated; want value copy without altering caller client")
+	}
+	if issuesHits.Load() != 1 {
+		t.Fatalf("issues requests after 302 = %d, want 1", issuesHits.Load())
+	}
+
+	recovered := svc.Contributors()
+	if len(recovered) != 1 || recovered[0] != "直连恢复画师" {
+		t.Fatalf("Contributors() after 302 recovery = %#v, want [%q]", recovered, "直连恢复画师")
+	}
+	if issuesHits.Load() != 2 || redirectHits.Load() != 0 {
+		t.Fatalf("requests after recovery: issues=%d redirect=%d, want 2 and 0 (3xx must not be cached)", issuesHits.Load(), redirectHits.Load())
+	}
+}
+
+func TestContributorsFullPageWithUnrelatedLinkStillProbesNextPage(t *testing.T) {
+	pageOne := make([]issueFixture, 50)
+	for i := range pageOne {
+		pageOne[i] = issueFixture{Number: i + 1, State: "open", User: &giteaUser{Login: fmt.Sprintf("full-link-p1-%02d", i+1), FullName: fmt.Sprintf("满页无关头第一页%02d", i+1)}}
+	}
+	pageTwo := []issueFixture{
+		{Number: 101, State: "open", User: &giteaUser{Login: "full-link-p2-01", FullName: "满页无关头第二页01"}},
+		{Number: 102, State: "open", User: &giteaUser{Login: "full-link-p2-02", FullName: "满页无关头第二页02"}},
+	}
+	var requests atomic.Int32
+	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != testIssuesPath {
+			http.NotFound(w, r)
+			return
+		}
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("page") {
+		case "1":
+			w.Header().Set("Link", `<http://evil.invalid/canonical>; rel="canonical", <http://evil.invalid/first>; rel="first"`)
+			_ = json.NewEncoder(w).Encode(pageOne)
+		case "2":
+			_ = json.NewEncoder(w).Encode(pageTwo)
+		default:
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	defer gitea.Close()
+
+	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, HTTPClient: gitea.Client()})
+	got := svc.Contributors()
+	if len(got) != 52 {
+		t.Fatalf("Contributors() for full page with unrelated Link = %d names, want 52 across both pages", len(got))
+	}
+	if got[0] != "满页无关头第一页01" || got[51] != "满页无关头第二页02" {
+		t.Fatalf("Contributors() first=%q last=%q, want page 1..2 complete", got[0], got[51])
+	}
+	if requests.Load() != 2 {
+		t.Fatalf("requests = %d, want 2 (unrelated Link on full page must still probe next page)", requests.Load())
+	}
+}
+
+func TestParseLinkHasNext(t *testing.T) {
+	cases := []struct {
+		name   string
+		values []string
+		want   bool
+	}{
+		{name: "standard-next", values: []string{`<http://evil.invalid/p?a=1,2>; rel="next", <http://evil.invalid/last>; rel="last"`}, want: true},
+		{name: "case-insensitive-multi-token", values: []string{`<http://evil.invalid/p>; REL="start	NEXT"`}, want: true},
+		{name: "unquoted-next", values: []string{`<http://evil.invalid/p>; Rel=Next`}, want: true},
+		{name: "quoted-pair-unescape", values: []string{`<http://evil.invalid/p>; rel="ne\xt"`}, want: true},
+		{name: "quoted-pair-multi-token", values: []string{`<http://evil.invalid/p>; rel="prev \n\e\x\t"`}, want: true},
+		{name: "escaped-quotes-and-delims-before-next", values: []string{`<http://evil.invalid/p>; title="a,b;\"c\"\\"; rel="next"`}, want: true},
+		{name: "fake-rel-inside-quoted-title", values: []string{`<http://evil.invalid/p>; title="a\"b; rel=next"; rel="prev"`}, want: false},
+		{name: "duplicate-rel-first-prev-wins", values: []string{`<http://evil.invalid/p>; rel="prev"; rel="next"`}, want: false},
+		{name: "duplicate-rel-first-empty-wins", values: []string{`<http://evil.invalid/p>; rel=""; rel="next"`}, want: false},
+		{name: "duplicate-rel-first-next-wins", values: []string{`<http://evil.invalid/p>; rel="next"; rel="prev"`}, want: true},
+		{name: "fake-next-inside-url", values: []string{`<http://evil.invalid/trap?rel="next">; rel="prev"`}, want: false},
+		{name: "canonical-only", values: []string{`<http://evil.invalid/canonical>; rel="canonical"`}, want: false},
+		{name: "nested-angle-brackets-linear-no-next", values: []string{strings.Repeat("<", 10000) + `>; rel="next"`}, want: false},
+		{name: "malformed-header-does-not-block-next-header", values: []string{`<<http://bad>; rel="next"`, `<http://unclosed; rel="next"`, `<http://bad>; title="unclosed`, `<http://ok>; rel="next"`}, want: true},
+		{name: "malformed-trailing-after-angle", values: []string{`<http://evil.invalid/p> garbage; rel="next"`}, want: false},
+		{name: "malformed-unquoted-multi-token", values: []string{`<http://evil.invalid/p>; rel=prev next`}, want: false},
+		{name: "malformed-split-quotes", values: []string{`<http://evil.invalid/p>; rel="prev" "next"`}, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := parseLinkHasNext(tc.values); got != tc.want {
+				t.Fatalf("parseLinkHasNext(%q) = %v, want %v", tc.values, got, tc.want)
+			}
+		})
+	}
+}
+
+func streamIssuesJSON(count int, suffix string) io.Reader {
+	readers := make([]io.Reader, 0, count+3)
+	readers = append(readers, strings.NewReader("["))
+	for i := 1; i <= count; i++ {
+		prefix := ""
+		if i > 1 {
+			prefix = ","
+		}
+		readers = append(readers, strings.NewReader(fmt.Sprintf(`%s{"number":%d,"state":"open","user":{"login":"u%d","full_name":"画师%d"}}`, prefix, i, i, i)))
+	}
+	readers = append(readers, strings.NewReader(suffix))
+	return io.MultiReader(readers...)
+}
+
+func TestDecodeContributorPageRespectsRowBudgetAndRejectsNullElements(t *testing.T) {
+	t.Run("caps-retained-rows-while-validating-full-stream", func(t *testing.T) {
+		const total = 2000
+		const budget = 5
+		rows, totalRows, readBytes, ok := decodeContributorPage(context.Background(), streamIssuesJSON(total, "]"), 32<<20, budget)
+		if !ok {
+			t.Fatal("decodeContributorPage() = !ok, want ok for valid stream exceeding row budget")
+		}
+		if totalRows != total {
+			t.Fatalf("totalRows = %d, want %d", totalRows, total)
+		}
+		if len(rows) != budget || cap(rows) > budget {
+			t.Fatalf("retained rows len=%d cap=%d, want len=%d and cap<=%d (must not retain unbounded slice)", len(rows), cap(rows), budget, budget)
+		}
+		if rows[0].Number != 1 || rows[budget-1].Number != budget {
+			t.Fatalf("retained numbers = %d..%d, want 1..%d", rows[0].Number, rows[budget-1].Number, budget)
+		}
+		if readBytes <= 0 {
+			t.Fatalf("readBytes = %d, want > 0", readBytes)
+		}
+	})
+
+	t.Run("rejects-invalid-type-past-row-budget", func(t *testing.T) {
+		_, _, _, ok := decodeContributorPage(context.Background(), streamIssuesJSON(5, `,{"number":"bad"}]`), 32<<20, 5)
+		if ok {
+			t.Fatal("decodeContributorPage() accepted invalid element past row budget, want rejection")
+		}
+	})
+
+	t.Run("rejects-null-element-past-row-budget", func(t *testing.T) {
+		_, _, _, ok := decodeContributorPage(context.Background(), streamIssuesJSON(5, `,null]`), 32<<20, 5)
+		if ok {
+			t.Fatal("decodeContributorPage() accepted null element past row budget, want rejection")
+		}
+	})
+
+	t.Run("rejects-trailing-garbage-past-row-budget", func(t *testing.T) {
+		_, _, _, ok := decodeContributorPage(context.Background(), streamIssuesJSON(10, `]{}`), 32<<20, 5)
+		if ok {
+			t.Fatal("decodeContributorPage() accepted trailing garbage after capped array, want rejection")
+		}
+	})
+}
+
+type stepReader struct {
+	steps []func() ([]byte, error)
+	index int
+	buf   []byte
+}
+
+func (r *stepReader) Read(p []byte) (int, error) {
+	for len(r.buf) == 0 {
+		if r.index >= len(r.steps) {
+			return 0, io.EOF
+		}
+		chunk, err := r.steps[r.index]()
+		r.index++
+		if len(chunk) > 0 {
+			r.buf = chunk
+			if err != nil {
+				n := copy(p, r.buf)
+				r.buf = r.buf[n:]
+				return n, err
+			}
+			break
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
+	n := copy(p, r.buf)
+	r.buf = r.buf[n:]
+	return n, nil
+}
+
+func TestContributorsEnforcesDeadlineDuringDecodeAndBeforeCaching(t *testing.T) {
+	// 5 秒总期限独立手写，验证超时覆盖流式解码与最终落缓存前边界。
+	const wantTotalTimeout = 5 * time.Second
+
+	for _, tc := range []struct {
+		name  string
+		steps func() []func() ([]byte, error)
+	}{
+		{
+			name: "expires-mid-stream-decode",
+			steps: func() []func() ([]byte, error) {
+				return []func() ([]byte, error){
+					func() ([]byte, error) {
+						return []byte(`[{"number":1,"state":"open","user":{"login":"before","full_name":"超时前不应泄露"}}`), nil
+					},
+					func() ([]byte, error) {
+						time.Sleep(wantTotalTimeout + time.Millisecond)
+						return []byte(`,{"number":2,"state":"open","user":{"login":"after","full_name":"超时后不应泄露"}}]`), nil
+					},
+				}
+			},
+		},
+		{
+			name: "expires-on-final-page-before-cache",
+			steps: func() []func() ([]byte, error) {
+				return []func() ([]byte, error){
+					func() ([]byte, error) {
+						return []byte(`[{"number":1,"state":"open","user":{"login":"edge","full_name":"末页卡点不应缓存"}}]`), nil
+					},
+					func() ([]byte, error) {
+						time.Sleep(wantTotalTimeout + time.Millisecond)
+						return nil, io.EOF
+					},
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var requests atomic.Int32
+				client := &http.Client{Transport: feedbackRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+					var body io.Reader
+					if requests.Add(1) == 1 {
+						body = &stepReader{steps: tc.steps()}
+					} else {
+						body = strings.NewReader(`[{"number":9,"state":"open","user":{"login":"ok","full_name":"超时恢复画师"}}]`)
+					}
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(body),
+						Request:    req,
+					}, nil
+				})}
+				svc := New(Config{GiteaBase: "http://gitea.test", OwnerRepo: testOwnerRepo, HTTPClient: client})
+
+				got := svc.Contributors()
+				if got == nil || len(got) != 0 {
+					t.Fatalf("Contributors() after deadline expired = %#v, want non-nil empty slice without partial results", got)
+				}
+				if requests.Load() != 1 {
+					t.Fatalf("requests after expired fetch = %d, want 1", requests.Load())
+				}
+
+				recovered := svc.Contributors()
+				if len(recovered) != 1 || recovered[0] != "超时恢复画师" {
+					t.Fatalf("Contributors() on retry after timeout = %#v, want [%q]", recovered, "超时恢复画师")
+				}
+				if requests.Load() != 2 {
+					t.Fatalf("requests after timeout and retry = %d, want 2 (timed-out result must not be cached)", requests.Load())
+				}
+			})
+		})
+	}
+
+	t.Run("canceled-context-aborts-decoder", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		body := &stepReader{steps: []func() ([]byte, error){
+			func() ([]byte, error) {
+				return []byte(`[{"number":1,"state":"open","user":{"login":"a","full_name":"画师"}}`), nil
+			},
+			func() ([]byte, error) {
+				cancel()
+				return []byte(`]`), nil
+			},
+		}}
+		if _, _, _, ok := decodeContributorPage(ctx, body, 32<<20, 50); ok {
+			t.Fatal("decodeContributorPage() = ok after context canceled during stream, want false")
+		}
+	})
+}
+
 func TestContributorsLiteralEmptyArrayIsCachedSuccess(t *testing.T) {
 	var requests atomic.Int32
 	client := &http.Client{Transport: feedbackRoundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -705,7 +1013,7 @@ func TestSendSuccessInvalidatesCachedContributors(t *testing.T) {
 	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user":
+		case r.Method == http.MethodGet && r.URL.Path == testUserPath:
 			_, _ = w.Write([]byte(`{"id":7,"login":"artist","full_name":"美术"}`))
 		case r.Method == http.MethodGet && r.URL.Path == testIssuesPath:
 			mu.Lock()
@@ -782,7 +1090,7 @@ func TestCreateIssueInvalidatesContributorsBeforeAttachmentFailure(t *testing.T)
 			gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch {
-				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user":
+				case r.Method == http.MethodGet && r.URL.Path == testUserPath:
 					_, _ = w.Write([]byte(`{"id":7,"login":"artist","full_name":"美术"}`))
 				case r.Method == http.MethodGet && r.URL.Path == testLabelsPath:
 					_, _ = w.Write([]byte(`[]`))
@@ -903,7 +1211,7 @@ func TestSendSuccessDuringContributorsFetchInvalidatesInFlightRead(t *testing.T)
 	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user":
+		case r.Method == http.MethodGet && r.URL.Path == testUserPath:
 			_, _ = w.Write([]byte(`{"id":7,"login":"artist","full_name":"美术"}`))
 		case r.Method == http.MethodGet && r.URL.Path == testIssuesPath:
 			mu.Lock()
@@ -1020,7 +1328,7 @@ func TestSendSuccessDuringContributorsFetchOldFinishesWhileNewReadInFlight(t *te
 		}
 		client := &http.Client{Transport: feedbackRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 			switch {
-			case req.Method == http.MethodGet && req.URL.Path == "/api/v1/user":
+			case req.Method == http.MethodGet && req.URL.Path == testUserPath:
 				return respond(req, http.StatusOK, []byte(`{"id":7,"login":"artist","full_name":"美术"}`)), nil
 			case req.Method == http.MethodGet && req.URL.Path == testLabelsPath:
 				return respond(req, http.StatusOK, []byte(`[]`)), nil
@@ -1248,6 +1556,31 @@ func TestContributorsFailuresReturnNonNilEmptySlice(t *testing.T) {
 		}
 		if requests.Load() != 4 {
 			t.Fatalf("requests across failed 2-page fetch and recovered 2-page retry = %d, want 4", requests.Load())
+		}
+	})
+
+	t.Run("null-array-element", func(t *testing.T) {
+		var requests atomic.Int32
+		gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if requests.Add(1) == 1 {
+				_, _ = w.Write([]byte(`[{"number":1,"state":"open","user":{"login":"ok-artist","full_name":"不应显示"}},null]`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 2, State: "open", User: &giteaUser{Login: "recovered-artist", FullName: "恢复用户"}}})
+		}))
+		defer gitea.Close()
+		svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, HTTPClient: gitea.Client()})
+		got := svc.Contributors()
+		if got == nil || len(got) != 0 {
+			t.Fatalf("Contributors() on array containing null row = %#v, want non-nil empty slice", got)
+		}
+		recovered := svc.Contributors()
+		if len(recovered) != 1 || recovered[0] != "恢复用户" {
+			t.Fatalf("Contributors() after null array row = %#v, want uncached retry to return [\"恢复用户\"]", recovered)
+		}
+		if requests.Load() != 2 {
+			t.Fatalf("requests after null array row = %d, want 2", requests.Load())
 		}
 	})
 

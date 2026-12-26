@@ -274,7 +274,8 @@ describe("更新说明弹窗", () => {
       `## ${changelog.GROUP_TITLES[1]}`,
       "- 当前条目-CURRENT-4A2B",
     ].join("\n");
-    await show("1.0.0", controlled);
+    // 首次传入未收录且位于两版本之间的合法版本，确保弹窗走版本号区间过滤而非仅在精确命中时生效。
+    await show("1.5.0", controlled);
     expect(container.textContent).toContain("当前条目-CURRENT-4A2B");
     expect(container.textContent).not.toContain("未来条目-FUTURE-9C1E");
 

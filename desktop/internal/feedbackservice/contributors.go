@@ -97,41 +97,47 @@ func (s *Service) invalidateContributors() {
 	cache.mu.Unlock()
 }
 
+func (s *Service) contributorsHTTPClient() *http.Client {
+	client := *s.client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &client
+}
+
 func (s *Service) fetchContributors() ([]string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), contributorsFetchTimeout)
 	defer cancel()
 
+	client := s.contributorsHTTPClient()
 	issues := make([]contributorIssue, 0, contributorsPageSize)
 	remainingBytes := int64(contributorsTotalLimit)
 	for page := 1; page <= contributorsMaxPages && len(issues) < contributorsMaxIssues; page++ {
+		if ctx.Err() != nil {
+			return []string{}, false
+		}
 		pageLimit := min(int64(contributorsResponseLimit), remainingBytes)
-		rows, readBytes, hasLink, hasNext, ok := s.fetchContributorPage(ctx, page, pageLimit)
+		room := contributorsMaxIssues - len(issues)
+		rows, totalRows, readBytes, hasNext, ok := s.fetchContributorPage(ctx, client, page, pageLimit, room)
 		if !ok {
 			return []string{}, false
 		}
 		remainingBytes -= readBytes
-		if room := contributorsMaxIssues - len(issues); len(rows) > room {
-			// 上游可能忽略 limit 参数；无论服务端返回多少条，处理总量都严格封顶。
-			rows = rows[:room]
-		}
 		issues = append(issues, rows...)
-		if len(rows) == 0 {
-			// 空页即使带 Link: rel="next" 也视为成功结束，避免无意义翻页。
-			break
-		}
-		if hasLink {
-			// Link 头只作分页提示：其中的 URL 从不解析或跟随，下一页仍由固定主机与递增页码构造。
-			if !hasNext {
-				break
-			}
-		} else if len(rows) < contributorsPageSize {
+		if totalRows == 0 || (totalRows < contributorsPageSize && !hasNext) {
+			// 空页一律结束；短非空页仅在 Link 明确提示 rel=next 时续页；
+			// 满页保持旧逻辑探测下一页，避免 canonical 等无关 Link 截断分页。
 			break
 		}
 	}
-	return contributorsFromIssues(issues), true
+	names := contributorsFromIssues(issues)
+	if ctx.Err() != nil {
+		return []string{}, false
+	}
+	return names, true
 }
 
-func (s *Service) fetchContributorPage(ctx context.Context, page int, pageLimit int64) (rows []contributorIssue, readBytes int64, hasLink bool, hasNext bool, ok bool) {
+func (s *Service) fetchContributorPage(ctx context.Context, client *http.Client, page int, pageLimit int64, maxRows int) (rows []contributorIssue, totalRows int, readBytes int64, hasNext bool, ok bool) {
 	query := url.Values{}
 	query.Set("state", "all")
 	query.Set("type", "issues")
@@ -141,115 +147,151 @@ func (s *Service) fetchContributorPage(ctx context.Context, page int, pageLimit 
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, 0, false, false, false
+		return nil, 0, 0, false, false
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := s.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		return nil, 0, false, false, false
+		return nil, 0, 0, false, false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, 0, false, false, false
+		return nil, 0, 0, false, false
 	}
-	rows, readBytes, ok = decodeContributorPage(resp.Body, pageLimit)
+	rows, totalRows, readBytes, ok = decodeContributorPage(ctx, resp.Body, pageLimit, maxRows)
 	if !ok {
-		return nil, 0, false, false, false
+		return nil, 0, 0, false, false
 	}
-	hasLink, hasNext = parseLinkNext(resp.Header.Values("Link"))
-	return rows, readBytes, hasLink, hasNext, true
+	return rows, totalRows, readBytes, parseLinkHasNext(resp.Header.Values("Link")), true
+}
+
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (cr ctxReader) Read(p []byte) (int, error) {
+	if err := cr.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := cr.r.Read(p)
+	if ctxErr := cr.ctx.Err(); ctxErr != nil {
+		return n, ctxErr
+	}
+	return n, err
 }
 
 // decodeContributorPage streams a single JSON array element by element so a
-// large issue body is discarded instead of buffering the whole response. It
-// accepts only one top-level array with no trailing data, and rejects any
+// large issue body is discarded instead of buffering the whole response, and
+// retains at most maxRows elements while still validating every remaining
+// element, rejecting null rows, trailing data, context cancellation, or any
 // response that actually reads more than limit bytes (including whitespace).
-func decodeContributorPage(r io.Reader, limit int64) ([]contributorIssue, int64, bool) {
-	lr := &io.LimitedReader{R: r, N: limit + 1}
+func decodeContributorPage(ctx context.Context, r io.Reader, limit int64, maxRows int) ([]contributorIssue, int, int64, bool) {
+	if limit < 0 || ctx.Err() != nil {
+		return nil, 0, 0, false
+	}
+	lr := &io.LimitedReader{R: ctxReader{ctx: ctx, r: r}, N: limit + 1}
 	dec := json.NewDecoder(lr)
 	first, err := dec.Token()
 	if err != nil {
-		return nil, 0, false
+		return nil, 0, 0, false
 	}
 	if delim, ok := first.(json.Delim); !ok || delim != '[' {
-		return nil, 0, false
+		return nil, 0, 0, false
 	}
-	rows := make([]contributorIssue, 0)
+	var rows []contributorIssue
+	if maxRows > 0 {
+		rows = make([]contributorIssue, 0, min(maxRows, contributorsPageSize))
+	}
+	var scratch contributorIssue
+	var scratchUser giteaUser
+	totalRows := 0
 	for dec.More() {
-		var row contributorIssue
-		if err := dec.Decode(&row); err != nil {
-			return nil, 0, false
+		if ctx.Err() != nil {
+			return nil, 0, 0, false
 		}
-		rows = append(rows, row)
+		if len(rows) < maxRows {
+			if len(rows) == cap(rows) {
+				nextCap := min(maxRows, max(cap(rows)*2, contributorsPageSize))
+				grown := make([]contributorIssue, len(rows), nextCap)
+				copy(grown, rows)
+				rows = grown
+			}
+			rows = rows[:len(rows)+1]
+			p := &rows[len(rows)-1]
+			if err := dec.Decode(&p); err != nil || p == nil {
+				return nil, 0, 0, false
+			}
+		} else {
+			scratchUser = giteaUser{}
+			scratch = contributorIssue{User: &scratchUser}
+			p := &scratch
+			if err := dec.Decode(&p); err != nil || p == nil {
+				return nil, 0, 0, false
+			}
+		}
+		totalRows++
 	}
 	closing, err := dec.Token()
 	if err != nil {
-		return nil, 0, false
+		return nil, 0, 0, false
 	}
 	if delim, ok := closing.(json.Delim); !ok || delim != ']' {
-		return nil, 0, false
+		return nil, 0, 0, false
 	}
 	// 数组结束后只允许 EOF：拒绝第二段 JSON 或尾随垃圾。
 	if _, err := dec.Token(); err != io.EOF {
-		return nil, 0, false
+		return nil, 0, 0, false
 	}
 	// 排空解码器之外的剩余字节并核对真实读取量：恰好 limit 字节仍接纳，
 	// 实际读到 limit+1 字节（包括合法 JSON 后的超限尾随空白）一律拒绝。
-	if _, err := io.Copy(io.Discard, lr); err != nil || lr.N == 0 {
-		return nil, 0, false
+	if _, err := io.Copy(io.Discard, lr); err != nil || lr.N == 0 || ctx.Err() != nil {
+		return nil, 0, 0, false
 	}
-	return rows, (limit + 1) - lr.N, true
+	return rows, totalRows, (limit + 1) - lr.N, true
 }
 
-// parseLinkNext inspects RFC 8288 Link header values for a rel="next" hint.
-// The angle-bracketed URL is skipped verbatim and never parsed or followed, so
-// commas or rel="next" text inside a URL cannot influence pagination. Only the
-// parameter list after each complete <...> entry is inspected.
-func parseLinkNext(values []string) (hasLink bool, hasNext bool) {
+// parseLinkHasNext inspects RFC 8288 Link header values for a positive rel=next
+// pagination hint. Target URIs inside <...> are skipped verbatim in one linear
+// pass and never parsed or followed; malformed entries never produce next, while
+// subsequent Link header values are still inspected.
+func parseLinkHasNext(values []string) bool {
 	for _, value := range values {
 		rest := value
 		for {
-			open := strings.IndexByte(rest, '<')
-			if open < 0 {
+			rest = strings.TrimLeft(rest, " \t,")
+			if rest == "" {
 				break
 			}
-			closeRel := strings.IndexByte(rest[open+1:], '>')
-			if closeRel < 0 {
-				break
-			}
-			closeIdx := open + 1 + closeRel
-			// 畸形头里嵌套的 '<' 说明前一个 '<' 没有形成完整条目，从内层重新扫描。
-			if nested := strings.IndexByte(rest[open+1:closeIdx], '<'); nested >= 0 {
-				rest = rest[open+1+nested:]
-				continue
-			}
-			hasLink = true
-			after := rest[closeIdx+1:]
-			end := len(after)
-			inQuotes := false
-			for i := 0; i < len(after); i++ {
-				c := after[i]
-				if inQuotes {
-					if c == '\\' {
-						i++
-						continue
-					}
-					if c == '"' {
-						inQuotes = false
-					}
-					continue
-				}
-				if c == '"' {
-					inQuotes = true
-					continue
-				}
-				if c == ',' {
-					end = i
+			if rest[0] != '<' {
+				end, ok := scanQuotedUntil(rest, ',')
+				if !ok || end >= len(rest) {
 					break
 				}
+				rest = rest[end+1:]
+				continue
 			}
-			if linkParamsHaveNextRel(after[:end]) {
-				hasNext = true
+			closeIdx := -1
+			malformed := false
+			for i := 1; i < len(rest); i++ {
+				if rest[i] == '>' {
+					closeIdx = i
+					break
+				}
+				if rest[i] == '<' {
+					malformed = true
+				}
+			}
+			if closeIdx < 0 {
+				break
+			}
+			after := rest[closeIdx+1:]
+			end, ok := scanQuotedUntil(after, ',')
+			if !ok {
+				break
+			}
+			if !malformed && linkParamsHaveNextRel(after[:end]) {
+				return true
 			}
 			if end >= len(after) {
 				break
@@ -257,52 +299,105 @@ func parseLinkNext(values []string) (hasLink bool, hasNext bool) {
 			rest = after[end+1:]
 		}
 	}
-	return hasLink, hasNext
+	return false
 }
 
-// linkParamsHaveNextRel splits one link's parameters on unquoted semicolons
-// and reports whether a rel parameter contains the case-insensitive token "next".
-func linkParamsHaveNextRel(params string) bool {
+// scanQuotedUntil returns the index of the first unquoted delim byte in s and
+// whether every quoted-string before it closed cleanly (handling HTTP
+// quoted-pair escapes).
+func scanQuotedUntil(s string, delim byte) (int, bool) {
 	inQuotes := false
-	start := 0
-	for i := 0; i <= len(params); i++ {
-		if i < len(params) {
-			c := params[i]
-			if inQuotes {
-				if c == '\\' {
-					i++
-					continue
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inQuotes {
+			if c == '\\' {
+				if i+1 >= len(s) {
+					return len(s), false
 				}
-				if c == '"' {
-					inQuotes = false
-				}
+				i++
 				continue
 			}
 			if c == '"' {
-				inQuotes = true
-				continue
+				inQuotes = false
 			}
-			if c != ';' {
-				continue
-			}
-		}
-		segment := params[start:i]
-		start = i + 1
-		key, value, found := strings.Cut(segment, "=")
-		if !found || !strings.EqualFold(strings.TrimSpace(key), "rel") {
 			continue
 		}
-		value = strings.TrimSpace(value)
-		if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
-			value = value[1 : len(value)-1]
+		if c == '"' {
+			inQuotes = true
+			continue
 		}
-		for _, word := range strings.Fields(value) {
-			if strings.EqualFold(word, "next") {
-				return true
-			}
+		if c == delim {
+			return i, true
 		}
 	}
+	return len(s), !inQuotes
+}
+
+// linkParamsHaveNextRel inspects one link's semicolon-separated parameters.
+// Per RFC 8288 §3.3, only the first rel parameter decides the link entry.
+func linkParamsHaveNextRel(params string) bool {
+	rest := strings.TrimLeft(params, " \t")
+	if rest == "" || rest[0] != ';' {
+		return false
+	}
+	rest = rest[1:]
+	for {
+		end, ok := scanQuotedUntil(rest, ';')
+		if !ok {
+			return false
+		}
+		key, rawVal, found := strings.Cut(rest[:end], "=")
+		if found && strings.EqualFold(strings.Trim(key, " \t"), "rel") {
+			val, valid := decodeLinkParamValue(rawVal)
+			if !valid {
+				return false
+			}
+			for _, token := range strings.Fields(val) {
+				if strings.EqualFold(token, "next") {
+					return true
+				}
+			}
+			return false
+		}
+		if end >= len(rest) {
+			break
+		}
+		rest = rest[end+1:]
+	}
 	return false
+}
+
+func decodeLinkParamValue(raw string) (string, bool) {
+	s := strings.Trim(raw, " \t")
+	if s == "" {
+		return "", false
+	}
+	if s[0] != '"' {
+		if strings.ContainsAny(s, "\"\\") || strings.IndexFunc(s, unicode.IsSpace) >= 0 {
+			return "", false
+		}
+		return s, true
+	}
+	if len(s) < 2 || s[len(s)-1] != '"' {
+		return "", false
+	}
+	var b strings.Builder
+	b.Grow(len(s) - 2)
+	for i := 1; i < len(s)-1; i++ {
+		switch s[i] {
+		case '\\':
+			if i+1 >= len(s)-1 {
+				return "", false
+			}
+			i++
+			b.WriteByte(s[i])
+		case '"':
+			return "", false
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String(), true
 }
 
 // contributorsFromIssues is the independent pure selection/ordering step.
