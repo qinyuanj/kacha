@@ -2,6 +2,7 @@ package feedbackservice
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -161,6 +162,45 @@ func TestContributorsStopsAtTenPages(t *testing.T) {
 	}
 }
 
+func TestContributorsSharesTotalDeadlineAcrossPages(t *testing.T) {
+	deadlines := make(chan time.Time, 2)
+	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rows := make([]issueFixture, 1)
+		if r.URL.Query().Get("page") == "1" {
+			rows = make([]issueFixture, 50)
+		}
+		for i := range rows {
+			rows[i] = issueFixture{Number: 1000 + i, State: "open", User: &giteaUser{Login: "artist", FullName: "分页用户"}}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(rows)
+	}))
+	defer gitea.Close()
+
+	client := gitea.Client()
+	base := client.Transport
+	client.Transport = feedbackRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		deadline, ok := req.Context().Deadline()
+		if !ok {
+			return nil, fmt.Errorf("contributor page request has no context deadline")
+		}
+		deadlines <- deadline
+		return base.RoundTrip(req)
+	})
+	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", HTTPClient: client})
+	got := svc.Contributors()
+	if len(got) != 1 || got[0] != "分页用户" {
+		t.Fatalf("Contributors() = %#v, want one name across both pages", got)
+	}
+	first, second := <-deadlines, <-deadlines
+	if !first.Equal(second) {
+		t.Fatalf("page deadlines differ: first %v, second %v; want one shared total timeout", first, second)
+	}
+	if remaining := time.Until(first); remaining <= 0 || remaining > contributorsFetchTimeout {
+		t.Fatalf("remaining shared deadline = %v, want within (0, %v]", remaining, contributorsFetchTimeout)
+	}
+}
+
 func TestContributorsCoalesceConcurrentCalls(t *testing.T) {
 	var requests atomic.Int32
 	started := make(chan struct{})
@@ -254,6 +294,95 @@ func TestSendSuccessInvalidatesCachedContributors(t *testing.T) {
 		if header != "" {
 			t.Fatalf("contributor list request %d carried Authorization %q", i+1, header)
 		}
+	}
+}
+
+func TestSendSuccessDuringContributorsFetchInvalidatesInFlightRead(t *testing.T) {
+	var mu sync.Mutex
+	created := false
+	listRequests := 0
+	firstListStarted := make(chan struct{})
+	releaseFirstList := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseFirst := func() { releaseOnce.Do(func() { close(releaseFirstList) }) }
+	defer releaseFirst()
+
+	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user":
+			_, _ = w.Write([]byte(`{"id":7,"login":"artist","full_name":"美术"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/org/repo/issues":
+			mu.Lock()
+			listRequests++
+			requestNo := listRequests
+			hasNewIssue := created
+			mu.Unlock()
+			if requestNo == 1 {
+				close(firstListStarted)
+				<-releaseFirstList
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
+			if !hasNewIssue {
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 9, State: "open", User: &giteaUser{Login: "new-artist", FullName: "新用户-美术"}}})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/labels"):
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/repos/org/repo/issues":
+			mu.Lock()
+			created = true
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"number":9,"html_url":"http://gitea/issues/9"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer gitea.Close()
+
+	svc := New(Config{
+		GiteaBase: gitea.URL, OwnerRepo: "org/repo",
+		Auth: &stubAuth{token: "tok-secret"}, HTTPClient: gitea.Client(),
+	})
+	oldResult := make(chan []string, 1)
+	go func() { oldResult <- svc.Contributors() }()
+	select {
+	case <-firstListStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial contributors request did not start")
+	}
+	if out := svc.Send(Spec{Category: "bug", Body: "新反馈"}); !out.OK {
+		t.Fatalf("Send() = %+v, want success", out)
+	}
+
+	newResult := make(chan []string, 1)
+	go func() { newResult <- svc.Contributors() }()
+	releaseFirst()
+
+	select {
+	case got := <-oldResult:
+		if len(got) != 0 {
+			t.Fatalf("pre-Send Contributors() = %#v, want old empty snapshot", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial contributors request did not finish")
+	}
+	select {
+	case got := <-newResult:
+		if len(got) != 1 || got[0] != "新用户" {
+			t.Fatalf("post-Send Contributors() = %#v, want fresh contributor immediately visible", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("post-Send contributors request did not finish")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if listRequests != 2 {
+		t.Fatalf("list requests = %d, want old in-flight fetch plus one fresh post-Send fetch", listRequests)
 	}
 }
 

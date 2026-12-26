@@ -76,6 +76,12 @@ describe("mergeThanks 致谢合并", () => {
     expect(changelog.mergeThanks(null, ["小画师"])).toBe("小画师");
     expect(changelog.mergeThanks("叶潇彬", [])).toBe("叶潇彬");
   });
+
+  it("空实时名单不改写静态基线，追加实时名单时也不截断合法静态长名", () => {
+    const longStatic = "静".repeat(40);
+    expect(changelog.mergeThanks(longStatic, [])).toBe(longStatic);
+    expect(changelog.mergeThanks(`${longStatic}、Bob`, ["bob", "新画师"])).toBe(`${longStatic}、Bob、新画师`);
+  });
 });
 
 describe("可选桌面壳与实时致谢", () => {
@@ -129,6 +135,20 @@ describe("可选桌面壳与实时致谢", () => {
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe("感谢反馈：叶潇彬");
     expect(container.querySelector(".notice-warn")).toBeNull();
     expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it("实时端口网络失败兑现空数组时静默保留完整静态名单，包括超过 32 字符的合法名字", async () => {
+    const longStatic = "静".repeat(40);
+    vi.spyOn(changelog, "parseChangelog").mockReturnValue({ thanks: longStatic, versions: [] });
+    const port = createFakePort({ feedbackContributors: async () => { throw new Error("offline"); } });
+    const contributors = vi.spyOn(port.feedback, "contributors");
+    await showWithPort(port);
+    await flushPromises();
+
+    expect(contributors).toHaveBeenCalledTimes(1);
+    expect(await contributors.mock.results[0]?.value).toEqual([]);
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe("感谢反馈：" + longStatic);
+    expect(container.querySelector(".notice-warn")).toBeNull();
   });
 
   it("StrictMode 清理后的过期响应被忽略，卸载后不残留错误", async () => {

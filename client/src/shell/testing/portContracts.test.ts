@@ -76,18 +76,29 @@ downloadToFileContract("桌面壳", desktopHarness);
 downloadToFileContract("内存替身", () => ({ port: createFakePort(), targetPath: "C:/data/2026-12-11/20261211T120000Z-abcdef01/result.mp4" }));
 feedbackPortContract("桌面壳", async (outcome: FeedbackOutcome) => {
   let sent: FeedbackSpec | undefined;
+  let contributorsFailed = false;
   const { port } = await createDesktopPort(makeBridge({
     feedback: {
       send: async (s) => { sent = s; return outcome; },
       authStatus: async () => ({ authorized: true, pending: false, message: "" }),
       authStart: async () => ({ ok: true, url: "", message: "" }),
       authReset: async () => undefined,
-      contributors: async () => [],
+      contributors: async () => {
+        if (contributorsFailed) throw new Error("offline");
+        return ["实时画师"];
+      },
     },
   }));
-  return { port, lastSpec: () => sent };
+  return { port, lastSpec: () => sent, failContributors: () => { contributorsFailed = true; } };
 });
 feedbackPortContract("内存替身", (outcome: FeedbackOutcome) => {
-  const port = createFakePort({ feedbackOutcome: outcome });
-  return { port, lastSpec: () => port.calls.feedback.at(-1) };
+  let contributorsFailed = false;
+  const port = createFakePort({
+    feedbackOutcome: outcome,
+    feedbackContributors: async () => {
+      if (contributorsFailed) throw new Error("offline");
+      return ["实时画师"];
+    },
+  });
+  return { port, lastSpec: () => port.calls.feedback.at(-1), failContributors: () => { contributorsFailed = true; } };
 });

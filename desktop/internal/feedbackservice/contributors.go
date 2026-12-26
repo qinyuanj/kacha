@@ -79,7 +79,9 @@ func (s *Service) Contributors() []string {
 		cache.at = s.now()
 		cache.valid = true
 	}
-	cache.loading = nil
+	if cache.loading == done {
+		cache.loading = nil
+	}
 	close(done)
 	cache.mu.Unlock()
 	return append([]string{}, names...)
@@ -91,6 +93,7 @@ func (s *Service) invalidateContributors() {
 	cache.valid = false
 	cache.names = nil
 	cache.at = time.Time{}
+	cache.loading = nil
 	cache.gen++
 	cache.mu.Unlock()
 }
@@ -117,7 +120,7 @@ func (s *Service) fetchContributorPage(ctx context.Context, page int) ([]contrib
 	query := url.Values{}
 	query.Set("state", "all")
 	query.Set("type", "issues")
-	query.Set("limit", "50")
+	query.Set("limit", strconv.Itoa(contributorsPageSize))
 	query.Set("page", strconv.Itoa(page))
 	endpoint := s.apiURL("/repos/"+s.cfg.OwnerRepo+"/issues") + "?" + query.Encode()
 

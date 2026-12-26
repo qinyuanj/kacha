@@ -49,20 +49,25 @@ function cleanThanksName(value: string): string {
   return Array.from(compact).slice(0, MAX_THANKS_NAME_RUNES).join("").replace(THANKS_EDGE_SEPARATORS, "");
 }
 
-/** 更新弹窗的致谢合并：离线静态名单在前，联网贡献者清洗去重后按序追加。 */
+/** 更新弹窗的致谢合并：静态基线保留原名，联网贡献者清洗去重后按序追加；空实时名单是离线回退。 */
 export function mergeThanks(staticThanks: string | null, liveContributors: readonly string[]): string | null {
+  const baseline = (staticThanks ?? "").split(THANKS_SEPARATOR)
+    .map((name) => name.replace(THANKS_EDGE_SEPARATORS, ""))
+    .filter((name) => name !== "");
+  // 实时端口在离线、超时或异常时兑现空数组；此时必须原样保留首帧已经展示的静态基线。
+  if (liveContributors.length === 0) return baseline.length > 0 ? staticThanks : null;
+
   const merged: string[] = [];
   const seen = new Set<string>();
-  const append = (raw: string): void => {
-    const name = cleanThanksName(raw);
+  const append = (name: string): void => {
     if (name === "") return;
     const key = name.toLowerCase();
     if (seen.has(key)) return;
     seen.add(key);
     merged.push(name);
   };
-  for (const name of (staticThanks ?? "").split(THANKS_SEPARATOR)) append(name);
-  for (const name of liveContributors) append(name);
+  for (const name of baseline) append(name);
+  for (const name of liveContributors) append(cleanThanksName(name));
   return merged.length > 0 ? merged.join(THANKS_SEPARATOR) : null;
 }
 

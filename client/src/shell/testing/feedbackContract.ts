@@ -41,6 +41,7 @@ export const FEEDBACK_UNAUTHORIZED: FeedbackOutcome = {
 export interface FeedbackPortHarness {
   port: ShellPort;
   lastSpec(): FeedbackSpec | undefined;
+  failContributors(): void;
 }
 
 /** 真实端口与内存替身共用这一组断言：失败是返回值，不靠异常或 HTTP 状态分支。 */
@@ -63,11 +64,16 @@ export function feedbackPortContract(name: string, createHarness: (outcome: Feed
       expect(harness.lastSpec()).toEqual(FEEDBACK_SPEC);
     });
 
-    it("contributors() 返回字符串数组，不把联网异常抛给调用方", async () => {
+    it("contributors() 成功时透传实时贡献者名单", async () => {
       const { port } = await createHarness(FEEDBACK_SUCCESS);
       const got = await port.feedback.contributors();
-      expect(Array.isArray(got)).toBe(true);
-      expect(got.every((name) => typeof name === "string")).toBe(true);
+      expect(got).toEqual(["实时画师"]);
+    });
+
+    it("contributors() 联网异常时静默兑现空数组", async () => {
+      const harness = await createHarness(FEEDBACK_SUCCESS);
+      harness.failContributors();
+      await expect(harness.port.feedback.contributors()).resolves.toEqual([]);
     });
   });
 }
