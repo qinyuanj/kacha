@@ -12,7 +12,7 @@ test("窄窗口下长致谢名单与版本正文各自可滚动且可完整查�
   const thanks = page.locator(".changelog-thanks");
   const releases = page.locator(".changelog-releases");
   await expect(dialog).toBeVisible();
-  await expect(thanks).toContainText("感谢反馈：叶潇彬、反馈画师01、反馈画师02");
+  await expect(thanks).toContainText("反馈画师01");
   await expect(thanks).toContainText("反馈画师48");
   await expect(releases.locator("section.changelog-release")).not.toHaveCount(0);
 

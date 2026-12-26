@@ -332,6 +332,10 @@ func TestCreateIssueInvalidatesContributorsBeforeAttachmentFailure(t *testing.T)
 			var mu sync.Mutex
 			created := false
 			listRequests, uploads, patches := 0, 0, 0
+			uploadStarted := make(chan struct{})
+			releaseUploadCh := make(chan struct{})
+			var uploadStartedOnce, releaseOnce sync.Once
+			releaseUpload := func() { releaseOnce.Do(func() { close(releaseUploadCh) }) }
 			gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch {
@@ -359,6 +363,9 @@ func TestCreateIssueInvalidatesContributorsBeforeAttachmentFailure(t *testing.T)
 					mu.Lock()
 					uploads++
 					mu.Unlock()
+					uploadStartedOnce.Do(func() { close(uploadStarted) })
+					// 模拟慢附件上传：通知测试已进入上传，再阻塞到测试方确认贡献者缓存已失效。
+					<-releaseUploadCh
 					w.WriteHeader(tc.uploadStatus)
 					if tc.uploadStatus < 300 {
 						_, _ = w.Write([]byte(`{"browser_download_url":"http://gitea/asset/1"}`))
@@ -372,31 +379,67 @@ func TestCreateIssueInvalidatesContributorsBeforeAttachmentFailure(t *testing.T)
 					http.NotFound(w, r)
 				}
 			}))
-			defer gitea.Close()
+			// 失败清理必须先放行阻塞的上传 handler，再关闭 server，否则 Close 会等待永不返回的 handler。
+			defer func() {
+				releaseUpload()
+				gitea.Close()
+			}()
 
 			svc := New(Config{
 				GiteaBase: gitea.URL, OwnerRepo: "org/repo",
 				Auth: &stubAuth{token: "tok-secret"}, HTTPClient: gitea.Client(),
 			})
+			// 先预热旧缓存：建单前名单为空且仍在 TTL 内，后续只有真正失效才会重新拉取。
 			if got := svc.Contributors(); got == nil || len(got) != 0 {
-				t.Fatalf("initial Contributors() = %#v, want cached empty slice", got)
+				t.Fatalf("initial Contributors() = %#v, want prewarmed cached empty slice", got)
 			}
-			out := svc.Send(Spec{
-				Category: "bug", Body: "带附件的反馈",
-				Screenshots: []Attachment{{Name: "a.png", ContentType: "image/png", Data: []byte("PNG")}},
-			})
+
+			sendResult := make(chan Outcome, 1)
+			go func() {
+				sendResult <- svc.Send(Spec{
+					Category: "bug", Body: "带附件的反馈",
+					Screenshots: []Attachment{{Name: "a.png", ContentType: "image/png", Data: []byte("PNG")}},
+				})
+			}()
+			select {
+			case <-uploadStarted:
+			case out := <-sendResult:
+				t.Fatalf("Send() = %+v before attachment upload started, want upload in flight", out)
+			case <-time.After(2 * time.Second):
+				t.Fatal("attachment upload did not start")
+			}
+
+			// 附件 handler 仍阻塞时读取贡献者：建单成功必须已失效旧缓存，不能等 Send 返回才失效。
+			contributorsResult := make(chan []string, 1)
+			go func() { contributorsResult <- svc.Contributors() }()
+			var duringUpload []string
+			select {
+			case duringUpload = <-contributorsResult:
+			case <-time.After(2 * time.Second):
+				t.Fatal("Contributors() during in-flight attachment upload did not finish")
+			}
+			if len(duringUpload) != 1 || duringUpload[0] != "新用户" {
+				t.Fatalf("Contributors() while attachment upload is still in flight = %#v, want new contributor immediately visible", duringUpload)
+			}
+
+			releaseUpload()
+			var out Outcome
+			select {
+			case out = <-sendResult:
+			case <-time.After(2 * time.Second):
+				t.Fatal("Send() did not finish after attachment upload was released")
+			}
 			if out.OK || out.Kind != KindRejected {
 				t.Fatalf("Send() = %+v, want existing rejection result after issue creation", out)
 			}
-			got := svc.Contributors()
-			if len(got) != 1 || got[0] != "新用户" {
-				t.Fatalf("Contributors() after failed attachment = %#v, want new contributor immediately visible", got)
+			if got := svc.Contributors(); len(got) != 1 || got[0] != "新用户" {
+				t.Fatalf("Contributors() after failed attachment = %#v, want fresh cached contributor preserved", got)
 			}
 
 			mu.Lock()
 			defer mu.Unlock()
 			if listRequests != 2 {
-				t.Fatalf("list requests = %d, want initial fetch plus one post-invalidation fetch", listRequests)
+				t.Fatalf("list requests = %d, want initial fetch plus one post-creation fetch during upload", listRequests)
 			}
 			if uploads != tc.wantUploads || patches != tc.wantPatches {
 				t.Fatalf("uploads = %d, patches = %d; want uploads %d, patches %d", uploads, patches, tc.wantUploads, tc.wantPatches)
