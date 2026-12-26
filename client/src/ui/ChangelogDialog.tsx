@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { NOTICE_PREFIX, THANKS_PREFIX, mergeThanks, parseChangelog, visibleReleases, type ChangelogDocument } from "../core/changelog";
+import type { ShellPort } from "../shell/port";
 import changelogText from "../../../docs/release/changelog.md?raw";
 import { CloseIcon } from "./icons";
 import { useOptionalShell } from "./shell";
@@ -34,20 +35,28 @@ function handleTabCycle(
   order[(start + direction + order.length) % order.length]?.focus();
 }
 
-function useChangelogThanks(staticThanks: string | null): string | null {
+interface LiveThanks {
+  shell: ShellPort;
+  doc: ChangelogDocument;
+  names: readonly string[];
+}
+
+/** 实时名单只归属取得它的壳端口与文档；渲染时按当前来源派生，切换文档立即回退到该文档的静态名单。 */
+function useChangelogThanks(doc: ChangelogDocument): string | null {
   const shell = useOptionalShell();
-  const [thanks, setThanks] = useState(staticThanks);
+  const [live, setLive] = useState<LiveThanks | null>(null);
 
   useEffect(() => {
     if (!shell) return;
     let active = true;
     void shell.feedback.contributors()
-      .then((live) => { if (active) setThanks(mergeThanks(staticThanks, live)); })
+      .then((names) => { if (active) setLive({ shell, doc, names }); })
       .catch(() => undefined);
     return () => { active = false; };
-  }, [shell, staticThanks]);
+  }, [shell, doc]);
 
-  return thanks;
+  const names = live && live.shell === shell && live.doc === doc ? live.names : [];
+  return mergeThanks(doc.thanks, names);
 }
 
 export function ChangelogDialog({
@@ -60,7 +69,7 @@ export function ChangelogDialog({
   markdown?: string;
 }) {
   const { doc, error } = useMemo(() => loadChangelog(markdown), [markdown]);
-  const thanks = useChangelogThanks(doc.thanks);
+  const thanks = useChangelogThanks(doc);
   const contentRef = useRef<HTMLDivElement>(null);
   const thanksRef = useRef<HTMLParagraphElement>(null);
   const currentRef = useRef<HTMLElement>(null);

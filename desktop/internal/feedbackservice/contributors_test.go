@@ -149,7 +149,7 @@ func TestContributorsCacheExpiresAfterFiveMinutes(t *testing.T) {
 }
 
 func TestContributorsEnforcesResponseLimit(t *testing.T) {
-	// 工单写明单页响应上限为 4 MiB，这里手写独立期望，不复用生产常量。
+	// 单页响应上限为 4 MiB 是实现选择，这里手写独立期望，不复用生产常量。
 	const responseLimit = 4 << 20
 	const paddedName = "上限内画师"
 	const recoveryName = "恢复正常画师"
