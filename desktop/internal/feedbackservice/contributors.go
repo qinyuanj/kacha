@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/qinyuanj/kacha/contracts"
 )
 
 const (
@@ -20,17 +22,61 @@ const (
 	contributorsMaxPages      = 25
 	contributorsTTL           = 5 * time.Minute
 	contributorsFetchTimeout  = 5 * time.Second
-	contributorsMaxRunes      = 32
 	contributorsResponseLimit = 32 << 20
 	contributorsTotalLimit    = 64 << 20
 )
 
+type ctxLock struct {
+	initOnce sync.Once
+	sem      chan struct{}
+}
+
+func (l *ctxLock) token() chan struct{} {
+	l.initOnce.Do(func() {
+		l.sem = make(chan struct{}, 1)
+	})
+	return l.sem
+}
+
+func (l *ctxLock) lock() {
+	l.token() <- struct{}{}
+}
+
+func (l *ctxLock) lockContext(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	sem := l.token()
+	select {
+	case sem <- struct{}{}:
+		if ctx.Err() != nil {
+			<-sem
+			return false
+		}
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (l *ctxLock) unlock() {
+	<-l.token()
+}
+
+type contributorFetch struct {
+	done   chan struct{}
+	ctx    context.Context
+	cancel context.CancelFunc
+	names  []string
+	ok     bool
+}
+
 type contributorCache struct {
-	mu      sync.Mutex
+	lock    ctxLock
 	names   []string
 	at      time.Time
 	valid   bool
-	loading chan struct{}
+	loading *contributorFetch
 	gen     uint64
 }
 
@@ -41,67 +87,107 @@ type contributorIssue struct {
 }
 
 // Contributors returns display names from public feedback issues. Network
-// failures are deliberately silent: this is optional enrichment for the
-// changelog dialog and must never block offline use.
+// failures and deadline expiration are deliberately silent: this is optional
+// enrichment for the changelog dialog and must never block offline use.
 func (s *Service) Contributors() []string {
+	ctx, cancel := context.WithTimeout(context.Background(), contributorsFetchTimeout)
+	defer cancel()
+	return s.contributorsWithContext(ctx)
+}
+
+func (s *Service) contributorsWithContext(ctx context.Context) []string {
 	cache := &s.contributors
-	cache.mu.Lock()
+	if !cache.lock.lockContext(ctx) {
+		return []string{}
+	}
 	if cache.valid && s.now().Before(cache.at.Add(contributorsTTL)) {
 		names := append([]string{}, cache.names...)
-		cache.mu.Unlock()
+		cache.lock.unlock()
 		return names
 	}
 	if cache.loading != nil {
-		wait := cache.loading
-		cache.mu.Unlock()
-		<-wait
-		cache.mu.Lock()
-		if cache.valid && s.now().Before(cache.at.Add(contributorsTTL)) {
-			names := append([]string{}, cache.names...)
-			cache.mu.Unlock()
-			return names
+		select {
+		case <-cache.loading.done:
+			cache.loading = nil
+		default:
+			if cache.loading.ctx.Err() != nil {
+				cache.loading = nil
+			}
 		}
-		cache.mu.Unlock()
+	}
+	fetch := cache.loading
+	if fetch == nil {
+		var fetchCtx context.Context
+		var fetchCancel context.CancelFunc
+		if deadline, ok := ctx.Deadline(); ok {
+			fetchCtx, fetchCancel = context.WithDeadline(context.Background(), deadline)
+		} else {
+			fetchCtx, fetchCancel = context.WithTimeout(context.Background(), contributorsFetchTimeout)
+		}
+		fetch = &contributorFetch{
+			done:   make(chan struct{}),
+			ctx:    fetchCtx,
+			cancel: fetchCancel,
+		}
+		cache.loading = fetch
+		startGen := cache.gen
+		cache.lock.unlock()
+		go s.runContributorFetch(fetch, startGen)
+	} else {
+		cache.lock.unlock()
+	}
+
+	select {
+	case <-fetch.done:
+		if !fetch.ok || ctx.Err() != nil {
+			return []string{}
+		}
+		return append([]string{}, fetch.names...)
+	case <-ctx.Done():
 		return []string{}
 	}
+}
 
-	done := make(chan struct{})
-	cache.loading = done
-	startGen := cache.gen
-	cache.mu.Unlock()
+func (s *Service) runContributorFetch(fetch *contributorFetch, startGen uint64) {
+	defer fetch.cancel()
 
-	ctx, cancel := context.WithTimeout(context.Background(), contributorsFetchTimeout)
-	defer cancel()
+	names, ok := s.fetchContributors(fetch.ctx)
 
-	names, ok := s.fetchContributors(ctx)
-
-	cache.mu.Lock()
-	if !ok || ctx.Err() != nil {
-		names = []string{}
-		ok = false
+	if ok && fetch.ctx.Err() == nil && s.contributors.lock.lockContext(fetch.ctx) {
+		if fetch.ctx.Err() == nil {
+			if s.contributors.gen == startGen {
+				s.contributors.names = append([]string{}, names...)
+				s.contributors.at = s.now()
+				s.contributors.valid = true
+			}
+			fetch.names = names
+			fetch.ok = true
+		}
+		if s.contributors.loading == fetch {
+			s.contributors.loading = nil
+		}
+		close(fetch.done)
+		s.contributors.lock.unlock()
+		return
 	}
-	if ok && cache.gen == startGen {
-		cache.names = append([]string{}, names...)
-		cache.at = s.now()
-		cache.valid = true
+
+	close(fetch.done)
+	s.contributors.lock.lock()
+	if s.contributors.loading == fetch {
+		s.contributors.loading = nil
 	}
-	if cache.loading == done {
-		cache.loading = nil
-	}
-	close(done)
-	cache.mu.Unlock()
-	return append([]string{}, names...)
+	s.contributors.lock.unlock()
 }
 
 func (s *Service) invalidateContributors() {
 	cache := &s.contributors
-	cache.mu.Lock()
+	cache.lock.lock()
 	cache.valid = false
 	cache.names = nil
 	cache.at = time.Time{}
 	cache.loading = nil
 	cache.gen++
-	cache.mu.Unlock()
+	cache.lock.unlock()
 }
 
 func (s *Service) contributorsHTTPClient() *http.Client {
@@ -251,10 +337,11 @@ func decodeContributorPage(ctx context.Context, r io.Reader, limit int64, maxRow
 	return rows, totalRows, (limit + 1) - lr.N, true
 }
 
-// parseLinkHasNext inspects RFC 8288 Link header values for a positive rel=next
-// pagination hint. Target URIs inside <...> are skipped verbatim in one linear
-// pass and never parsed or followed; malformed entries never produce next, while
-// subsequent Link header values are still inspected.
+// parseLinkHasNext scans Link header values linearly for an entry with a
+// syntactically valid URI-reference target and a valid first rel parameter
+// containing "next". Target and extension relation URIs are checked for
+// syntax only and are never followed or resolved as request targets; malformed
+// entries are skipped so later valid entries or headers can still match.
 func parseLinkHasNext(values []string) bool {
 	for _, value := range values {
 		rest := value
@@ -285,12 +372,13 @@ func parseLinkHasNext(values []string) bool {
 			if closeIdx < 0 {
 				break
 			}
+			target := rest[1:closeIdx]
 			after := rest[closeIdx+1:]
 			end, ok := scanQuotedUntil(after, ',')
 			if !ok {
 				break
 			}
-			if !malformed && linkParamsHaveNextRel(after[:end]) {
+			if !malformed && isValidLinkTargetURI(target) && linkParamsHaveNextRel(after[:end]) {
 				return true
 			}
 			if end >= len(after) {
@@ -300,6 +388,113 @@ func parseLinkHasNext(values []string) bool {
 		}
 	}
 	return false
+}
+
+func isASCIIAlpha(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func isASCIIDigit(c byte) bool {
+	return c >= '0' && c <= '9'
+}
+
+func isASCIIHex(c byte) bool {
+	return isASCIIDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func isRFC3986Char(c byte) bool {
+	if isASCIIAlpha(c) || isASCIIDigit(c) {
+		return true
+	}
+	switch c {
+	case '-', '.', '_', '~',
+		':', '/', '?', '#', '[', ']', '@',
+		'!', '$', '&', '\'', '(', ')', '*', '+', ',', ';', '=':
+		return true
+	}
+	return false
+}
+
+func parseValidURIReference(raw string) (*url.URL, bool) {
+	seenHash := false
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c == '%' {
+			if i+2 >= len(raw) || !isASCIIHex(raw[i+1]) || !isASCIIHex(raw[i+2]) {
+				return nil, false
+			}
+			i += 2
+			continue
+		}
+		if c == '#' {
+			if seenHash {
+				return nil, false
+			}
+			seenHash = true
+		}
+		if !isRFC3986Char(c) {
+			return nil, false
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, false
+	}
+	if strings.ContainsAny(u.Path, "[]") || strings.ContainsAny(u.RawQuery, "[]") || strings.ContainsAny(u.Fragment, "[]") || strings.ContainsAny(u.Opaque, "[]") {
+		return nil, false
+	}
+	return u, true
+}
+
+func isValidLinkTargetURI(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	_, ok := parseValidURIReference(raw)
+	return ok
+}
+
+// isRegRelType checks RFC 8288 reg-rel-type syntax (matched case-insensitively):
+// starts with an ASCII letter followed by letters, digits, '.', or '-'.
+func isRegRelType(s string) bool {
+	if s == "" || !isASCIIAlpha(s[0]) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !isASCIIAlpha(c) && !isASCIIDigit(c) && c != '.' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// isValidRelType accepts either a registered relation type or a syntactically
+// valid absolute URI extension relation (scheme required; never followed).
+func isValidRelType(s string) bool {
+	if isRegRelType(s) {
+		return true
+	}
+	u, ok := parseValidURIReference(s)
+	return ok && u.Scheme != ""
+}
+
+func parseRelHasNext(val string) (hasNext bool, valid bool) {
+	tokens := strings.FieldsFunc(val, func(r rune) bool {
+		return r == ' ' || r == '\t'
+	})
+	if len(tokens) == 0 {
+		return false, false
+	}
+	for _, token := range tokens {
+		if !isValidRelType(token) {
+			return false, false
+		}
+		if strings.EqualFold(token, "next") {
+			hasNext = true
+		}
+	}
+	return hasNext, true
 }
 
 // scanQuotedUntil returns the index of the first unquoted delim byte in s and
@@ -367,12 +562,11 @@ func linkParamsHaveNextRel(params string) bool {
 			}
 			if isRel && !hasFirstRel {
 				hasFirstRel = true
-				for _, token := range strings.Fields(val) {
-					if strings.EqualFold(token, "next") {
-						firstRelIsNext = true
-						break
-					}
+				next, validRel := parseRelHasNext(val)
+				if !validRel {
+					return false
 				}
+				firstRelIsNext = next
 			}
 		}
 		if end >= len(rest) {
@@ -492,17 +686,21 @@ func contributorName(user giteaUser) (string, bool) {
 	return candidate, true
 }
 
+// cleanContributorName normalizes a live contributor name using the shared
+// contracts/contributor-thanks.json limits and edge separators. Unicode
+// White_Space (including U+0085, excluding U+FEFF) collapses to a single ASCII
+// space; remaining Cc/Cf characters (including U+FEFF) are removed.
 func cleanContributorName(raw string) string {
 	var b strings.Builder
 	pendingSpace := false
 	for _, r := range raw {
-		if unicode.IsSpace(r) {
+		if unicode.Is(unicode.White_Space, r) {
 			if b.Len() > 0 {
 				pendingSpace = true
 			}
 			continue
 		}
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) {
 			continue
 		}
 		if pendingSpace {
@@ -511,10 +709,11 @@ func cleanContributorName(raw string) string {
 		}
 		b.WriteRune(r)
 	}
-	name := strings.Trim(b.String(), " \t\r\n、,，;；")
+	policy := contracts.ContributorThanks
+	name := strings.Trim(b.String(), policy.EdgeSeparators)
 	runes := []rune(name)
-	if len(runes) > contributorsMaxRunes {
-		runes = runes[:contributorsMaxRunes]
+	if len(runes) > policy.MaxRunes {
+		runes = runes[:policy.MaxRunes]
 	}
-	return strings.Trim(string(runes), " \t\r\n、,，;；")
+	return strings.Trim(string(runes), policy.EdgeSeparators)
 }

@@ -112,12 +112,26 @@ describe("port / bridge / boot", () => {
     const resetPromise = port.feedback.authReset();
     resetPromise.then(() => { settled = true; }, () => { settled = true; });
     expect(authReset).toHaveBeenCalledTimes(1);
-    await Promise.resolve();
-    await Promise.resolve();
+    // 跨过真实事件循环宏任务以排空任意微任务链，证实底层仍待决时不会提前完成。
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
     expect(settled).toBe(false);
 
     releaseReset();
     await expect(resetPromise).resolves.toBeUndefined();
+    expect(settled).toBe(true);
+
+    let rejectReset!: (reason?: unknown) => void;
+    authReset.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => {
+      rejectReset = reject;
+    }));
+    let failureSettled = false;
+    const failingReset = port.feedback.authReset();
+    failingReset.then(() => { failureSettled = true; }, () => { failureSettled = true; });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(failureSettled).toBe(false);
+    rejectReset(new Error("reset failed"));
+    await expect(failingReset).rejects.toThrow("reset failed");
+    expect(failureSettled).toBe(true);
   });
 
   it("feedback.contributors 在 RPC 返回非法值时静默过滤或回退空数组", async () => {

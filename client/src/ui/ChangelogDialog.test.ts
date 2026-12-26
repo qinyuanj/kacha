@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { act, createElement, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import contributorThanksContract from "../../../contracts/contributor-thanks.json" with { type: "json" };
 import * as changelog from "../core/changelog";
 import { createFakePort } from "../shell/testing/fakePort";
 import { ChangelogDialog } from "./ChangelogDialog";
@@ -82,6 +83,14 @@ describe("mergeThanks 致谢合并", () => {
     expect(changelog.mergeThanks(null, [])).toBeNull();
     expect(changelog.mergeThanks("", ["  ", "、、", "\n"])).toBeNull();
     expect(changelog.mergeThanks(null, ["小画师"])).toBe("小画师");
+  });
+
+  it("与 Go 共用 contracts/contributor-thanks.json 的实时清洗、限长与 Unicode White_Space/Cc/Cf/FEFF 契约", () => {
+    expect(contributorThanksContract.cases.length).toBeGreaterThan(0);
+    for (const tc of contributorThanksContract.cases) {
+      const expected = tc.want === "" ? null : tc.want;
+      expect(changelog.mergeThanks(null, [tc.raw]), tc.name).toBe(expected);
+    }
   });
 
   it("实时名单为空数组时原样保留静态基线（含分隔符两侧空格与超 32 字符长名）", () => {

@@ -1,0 +1,61 @@
+{
+  "max_runes": 32,
+  "edge_separators": " \t\r\n、,，;；",
+  "cases": [
+    {
+      "name": "whitespace-and-edge-separators",
+      "raw": " \n、 Alice\t \u0000  Art、 ",
+      "want": "Alice Art"
+    },
+    {
+      "name": "zero-width-cf-removed",
+      "raw": "A​B",
+      "want": "AB"
+    },
+    {
+      "name": "feff-bom-removed-not-space",
+      "raw": "﻿A﻿B﻿",
+      "want": "AB"
+    },
+    {
+      "name": "nel-u0085-is-whitespace",
+      "raw": "AB",
+      "want": "A B"
+    },
+    {
+      "name": "mixed-unicode-whitespace-and-cf",
+      "raw": " ﻿ 、 Alice​　 Smith 、﻿ ",
+      "want": "Alice Smith"
+    },
+    {
+      "name": "c0-and-c1-controls-removed",
+      "raw": "画\u0000\u001f师",
+      "want": "画师"
+    },
+    {
+      "name": "space-cf-space-collapses-to-single-space",
+      "raw": "A ​ B",
+      "want": "A B"
+    },
+    {
+      "name": "truncate-to-max-runes-and-retrim-edge",
+      "raw": "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十、，画师",
+      "want": "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十"
+    },
+    {
+      "name": "surrogate-pair-counted-as-single-rune",
+      "raw": "🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨",
+      "want": "🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨🎨"
+    },
+    {
+      "name": "internal-ideographic-comma-preserved",
+      "raw": "甲、乙",
+      "want": "甲、乙"
+    },
+    {
+      "name": "only-invisible-and-separators",
+      "raw": " ﻿​、、\u0000 ",
+      "want": ""
+    }
+  ]
+}

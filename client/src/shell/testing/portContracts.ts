@@ -7,6 +7,7 @@ import type {
   DesktopPackBridge, DesktopUpdateBridge, DesktopUsageBridge,
 } from "../desktop";
 import type { ShellPort } from "../port";
+import { FEEDBACK_CONTRIBUTORS } from "./feedbackContract";
 
 const OK = { ok: true, kind: "", message: "", version: "v1" };
 export const TEST_INFO: DesktopInfo = { version: "1.8.6", user_data_root: "C:/data", board_root: "C:/data/画板", features: { update: true } };
@@ -101,7 +102,7 @@ export function makeBridge(overrides: Partial<DesktopBridge> = {}): DesktopBridg
     authStatus: vi.fn(async () => ({ authorized: true, pending: false, message: "" })),
     authStart: vi.fn(async () => ({ ok: true, url: "http://auth", message: "" })),
     authReset: vi.fn(async () => undefined),
-    contributors: vi.fn(async () => ["实时画师"]),
+    contributors: vi.fn(async () => [...FEEDBACK_CONTRIBUTORS]),
   };
   return { info: async () => TEST_INFO, setTheme: vi.fn(async () => undefined), local, clipboard, pack, gateway, diagnostics, usage, update, dataRoot, feedback, ...overrides };
 }

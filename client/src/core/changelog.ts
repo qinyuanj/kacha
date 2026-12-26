@@ -2,6 +2,8 @@
 // 格式从严：版本列表前可选写一行「感谢反馈：…」，一级标题只能是版本号（新在前、不重复），二级标题只能是 新增 / 改进 / 修复（同版本内不重复），
 // 其余只允许「- 」列表与 HTML 注释；任何不符都抛错并指出行号，由守护测试在日常验证时发现，页面上只降级为提示、不显示乱码。
 
+import contributorThanksPolicy from "../../../contracts/contributor-thanks.json" with { type: "json" };
+
 export type ChangelogGroupTitle = "新增" | "改进" | "修复";
 
 export interface ChangelogItem {
@@ -36,22 +38,28 @@ export function shouldShowUpdateNotice(currentVersion: string, lastSeenVersion?:
   return lastSeenVersion !== undefined && lastSeenVersion !== currentVersion;
 }
 
-const MAX_THANKS_NAME_RUNES = 32;
 const THANKS_SEPARATOR = "、";
-const THANKS_EDGE_SEPARATORS = /^[ \t\r\n、,，;；]+|[ \t\r\n、,，;；]+$/gu;
-const THANKS_INVISIBLE = /(?!\s)[\p{Cc}\p{Cf}]/gu;
+// 实时单名上限与边缘分隔符由 contracts/contributor-thanks.json 唯一声明，Go 经 //go:embed 消费，避免前后端配置漂移。
+const MAX_THANKS_NAME_RUNES = contributorThanksPolicy.max_runes;
+const THANKS_EDGE_CLASS = contributorThanksPolicy.edge_separators.replace(/[\\\]^-]/g, "\\$&");
+const THANKS_EDGE_SEPARATORS = new RegExp(`^[${THANKS_EDGE_CLASS}]+|[${THANKS_EDGE_CLASS}]+$`, "gu");
+// 与 Go 保持一致的 Unicode White_Space / Cc / Cf 次序：先移除非 White_Space 的 Cc/Cf（含 U+FEFF），
+// 再把 Unicode White_Space（含 U+0085、不含 U+FEFF）折叠为单空格。
+const THANKS_INVISIBLE = /(?!\p{White_Space})[\p{Cc}\p{Cf}]/gu;
+const THANKS_WHITESPACE = /\p{White_Space}+/gu;
+const THANKS_EDGE_WHITESPACE = /^\p{White_Space}+|\p{White_Space}+$/gu;
 
 function cleanThanksName(value: string): string {
   const compact = value
     .replace(THANKS_INVISIBLE, "")
-    .replace(/\s+/gu, " ")
+    .replace(THANKS_WHITESPACE, " ")
     .replace(THANKS_EDGE_SEPARATORS, "");
   return Array.from(compact).slice(0, MAX_THANKS_NAME_RUNES).join("").replace(THANKS_EDGE_SEPARATORS, "");
 }
 
-// 展示名保留各自来源的原样，去重键统一折叠空白并忽略大小写。
+// 展示名保留各自来源的原样，去重键统一折叠 Unicode 空白并忽略大小写。
 function thanksKey(name: string): string {
-  return name.replace(/\s+/gu, " ").trim().toLowerCase();
+  return name.replace(THANKS_WHITESPACE, " ").replace(THANKS_EDGE_WHITESPACE, "").toLowerCase();
 }
 
 /** 更新弹窗的致谢合并：静态基线保留原名，联网贡献者清洗去重后按序追加；空实时名单是离线回退。 */
