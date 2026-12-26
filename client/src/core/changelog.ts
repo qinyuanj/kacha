@@ -29,11 +29,51 @@ export const NOTICE_PREFIX = "注意：";
 export const THANKS_PREFIX = "感谢反馈：";
 const VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
 const HEADING = /^(#+)\s+(.*)$/;
-const GROUP_TITLES: readonly string[] = ["新增", "改进", "修复"] satisfies ChangelogGroupTitle[];
+export const GROUP_TITLES: readonly string[] = ["新增", "改进", "修复"] satisfies ChangelogGroupTitle[];
 
 /** 新用户（没有记录）不显示，由调用方直接记下当前版本；记录与当前版本不同才显示。 */
 export function shouldShowUpdateNotice(currentVersion: string, lastSeenVersion?: string): boolean {
   return lastSeenVersion !== undefined && lastSeenVersion !== currentVersion;
+}
+
+const MAX_THANKS_NAME_RUNES = 32;
+const THANKS_SEPARATOR = "、";
+const THANKS_EDGE_SEPARATORS = /^[ \t\r\n、,，;；]+|[ \t\r\n、,，;；]+$/gu;
+const THANKS_INVISIBLE = /(?!\s)[\p{Cc}\p{Cf}]/gu;
+
+function cleanThanksName(value: string): string {
+  const compact = value
+    .replace(THANKS_INVISIBLE, "")
+    .replace(/\s+/gu, " ")
+    .replace(THANKS_EDGE_SEPARATORS, "");
+  return Array.from(compact).slice(0, MAX_THANKS_NAME_RUNES).join("").replace(THANKS_EDGE_SEPARATORS, "");
+}
+
+// 展示名保留各自来源的原样，去重键统一折叠空白并忽略大小写。
+function thanksKey(name: string): string {
+  return name.replace(/\s+/gu, " ").trim().toLowerCase();
+}
+
+/** 更新弹窗的致谢合并：静态基线保留原名，联网贡献者清洗去重后按序追加；空实时名单是离线回退。 */
+export function mergeThanks(staticThanks: string | null, liveContributors: readonly string[]): string | null {
+  const baseline = (staticThanks ?? "").split(THANKS_SEPARATOR)
+    .map((name) => name.replace(THANKS_EDGE_SEPARATORS, ""))
+    .filter((name) => name !== "");
+  // 实时端口在离线、超时或异常时兑现空数组；此时必须原样保留首帧已经展示的静态基线。
+  if (liveContributors.length === 0) return baseline.length > 0 ? staticThanks : null;
+
+  const merged: string[] = [];
+  const seen = new Set<string>();
+  const append = (name: string): void => {
+    if (name === "") return;
+    const key = thanksKey(name);
+    if (seen.has(key)) return;
+    seen.add(key);
+    merged.push(name);
+  };
+  for (const name of baseline) append(name);
+  for (const name of liveContributors) append(cleanThanksName(name));
+  return merged.length > 0 ? merged.join(THANKS_SEPARATOR) : null;
 }
 
 type VersionParts = [number, number, number];

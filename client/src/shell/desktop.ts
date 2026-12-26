@@ -193,6 +193,7 @@ export interface DesktopFeedbackBridge {
   authStatus(): Promise<FeedbackAuthStatus>;
   authStart(): Promise<FeedbackAuthStart>;
   authReset(): Promise<void>;
+  contributors(): Promise<string[]>;
 }
 export interface DesktopBridge {
   info(): Promise<DesktopInfo>;
@@ -272,6 +273,23 @@ function diagnosticsOutcomeOf(o: DesktopDiagnosticsOutcome): DiagnosticsOutcome 
   return { kind: "failed", message: o.message || "导出诊断包失败" };
 }
 
+function desktopFeedback(bridge: DesktopFeedbackBridge): ShellPort["feedback"] {
+  return {
+    send: (spec) => bridge.send(spec),
+    authStatus: () => bridge.authStatus(),
+    authStart: () => bridge.authStart(),
+    authReset: () => bridge.authReset(),
+    contributors: async () => {
+      try {
+        const names = await bridge.contributors();
+        return Array.isArray(names) ? names.filter((name): name is string => typeof name === "string") : [];
+      } catch {
+        return [];
+      }
+    },
+  };
+}
+
 function desktopUi(bridge: DesktopBridge, info: DesktopInfo, desktopPack: ReturnType<typeof createDesktopPack>): ShellPort["ui"] {
   return {
     ask: (message, _options?: BrowserOptions) => Promise.resolve(window.confirm(message)),
@@ -328,7 +346,7 @@ export async function createDesktopPort(bridge: DesktopBridge): Promise<DesktopS
     usage: desktopUsageStore(bridge.usage),
     update,
     dataRoot: desktopDataRootStore(bridge.dataRoot),
-    feedback: bridge.feedback,
+    feedback: desktopFeedback(bridge.feedback),
     core: {
       taskFs: { writeNewFile: files.writeNewFile, readFile: files.readFile },
       runDeps: {

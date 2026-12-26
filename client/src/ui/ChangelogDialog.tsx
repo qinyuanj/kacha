@@ -1,29 +1,82 @@
-import { useEffect, useMemo, useRef, type KeyboardEvent } from "react";
-import { NOTICE_PREFIX, THANKS_PREFIX, parseChangelog, visibleReleases, type ChangelogDocument } from "../core/changelog";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { NOTICE_PREFIX, THANKS_PREFIX, mergeThanks, parseChangelog, visibleReleases, type ChangelogDocument } from "../core/changelog";
+import type { ShellPort } from "../shell/port";
 import changelogText from "../../../docs/release/changelog.md?raw";
 import { CloseIcon } from "./icons";
+import { useOptionalShell } from "./shell";
 import { closeOnBackdrop, useModalFocus } from "./useModalFocus";
 
 // 格式错误只让弹窗显示提示，不让整个页面在加载时崩溃；日常验证由守护测试抓。
-function loadChangelog(): { doc: ChangelogDocument; error: string | null } {
+function loadChangelog(markdown: string): { doc: ChangelogDocument; error: string | null } {
   try {
-    return { doc: parseChangelog(changelogText), error: null };
+    return { doc: parseChangelog(markdown), error: null };
   } catch (e) {
     return { doc: { thanks: null, versions: [] }, error: e instanceof Error ? e.message : String(e) };
   }
 }
 
-/** 弹窗内 Tab 在关闭按钮与正文之间循环；Esc 与焦点归还由 useModalFocus 统一提供。 */
-function handleTabCycle(event: KeyboardEvent<HTMLDivElement>, close: HTMLButtonElement | null, content: HTMLDivElement | null): void {
+/** 弹窗内 Tab 在关闭按钮、致谢名单与正文之间循环；Esc 与焦点归还由 useModalFocus 统一提供。 */
+function handleTabCycle(
+  event: KeyboardEvent<HTMLDivElement>,
+  close: HTMLButtonElement | null,
+  thanks: HTMLParagraphElement | null,
+  content: HTMLDivElement | null,
+): void {
   if (event.key !== "Tab") return;
+  const order: HTMLElement[] = [];
+  if (close) order.push(close);
+  if (thanks) order.push(thanks);
+  if (content) order.push(content);
+  if (order.length === 0) return;
   event.preventDefault();
-  const next = document.activeElement === close ? content : close;
-  next?.focus();
+  const current = order.indexOf(document.activeElement as HTMLElement);
+  const direction = event.shiftKey ? -1 : 1;
+  const start = current === -1 ? (event.shiftKey ? 0 : -1) : current;
+  order[(start + direction + order.length) % order.length]?.focus();
 }
 
-export function ChangelogDialog({ currentVersion, onClose }: { currentVersion: string; onClose: () => void }) {
-  const { doc, error } = useMemo(loadChangelog, []);
+interface ThanksSource {
+  readonly shell: ShellPort | null;
+  readonly doc: ChangelogDocument;
+}
+
+interface LiveThanks {
+  readonly source: ThanksSource;
+  readonly names: readonly string[];
+}
+
+/** 每次 shell 或 doc 转换都生成新来源身份；渲染时按身份匹配，避免 A→B→A 切回后复活旧结果。 */
+function useChangelogThanks(doc: ChangelogDocument): string | null {
+  const shell = useOptionalShell();
+  const source = useMemo<ThanksSource>(() => ({ shell, doc }), [shell, doc]);
+  const [live, setLive] = useState<LiveThanks | null>(null);
+
+  useEffect(() => {
+    if (!source.shell) return;
+    let active = true;
+    void source.shell.feedback.contributors()
+      .then((names) => { if (active) setLive({ source, names }); })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [source]);
+
+  const names = live?.source === source ? live.names : [];
+  return mergeThanks(doc.thanks, names);
+}
+
+export function ChangelogDialog({
+  currentVersion,
+  onClose,
+  markdown = changelogText,
+}: {
+  currentVersion: string;
+  onClose: () => void;
+  markdown?: string;
+}) {
+  const { doc, error } = useMemo(() => loadChangelog(markdown), [markdown]);
+  const thanks = useChangelogThanks(doc);
   const contentRef = useRef<HTMLDivElement>(null);
+  const thanksRef = useRef<HTMLParagraphElement>(null);
   const currentRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const modalProps = useModalFocus({ onClose, initialFocusRef: closeRef });
@@ -38,13 +91,13 @@ export function ChangelogDialog({ currentVersion, onClose }: { currentVersion: s
         {...modalProps}
         className="modal changelog-dialog"
         aria-labelledby="changelog-title"
-        onKeyDown={(event) => handleTabCycle(event, closeRef.current, contentRef.current)}
+        onKeyDown={(event) => handleTabCycle(event, closeRef.current, thanksRef.current, contentRef.current)}
       >
         <div className="modal-head">
           <h2 id="changelog-title">更新内容</h2>
           <button ref={closeRef} className="icon-button" aria-label="关闭" onClick={onClose}><CloseIcon /></button>
         </div>
-        {doc.thanks && <p className="changelog-thanks">{THANKS_PREFIX}{doc.thanks}</p>}
+        {thanks && <p ref={thanksRef} className="changelog-thanks" tabIndex={0}>{THANKS_PREFIX}{thanks}</p>}
         <div ref={contentRef} className="changelog-releases" tabIndex={0} aria-label="各版本更新说明">
           {error && <div className="notice notice-warn">更新说明暂时显示不了：{error}</div>}
           {!error && doc.versions.length === 0 && <div className="muted">暂无更新说明</div>}

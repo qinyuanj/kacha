@@ -126,6 +126,8 @@ type Service struct {
 	userTokenHash [32]byte
 	cachedUser    giteaUser
 	hasCachedUser bool
+
+	contributors contributorCache
 }
 
 func New(cfg Config) *Service {
@@ -319,6 +321,8 @@ func (s *Service) Send(spec Spec) Outcome {
 		outcome = outcomeForError(err)
 		return outcome
 	}
+	// 建单已经成功，贡献者名单应立即失效；后续附件或回填失败不改变这次发送的结局。
+	s.invalidateContributors()
 
 	uploads := make([]Attachment, 0, len(spec.Screenshots)+1)
 	uploads = append(uploads, spec.Screenshots...)
