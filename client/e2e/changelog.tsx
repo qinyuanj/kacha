@@ -6,9 +6,9 @@ import { createRoot } from "react-dom/client";
 import { createFakePort } from "../src/shell/testing/fakePort";
 import { Root } from "../src/ui/Root";
 import { ShellProvider } from "../src/ui/shell";
+import { CONTROLLED_CONTRIBUTORS } from "./changelogFixture";
 
-const longContributors = Array.from({ length: 48 }, (_, index) => `反馈画师${String(index + 1).padStart(2, "0")}`);
-const port = createFakePort({ feedbackContributors: longContributors });
+const port = createFakePort({ feedbackContributors: CONTROLLED_CONTRIBUTORS });
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

@@ -548,25 +548,42 @@ func TestSendSuccessDuringContributorsFetchInvalidatesInFlightRead(t *testing.T)
 func TestContributorsFailuresReturnNonNilEmptySlice(t *testing.T) {
 	t.Run("non-200", func(t *testing.T) {
 		gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// 响应体本身是合法且有姓名的名单：若删掉状态码守卫，这里会把 503 的内容当成贡献者返回。
+			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`[{"number":1,"state":"open","user":{"login":"leaked-artist","full_name":"不应显示"}}]`))
 		}))
 		defer gitea.Close()
 		svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", HTTPClient: gitea.Client()})
 		got := svc.Contributors()
 		if got == nil || len(got) != 0 {
-			t.Fatalf("Contributors() on non-200 = %#v, want non-nil empty slice", got)
+			t.Fatalf("Contributors() on non-200 with named body = %#v, want non-nil empty slice", got)
 		}
 	})
 
 	t.Run("malformed-json", func(t *testing.T) {
+		var requests atomic.Int32
 		gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte(`{broken`))
+			w.Header().Set("Content-Type", "application/json")
+			if requests.Add(1) == 1 {
+				_, _ = w.Write([]byte(`{broken`))
+				return
+			}
+			// 解析失败后的下一次请求立刻返回合法人员：若坏 JSON 被当成空名单缓存，恢复读取会命中旧缓存。
+			_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 2, State: "open", User: &giteaUser{Login: "recovered-artist", FullName: "恢复用户"}}})
 		}))
 		defer gitea.Close()
 		svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", HTTPClient: gitea.Client()})
 		got := svc.Contributors()
 		if got == nil || len(got) != 0 {
 			t.Fatalf("Contributors() on malformed JSON = %#v, want non-nil empty slice", got)
+		}
+		recovered := svc.Contributors()
+		if len(recovered) != 1 || recovered[0] != "恢复用户" {
+			t.Fatalf("Contributors() after malformed JSON = %#v, want retry to return valid contributor", recovered)
+		}
+		if requests.Load() != 2 {
+			t.Fatalf("requests after malformed JSON = %d, want failed parse not cached and a second request", requests.Load())
 		}
 	})
 

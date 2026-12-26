@@ -1,0 +1,32 @@
+// 更新内容弹窗 E2E 的受控致谢与版本文案：只撑开窄窗口布局，不读取会随发版变化的正式更新说明。
+import { THANKS_PREFIX } from "../src/core/changelog";
+
+export const CONTROLLED_THANKS_BASELINE = "可控基线画师";
+export const CONTROLLED_RELEASE_MARK = "受控版本长文案";
+export const CONTROLLED_RELEASE_COUNT = 6;
+export const CONTROLLED_CONTRIBUTORS = Array.from(
+  { length: 48 },
+  (_, index) => `反馈画师${String(index + 1).padStart(2, "0")}`,
+);
+export const CONTROLLED_CONTRIBUTOR_FIRST = CONTROLLED_CONTRIBUTORS[0];
+export const CONTROLLED_CONTRIBUTOR_LAST = CONTROLLED_CONTRIBUTORS[CONTROLLED_CONTRIBUTORS.length - 1];
+
+const sentence = "这是一段用于验证窄窗口版本正文能够独立滚动到末尾的足够长测试说明，不依赖正式更新日志。";
+const groupPlan = [["新增", 3], ["改进", 3], ["修复", 2]] as const;
+
+function controlledRelease(index: number): string {
+  const version = `0.0.${index}`;
+  const lines = [`# ${version}`];
+  for (const [group, count] of groupPlan) {
+    lines.push(`## ${group}`);
+    for (let n = 1; n <= count; n += 1) lines.push(`- ${CONTROLLED_RELEASE_MARK} ${version} ${group} ${n}：${sentence}`);
+  }
+  return lines.join("\n");
+}
+
+// 版本号全部低于产品线且按新在前排列；它们只用于撑开窄窗口正文。
+export const CONTROLLED_CHANGELOG = [
+  `${THANKS_PREFIX}${CONTROLLED_THANKS_BASELINE}`,
+  "",
+  ...Array.from({ length: CONTROLLED_RELEASE_COUNT }, (_, offset) => controlledRelease(CONTROLLED_RELEASE_COUNT - offset)),
+].join("\n");

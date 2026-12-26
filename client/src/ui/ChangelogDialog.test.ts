@@ -87,6 +87,10 @@ describe("mergeThanks 致谢合并", () => {
     expect(changelog.mergeThanks(longStatic, [])).toBe(longStatic);
     expect(changelog.mergeThanks(`${longStatic}、Bob`, ["bob", "新画师"])).toBe(`${longStatic}、Bob、新画师`);
   });
+
+  it("实时名单为空时原样返回静态基线，分隔符两侧的空格也不重组", () => {
+    expect(changelog.mergeThanks("Alice 、 Bob", [])).toBe("Alice 、 Bob");
+  });
 });
 
 describe("可选桌面壳与实时致谢", () => {
@@ -111,12 +115,12 @@ describe("可选桌面壳与实时致谢", () => {
     port.feedback.contributors = contributors;
     await showWithPort(port);
 
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe("感谢反馈：叶潇彬");
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬");
     expect(contributors).toHaveBeenCalledTimes(1);
 
     pending.resolve(["叶潇彬", "新画师", "ALICE"]);
     await flushPromises();
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe("感谢反馈：叶潇彬、新画师、ALICE");
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬、新画师、ALICE");
   });
 
   it("静态名单为空但实时贡献者非空时也渲染致谢栏", async () => {
@@ -124,7 +128,7 @@ describe("可选桌面壳与实时致谢", () => {
     const port = createFakePort({ feedbackContributors: ["小画师", "新画师"] });
     await showWithPort(port);
     await flushPromises();
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe("感谢反馈：小画师、新画师");
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "小画师、新画师");
   });
 
   it("实时名单请求失败时静默保留静态名单，不显示错误提示", async () => {
@@ -137,22 +141,20 @@ describe("可选桌面壳与实时致谢", () => {
     await flushPromises();
 
     expect(contributors).toHaveBeenCalledTimes(1);
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe("感谢反馈：叶潇彬");
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬");
     expect(container.querySelector(".notice-warn")).toBeNull();
     expect(consoleError).not.toHaveBeenCalled();
   });
 
-  it("实时端口网络失败兑现空数组时静默保留完整静态名单，包括超过 32 字符的合法名字", async () => {
+  it("实时名单为空数组时，组件在 DOM 原样保留静态基线（含分隔符两侧空格与超过 32 字符的合法名字）", async () => {
     const longStatic = "静".repeat(40);
-    vi.spyOn(changelog, "parseChangelog").mockReturnValue({ thanks: longStatic, versions: [] });
-    const port = createFakePort({ feedbackContributors: async () => { throw new Error("offline"); } });
-    const contributors = vi.spyOn(port.feedback, "contributors");
+    const staticThanks = `Alice 、 Bob、${longStatic}`;
+    vi.spyOn(changelog, "parseChangelog").mockReturnValue({ thanks: staticThanks, versions: [] });
+    const port = createFakePort({ feedbackContributors: [] });
     await showWithPort(port);
     await flushPromises();
 
-    expect(contributors).toHaveBeenCalledTimes(1);
-    expect(await contributors.mock.results[0]?.value).toEqual([]);
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe("感谢反馈：" + longStatic);
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + staticThanks);
     expect(container.querySelector(".notice-warn")).toBeNull();
   });
 
@@ -173,11 +175,11 @@ describe("可选桌面壳与实时致谢", () => {
 
     first.resolve(["清理前的旧画师"]);
     await flushPromises();
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe("感谢反馈：叶潇彬");
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬");
 
     second.resolve(["新画师"]);
     await flushPromises();
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe("感谢反馈：叶潇彬、新画师");
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬、新画师");
 
     await act(async () => root.render(null));
     expect(consoleError).not.toHaveBeenCalled();

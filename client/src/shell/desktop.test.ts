@@ -57,12 +57,18 @@ describe("port / bridge / boot", () => {
     b.diagnostics.log("system", {});
   });
 
-  it("feedback 授权状态桥接保持透传", async () => {
+  it("feedback 授权状态桥接保持透传，authReset 真正触发底层桥的复位", async () => {
     const bridge = makeBridge();
+    let resets = 0;
+    const authReset = vi.fn(async () => { resets += 1; });
+    bridge.feedback.authReset = authReset;
     const { port } = await createDesktopPort(bridge);
     expect((await port.feedback.authStatus()).authorized).toBe(true);
     expect((await port.feedback.authStart()).ok).toBe(true);
+    expect(resets).toBe(0);
     await port.feedback.authReset();
+    expect(resets).toBe(1);
+    expect(authReset).toHaveBeenCalledTimes(1);
   });
 
   it("feedback.contributors 在 RPC 返回非法值时静默回退空数组", async () => {
