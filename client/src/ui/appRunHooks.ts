@@ -6,6 +6,7 @@ import type { CapabilityTable } from "../core/capabilities";
 import type { Runner, RunTarget } from "../core/runner";
 import { interruptedCandidates, storedStatuses, type ConfirmItem } from "../core/submission";
 import type { Discovery } from "../core/settings";
+import type { TaskFacts } from "../core/taskView";
 import { storedStatusFs } from "./context";
 import { useShell } from "./shell";
 import type { Session } from "./useBoardSessions";
@@ -15,6 +16,8 @@ import { confirmItemsOf, copySendText, openRunConfirm, regenerate as regenerateA
 export interface RunContext {
   table: CapabilityTable;
   discovery: Discovery;
+  /** 多来源状态；与画布节点共用 taskView 事实。 */
+  sources?: TaskFacts["sources"];
   concurrency: number;
   probe: { inspectImage(absPath: string): Promise<{ has_alpha: boolean }> };
 }
@@ -44,7 +47,9 @@ export interface RunSnapshot {
 export function useRunCallbacks(options: {
   activeKey: string | null;
   userRoot: string | null;
-  apiKey: string;
+  /** 旧调用方可传明文占位；生产只传 hasApiKey 布尔，不再把密钥交给界面层。 */
+  apiKey?: string;
+  hasApiKey?: boolean;
   boards: { getBoard(key: string): Board | null; boardFileName(key: string): string | null };
   runner: Runner;
   runState: RunSnapshot;
@@ -55,7 +60,9 @@ export function useRunCallbacks(options: {
   setConfirm(confirm: { boardKey: string; board: Board; items: ConfirmItem[]; scope: "selection" | "board" } | null): void;
   setSendText(item: ConfirmItem): void;
 }): RunCallbacks {
-  const { activeKey, userRoot, apiKey, boards, runner, runState, ctx, targetOf, toast, openSettings, setConfirm, setSendText } = options;
+  const { activeKey, userRoot, boards, runner, runState, ctx, targetOf, toast, openSettings, setConfirm, setSendText } = options;
+  // 内部下游只判断“是否任一来源已配置”；生产路径没有任何明文密钥可传。
+  const apiKey = (options.hasApiKey ?? Boolean(options.apiKey)) ? "configured" : "";
   const run = useRunSubmit({ userRoot, runner, ctx, targetOf, toast, setConfirm });
   const actions = useRunActions({ activeKey, userRoot, apiKey, boards, runner, runState, ctx, targetOf, toast, openSettings, setConfirm, setSendText, runNow: run.runNow });
   return { ...actions, runState, runNow: run.runNow };

@@ -87,7 +87,7 @@ function parseSucceeded(body: JsonRecord, requestId: string | null, apiKey: stri
     return {
       status: "succeeded",
       videoUrl: helpers.resolveUrl(contentPath),
-      downloadHeaders: { Authorization: `Bearer ${apiKey}` },
+      ...(apiKey ? { downloadHeaders: { Authorization: `Bearer ${apiKey}` } } : {}),
       ...(meta ? { meta } : {}),
       requestId,
     };

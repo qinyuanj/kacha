@@ -12,14 +12,12 @@ import { ShellProvider } from "./shell";
 import { UsageLimitRow } from "./UsageLimitRow";
 import { UsageRecycle } from "./UsageRecycle";
 import { UsageSection } from "./UsageSection";
-import {
-  connectionResultOf, discoveryApplies, fileProblemOf, initialSettingsState, keyOnlyState,
-  loadedState, loadSettingsState, refreshModelsState, savedState, saveProblemOf, saveSettingsState, setThemeState,
-} from "./useSettingsOps";
+import { cacheAfterSave, connectionResultOf, fileProblemOf, initialSettingsState, loadedState, loadSettingsState, mergeSavedSources, saveProblemOf, setThemeState } from "./useSettingsOps";
 import { useUsageLimit } from "./useUsageLimit";
 import { emptySnapshot } from "../core/update";
 import { UpdateToolbarControl } from "./UpdateToolbarControl";
 import { useUpdateActions } from "./useUpdate";
+import { useSettings } from "./useSettings";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -79,16 +77,20 @@ const sampleUsage = (patch: Partial<Usage> = {}): Usage => ({
 });
 
 describe("设置、诊断、数据根与用量界面", () => {
-  it("SettingsPanel 渲染、测试连接、保存、清密钥与诊断导出", async () => {
+  it("SettingsPanel 渲染多来源卡片、只显示密钥状态、测试连接、清密钥、保存与诊断导出", async () => {
     const port = createFakePort({ diagnosticsOutcome: { kind: "saved", bytes: 42 } });
     port.usage.usage = async () => sampleUsage();
     const save = vi.fn(async () => null);
-    const testConnection = vi.fn(async () => ({ ok: true as const, count: 3 }));
+    const testSource = vi.fn(async () => ({ ok: true as const, count: 3 }));
+    const clearApiKey = vi.fn(async () => null);
     const onClose = vi.fn();
     const settings = {
       loaded: true, file: "ok" as const, fileProblem: "warn", settings: DEFAULT_SETTINGS,
-      apiKey: "sk-1", keyPersistence: "persisted" as const, discovery: { source: "none" as const },
-      save, testConnection, setTheme: vi.fn(),
+      sources: [
+        { source: DEFAULT_SETTINGS.model_sources[0], keyConfigured: true, discovery: { source: "live" as const, ids: ["qwen-image-3.0-pro"], fetchedAt: "2026-12-26T00:00:00Z" } },
+      ],
+      cache: { version: 2, sources: {} }, anyApiKeyConfigured: true,
+      save, testSource, clearApiKey, setTheme: vi.fn(),
     };
     const dataRoot = { guard: () => ({ pending: 0, packBusy: false, moving: false }), prepare: async () => undefined, finish: vi.fn() };
     await renderIn(port, createElement(SettingsPanel, { settings: settings as never, onClose, dataRoot }));
@@ -97,14 +99,24 @@ describe("设置、诊断、数据根与用量界面", () => {
       const btn = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes(text))!;
       await act(async () => btn.click());
     };
-    await clickBtn("测试连接");
-    expect(testConnection).toHaveBeenCalled();
+    // 已保存密钥不回读：密码框初始为空，界面只显示“已配置”。
+    const keyInput = container.querySelector('input[aria-label="API 密钥"]') as HTMLInputElement;
+    expect(keyInput.type).toBe("password");
+    expect(keyInput.value).toBe("");
+    expect(container.textContent).toContain("已配置");
+    expect(container.textContent).not.toContain("sk-1");
+    expect(container.textContent).toContain("内网".length > 0 ? "模型来源" : "");
+    expect(container.textContent).toContain("来源前缀");
+
+    await clickBtn("测试连接并刷新模型");
+    expect(testSource).toHaveBeenCalledWith({ prefix: "lzxsvn", base_url: DEFAULT_SETTINGS.model_sources[0].base_url, protocol: "openai-compatible" }, undefined);
     await clickBtn("导出诊断包");
     expect(port.calls.exportDiagnostics).toBe(1);
     expect(container.textContent).toContain("42 字节");
     await clickBtn("清除密钥");
-    expect(save).toHaveBeenCalledWith(DEFAULT_SETTINGS, "");
+    expect(clearApiKey).toHaveBeenCalledWith("lzxsvn");
     await act(async () => (container.querySelector(".modal-foot button.primary") as HTMLButtonElement).click());
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ model_sources: expect.any(Array), base_url: DEFAULT_SETTINGS.model_sources[0].base_url }), []);
     expect(onClose).toHaveBeenCalled();
     expect(diagnosticsMessageOf({ kind: "cancelled" })).toContain("取消");
     expect(diagnosticsMessageOf({ kind: "failed", message: "bad" })).toBe("bad");
@@ -152,36 +164,103 @@ describe("设置、诊断、数据根与用量界面", () => {
     expect(got).toMatchObject({ level: "warn" });
   });
 
-  it("useSettingsOps 读写、保存、主题写回与刷新模型", async () => {
+  it("useSettingsOps 多来源载入、主题写回、保存后状态合并与缓存隔离", async () => {
     const ports: SettingsPorts = {
-      readSettings: async () => serializeSettings(DEFAULT_SETTINGS),
+      readSettings: async () => serializeSettings({ ...DEFAULT_SETTINGS, model_sources: [...DEFAULT_SETTINGS.model_sources, { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-compatible" }] }),
       defaultBaseUrl: async () => DEFAULT_SETTINGS.base_url,
       writeSettings: vi.fn(async () => undefined),
-      readModelsCache: async () => null,
+      readModelsCache: async () => JSON.stringify({ version: 2, sources: { lzxsvn: { prefix: "lzxsvn", base_url: DEFAULT_SETTINGS.base_url, fetched_at: "1970-01-01T00:00:00.000Z", model_ids: ["qwen-image-3.0-pro"] } } }),
       writeModelsCache: vi.fn(async () => undefined),
-      readApiKey: async () => "sk-old",
-      writeApiKey: vi.fn(async () => undefined),
-      deleteApiKey: vi.fn(async () => undefined),
-      fetch: vi.fn(async () => ({ status: 200, headers: { get: () => "application/json" }, text: async () => '{"data":[{"id":"qwen-image-3.0-pro"}]}', arrayBuffer: async () => new ArrayBuffer(0) })),
+      hasApiKey: async (prefix) => prefix === "lzxsvn",
+      writeApiKeyForSource: vi.fn(async () => undefined),
+      deleteApiKeyForSource: vi.fn(async () => undefined),
+      fetch: vi.fn(async () => ({ status: 200, headers: { get: () => "application/json" }, text: async () => '{"data":[]}', arrayBuffer: async () => new ArrayBuffer(0) })),
       now: () => new Date(0),
       log: vi.fn(),
     };
     const { state } = await loadSettingsState(ports);
     expect(state.loaded).toBe(true);
+    expect(state.sources.map((s) => [s.source.prefix, s.keyConfigured])).toEqual([["lzxsvn", true], ["openai", false]]);
+    expect("apiKey" in state).toBe(false);
+    expect(JSON.stringify(state)).not.toContain("sk-old");
     expect(initialSettingsState().loaded).toBe(false);
     expect(fileProblemOf({ kind: "corrupt", settings: DEFAULT_SETTINGS, reason: "bad" })).toContain("bad");
     expect(fileProblemOf({ kind: "newer", settings: DEFAULT_SETTINGS, version: 9 })).toContain("更新版本");
     expect((await setThemeState(ports, state, "dark")).settings.theme).toBe("dark");
     expect((await setThemeState(ports, initialSettingsState(), "dark")).loaded).toBe(false);
-    expect(discoveryApplies("https://a.test/", "https://a.test")).toBe(true);
-    expect(loadedState({ kind: "ok", settings: DEFAULT_SETTINGS }, "k", "persisted", null).apiKey).toBe("k");
-    expect(connectionResultOf({ ok: true, cache: { base_url: "x", fetched_at: "0", model_ids: ["a"] } })).toEqual({ ok: true, count: 1 });
+    expect(loadedState({ kind: "ok", settings: DEFAULT_SETTINGS }, state.sources, state.cache).sources[0].source.prefix).toBe("lzxsvn");
+    expect(connectionResultOf({ ok: true, cache: { prefix: "openai", base_url: "https://api.openai.com/v1", fetched_at: "0", model_ids: ["a"] } })).toEqual({ ok: true, count: 1 });
     expect(connectionResultOf({ ok: false, message: null })).toEqual({ ok: false, message: "连接测试失败" });
-    expect(saveProblemOf({ ok: true, settingsWritten: true, keyPersistence: "persisted" })).toBeNull();
+    expect(saveProblemOf({ ok: true })).toBeNull();
     expect(saveProblemOf({ ok: false, error: "io" })).toContain("io");
-    expect(keyOnlyState(state, "k2", "session").apiKey).toBe("k2");
-    expect(savedState(state, DEFAULT_SETTINGS, "k2", "persisted", true, null).discovery.source).toBe("none");
-    expect((await saveSettingsState(ports, state, { ...DEFAULT_SETTINGS, base_url: "https://new.test" }, "sk-new")).ok).toBe(true);
-    expect((await refreshModelsState(ports, null, "https://a.test", "sk-1")).result.ok).toBe(true);
+    // 修改 openai 的地址只清 openai 的发现与缓存；内置 lzxsvn 的发现原样保留。
+    const old = { ...state, sources: state.sources.map((s) => s.source.prefix === "lzxsvn" ? { ...s, discovery: { source: "live" as const, ids: ["qwen-image-3.0-pro"], fetchedAt: "0" } } : s.source.prefix === "openai" ? { ...s, keyConfigured: true, discovery: { source: "live" as const, ids: ["gpt-image-2.6-sunburst"], fetchedAt: "0" } } : s) };
+    const next = { ...state.settings, model_sources: state.settings.model_sources.map((s) => s.prefix === "openai" ? { ...s, base_url: "https://new.example/v1" } : s) };
+    const merged = mergeSavedSources(old.sources, next, { lzxsvn: true, openai: true }, ["openai"]);
+    expect(merged[0].discovery).toMatchObject({ source: "live", ids: ["qwen-image-3.0-pro"] });
+    expect(merged[1].discovery).toEqual({ source: "none" });
+    expect(merged[1].keyConfigured).toBe(true);
+    const emptied = cacheAfterSave(state.cache, next, ["openai"]);
+    expect(Object.keys(emptied.sources)).toEqual(["lzxsvn"]);
+    const deleted = cacheAfterSave(state.cache, { ...state.settings, model_sources: [state.settings.model_sources[0]] }, []);
+    expect(Object.keys(deleted.sources)).toEqual(["lzxsvn"]);
+  });
+  it("多来源设置端到端：草稿测连只用于本次、不落盘密钥；保存按来源写入并自动刷新该来源", async () => {
+    const port = createFakePort();
+    const sourceInits: Array<{ prefix?: string; baseUrl?: string; draftApiKey?: string }> = [];
+    const settingsWrites: string[] = [];
+    const cacheWrites: string[] = [];
+    port.core.settingsPorts.fetch = async (_url, init) => {
+      sourceInits.push(((init as unknown as { source?: { prefix?: string; baseUrl?: string; draftApiKey?: string } }).source) ?? {});
+      return { status: 200, headers: { get: () => "application/json" }, text: async () => JSON.stringify({ data: [{ id: "gpt-image-2.6-sunburst" }, { id: "qwen-image-3.0-pro" }] }), arrayBuffer: async () => new ArrayBuffer(0) };
+    };
+    port.core.settingsPorts.writeSettings = async (text) => { settingsWrites.push(text); };
+    port.core.settingsPorts.writeModelsCache = async (text) => { cacheWrites.push(text); };
+    const onClose = vi.fn();
+    function SettingsHarness() {
+      const settings = useSettings();
+      if (!settings.loaded) return null;
+      return createElement(SettingsPanel, { settings, onClose });
+    }
+    await renderIn(port, createElement(SettingsHarness));
+    const clickBtn = async (text: string, within: ParentNode = container) => {
+      const btn = [...within.querySelectorAll("button")].find((b) => b.textContent?.includes(text)) as HTMLButtonElement;
+      expect(btn).toBeTruthy();
+      await act(async () => btn.click());
+    };
+    const setInput = async (el: HTMLInputElement, value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await clickBtn("添加模型来源");
+    const card = container.querySelector('[data-source-prefix="new"]') as HTMLElement;
+    expect(card).toBeTruthy();
+    const inputs = [...card.querySelectorAll("input")] as HTMLInputElement[];
+    expect(inputs.map((i) => i.getAttribute("aria-label"))).toEqual(["来源前缀", "基础地址", "API 密钥"]);
+    expect(inputs[2].type).toBe("password");
+    await setInput(inputs[0], "openai");
+    await setInput(inputs[1], "https://api.openai.com/v1");
+    const testBtn = [...card.querySelectorAll("button")].find((b) => b.textContent?.includes("测试连接并刷新模型")) as HTMLButtonElement;
+    expect(testBtn.disabled).toBe(true);
+    await setInput(inputs[2], "sk-draft-secret");
+    expect(testBtn.disabled).toBe(false);
+    await act(async () => { [...card.querySelectorAll("button")].find((b) => b.textContent?.includes("测试连接并刷新模型"))!.click(); });
+    await vi.waitFor(() => expect(container.textContent).toContain("连接成功，网关提供 2 个模型"));
+    expect(sourceInits.at(-1)).toEqual({ prefix: "openai", baseUrl: "https://api.openai.com/v1", draftApiKey: "sk-draft-secret" });
+    expect(port.calls.writeApiKeyForSource).toEqual([]);
+    expect(settingsWrites).toEqual([]);
+    expect(cacheWrites.join("\n")).toContain('"prefix": "openai"');
+    expect(cacheWrites.join("\n")).not.toContain("sk-draft-secret");
+    // 保存：设置写入 model_sources，密钥按 openai 单独写入；随后用已保存凭据（不带草稿）自动刷新该来源。
+    await act(async () => (container.querySelector(".modal-foot button.primary") as HTMLButtonElement).click());
+    expect(onClose).toHaveBeenCalled();
+    expect(JSON.parse(settingsWrites[0]).model_sources).toEqual([
+      { prefix: "lzxsvn", base_url: DEFAULT_SETTINGS.model_sources[0].base_url, protocol: "openai-compatible" },
+      { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-compatible" },
+    ]);
+    expect(settingsWrites.join("\n")).not.toContain("sk-draft-secret");
+    expect(port.calls.writeApiKeyForSource).toEqual([{ prefix: "openai", key: "sk-draft-secret" }]);
+    await vi.waitFor(() => expect(sourceInits.length).toBeGreaterThanOrEqual(2));
+    expect(sourceInits.at(-1)).toEqual({ prefix: "openai", baseUrl: "https://api.openai.com/v1" });
   });
 });

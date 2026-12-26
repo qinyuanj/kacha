@@ -2,6 +2,7 @@
 // 永不改写已落盘的 task.json（ADR 0010 / ADR 0030），供轮询防重与跨会话续查（#285）复用。
 import { joinPath } from "./paths";
 import { taskDirOfTaskId, taskFilePath, type TaskFs } from "./taskDir";
+import { DEFAULT_SOURCE_PREFIX } from "./modelSources";
 
 /** 远端任务记录文件名（相对任务目录）。 */
 export const REMOTE_TASK_FILE = "remote.json";
@@ -16,6 +17,14 @@ export interface RemoteTaskRecord {
   poll_path?: string;
   /** 创建远端任务时的网关请求编号（仅诊断追溯）。 */
   request_id?: string | null;
+  /** 提交时固化的来源前缀与原 Base URL；旧记录缺省视为内置 lzxsvn。 */
+  source_prefix?: string;
+  base_url?: string;
+}
+
+/** 旧 remote.json 没有 source_prefix 时归内置来源；新记录一律显式写入。 */
+export function remoteSourcePrefix(remote: Pick<RemoteTaskRecord, "source_prefix" | "remote_task_id">): string {
+  return remote.source_prefix ?? DEFAULT_SOURCE_PREFIX;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -49,6 +58,8 @@ export async function writeRemoteTask(
     model: record.model,
     ...(record.poll_path ? { poll_path: record.poll_path } : {}),
     ...(record.request_id !== undefined ? { request_id: record.request_id } : {}),
+    ...(record.source_prefix !== undefined ? { source_prefix: record.source_prefix } : {}),
+    ...(record.base_url !== undefined ? { base_url: record.base_url } : {}),
   };
   await fs.writeNewFile(remoteTaskPath(userRoot, relDir), new TextEncoder().encode(`${JSON.stringify(payload, null, 2)}\n`));
 }
@@ -65,7 +76,9 @@ function hasRequiredRemoteFields(raw: Record<string, unknown>): boolean {
 function hasValidOptionalRemoteFields(raw: Record<string, unknown>): boolean {
   const pollOk = raw.poll_path === undefined || isNonEmptyString(raw.poll_path);
   const reqIdOk = raw.request_id === undefined || raw.request_id === null || typeof raw.request_id === "string";
-  return pollOk && reqIdOk;
+  const sourceOk = raw.source_prefix === undefined || isNonEmptyString(raw.source_prefix);
+  const baseOk = raw.base_url === undefined || isNonEmptyString(raw.base_url);
+  return pollOk && reqIdOk && sourceOk && baseOk;
 }
 
 /** 解析并校验 remote.json；损坏或缺少必填字段返回 null。 */
@@ -84,6 +97,8 @@ export function parseRemoteTask(bytes: Uint8Array): RemoteTaskRecord | null {
     model: raw.model as string,
     ...(raw.poll_path !== undefined ? { poll_path: raw.poll_path as string } : {}),
     ...(raw.request_id !== undefined ? { request_id: raw.request_id as string | null } : {}),
+    ...(raw.source_prefix !== undefined ? { source_prefix: raw.source_prefix as string } : {}),
+    ...(raw.base_url !== undefined ? { base_url: raw.base_url as string } : {}),
   };
 }
 

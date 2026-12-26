@@ -46,7 +46,7 @@ export type Session =
 export type OkSession = Extract<Session, { status: "ok" }>;
 
 /** 编辑环境里随应用状态变化的部分：能力表、网关发现、该画板的锁定集（排队 / 执行 / 限流退避中的任务节点）。 */
-export type EnvSource = (key: string) => Pick<EditEnv, "table" | "discovery" | "locked">;
+export type EnvSource = (key: string) => Pick<EditEnv, "table" | "discovery" | "locked" | "sources">;
 
 /** 会话状态与查找。 */
 export function useSessionState(): SessionStore & { sessions: Session[] } {

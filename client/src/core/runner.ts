@@ -4,13 +4,16 @@
 import type { Board, TaskNode } from "./board";
 import { isVideoModel, type CapabilityTable } from "./capabilities";
 import type { BoardChange } from "./edit";
-import { GatewayError, isFlashShape } from "./gateway";
+import { GatewayError, isFlashShape, type FetchLike, type GatewayConfig } from "./gateway";
+import { resolveSourceRoute, type ModelSource } from "./modelSources";
+import { joinPath } from "./paths";
 import type { RemoteTaskRecord } from "./remoteTask";
 import { CancelledError, executeJob, failureOf, prepareJob, prepareRegenerate, prepareResumeJob, writeJob, type Prepared, type PreparedJob, type RunDeps, type TaskStatus, type WrittenJob } from "./run";
 import { groupCopies, type NodeCopyEntry } from "./nodeCopies";
 import { tableDigest, writeOutcome, type TaskOutcome } from "./taskDir";
 import { errorText } from "./errors";
 import { cancelVideoTask } from "./videoGateway";
+import { VIDEO_RESULT_FILE } from "./videoRun";
 
 /** 第 1、2、3 次 429 后的等待；第 4 次按失败。 */
 export const BACKOFF_MS = [30_000, 60_000, 120_000];
@@ -24,6 +27,26 @@ export interface RunTarget {
   userRoot: string;
   baseUrl: string;
   apiKey: string;
+  /** 提交时冻结的来源清单；新路径按每个 plan.model 的来源路由。旧测试无此字段时沿用 baseUrl/apiKey。 */
+  sources?: ModelSource[];
+  /** 各来源是否已配置密钥。生产 managedCredential 路径只拿布尔值，不拿明文。 */
+  sourceKeys?: Record<string, boolean>;
+}
+
+/** 为一个任务解析冻结来源配置；解析失败是 config 错误，绝不回落到其它来源。 */
+function gatewayConfigFor(target: RunTarget, modelId: string, fetch: FetchLike, remote?: RemoteTaskRecord): GatewayConfig {
+  const resolved = resolveSourceRoute(target, modelId, remote);
+  if (!resolved.ok) throw new GatewayError("config", resolved.reason);
+  return { baseUrl: resolved.route.baseUrl, apiKey: resolved.route.apiKey, managedCredential: resolved.route.managedCredential, sourcePrefix: resolved.route.prefix, fetch };
+}
+
+/** 提交 / 重新生成 / 续查入口立即深拷贝来源清单，排队期间调用方改设置不影响已入队任务。 */
+function freezeRunTarget(target: RunTarget): RunTarget {
+  return {
+    ...target,
+    ...(target.sources ? { sources: target.sources.map((source) => ({ ...source })) } : {}),
+    ...(target.sourceKeys ? { sourceKeys: { ...target.sourceKeys } } : {}),
+  };
 }
 
 /** 运行器产出的系统变更：提交记录、运行结果。 */
@@ -549,12 +572,30 @@ class RunnerImpl implements Runner {
   }
 
   /** 调网关取结果；下载事件逐张记日志，视频任务记录远端编号、轮询重试与封面降级日志。 */
-  private runGateway(job: Job, written: WrittenJob) {
+  private async runGateway(job: Job, written: WrittenJob) {
+    let localVideo = false;
+    if (isVideoModel(written.input.model) && job.written && this.deps.isFile) {
+      const absPath = joinPath(job.target.userRoot, ...job.written.relDir.split("/"), VIDEO_RESULT_FILE);
+      localVideo = await this.deps.isFile(absPath).catch(() => false);
+    }
+    let gateway: GatewayConfig;
+    if (localVideo) {
+      // 已有本地成片只需补截封面，来源被删或暂时缺密钥不应阻断恢复。
+      try {
+        gateway = gatewayConfigFor(job.target, written.plan.model, this.deps.fetch, job.remoteTask);
+      } catch {
+        gateway = { baseUrl: "", apiKey: "", fetch: this.deps.fetch };
+      }
+    } else {
+      gateway = gatewayConfigFor(job.target, written.plan.model, this.deps.fetch, job.remoteTask);
+    }
     return executeJob(this.deps, {
       job: written,
       userRoot: job.target.userRoot,
-      baseUrl: job.target.baseUrl,
-      apiKey: job.target.apiKey,
+      baseUrl: gateway.baseUrl,
+      apiKey: gateway.apiKey,
+      sourcePrefix: gateway.sourcePrefix,
+      managedCredential: gateway.managedCredential,
       signal: job.controller.signal,
       onDownload: (r) => this.logDownload(written, r),
       video: {
@@ -714,8 +755,14 @@ class RunnerImpl implements Runner {
 
   private notifyRemoteCancel(job: Job) {
     if (!job.remoteTask) return;
+    let gateway: GatewayConfig;
+    try {
+      gateway = gatewayConfigFor(job.target, job.prepared?.plan.model ?? job.remoteTask.model, this.deps.fetch, job.remoteTask);
+    } catch {
+      return;
+    }
     void cancelVideoTask(
-      { baseUrl: job.target.baseUrl, apiKey: job.target.apiKey, fetch: this.deps.fetch },
+      gateway,
       job.remoteTask,
       job.prepared?.input.model,
       this.deps.videoProtocol,
@@ -768,12 +815,13 @@ class RunnerImpl implements Runner {
     const generation = this.submissionGeneration;
     const stopped = () => generation !== this.submissionGeneration;
     const submission = { cancelled: false };
+    const frozen = freezeRunTarget(target);
     const tableSha256 = await tableDigest(target.table);
     if (generation !== this.submissionGeneration) return problems;
     for (const taskNodeId of taskNodeIds) {
-      if (submission.cancelled || this.closed.has(target.boardKey) || generation !== this.submissionGeneration) break;
-      if (this.occupied(target.boardKey, taskNodeId)) continue;
-      problems.push(...(await this.expand(target, taskNodeId, submission, copies[taskNodeId] ?? 1, stopped, (submittedAt) => prepareJob(this.deps, { board, table: target.table, tableSha256, userRoot: target.userRoot, taskNodeId, submittedAt }))));
+      if (submission.cancelled || this.closed.has(frozen.boardKey) || generation !== this.submissionGeneration) break;
+      if (this.occupied(frozen.boardKey, taskNodeId)) continue;
+      problems.push(...(await this.expand(frozen, taskNodeId, submission, copies[taskNodeId] ?? 1, stopped, (submittedAt) => prepareJob(this.deps, { board, table: frozen.table, tableSha256, userRoot: frozen.userRoot, taskNodeId, submittedAt }))));
     }
     return problems;
   }
@@ -784,14 +832,15 @@ class RunnerImpl implements Runner {
       return null;
     }
     const generation = this.submissionGeneration;
+    const frozen = freezeRunTarget(target);
     if (this.occupied(target.boardKey, taskNodeId)) return null;
     const tableSha256 = await tableDigest(target.table);
     if (generation !== this.submissionGeneration) return null;
     if (this.occupied(target.boardKey, taskNodeId)) return null;
     // 生成变体固定一份只在这里判断。
     const [copies, fromTaskId] = request.kind === "variant" ? [1, request.fromTaskId] : [request.copies ?? 1, undefined];
-    const problems = await this.expand(target, taskNodeId, { cancelled: false }, copies, () => generation !== this.submissionGeneration, (submittedAt) =>
-      prepareRegenerate(this.deps, { board, table: target.table, tableSha256, userRoot: target.userRoot, taskNodeId, fromTaskId, submittedAt }),
+    const problems = await this.expand(frozen, taskNodeId, { cancelled: false }, copies, () => generation !== this.submissionGeneration, (submittedAt) =>
+      prepareRegenerate(this.deps, { board, table: frozen.table, tableSha256, userRoot: frozen.userRoot, taskNodeId, fromTaskId, submittedAt }),
     );
     // 与运行一样汇总本地失败：多份给份数与首份原因，一份只给原因。
     if (problems.length > 1) return `${problems.length} 份失败：${problems[0]}`;
@@ -851,12 +900,13 @@ class RunnerImpl implements Runner {
     const generation = this.submissionGeneration;
     const stopped = () => generation !== this.submissionGeneration || this.closed.has(target.boardKey);
     const submission = { cancelled: false };
+    const frozen = freezeRunTarget(target);
     for (const req of tasks) {
       if (submission.cancelled || stopped()) break;
       if (this.alreadyTracked(target.boardKey, board, req.taskId)) continue;
       // 同步占坑，防止异步读 task.json 期间被同一画板重入触发重复续查。
       this.markHandled(target.boardKey, req.taskId);
-      const problem = await this.resumeOne(target, req, submission, () => generation !== this.submissionGeneration);
+      const problem = await this.resumeOne(frozen, req, submission, () => generation !== this.submissionGeneration);
       if (problem) problems.push(problem);
     }
     return problems;

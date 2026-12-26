@@ -23,13 +23,13 @@ test("HappyWan 端到端工作台：分区选择、冲突确认、默认安全�
   expect(groupLabels).toContain("视频");
   expect(groupLabels).not.toContain("视频 · 经济");
   expect(groupLabels).not.toContain("视频 · 旗舰");
-  await expect(modelSelect.locator('optgroup[label="视频"] option[value="happywan"]')).toHaveCount(1);
-  await expect(modelSelect.locator('option[value="happywan-prime"]')).toHaveCount(0);
+  await expect(modelSelect.locator('optgroup[label="视频"] option[value="lzxsvn/happywan"]')).toHaveCount(1);
+  await expect(modelSelect.locator('option[value="lzxsvn/happywan-prime"]')).toHaveCount(0);
 
   // 2. 已有图片参考连线时切到 HappyWan（关键帧模式）弹出冲突确认弹窗：先取消保持原状，再确认原子断开并切换
   const refEdge = page.locator('[aria-label="Edge from r1 to t1"]');
   await expect(refEdge).toHaveCount(1);
-  await modelSelect.selectOption("happywan");
+  await modelSelect.selectOption("lzxsvn/happywan");
   await expect
     .poll(() =>
       page.evaluate(
@@ -42,11 +42,11 @@ test("HappyWan 端到端工作台：分区选择、冲突确认、默认安全�
   );
   expect(firstAsk.message).toContain("需要断开 1 条不兼容图片连线（图1）");
   expect(firstAsk.okLabel).toBe("断开并切换");
-  await expect(modelSelect).toHaveValue("doubao-seedream-5-5-261028");
+  await expect(modelSelect).toHaveValue("lzxsvn/doubao-seedream-5-5-261028");
   await expect(refEdge).toHaveCount(1);
 
-  await modelSelect.selectOption("happywan");
-  await expect(modelSelect).toHaveValue("happywan");
+  await modelSelect.selectOption("lzxsvn/happywan");
+  await expect(modelSelect).toHaveValue("lzxsvn/happywan");
   await expect(refEdge).toHaveCount(0);
 
   // 3. 验证 HappyWan 默认安全参数（默认标准速度、720P、5 秒、自动宽高比、首尾帧端口、隐藏未支持的音频开关）
@@ -84,13 +84,13 @@ test("HappyWan 端到端工作台：分区选择、冲突确认、默认安全�
   await expect(firstVideo).toContainText("5s");
   await expect(firstVideo.locator('.react-flow__handle[data-handleid="out"]')).toHaveCount(0);
 
-  // 验证受控网关真实收到了 happywan_openai_video 协议请求与带 Bearer 的 /content 流式下载
-  const state1 = await page.evaluate(() => (window as unknown as { __happywanE2e: { submits: Record<string, unknown>[]; downloadRequests: { url: string; headers?: Record<string, string> }[] } }).__happywanE2e);
+  // 验证受控网关真实收到了 happywan_openai_video 协议请求（上游裸模型 ID）与按来源托管鉴权的 /content 流式下载
+  const state1 = await page.evaluate(() => (window as unknown as { __happywanE2e: { submits: Record<string, unknown>[]; downloadRequests: { url: string; headers?: Record<string, string>; sourcePrefix?: string }[] } }).__happywanE2e);
   expect(state1.submits[0]).toMatchObject({ model: "happywan", resolution: "720P", ratio: "16:9", duration: 5 });
   expect("size" in state1.submits[0]).toBe(false);
   expect(state1.downloadRequests[0]).toEqual({
-    url: "http://gateway.e2e/v1/videos/task_e2e_1/content",
-    headers: { Authorization: "Bearer sk-e2e-happywan" },
+    url: "https://gateway.e2e/v1/videos/task_e2e_1/content",
+    sourcePrefix: "lzxsvn",
   });
 
   // 6. 双击视频结果节点打开预览弹层：展示原生 <video controls> 与元数据侧栏
@@ -107,7 +107,7 @@ test("HappyWan 端到端工作台：分区选择、冲突确认、默认安全�
   await task.locator(".node-title").click();
   await speedGroup.getByRole("button", { name: "极速" }).click();
   await expect(speedGroup.getByRole("button", { name: "极速" })).toHaveAttribute("aria-pressed", "true");
-  await expect(modelSelect).toHaveValue("happywan");
+  await expect(modelSelect).toHaveValue("lzxsvn/happywan");
   await task.getByRole("button", { name: "10s", exact: true }).click();
   await task.getByRole("button", { name: "运行 ≈ ¥9.00", exact: true }).click();
   await expect(runDialog).toContainText("HappyWan Prime");

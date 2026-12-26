@@ -399,6 +399,13 @@ describe("HappyWan 请求构造与真实夹具回放（#287 AC1 / AC2）", () =>
     expect(downloads[0].url).toBe("http://lzxsvn:3001/v1/videos/task_redacted_t2v_01/content");
     expect(downloads[0].headers).toEqual({ Authorization: "Bearer sk-key-123" });
 
+    const doneManaged = await pollVideoTask(
+      { ...makeConfig(async () => toFetchResponse(loadFixture("t2v-adaptive-poll-completed.json")), ""), managedCredential: true },
+      { remote_task_id: "task_redacted_t2v_01", submitted_at: "2026-12-12T06:00:00Z", request_shape: HAPPYWAN_REQUEST_SHAPE, model: "happywan" },
+    );
+    expect(doneManaged).toMatchObject({ status: "succeeded" });
+    expect("downloadHeaders" in doneManaged && doneManaged.downloadHeaders).toBeFalsy();
+
     // HTTP 500 绝不在创建阶段重试
     let calls500 = 0;
     const deps500: RunDeps = {

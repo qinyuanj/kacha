@@ -11,7 +11,7 @@ import type { ExpandOverrides } from "../core/expand";
 import { LOCKED_HINT, producerOf } from "../core/iterate";
 import { basename, dirname, joinPath, resolveFromRoot, toRootRelative } from "../core/paths";
 import { findReferenceFile, findResultFile } from "../core/relocate";
-import { availableModels, type Discovery } from "../core/settings";
+import { availableModels, availableSourceModels, type Discovery, type SourceState } from "../core/settings";
 import type { ImageInfo, ShellPort } from "../shell/port";
 import { RELOCATE_TEXT, REGION_TEXT, VARIANT_TEXT } from "./boardText";
 import { imageNodeOf, nodePreviewRequest, regionEditRequest, type ImageNode } from "./canvasPreview";
@@ -35,6 +35,8 @@ export interface CanvasBoardActionsDeps {
   boardFile: string;
   userRoot: string;
   discovery: Discovery;
+  /** 多来源状态（每源是否已配密钥、发现与协议）；提供时节点模型选项用来源限定标识。 */
+  sources?: readonly SourceState[];
   concurrency: number;
   /** 画板写入：被拒或需告知时提示原因，并在有建议选中时切换选区。 */
   apply: (change: BoardChange) => EditResult | null;
@@ -306,6 +308,7 @@ export function canvasBoardActions(deps: CanvasBoardActionsDeps): BoardActions {
     table: deps.table,
     userRoot: deps.userRoot,
     availableModels: availableModels(deps.table, deps.discovery),
+    ...(deps.sources ? { availableSourceModels: availableSourceModels(deps.table, deps.sources) } : {}),
     concurrency: deps.concurrency,
     apply: (change) => void deps.apply(change),
     switchModel: switchModelAction(deps),

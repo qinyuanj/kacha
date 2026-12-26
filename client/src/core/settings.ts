@@ -1,8 +1,23 @@
-// 高级设置与模型发现。settings.json 在 app-data 目录，只前向迁移；API 密钥不在这里（系统凭据库）。
-import { isVideoModel, modelsByTier, type CapabilityTable, type ModelCapability } from "./capabilities";
-import { ERROR_CATEGORY_LABELS, GatewayError, listModels, type FetchLike } from "./gateway";
+// 高级设置、多模型来源与按来源隔离的模型发现。
+// settings.json 只保存非敏感配置；API 密钥由桌面 Go 服务按来源保护存储，前端只读取“是否已配置”。
+import { findModel, isVideoModel, modelsByTier, type CapabilityTable, type ModelCapability } from "./capabilities";
+import { ERROR_CATEGORY_LABELS, GatewayError, isRequestShapeImplemented, listModels, type FetchLike, type GatewayConfig } from "./gateway";
 import { errorText } from "./errors";
+import {
+  DEFAULT_SOURCE_PREFIX,
+  canonicalSourceModel,
+  normalizeSourceBaseUrl,
+  qualifySourceModel,
+  supportsRequestShape,
+  validateSourceBaseUrl,
+  validateSourcePrefix,
+  type ModelSource,
+} from "./modelSources";
 import { DEFAULT_THEME_CHOICE, parseThemeChoice, type ThemeChoice } from "./theme";
+import { videoProtocols } from "./videoGateway";
+
+export { normalizeSourceBaseUrl } from "./modelSources";
+export type { ModelSource } from "./modelSources";
 
 export const SETTINGS_FORMAT_VERSION = 1;
 export const MIN_CONCURRENCY = 1;
@@ -12,20 +27,25 @@ type Json = Record<string, unknown>;
 
 export interface Settings {
   format_version: number;
+  /** 兼容旧设置与旧调用方：始终镜像内置 lzxsvn 来源的 base_url。 */
   base_url: string;
-  /** 全局队列的并发上限。 */
+  /** 固定包含内置 lzxsvn（第一项），其后为用户 BYOK 来源。 */
+  model_sources: ModelSource[];
   concurrency: number;
-  /**
-   * 主题档位（#221）：可选字段，不升 format_version。
-   * 未写或写坏都按默认暗色；真源仍在这里，首帧镜像只是窗口外观的缓存。
-   */
   theme: ThemeChoice;
   extra: Json;
 }
 
+export const DEFAULT_SOURCE_BASE_URL = "http://lzxsvn:3001";
+
+export const DEFAULT_MODEL_SOURCES: readonly ModelSource[] = Object.freeze([
+  Object.freeze({ prefix: DEFAULT_SOURCE_PREFIX, base_url: DEFAULT_SOURCE_BASE_URL, protocol: "openai-compatible" }),
+]);
+
 export const DEFAULT_SETTINGS: Settings = {
   format_version: SETTINGS_FORMAT_VERSION,
-  base_url: "http://lzxsvn:3001",
+  base_url: DEFAULT_SOURCE_BASE_URL,
+  model_sources: [{ ...DEFAULT_MODEL_SOURCES[0] }],
   concurrency: 4,
   theme: DEFAULT_THEME_CHOICE,
   extra: {},
@@ -40,29 +60,79 @@ export type LoadedSettings =
 
 /** 保存时能否写 settings.json：newer 与 unreadable 的原文件不能被本次的默认设置覆盖。 */
 export function mayOverwriteSettings(kind: LoadedSettings["kind"]): boolean {
-  switch (kind) {
-    case "ok":
-    case "corrupt":
-      return true;
-    case "newer":
-    case "unreadable":
-      return false;
-    default: {
-      const _exhaustive: never = kind;
-      return _exhaustive;
-    }
-  }
+  return kind === "ok" || kind === "corrupt";
 }
 
-// 已知字段不落进 extra；feedback_relay_url 是已移除字段，读取时无论值是什么都显式丢弃，避免旧配置被再次写回。
-const KNOWN_KEYS = ["format_version", "base_url", "feedback_relay_url", "concurrency", "theme"];
+// 已知字段不落进 extra；feedback_relay_url 是已移除字段，读取时显式丢弃。
+const KNOWN_KEYS = ["format_version", "base_url", "model_sources", "feedback_relay_url", "concurrency", "theme"];
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
 
 function corrupt(reason: string): LoadedSettings {
   return { kind: "corrupt", reason, settings: DEFAULT_SETTINGS };
 }
 
-/** 缺失字段取默认值；字段类型错误整份按损坏处理。 */
+function validateSourceListHeader(sources: readonly ModelSource[]): string | null {
+  if (!Array.isArray(sources) || sources.length === 0) return "模型来源列表不能为空，必须包含内置 lzxsvn";
+  if (!isObject(sources[0]) || sources[0].prefix !== DEFAULT_SOURCE_PREFIX) return "内置 lzxsvn 来源必须存在且排在首位，不能删除或改名";
+  return null;
+}
+
+function isSourceShape(value: unknown): value is ModelSource {
+  if (!isObject(value)) return false;
+  return typeof value.prefix === "string" && typeof value.base_url === "string";
+}
+
+function validateSourceEntry(source: ModelSource, seen: Set<string>): string | null {
+  const prefixError = validateSourcePrefix(source.prefix);
+  if (prefixError) return `${prefixError}：${source.prefix || "（空）"}`;
+  const key = source.prefix.toLowerCase();
+  if (seen.has(key)) return `模型来源前缀重复（不区分大小写）：${source.prefix}`;
+  seen.add(key);
+  if (source.protocol !== "openai-compatible" && source.protocol !== "openai-standard") return `来源 ${source.prefix} 的协议族不受支持`;
+  const urlError = validateSourceBaseUrl(source.base_url);
+  if (urlError) return `来源 ${source.prefix}：${urlError}`;
+  return null;
+}
+
+/** 校验来源清单；返回第一条错误说明，合法为 null。内置 lzxsvn 必须存在且不可改名或删除。 */
+export function validateModelSources(sources: readonly ModelSource[]): string | null {
+  const headerError = validateSourceListHeader(sources);
+  if (headerError) return headerError;
+  const seen = new Set<string>();
+  for (const source of sources) {
+    if (!isSourceShape(source)) return "模型来源字段无效";
+    const entryError = validateSourceEntry(source, seen);
+    if (entryError) return entryError;
+  }
+  return null;
+}
+
+function normalizeSources(sources: readonly ModelSource[]): ModelSource[] {
+  return sources.map((source) => ({
+    prefix: source.prefix,
+    base_url: normalizeSourceBaseUrl(source.base_url),
+    protocol: source.protocol,
+  }));
+}
+
+function parseSourceList(raw: unknown, legacyBaseUrl: unknown): ModelSource[] | string {
+  if (raw === undefined) {
+    const baseUrl = legacyBaseUrl ?? DEFAULT_SOURCE_BASE_URL;
+    if (typeof baseUrl !== "string") return "base_url 必须是字符串";
+    const legacy: ModelSource = { prefix: DEFAULT_SOURCE_PREFIX, base_url: normalizeSourceBaseUrl(baseUrl), protocol: "openai-compatible" };
+    return validateModelSources([legacy]) ?? [legacy];
+  }
+  if (!Array.isArray(raw)) return "model_sources 必须是数组";
+  const sources: ModelSource[] = [];
+  for (const item of raw) {
+    if (!isObject(item)) return "model_sources 的每一项必须是对象";
+    if (typeof item.prefix !== "string" || typeof item.base_url !== "string" || typeof item.protocol !== "string") return "model_sources 的每一项必须包含 prefix、base_url、protocol";
+    sources.push({ prefix: item.prefix, base_url: normalizeSourceBaseUrl(item.base_url), protocol: item.protocol as ModelSource["protocol"] });
+  }
+  return validateModelSources(sources) ?? normalizeSources(sources);
+}
+
+/** 缺失字段取默认值；字段类型错误整份按损坏处理。旧版单 base_url 自动映射内置 lzxsvn。 */
 export function parseSettings(text: string | null): LoadedSettings {
   if (text === null) return { kind: "ok", settings: DEFAULT_SETTINGS };
   let raw: unknown;
@@ -80,70 +150,44 @@ export function parseSettings(text: string | null): LoadedSettings {
 
 /** 版本可读后再校验设置值；未知字段原样保留。 */
 function parseSettingsFields(raw: Json): LoadedSettings {
-  const baseUrl = raw.base_url ?? DEFAULT_SETTINGS.base_url;
   const concurrency = raw.concurrency ?? DEFAULT_SETTINGS.concurrency;
-  if (typeof baseUrl !== "string") return corrupt("base_url 必须是字符串");
   if (!Number.isInteger(concurrency) || (concurrency as number) < MIN_CONCURRENCY || (concurrency as number) > MAX_CONCURRENCY) {
     return corrupt(`concurrency 必须是 ${MIN_CONCURRENCY}～${MAX_CONCURRENCY} 的整数`);
   }
+  const sources = parseSourceList(raw.model_sources, raw.base_url);
+  if (typeof sources === "string") return corrupt(sources);
   const extra = Object.fromEntries(Object.entries(raw).filter(([k]) => !KNOWN_KEYS.includes(k)));
   return {
     kind: "ok",
     settings: {
       format_version: SETTINGS_FORMAT_VERSION,
-      base_url: baseUrl,
+      base_url: sources[0].base_url,
+      model_sources: sources,
       concurrency: concurrency as number,
-      // 主题是可选字段：非法值不整份判损坏，回退默认暗色并保留其它字段（#221）。
+      // 主题是可选字段：非法值不整份判损坏，回退默认暗色并保留其它字段。
       theme: parseThemeChoice(raw.theme),
       extra,
     },
   };
 }
 
-/** 并发上限输入框的草稿 → 最终值：四舍五入并钳到 MIN～MAX；空或无法解析时用 fallback（打开面板时的原值）。 */
+/** 并发上限输入框的草稿 → 最终值（四舍五入并钳到 MIN～MAX）。 */
 export function parseConcurrency(draft: string, fallback: number): number {
   const value = draft.trim() === "" ? NaN : Number(draft);
   if (!Number.isFinite(value)) return fallback;
   return Math.min(MAX_CONCURRENCY, Math.max(MIN_CONCURRENCY, Math.round(value)));
 }
 
-/** 设置面板的表单（原始文本）。 */
-export interface SettingsForm {
-  baseUrl: string;
-  concurrencyDraft: string;
-}
-
-/** 点保存时写入的设置：在已存设置上套用表单。并发草稿此刻才钳制——不失焦直接保存也不会存进空值或越界值。 */
-export function settingsFromForm(saved: Settings, form: SettingsForm): Settings {
-  return {
-    ...saved,
-    base_url: normalizeBaseUrl(form.baseUrl),
-    concurrency: parseConcurrency(form.concurrencyDraft, saved.concurrency),
-  };
-}
-
 export function serializeSettings(settings: Settings): string {
   const { extra, ...known } = settings;
-  return `${JSON.stringify({ ...known, format_version: SETTINGS_FORMAT_VERSION, ...extra }, null, 2)}\n`;
-}
-
-function validateHttpUrl(value: string): string | null {
-  const text = value.trim();
-  if (!text) return "请填写网关基础地址";
-  let url: URL;
-  try {
-    url = new URL(text);
-  } catch {
-    return "地址格式无效，应形如 http://主机:端口";
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return "只支持 http:// 或 https:// 地址";
-  if (!url.hostname) return "地址缺少主机名";
-  return null;
-}
-
-/** 返回错误说明；合法为 null。 */
-export function validateBaseUrl(value: string): string | null {
-  return validateHttpUrl(value);
+  const model_sources = normalizeSources(settings.model_sources);
+  return `${JSON.stringify({
+    ...known,
+    format_version: SETTINGS_FORMAT_VERSION,
+    base_url: model_sources[0]?.base_url ?? settings.base_url,
+    model_sources,
+    ...extra,
+  }, null, 2)}\n`;
 }
 
 /** ADR 0003：明文 HTTP 仅限可信网络，设置面板保留风险提示。 */
@@ -151,54 +195,172 @@ export function isPlainHttp(value: string): boolean {
   return /^http:\/\//i.test(value.trim());
 }
 
-export function normalizeBaseUrl(value: string): string {
-  return value.trim().replace(/\/+$/, "");
-}
+// ---- 按来源分桶的模型发现 ----
 
-// ---- 模型发现 ----
-
+/** 旧单来源缓存形状；也作为 v2 每桶的值（v2 桶额外带 prefix）。 */
 export interface ModelsCache {
   base_url: string;
   fetched_at: string;
   model_ids: string[];
 }
 
+export interface SourceModelsCache extends ModelsCache {
+  prefix: string;
+}
+
+export interface ModelsCacheBook {
+  version: 2;
+  sources: Record<string, SourceModelsCache>;
+}
+
 export type Discovery = { source: "live" | "cached"; ids: string[]; fetchedAt: string } | { source: "none"; failed?: boolean };
 
-export function parseModelsCache(text: string | null): ModelsCache | null {
-  if (text === null) return null;
+export function emptyModelsCaches(): ModelsCacheBook {
+  return { version: 2, sources: {} };
+}
+
+function validCacheFields(raw: Json): raw is Json & ModelsCache {
+  return typeof raw.base_url === "string" && raw.base_url.trim().length > 0
+    && typeof raw.fetched_at === "string"
+    && Array.isArray(raw.model_ids) && raw.model_ids.every((id) => typeof id === "string");
+}
+
+function parseV2CacheEntry(prefix: string, value: unknown): SourceModelsCache | null {
+  if (validateSourcePrefix(prefix) || !isObject(value) || value.prefix !== prefix || !validCacheFields(value)) return null;
+  return { prefix, base_url: normalizeSourceBaseUrl(value.base_url), fetched_at: value.fetched_at, model_ids: [...value.model_ids] };
+}
+
+function parseV2CacheSources(raw: Json): Record<string, SourceModelsCache> {
+  const sources: Record<string, SourceModelsCache> = {};
+  for (const [prefix, value] of Object.entries(raw)) {
+    const cache = parseV2CacheEntry(prefix, value);
+    if (cache) sources[prefix] = cache;
+  }
+  return sources;
+}
+
+function parseLegacyModelsCache(raw: Json): ModelsCacheBook {
+  if (!validCacheFields(raw)) return emptyModelsCaches();
+  const legacy: SourceModelsCache = {
+    prefix: DEFAULT_SOURCE_PREFIX,
+    base_url: normalizeSourceBaseUrl(raw.base_url),
+    fetched_at: raw.fetched_at,
+    model_ids: [...raw.model_ids],
+  };
+  return { version: 2, sources: { [DEFAULT_SOURCE_PREFIX]: legacy } };
+}
+
+function parseCacheJson(text: string): unknown {
+  let raw: unknown;
   try {
-    const raw = JSON.parse(text);
-    if (!isObject(raw) || typeof raw.base_url !== "string" || typeof raw.fetched_at !== "string") return null;
-    if (!Array.isArray(raw.model_ids) || !raw.model_ids.every((id) => typeof id === "string")) return null;
-    return { base_url: raw.base_url, fetched_at: raw.fetched_at, model_ids: raw.model_ids };
+    raw = JSON.parse(text);
   } catch {
     return null;
   }
+  return raw;
 }
 
-export function serializeModelsCache(cache: ModelsCache): string {
-  return `${JSON.stringify(cache, null, 2)}\n`;
+/** 读取分桶缓存；旧版单对象缓存只迁入内置 lzxsvn 桶。损坏/缺失返回空缓存。 */
+export function parseModelsCaches(text: string | null): ModelsCacheBook {
+  if (text === null || text.trim() === "") return emptyModelsCaches();
+  const raw = parseCacheJson(text);
+  if (!isObject(raw)) return emptyModelsCaches();
+  if (raw.version === 2 && isObject(raw.sources)) return { version: 2, sources: parseV2CacheSources(raw.sources) };
+  return parseLegacyModelsCache(raw);
 }
 
-/** 离线时用上次成功发现的缓存；缓存属于别的网关地址时不用。 */
-export function discoveryFromCache(cache: ModelsCache | null, baseUrl: string): Discovery {
-  if (!cache || normalizeBaseUrl(cache.base_url) !== normalizeBaseUrl(baseUrl)) return { source: "none" };
-  return { source: "cached", ids: cache.model_ids, fetchedAt: cache.fetched_at };
+export function serializeModelsCaches(book: ModelsCacheBook): string {
+  const sources: Record<string, SourceModelsCache> = {};
+  for (const [prefix, cache] of Object.entries(book.sources)) {
+    sources[prefix] = { prefix, base_url: normalizeSourceBaseUrl(cache.base_url), fetched_at: cache.fetched_at, model_ids: [...cache.model_ids] };
+  }
+  return `${JSON.stringify({ version: 2, sources }, null, 2)}\n`;
+}
+
+/** 只有 prefix 与规范化 base_url 同时匹配才回落到该桶；绝不拿别的来源缓存兜底。 */
+export function modelsCacheFor(book: ModelsCacheBook, source: Pick<ModelSource, "prefix" | "base_url">): SourceModelsCache | null {
+  const cache = book.sources[source.prefix];
+  if (!cache || cache.prefix !== source.prefix) return null;
+  return normalizeSourceBaseUrl(cache.base_url) === normalizeSourceBaseUrl(source.base_url) ? cache : null;
+}
+
+export function discoveryFromSourceCache(cache: ModelsCache | SourceModelsCache | null | undefined, source: Pick<ModelSource, "prefix" | "base_url">): Discovery {
+  if (!cache || normalizeSourceBaseUrl(cache.base_url) !== normalizeSourceBaseUrl(source.base_url)) return { source: "none" };
+  if ("prefix" in cache && cache.prefix !== source.prefix) return { source: "none" };
+  return { source: "cached", ids: [...cache.model_ids], fetchedAt: cache.fetched_at };
+}
+
+/** 只更新指定来源的桶，其它来源缓存原样保留。 */
+export function withSourceCache(book: ModelsCacheBook, source: ModelSource, cache: ModelsCache | null): ModelsCacheBook {
+  const sources = { ...book.sources };
+  if (cache === null) delete sources[source.prefix];
+  else sources[source.prefix] = { prefix: source.prefix, base_url: normalizeSourceBaseUrl(cache.base_url), fetched_at: cache.fetched_at, model_ids: [...cache.model_ids] };
+  return { version: 2, sources };
+}
+
+export function removeSourceCache(book: ModelsCacheBook, prefix: string): ModelsCacheBook {
+  if (!(prefix in book.sources)) return book;
+  const sources = { ...book.sources };
+  delete sources[prefix];
+  return { version: 2, sources };
+}
+
+// ---- 来源状态与可选模型 ----
+
+export interface SourceState {
+  source: ModelSource;
+  keyConfigured: boolean;
+  discovery: Discovery;
+}
+
+export interface AvailableSourceModel {
+  /** 完整来源模型标识：<sourcePrefix>/<upstreamModelId>。 */
+  id: string;
+  sourcePrefix: string;
+  model: ModelCapability;
 }
 
 function shelved(table: CapabilityTable): ModelCapability[] {
   return modelsByTier(table).flatMap((g) => g.models);
 }
 
-/** 任务节点模型列表 = 发现结果 ∩ 上架清单；没有有效发现或缓存时一个也不给，静态清单不算发现。 */
+/** 本地是否已实现该模型的请求形态（图片看 gateway，视频看协议注册表）。 */
+export function sourceSupportsModel(model: ModelCapability): boolean {
+  return isVideoModel(model) ? videoProtocols.has(model.request_shape) : isRequestShapeImplemented(model);
+}
+
+function sourceStateList(states: readonly SourceState[] | Readonly<Record<string, SourceState>>): readonly SourceState[] {
+  return Array.isArray(states) ? states : Object.values(states as Readonly<Record<string, SourceState>>);
+}
+
+/**
+ * 可选来源模型 = 已配置密钥 ∩ 该来源发现/缓存命中 ∩ 上架清单 ∩ 本地协议实现。
+ * 同一上游模型可在多个来源下各占一个选项，id 始终是完整来源模型标识。
+ */
+export function availableSourceModels(
+  table: CapabilityTable,
+  states: readonly SourceState[] | Readonly<Record<string, SourceState>>,
+): AvailableSourceModel[] {
+  const result: AvailableSourceModel[] = [];
+  const models = shelved(table);
+  for (const state of sourceStateList(states)) {
+    if (!state.keyConfigured || state.discovery.source === "none") continue;
+    const discovered = new Set(state.discovery.ids);
+    for (const model of models) {
+      if (!discovered.has(model.model_id) || !sourceSupportsModel(model) || !supportsRequestShape(state.source, model.request_shape)) continue;
+      result.push({ id: qualifySourceModel(state.source.prefix, model.model_id), sourcePrefix: state.source.prefix, model });
+    }
+  }
+  return result;
+}
+
+/** 旧单来源可用清单（保留给旧调用方）；新界面使用 availableSourceModels。 */
 export function availableModels(table: CapabilityTable, discovery: Discovery): ModelCapability[] {
   if (discovery.source === "none") return [];
   const ids = new Set(discovery.ids);
   return shelved(table).filter((m) => ids.has(m.model_id));
 }
 
-/** 已发现模型列表但网关没有该模型时的标红原因。 */
 export function modelAvailabilityIssue(table: CapabilityTable, discovery: Discovery, modelId: string): string | null {
   if (modelId === PREFERRED_TASK_MODEL && (discovery.source === "none" ? discovery.failed : !discovery.ids.includes(modelId))) return "Flash 不可用，请刷新模型列表或手动选择其它可用模型";
   if (discovery.source === "none") return discovery.failed ? "模型发现失败，请刷新模型列表" : null;
@@ -207,19 +369,49 @@ export function modelAvailabilityIssue(table: CapabilityTable, discovery: Discov
   return `网关未提供模型 ${name}`;
 }
 
-/** 画板没有最近选择时的首选模型。 */
 export const PREFERRED_TASK_MODEL = "doubao-seedream-5-0-flash-260915";
 
-/** 新建任务节点沿用有效最近图片模型选择，否则保留 Flash 身份；不继承或误切到视频模型，不可用由任务视图明确阻止。 */
+/** 旧默认模型推导；保留给旧 core/UI 调用方。 */
 export function defaultTaskModel(table: CapabilityTable, discovery: Discovery, lastModel: string | null | undefined): string | null {
   const available = availableModels(table, discovery);
-  // 没有发现结果时不自动换掉画板已有的选择：那属于用户身份，不是「清单里有这个模型」的声明。
   const known = available.length === 0 && discovery.source === "none" ? table.models : available;
   if (lastModel && known.some((m) => m.model_id === lastModel && !isVideoModel(m))) return lastModel;
   return PREFERRED_TASK_MODEL;
 }
 
-/** 迭代动作用的默认编辑模型：工具栏图片模型 → 已发现可用图片列表 → 上架图片清单；编辑动作不依赖网关在线，不误切视频模型。 */
+function safeCanonicalModel(modelId: string | null | undefined): string | null {
+  if (!modelId) return null;
+  try {
+    return canonicalSourceModel(modelId);
+  } catch {
+    return null;
+  }
+}
+
+function offlineFallbackTaskModel(table: CapabilityTable, canonicalLast: string | null): string | null {
+  const shelvedImages = shelved(table).filter((m) => !isVideoModel(m));
+  if (shelvedImages.length === 0) return null;
+  const lastCap = canonicalLast ? findModel(table, canonicalLast) : undefined;
+  if (lastCap && shelvedImages.includes(lastCap)) return canonicalLast;
+  const preferred = shelvedImages.find((m) => m.model_id === PREFERRED_TASK_MODEL) ?? shelvedImages[0];
+  return qualifySourceModel(DEFAULT_SOURCE_PREFIX, preferred.model_id);
+}
+
+/** 多来源默认模型：优先可用且有效的最近选择，其次内置 lzxsvn 的首选模型，最后首个可用项；尚未配置/发现任何可用来源模型时回落离线默认。 */
+export function defaultSourceTaskModel(
+  table: CapabilityTable,
+  states: readonly SourceState[] | Readonly<Record<string, SourceState>>,
+  lastModel: string | null | undefined,
+): string | null {
+  const images = availableSourceModels(table, states).filter((item) => !isVideoModel(item.model));
+  const canonical = safeCanonicalModel(lastModel);
+  if (images.length === 0) return offlineFallbackTaskModel(table, canonical);
+  if (canonical && images.some((item) => item.id === canonical)) return canonical;
+  const preferred = images.find((item) => item.sourcePrefix === DEFAULT_SOURCE_PREFIX && item.model.model_id === PREFERRED_TASK_MODEL);
+  return preferred?.id ?? images[0].id;
+}
+
+/** 旧默认编辑模型推导；保留给旧 core/UI 调用方。 */
 export function defaultEditModel(table: CapabilityTable, discovery: Discovery, lastModel: string | null | undefined): ModelCapability | null {
   const canEdit = (m: ModelCapability) => !isVideoModel(m) && m.workflows.image_edit.max_references > 0;
   const toolbar = table.models.find((m) => m.model_id === defaultTaskModel(table, discovery, lastModel));
@@ -227,66 +419,128 @@ export function defaultEditModel(table: CapabilityTable, discovery: Discovery, l
   return availableModels(table, discovery).find(canEdit) ?? shelved(table).find(canEdit) ?? null;
 }
 
-// ---- 载入 / 保存 / 模型刷新（#128）：经端口注入的无状态函数，不弹窗、不含文案；React 状态与提示在 ui/useSettings.ts ----
-
-/** persisted = 已存入浏览器本地存储；session = 本地存储不可用，只在本次页面内。 */
-export type KeyPersistence = "persisted" | "session";
+// ---- 载入 / 保存 / 模型刷新：无明文回读，密钥按来源独立 ----
 
 export interface SettingsPorts {
-  /** settings.json 原文；文件不存在为 null。 */
   readSettings(): Promise<string | null>;
-  /** 壳提供的默认网关地址：settings.json 不存在时作首次使用的默认。 */
   defaultBaseUrl(): Promise<string>;
   writeSettings(text: string): Promise<void>;
   readModelsCache(): Promise<string | null>;
   writeModelsCache(text: string): Promise<void>;
-  /** 浏览器本地存储；不可用时抛错。 */
-  readApiKey(): Promise<string | null>;
-  writeApiKey(key: string): Promise<void>;
-  deleteApiKey(): Promise<void>;
+  /** 桌面壳新接口：只查询某来源是否已配置，不返回明文密钥。 */
+  hasApiKey?(prefix: string): Promise<boolean>;
+  writeApiKeyForSource?(prefix: string, key: string): Promise<void>;
+  deleteApiKeyForSource?(prefix: string): Promise<void>;
+  /** 旧接口仅用于历史测试适配；生产桌面桥不再提供 readApiKey。 */
+  readApiKey?(): Promise<string | null>;
+  writeApiKey?(key: string): Promise<void>;
+  deleteApiKey?(): Promise<void>;
   fetch: FetchLike;
   now(): Date;
   log(kind: "connection", fields: Record<string, unknown>): void;
 }
 
-/** 保存前的现状：决定写不写 settings.json、要不要更新浏览器里的密钥。 */
-export interface SaveBaseline {
-  fileKind: LoadedSettings["kind"];
-  apiKey: string;
-  keyPersistence: KeyPersistence;
-}
-
-export type SaveResult = { ok: true; settingsWritten: boolean; keyPersistence: KeyPersistence } | { ok: false; error: string };
-
 export interface InitialSettings {
   file: LoadedSettings;
-  apiKey: string;
-  keyPersistence: KeyPersistence;
-  cache: ModelsCache | null;
+  sources: SourceState[];
+  cache: ModelsCacheBook;
 }
 
-/** 首次使用（还没有 settings.json）时采用壳提供的默认网关地址。 */
 async function readSettingsFile(ports: SettingsPorts): Promise<LoadedSettings> {
   const text = await ports.readSettings();
   const loaded = parseSettings(text);
   if (text !== null) return loaded;
-  return { ...loaded, settings: { ...loaded.settings, base_url: await ports.defaultBaseUrl() } };
+  const baseUrl = normalizeSourceBaseUrl(await ports.defaultBaseUrl());
+  return {
+    ...loaded,
+    settings: {
+      ...loaded.settings,
+      base_url: baseUrl,
+      model_sources: [{ prefix: DEFAULT_SOURCE_PREFIX, base_url: baseUrl, protocol: "openai-compatible" }],
+    },
+  };
 }
 
-/** 读 settings.json、模型缓存与浏览器密钥；settings.json 读失败为 unreadable，模型缓存读失败按缺失处理，本地存储抛错退回 session。 */
-export async function loadSettings(ports: SettingsPorts): Promise<InitialSettings> {
-  const file = await readSettingsFile(ports).catch((): LoadedSettings => ({ kind: "unreadable", settings: DEFAULT_SETTINGS }));
-  const cache = parseModelsCache(await ports.readModelsCache().catch(() => null));
+async function modernSourceKeyConfigured(ports: SettingsPorts, prefix: string): Promise<boolean> {
   try {
-    return { file, apiKey: (await ports.readApiKey()) ?? "", keyPersistence: "persisted", cache };
+    return await ports.hasApiKey!(prefix);
   } catch {
-    return { file, apiKey: "", keyPersistence: "session", cache };
+    return false;
   }
 }
 
-/** 保存设置与密钥。newer / unreadable 时不覆盖 settings.json 但仍存密钥；密钥变了或当前为 session 才写本地存储，失败退回 session。 */
-export async function saveSettings(ports: SettingsPorts, current: SaveBaseline, next: Settings, apiKey: string): Promise<SaveResult> {
-  const settingsWritten = mayOverwriteSettings(current.fileKind);
+async function legacySourceKeyConfigured(ports: SettingsPorts): Promise<boolean> {
+  try {
+    return Boolean(await ports.readApiKey!());
+  } catch {
+    return false;
+  }
+}
+
+async function sourceKeyConfigured(ports: SettingsPorts, prefix: string): Promise<boolean> {
+  if (ports.hasApiKey) return modernSourceKeyConfigured(ports, prefix);
+  // 兼容旧测试替身：旧版只有一把全局密钥，视作内置团队网关来源。
+  if (prefix === DEFAULT_SOURCE_PREFIX && ports.readApiKey) return legacySourceKeyConfigured(ports);
+  return false;
+}
+
+/** 读 settings.json、按 prefix 分桶的模型缓存与各来源“是否已配置”状态；不读取密钥明文。 */
+export async function loadSettings(ports: SettingsPorts): Promise<InitialSettings> {
+  let file = await readSettingsFile(ports).catch((): LoadedSettings => ({ kind: "unreadable", settings: DEFAULT_SETTINGS }));
+  if (file.kind === "ok" && file.settings.model_sources.length === 0) {
+    const baseUrl = normalizeSourceBaseUrl(file.settings.base_url || DEFAULT_SOURCE_BASE_URL);
+    file = { ...file, settings: { ...file.settings, model_sources: [{ prefix: DEFAULT_SOURCE_PREFIX, base_url: baseUrl, protocol: "openai-compatible" }], base_url: baseUrl } };
+  }
+  const cache = parseModelsCaches(await ports.readModelsCache().catch(() => null));
+  const sources: SourceState[] = [];
+  for (const source of file.settings.model_sources) {
+    sources.push({
+      source,
+      keyConfigured: await sourceKeyConfigured(ports, source.prefix),
+      discovery: discoveryFromSourceCache(modelsCacheFor(cache, source), source),
+    });
+  }
+  return { file, sources, cache };
+}
+
+export type SourceKeyChange =
+  | { prefix: string; action: "replace"; key: string }
+  | { prefix: string; action: "delete" };
+
+export interface SourceSaveBaseline {
+  fileKind: LoadedSettings["kind"];
+  configured: Readonly<Record<string, boolean>>;
+}
+
+export type SourceSaveResult =
+  | { ok: true; settingsWritten: boolean; configured: Record<string, boolean> }
+  | { ok: false; error: string };
+
+async function writeKeyForSource(ports: SettingsPorts, prefix: string, key: string): Promise<void> {
+  if (ports.writeApiKeyForSource) return ports.writeApiKeyForSource(prefix, key);
+  if (prefix === DEFAULT_SOURCE_PREFIX && ports.writeApiKey) return ports.writeApiKey(key);
+  throw new Error(`当前桌面壳不支持保存来源 ${prefix} 的密钥`);
+}
+
+async function deleteKeyForSource(ports: SettingsPorts, prefix: string): Promise<void> {
+  if (ports.deleteApiKeyForSource) return ports.deleteApiKeyForSource(prefix);
+  if (prefix === DEFAULT_SOURCE_PREFIX && ports.deleteApiKey) return ports.deleteApiKey();
+  throw new Error(`当前桌面壳不支持清除来源 ${prefix} 的密钥`);
+}
+
+/**
+ * 保存多来源设置与密钥变更。设置文件按 mayOverwriteSettings 保护；每个密钥变更独立写/删，
+ * 任一失败即返回错误而不伪装成功。没有变更的来源不触碰其密钥。
+ */
+export async function saveSettingsForSources(
+  ports: SettingsPorts,
+  baseline: SourceSaveBaseline,
+  next: Settings,
+  changes: readonly SourceKeyChange[],
+): Promise<SourceSaveResult> {
+  const validation = validateModelSources(next.model_sources);
+  if (validation) return { ok: false, error: validation };
+  const settingsWritten = mayOverwriteSettings(baseline.fileKind);
   if (settingsWritten) {
     try {
       await ports.writeSettings(serializeSettings(next));
@@ -294,36 +548,73 @@ export async function saveSettings(ports: SettingsPorts, current: SaveBaseline, 
       return { ok: false, error: errorText(e) };
     }
   }
-  let keyPersistence: KeyPersistence = "persisted";
-  if (apiKey !== current.apiKey || current.keyPersistence === "session") {
+  const configured = { ...baseline.configured };
+  for (const change of changes) {
     try {
-      if (apiKey) await ports.writeApiKey(apiKey);
-      else await ports.deleteApiKey();
-    } catch {
-      keyPersistence = "session";
+      if (change.action === "replace") {
+        if (!change.key.trim()) continue;
+        await writeKeyForSource(ports, change.prefix, change.key);
+        configured[change.prefix] = true;
+      } else {
+        await deleteKeyForSource(ports, change.prefix);
+        configured[change.prefix] = false;
+      }
+    } catch (e) {
+      return { ok: false, error: `保存来源 ${change.prefix} 的 API 密钥失败：${errorText(e)}` };
     }
   }
-  return { ok: true, settingsWritten, keyPersistence };
+  return { ok: true, settingsWritten, configured };
 }
 
 export type RefreshResult =
-  | { ok: true; cache: ModelsCache; discovery: Discovery }
-  /** message：网关错误的可展示说明（「类别文案：网关原文」，类别与失败徽标同口径）；非网关错误为 null（由 ui 给兜底文案）。 */
+  | { ok: true; cache: SourceModelsCache; discovery: Discovery }
   | { ok: false; message: string | null; discovery: Discovery };
 
-/** 模型发现：成功写缓存（写失败不影响结果）；失败回落到同 base_url 的缓存。两种结局都记一条 connection 日志。 */
-export async function refreshModels(ports: SettingsPorts, baseUrl: string, apiKey: string, cache: ModelsCache | null): Promise<RefreshResult> {
+/**
+ * 只刷新一个来源。draftApiKey 仅作为本次请求的 init.source.draftApiKey 传给壳，用于未保存前测试连接；
+ * 它不写本机密钥库、不写 settings、不进入日志。成功只更新本桶，失败只回落本来源同地址缓存。
+ */
+export async function refreshSourceModels(
+  ports: SettingsPorts,
+  source: ModelSource,
+  draftApiKey: string | undefined,
+  book: ModelsCacheBook,
+): Promise<RefreshResult> {
+  const normalizedSource: ModelSource = { ...source, base_url: normalizeSourceBaseUrl(source.base_url) };
   try {
-    const ids = await listModels({ baseUrl, apiKey, fetch: ports.fetch });
-    const fresh: ModelsCache = { base_url: normalizeBaseUrl(baseUrl), fetched_at: ports.now().toISOString(), model_ids: ids };
-    await ports.writeModelsCache(serializeModelsCache(fresh)).catch(() => undefined);
-    ports.log("connection", { stage: "list_models", ok: true, models: ids.length });
-    return { ok: true, cache: fresh, discovery: { source: "live", ids, fetchedAt: fresh.fetched_at } };
+    const wrapped: FetchLike = (url, init) => ports.fetch(url, {
+      ...init,
+      source: {
+        prefix: normalizedSource.prefix,
+        baseUrl: normalizedSource.base_url,
+        ...(draftApiKey ? { draftApiKey } : {}),
+      },
+    } as FetchLike extends (url: string, init: infer I) => unknown ? I : never);
+    // managedCredential：由桌面壳按来源注入鉴权头；草稿密钥只存在本次请求。
+    // 过渡兼容：旧版 core/gateway 尚未识别 managedCredential 时，草稿仅用于本次调用；
+    // 新路径由 Go 在 requestForSource 中覆盖鉴权头，不会落盘或回读草稿。
+    const config = { baseUrl: normalizedSource.base_url, apiKey: draftApiKey ?? "", fetch: wrapped, managedCredential: true } as GatewayConfig;
+    const ids = await listModels(config);
+    const cache: SourceModelsCache = {
+      prefix: normalizedSource.prefix,
+      base_url: normalizedSource.base_url,
+      fetched_at: ports.now().toISOString(),
+      model_ids: ids,
+    };
+    const nextBook = withSourceCache(book, normalizedSource, cache);
+    await ports.writeModelsCache(serializeModelsCaches(nextBook)).catch(() => undefined);
+    ports.log("connection", { stage: "list_models", ok: true, source: normalizedSource.prefix, models: ids.length });
+    return { ok: true, cache, discovery: { source: "live", ids, fetchedAt: cache.fetched_at } };
   } catch (e) {
     const gateway = e instanceof GatewayError ? e : null;
-    ports.log("connection", { stage: "list_models", ok: false, category: gateway?.category ?? "unknown", status_code: gateway?.status, message: gateway?.message ?? String(e) });
+    ports.log("connection", {
+      stage: "list_models", ok: false, source: normalizedSource.prefix,
+      category: gateway?.category ?? "unknown", status_code: gateway?.status, message: gateway?.message ?? String(e),
+    });
     const message = gateway ? `${ERROR_CATEGORY_LABELS[gateway.category]}：${gateway.message}` : null;
-    const cached = discoveryFromCache(cache, baseUrl);
+    const cached = discoveryFromSourceCache(modelsCacheFor(book, normalizedSource), normalizedSource);
     return { ok: false, message, discovery: cached.source === "none" ? { source: "none", failed: true } : cached };
   }
 }
+
+// 旧单来源保存/刷新已由 saveSettingsForSources / refreshSourceModels 取代。

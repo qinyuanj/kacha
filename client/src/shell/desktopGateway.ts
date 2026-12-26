@@ -6,9 +6,9 @@ import { localRun } from "./desktopStores";
 import { PortError, type PortFailureKind } from "./port";
 
 export interface GatewayPorts {
-  readApiKey(): Promise<string | null>;
-  writeApiKey(key: string): Promise<void>;
-  deleteApiKey(): Promise<void>;
+  hasApiKey(sourcePrefix: string): Promise<boolean>;
+  writeApiKeyForSource(sourcePrefix: string, key: string): Promise<void>;
+  deleteApiKeyForSource(sourcePrefix: string): Promise<void>;
   fetch: FetchLike;
   downloadToFile: DownloadToFileLike;
 }
@@ -46,8 +46,14 @@ export function createGatewayPorts(bridge: DesktopBridge): GatewayPorts {
   const { gateway } = bridge;
   let nextDownloadSeq = 0;
 
+  type SourceInit = Parameters<FetchLike>[1] & { source?: { prefix: string; baseUrl: string; draftApiKey?: string } };
+
   const fetch: FetchLike = async (url, init) => {
-    const res = await localRun(() => gateway.request(url, init.method, init.headers, init.body ?? ""));
+    const source = (init as SourceInit).source;
+    // 有来源时只传来源标识与该次调用可选草稿；已保存密钥由 Go 读取，前端从未持有明文。
+    const res = source
+      ? await localRun(() => gateway.requestForSource(url, init.method, init.headers, init.body ?? "", source.prefix, source.draftApiKey ?? ""))
+      : await localRun(() => gateway.request(url, init.method, init.headers, init.body ?? ""));
     return {
       status: res.status,
       headers: { get: (name: string) => headerValue(res.headers, name) },
@@ -62,11 +68,14 @@ export function createGatewayPorts(bridge: DesktopBridge): GatewayPorts {
       throw new PortError({ kind: "cancelled", code: "cancelled", message: "已取消下载", status: 0 });
     }
     const downloadId = `dl-${++nextDownloadSeq}`;
+    const requestedSource = request as DownloadToFileRequest & { sourcePrefix?: string; source_prefix?: string };
+    const sourcePrefix = requestedSource.sourcePrefix ?? requestedSource.source_prefix;
     const payload: DesktopDownloadRequest = {
       url: request.url,
       target_path: request.targetPath,
       ...(request.headers ? { headers: request.headers } : {}),
       ...(request.maxBytes !== undefined ? { max_bytes: request.maxBytes } : {}),
+      ...(sourcePrefix ? { source_prefix: sourcePrefix } : {}),
       download_id: downloadId,
     };
     const onAbort = () => {
@@ -87,9 +96,9 @@ export function createGatewayPorts(bridge: DesktopBridge): GatewayPorts {
   };
 
   return {
-    readApiKey: () => localRun(() => gateway.readApiKey()),
-    writeApiKey: (key) => localRun(() => gateway.writeApiKey(key)),
-    deleteApiKey: () => localRun(() => gateway.deleteApiKey()),
+    hasApiKey: (sourcePrefix) => localRun(() => gateway.hasApiKey(sourcePrefix)),
+    writeApiKeyForSource: (sourcePrefix, key) => localRun(() => gateway.writeApiKeyForSource(sourcePrefix, key)),
+    deleteApiKeyForSource: (sourcePrefix) => localRun(() => gateway.deleteApiKeyForSource(sourcePrefix)),
     fetch,
     downloadToFile,
   };

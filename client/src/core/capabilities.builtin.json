@@ -649,6 +649,116 @@
         "supports_negative_prompt": "unsupported",
         "supports_remote_cancel": "unsupported"
       }
+    },
+    {
+      "model_id": "gpt-image-2.6-sunburst",
+      "display_name": "GPT Image 2.6 Sunburst",
+      "tier": "flagship",
+      "help_url": "https://platform.openai.com/docs/guides/image-generation",
+      "request_shape": "gpt_image_2_6",
+      "fixed_params": { "output_format": "png", "quality": "auto", "complexity": "high" },
+      "input_image_rule": {
+        "formats": ["png", "jpeg", "webp"],
+        "max_bytes": null,
+        "min_total_pixels": null,
+        "max_total_pixels": null,
+        "min_short_edge": null,
+        "min_aspect_ratio": null,
+        "max_aspect_ratio": null
+      },
+      "reference_phrasing": { "en_verified": "supported" },
+      "region_hint": { "highlight_overlay": "supported", "marked_image": "unsupported", "bbox_tag": "unsupported" },
+      "region_hint_phrasing": {
+        "highlight_overlay": {
+          "zh": "图{overlay} 是图{source} 的标注版，{colors}半透明高亮标出的是要修改的区域。只修改图{source} 中高亮区域内的内容，高亮区域之外的所有内容保持完全不变，输出图里不要出现任何高亮颜色。",
+          "en": "Image {overlay} is an annotated copy of Image {source}; the translucent {colors} highlights mark the areas to modify. Only change the content inside the highlighted areas of Image {source}, keep everything outside them exactly unchanged, and do not show any highlight colors in the output."
+        }
+      },
+      "native_mask": "unsupported",
+      "transparent_background": "supported",
+      "workflows": {
+        "text_to_image": {
+          "supports_negative_prompt": "unsupported",
+          "min_references": 0,
+          "max_references": 16,
+          "size_rule": {
+            "tiers": {
+              "1K": { "1:1": [1024, 1024], "3:2": [1536, 1024], "2:3": [1024, 1536] }
+            },
+            "custom": { "min_total_pixels": 655360, "max_total_pixels": 8294400, "min_aspect_ratio": 0.3333333333333333, "max_aspect_ratio": 3, "max_edge": 3840 }
+          },
+          "layer_decomposition": "unsupported",
+          "transparent_rule": "native"
+        },
+        "image_edit": {
+          "supports_negative_prompt": "unsupported",
+          "min_references": 1,
+          "max_references": 16,
+          "size_rule": {
+            "tiers": {
+              "1K": { "1:1": [1024, 1024], "3:2": [1536, 1024], "2:3": [1024, 1536] }
+            },
+            "custom": { "min_total_pixels": 655360, "max_total_pixels": 8294400, "min_aspect_ratio": 0.3333333333333333, "max_aspect_ratio": 3, "max_edge": 3840 }
+          },
+          "layer_decomposition": "unsupported",
+          "transparent_rule": "native"
+        }
+      }
+    },
+    {
+      "model_id": "gpt-image-2.6-flare",
+      "display_name": "GPT Image 2.6 Flare",
+      "tier": "economy",
+      "help_url": "https://platform.openai.com/docs/guides/image-generation",
+      "request_shape": "gpt_image_2_6",
+      "fixed_params": { "output_format": "png", "quality": "auto", "complexity": "high" },
+      "input_image_rule": {
+        "formats": ["png", "jpeg", "webp"],
+        "max_bytes": null,
+        "min_total_pixels": null,
+        "max_total_pixels": null,
+        "min_short_edge": null,
+        "min_aspect_ratio": null,
+        "max_aspect_ratio": null
+      },
+      "reference_phrasing": { "en_verified": "supported" },
+      "region_hint": { "highlight_overlay": "supported", "marked_image": "unsupported", "bbox_tag": "unsupported" },
+      "region_hint_phrasing": {
+        "highlight_overlay": {
+          "zh": "图{overlay} 是图{source} 的标注版，{colors}半透明高亮标出的是要修改的区域。只修改图{source} 中高亮区域内的内容，高亮区域之外的所有内容保持完全不变，输出图里不要出现任何高亮颜色。",
+          "en": "Image {overlay} is an annotated copy of Image {source}; the translucent {colors} highlights mark the areas to modify. Only change the content inside the highlighted areas of Image {source}, keep everything outside them exactly unchanged, and do not show any highlight colors in the output."
+        }
+      },
+      "native_mask": "unsupported",
+      "transparent_background": "supported",
+      "workflows": {
+        "text_to_image": {
+          "supports_negative_prompt": "unsupported",
+          "min_references": 0,
+          "max_references": 16,
+          "size_rule": {
+            "tiers": {
+              "1K": { "1:1": [1024, 1024], "3:2": [1536, 1024], "2:3": [1024, 1536] }
+            },
+            "custom": { "min_total_pixels": 655360, "max_total_pixels": 8294400, "min_aspect_ratio": 0.3333333333333333, "max_aspect_ratio": 3, "max_edge": 3840 }
+          },
+          "layer_decomposition": "unsupported",
+          "transparent_rule": "native"
+        },
+        "image_edit": {
+          "supports_negative_prompt": "unsupported",
+          "min_references": 1,
+          "max_references": 16,
+          "size_rule": {
+            "tiers": {
+              "1K": { "1:1": [1024, 1024], "3:2": [1536, 1024], "2:3": [1024, 1536] }
+            },
+            "custom": { "min_total_pixels": 655360, "max_total_pixels": 8294400, "min_aspect_ratio": 0.3333333333333333, "max_aspect_ratio": 3, "max_edge": 3840 }
+          },
+          "layer_decomposition": "unsupported",
+          "transparent_rule": "native"
+        }
+      }
     }
   ]
 }

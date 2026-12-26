@@ -433,7 +433,7 @@ func TestDownloadToFileRedirectsAndCredentialRedaction(t *testing.T) {
 		t.Fatalf("same-host redirect = %+v, want OK", out)
 	}
 
-	// 2. Cross-host redirect succeeds AND strips all sensitive auth headers before calling CDN.
+	// 2. 下载鉴权只由 Go 按 source 注入；无 source 时调用方塞入的敏感头连 origin 都不发送，跨源重定向后同样为空。
 	crossTarget := filepath.Join(root, "2026-12-11", "20261211T120006Z-00000002", "result.mp4")
 	crossOut := svc.DownloadToFile(DownloadRequest{
 		URL:        origin.URL + "/cross-hop?token=ORIGIN_QUERY_SECRET",
@@ -447,8 +447,8 @@ func TestDownloadToFileRedirectsAndCredentialRedaction(t *testing.T) {
 	if !crossOut.OK || crossOut.Format != "mp4" {
 		t.Fatalf("cross-host redirect = %+v, want OK", crossOut)
 	}
-	if originAuth != "Bearer sk-origin-secret-123456" {
-		t.Fatalf("origin did not receive Authorization header: %q", originAuth)
+	if originAuth != "" {
+		t.Fatalf("source-less download forwarded caller Authorization: %q", originAuth)
 	}
 	if gotAuth != "" || gotAPIKey != "" || gotCookie != "" {
 		t.Fatalf("cross-host redirect leaked credentials: auth=%q apiKey=%q cookie=%q", gotAuth, gotAPIKey, gotCookie)

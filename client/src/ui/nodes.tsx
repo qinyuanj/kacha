@@ -40,6 +40,8 @@ import type { TaskStatus } from "../core/run";
 import type { SummaryTone } from "../core/runner";
 import { inputImageAdviceAll } from "../core/fitImage";
 import { isFlashShape, isLayerSize, LAYER_SIZES } from "../core/gateway";
+import type { AvailableSourceModel } from "../core/settings";
+import { canonicalSourceModel, parseSourceModel } from "../core/modelSources";
 import { FIRST_FRAME_PORT, IMAGE_PORT_PREFIX, LAST_FRAME_PORT, type KeyframePort, type TaskPorts } from "../core/graph";
 import { videoModeLabel } from "../core/video";
 import { imageMinSize } from "../core/nodeSize";
@@ -512,7 +514,28 @@ export const ResultNodeView = memo(function ResultNodeView({ data, selected, wid
   );
 });
 
-export function ModelOptions({ table, available }: { table: CapabilityTable; available: ModelCapability[] }) {
+export function ModelOptions({ table, available, sourceModels }: { table: CapabilityTable; available: ModelCapability[]; sourceModels?: readonly AvailableSourceModel[] }) {
+  if (sourceModels) {
+    // 多来源：保持按「图片 · 旗舰 / 图片 · 经济 / 视频」分组，同上游模型在不同来源下并存并标出来源前缀；
+    // 极速变体只在同来源的标准版也提供时折叠到速度开关。
+    const visible = sourceModels.filter((entry) => !entry.model.speed_variant_of || !sourceModels.some((base) => base.sourcePrefix === entry.sourcePrefix && base.model.model_id === entry.model.speed_variant_of));
+    return (
+      <>
+        {modelsByMediaAndTier(table).map((g) => {
+          const entries = g.models.flatMap((m) => visible.filter((entry) => entry.model === m));
+          return entries.length > 0 ? (
+            <optgroup key={g.label} label={g.label}>
+              {entries.map((entry) => (
+                <option key={entry.id} value={entry.id}>
+                  {entry.model.display_name} · {entry.sourcePrefix}
+                </option>
+              ))}
+            </optgroup>
+          ) : null;
+        })}
+      </>
+    );
+  }
   const ids = new Set(available.map((m) => m.model_id));
   return (
     <>
@@ -536,26 +559,29 @@ export function ModelOptions({ table, available }: { table: CapabilityTable; ava
 
 function videoSpeedControlFor(
   table: CapabilityTable,
-  available: readonly ModelCapability[],
+  availableIds: readonly string[],
   modelId: string,
   listed: boolean,
   onSelectModel: (nextModelId: string) => void,
   resolution?: string,
+  qualified = false,
 ): { control: VideoSpeedControl | null; selectValue: string } {
   const pair = speedVariantPair(table, modelId);
   if (!pair) return { control: null, selectValue: modelId };
-  const ids = new Set(available.map((m) => m.model_id));
-  const baseAvailable = ids.has(pair.base.model_id);
-  const fastAvailable = ids.has(pair.fast.model_id);
-  const selectValue = listed && pair.isFast && baseAvailable ? pair.base.model_id : modelId;
+  const ids = new Set(availableIds);
+  const baseId = qualified ? pair.baseId : pair.base.model_id;
+  const fastId = qualified ? pair.fastId : pair.fast.model_id;
+  const baseAvailable = ids.has(baseId);
+  const fastAvailable = ids.has(fastId);
+  const selectValue = listed && pair.isFast && baseAvailable ? baseId : modelId;
   const costCompare = videoSpeedCostCompare(pair.base, pair.fast, resolution);
   return {
     selectValue,
     control: {
-      baseId: pair.base.model_id,
+      baseId,
       baseName: pair.base.display_name,
       baseAvailable,
-      fastId: pair.fast.model_id,
+      fastId,
       fastName: pair.fast.display_name,
       fastAvailable,
       isFast: pair.isFast,
@@ -587,6 +613,80 @@ function ModelTierRow({ model }: { model: ModelCapability }) {
   return <div>模型档位：{model.tier ? TIER_LABELS[model.tier] : "未上架"}</div>;
 }
 
+function displaySourcePrefix(prefix: string): string {
+  return prefix === "lzxsvn" ? "lzxsvn（内置团队网关）" : prefix;
+}
+
+function sourceLabelOf(modelId: string): string {
+  try {
+    return displaySourcePrefix(parseSourceModel(modelId).prefix);
+  } catch {
+    // 未知格式回落默认展示；与旧版只读裸 ID 时一致。
+    return displaySourcePrefix("lzxsvn");
+  }
+}
+
+function videoOf(model: ModelCapability) {
+  return isVideoModel(model) ? model.video : null;
+}
+
+type ModelVideo = ReturnType<typeof videoOf>;
+
+function maxReferencesOf(model: ModelCapability, video: ModelVideo): number {
+  return video ? video.max_references : model.workflows.image_edit.max_references;
+}
+
+function ModelInfoCore(input: { model: ModelCapability; video: ModelVideo; sourceLabel: string; onClose(): void }) {
+  const { model, video, sourceLabel, onClose } = input;
+  return (
+    <>
+      <div className="popover-head">
+        <strong>{model.display_name}</strong>
+        <button className="link" onClick={onClose}>
+          关闭
+        </button>
+      </div>
+      <div className="mono muted">{model.model_id}</div>
+      <div>模型来源：{sourceLabel}</div>
+      <div>媒体类型：{MEDIA_TYPE_LABELS[mediaTypeOf(model)]}</div>
+      <ModelTierRow model={model} />
+      <div>参考图上限：{maxReferencesOf(model, video)}</div>
+    </>
+  );
+}
+
+function ModelInfoVideoDetails({ video }: { video: NonNullable<ModelVideo> }) {
+  return (
+    <>
+      <div>分辨率档：{video.resolutions.join(" / ")}</div>
+      <div>
+        时长范围：{video.duration.min}–{video.duration.max} 秒{video.duration.supports_auto ? "（支持自动）" : ""}
+      </div>
+    </>
+  );
+}
+
+function ModelInfoUntested({ items }: { items: readonly string[] }) {
+  return (
+    <>
+      <div>暂不支持：</div>
+      <ul>
+        {items.map((u) => (
+          <li key={u}>{u}</li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+function ModelInfoHelp({ url, openExternal }: { url: string; openExternal(url: string): void }) {
+  return (
+    <button className="link" onClick={() => openExternal(url)}>
+      查看官方文档
+    </button>
+  );
+}
+
 export function ModelInfo({ modelId, onClose, triggerRef }: { modelId: string; onClose: () => void; triggerRef?: React.RefObject<HTMLElement | null> }) {
   const port = useShell();
   const { table } = useBoardActions();
@@ -595,43 +695,14 @@ export function ModelInfo({ modelId, onClose, triggerRef }: { modelId: string; o
   usePopoverDismiss(model !== undefined, onClose, popoverRef, triggerRef);
   if (!model) return null;
   const untested = untestedCapabilities(model);
-  const video = isVideoModel(model) ? model.video : null;
+  const video = videoOf(model);
   return (
     <div ref={popoverRef} className="popover nodrag">
-      <div className="popover-head">
-        <strong>{model.display_name}</strong>
-        <button className="link" onClick={onClose}>
-          关闭
-        </button>
-      </div>
-      <div className="mono muted">{model.model_id}</div>
-      <div>媒体类型：{MEDIA_TYPE_LABELS[mediaTypeOf(model)]}</div>
-      <ModelTierRow model={model} />
-      <div>参考图上限：{video ? video.max_references : model.workflows.image_edit.max_references}</div>
-      {video && (
-        <>
-          <div>分辨率档：{video.resolutions.join(" / ")}</div>
-          <div>
-            时长范围：{video.duration.min}–{video.duration.max} 秒{video.duration.supports_auto ? "（支持自动）" : ""}
-          </div>
-        </>
-      )}
+      <ModelInfoCore model={model} video={video} sourceLabel={sourceLabelOf(modelId)} onClose={onClose} />
+      {video && <ModelInfoVideoDetails video={video} />}
       <ModelPricingBlock model={model} />
-      {untested.length > 0 && (
-        <>
-          <div>暂不支持：</div>
-          <ul>
-            {untested.map((u) => (
-              <li key={u}>{u}</li>
-            ))}
-          </ul>
-        </>
-      )}
-      {model.help_url && (
-        <button className="link" onClick={() => port.ui.openExternal(model.help_url!)}>
-          查看官方文档
-        </button>
-      )}
+      {untested.length > 0 && <ModelInfoUntested items={untested} />}
+      {model.help_url && <ModelInfoHelp url={model.help_url} openExternal={(url) => port.ui.openExternal(url)} />}
     </div>
   );
 }
@@ -969,7 +1040,7 @@ function TaskActionsRow({ run, cost, onRun }: { run: MenuItem; cost: TaskCostEst
 
 export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskFlowNode>) {
   const port = useShell();
-  const { table, apply, switchModel, switchVideoMode, availableModels, concurrency, editRegion, previewNode, perform } = useBoardActions();
+  const { table, apply, switchModel, switchVideoMode, availableModels, availableSourceModels, concurrency, editRegion, previewNode, perform } = useBoardActions();
   const { node, ports, view, locked, workflow, chained, sendPlan, requestPreview, slots, regionRender, hasPositive, status, summary, expanded, run } = data;
   const keyframeSlots = data.keyframeSlots ?? [];
   const filledImages = slots.filter((s) => s.kind === "image").length;
@@ -990,14 +1061,21 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
   const rule = videoModel ? undefined : model?.workflows[workflow].size_rule;
   const modelLabel = view.model.label;
   const listed = view.model.state === "ok";
+  const sourced = availableSourceModels !== undefined;
+  let selectedModelId = node.model;
+  if (sourced) {
+    try { selectedModelId = canonicalSourceModel(node.model); } catch { selectedModelId = node.model; }
+  }
+  const availableIds = sourced ? availableSourceModels.map((entry) => entry.id) : availableModels.map((m) => m.model_id);
   const onPickModel = (nextModelId: string) => (switchModel ? switchModel(node.id, nextModelId) : apply({ kind: "setModel", taskId: node.id, model: nextModelId }));
   const { control: videoSpeed, selectValue: selectModelValue } = videoSpeedControlFor(
     table,
-    availableModels,
-    node.model,
+    availableIds,
+    selectedModelId,
     listed,
     onPickModel,
     node.video?.resolution,
+    sourced,
   );
 
   const [dropTo, setDropTo] = useState<number | null>(null);
@@ -1092,8 +1170,8 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
               disabled={locked}
               aria-label="模型"
             >
-              {!listed && <option disabled value={node.model}>{modelLabel}</option>}
-              <ModelOptions table={table} available={availableModels} />
+              {!listed && <option disabled value={selectedModelId}>{modelLabel}</option>}
+              <ModelOptions table={table} available={availableModels} sourceModels={availableSourceModels} />
             </select>
             <HoverButton ref={infoButtonRef} className="icon" aria-label="模型说明" info={textHoverInfo("模型说明")} onClick={() => setInfoOpen((v) => !v)} disabled={!model}>
               <InfoIcon />

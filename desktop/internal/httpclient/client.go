@@ -25,6 +25,12 @@ func NewClient(timeout time.Duration) *http.Client {
 	return &http.Client{Transport: NewTransport(), Timeout: timeout}
 }
 
+// IsLANHost reports whether the host uses the direct LAN/loopback route.
+// Gateway source validation reuses the same rule as the transport proxy.
+func IsLANHost(host string) bool {
+	return isLANHost(host)
+}
+
 func isLANHost(host string) bool {
 	if addr, err := netip.ParseAddr(host); err == nil {
 		addr = addr.Unmap()

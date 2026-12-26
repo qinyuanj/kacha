@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -17,7 +16,13 @@ var ErrUnsupported = errors.New("当前平台不支持 Windows 系统保护")
 
 var ErrMoving = errors.New("正在迁移数据位置，完成前不能改密钥")
 
-const keyFile = "api-key.protected"
+var ErrInvalidSource = errors.New("模型来源前缀无效")
+
+const (
+	keyFile             = "api-key.protected"
+	credentialsDir      = "credentials"
+	DefaultSourcePrefix = "lzxsvn"
+)
 
 type credentialStore interface {
 	Load() (string, error)
@@ -37,10 +42,12 @@ type Service struct {
 	transport        *http.Transport
 	dialContext      func(context.Context, string, string) (net.Conn, error)
 
-	mu       sync.Mutex
-	commitMu sync.Mutex
-	active   map[string]context.CancelFunc
-	inFlight int
+	mu          sync.Mutex
+	commitMu    sync.Mutex
+	active      map[string]context.CancelFunc
+	inFlight    int
+	ioInFlight  int
+	credWriteMu sync.Mutex
 }
 
 func NewFollowing(roots *dataroot.Roots) *Service {
@@ -63,16 +70,11 @@ func (s *Service) Downloading() bool {
 	return s.inFlight > 0
 }
 
-func (s *Service) credFile() string {
-	return filepath.Join(s.roots.Current(), keyFile)
-}
-
-func (s *Service) store() credentialStore {
-	return newCredentialStore(s.credFile())
-}
-
-func (s *Service) ReadApiKey() (string, error) {
-	return s.store().Load()
+// IOMoving reports short credential/target I/O that must not overlap a data-root move.
+func (s *Service) IOMoving() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ioInFlight > 0
 }
 
 func (s *Service) moving() bool {
@@ -80,15 +82,9 @@ func (s *Service) moving() bool {
 }
 
 func (s *Service) WriteApiKey(key string) error {
-	if s.moving() {
-		return ErrMoving
-	}
-	return s.store().Save(key)
+	return s.WriteApiKeyForSource(DefaultSourcePrefix, key)
 }
 
 func (s *Service) DeleteApiKey() error {
-	if s.moving() {
-		return ErrMoving
-	}
-	return s.store().Delete()
+	return s.DeleteApiKeyForSource(DefaultSourcePrefix)
 }

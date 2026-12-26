@@ -27,7 +27,6 @@ const (
 	maxFieldCount   = 24
 	maxFieldBytes   = 2048
 	maxBundleBytes  = 4 << 20
-	maxSeenSecrets  = 8
 	maxLogFileBytes = 1 << 20
 	redacted        = redaction.Marker
 )
@@ -130,9 +129,6 @@ func (s *Service) knownSecrets() []string {
 		}
 		if !known {
 			s.seenSecrets = append(s.seenSecrets, secret)
-			if len(s.seenSecrets) > maxSeenSecrets {
-				s.seenSecrets = s.seenSecrets[len(s.seenSecrets)-maxSeenSecrets:]
-			}
 		}
 	}
 	out := make([]string, 0, len(current)+len(s.seenSecrets))

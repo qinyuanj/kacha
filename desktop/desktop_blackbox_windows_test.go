@@ -68,6 +68,19 @@ func TestRealDesktopBinaryBlackBoxStartupAdmission(t *testing.T) {
 				t.Fatalf("真实 ./desktop MYGO_GENERATE 绑定缺少服务 %s（%s）", service, want)
 			}
 		}
+		for _, method := range []string{
+			"Gateway.HasApiKey", "Gateway.WriteApiKeyForSource", "Gateway.DeleteApiKeyForSource",
+			"Gateway.RequestForSource", "Gateway.Request", "Gateway.DownloadToFile", "Gateway.CancelDownload",
+		} {
+			if !strings.Contains(bindings, `"`+method+`"`) {
+				t.Fatalf("真实 ./desktop MYGO_GENERATE 绑定缺少 RPC %s", method)
+			}
+		}
+		for _, forbidden := range []string{"Gateway.ReadApiKey", "Gateway.StoredSecrets"} {
+			if strings.Contains(bindings, forbidden) {
+				t.Fatalf("真实 ./desktop MYGO_GENERATE 泄露内部凭据 RPC %s", forbidden)
+			}
+		}
 		for _, forbidden := range []string{"Kacha", "Kacha Dev"} {
 			if _, statErr := os.Stat(filepath.Join(freshAppData, forbidden)); !os.IsNotExist(statErr) {
 				t.Fatalf("真实 ./desktop MYGO_GENERATE 不得在 APPDATA 创建应用目录 %s: %v", forbidden, statErr)

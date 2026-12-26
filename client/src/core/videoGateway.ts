@@ -2,7 +2,7 @@
 // 仅默认注册已通过团队网关实测夹具准入的协议（如 HappyWan）；未实测协议仍须通过注册或 RunDeps.videoProtocol 注入。
 import type { VideoParams } from "./board";
 import { isSupported, isVideoModel, type ModelCapability, type VideoCapability } from "./capabilities";
-import { GatewayError, type FetchResponse, type GatewayConfig, type GatewayErrorCategory } from "./gateway";
+import { gatewayEndpoint, GatewayError, type FetchResponse, type GatewayConfig, type GatewayErrorCategory } from "./gateway";
 import { HAPPYWAN_REQUEST_SHAPE, happywanProtocol } from "./happywanProtocol";
 import type { RemoteTaskRecord } from "./remoteTask";
 
@@ -112,7 +112,7 @@ function helpersForConfig(config: GatewayConfig): VideoProtocolHelpers {
   const base = config.baseUrl.trim().replace(/\/+$/, "");
   return {
     ...protocolHelpers,
-    resolveUrl: (path) => (/^https?:\/\//i.test(path) ? path : path.startsWith("/") ? `${base}${path}` : `${base}/${path}`),
+    resolveUrl: (path) => (/^https?:\/\//i.test(path) ? path : gatewayEndpoint(base, path)),
   };
 }
 
@@ -144,8 +144,8 @@ function categoryForStatus(status: number): GatewayErrorCategory {
 function resolveVideoEndpoint(config: GatewayConfig, path: string): string {
   const base = config.baseUrl.trim().replace(/\/+$/, "");
   if (!base) throw new GatewayError("config", "未配置网关基础地址，请在高级设置中填写");
-  if (!config.apiKey) throw new GatewayError("config", "未配置 API 密钥，请在高级设置中填写");
-  return path.startsWith("/") ? `${base}${path}` : `${base}/${path}`;
+  if (!config.apiKey && !config.managedCredential) throw new GatewayError("config", "未配置 API 密钥，请在高级设置中填写");
+  return gatewayEndpoint(base, path);
 }
 
 async function readJsonBody(response: FetchResponse): Promise<unknown> {
@@ -179,9 +179,29 @@ function isTaskExpiredError(error: GatewayError): boolean {
 }
 
 function buildHeaders(config: GatewayConfig, body: unknown, extra?: Record<string, string>): Record<string, string> {
-  const headers: Record<string, string> = { Accept: "application/json", ...extra, Authorization: `Bearer ${config.apiKey}` };
+  const headers: Record<string, string> = { Accept: "application/json", ...extra, ...(config.managedCredential ? {} : { Authorization: `Bearer ${config.apiKey}` }) };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   return headers;
+}
+
+function videoSourceSelection(config: GatewayConfig) {
+  if (!config.sourcePrefix) return {};
+  const draftApiKey = !config.managedCredential && config.apiKey ? { draftApiKey: config.apiKey } : {};
+  return { source: { prefix: config.sourcePrefix, baseUrl: config.baseUrl, ...draftApiKey } };
+}
+
+function videoJsonInit(config: GatewayConfig, method: string, body: unknown, extraHeaders?: Record<string, string>) {
+  return {
+    method,
+    headers: buildHeaders(config, body, extraHeaders),
+    body: body === undefined ? undefined : JSON.stringify(body),
+    ...videoSourceSelection(config),
+  };
+}
+
+function videoNetworkError(error: unknown, apiKey: string): GatewayError {
+  const raw = (error instanceof Error ? error.message : String(error)).replace(/^无法连接网关：/, "");
+  return new GatewayError("network", redactSecret(`无法连接网关：${raw}`, apiKey));
 }
 
 async function sendVideoJson(
@@ -194,14 +214,9 @@ async function sendVideoJson(
   const url = resolveVideoEndpoint(config, path);
   let response: FetchResponse;
   try {
-    response = await config.fetch(url, {
-      method,
-      headers: buildHeaders(config, body, extraHeaders),
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    response = await config.fetch(url, videoJsonInit(config, method, body, extraHeaders));
   } catch (e) {
-    const raw = (e instanceof Error ? e.message : String(e)).replace(/^无法连接网关：/, "");
-    throw new GatewayError("network", redactSecret(`无法连接网关：${raw}`, config.apiKey));
+    throw videoNetworkError(e, config.apiKey);
   }
   const requestId = response.headers.get("X-Oneapi-Request-Id");
   const parsed = await readJsonBody(response);

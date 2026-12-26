@@ -20,6 +20,7 @@ import {
   type VideoResolution,
   type VideoWorkflow,
 } from "./videoCapability";
+import { parseSourceModel, qualifySourceModel, upstreamModelId } from "./modelSources";
 
 export { MEDIA_TYPE_LABELS };
 export type {
@@ -37,7 +38,13 @@ export const CAPABILITY_FORMAT_VERSION = 1;
 
 export const RETIRED_LITE_MODEL = "doubao-seedream-5-0-lite-260128";
 export const LITE_RETIRED_HINT = "Lite 已停用，请切换到 Flash";
-export const isRetiredModel = (modelId: string): boolean => modelId === RETIRED_LITE_MODEL;
+export const isRetiredModel = (modelId: string): boolean => {
+  try {
+    return upstreamModelId(modelId) === RETIRED_LITE_MODEL;
+  } catch {
+    return false;
+  }
+};
 
 /** 三态：待测在 UI 上等同不支持，仅在模型说明浮层列出。 */
 export type TriState = "supported" | "unsupported" | "untested";
@@ -217,7 +224,13 @@ export function transparentRuleOf(model: ModelCapability, workflow: WorkflowName
 }
 
 export function findModel(table: CapabilityTable, modelId: string): ModelCapability | undefined {
-  return table.models.find((m) => m.model_id === modelId);
+  let upstream: string;
+  try {
+    upstream = upstreamModelId(modelId);
+  } catch {
+    return undefined;
+  }
+  return table.models.find((m) => m.model_id === upstream);
 }
 
 /** 模型的「标准 / 极速」配对：主模型与声明 speed_variant_of 指向它的极速变体成对返回。 */
@@ -225,18 +238,28 @@ export interface SpeedVariantPair {
   base: ModelCapability;
   fast: ModelCapability;
   isFast: boolean;
+  /** 当前来源下可直接写回节点的完整标识；能力对象本身仍保留裸上游 model_id。 */
+  sourcePrefix: string;
+  baseId: string;
+  fastId: string;
 }
 
 /** 查询当前模型所属的「标准 / 极速」配对；无对应极速变体时返回 null。 */
 export function speedVariantPair(table: CapabilityTable, modelId: string): SpeedVariantPair | null {
   const current = findModel(table, modelId);
   if (!current) return null;
+  const prefix = parseSourceModel(modelId).prefix;
+  const ids = (base: ModelCapability, fast: ModelCapability) => ({
+    sourcePrefix: prefix,
+    baseId: qualifySourceModel(prefix, base.model_id),
+    fastId: qualifySourceModel(prefix, fast.model_id),
+  });
   if (current.speed_variant_of) {
     const base = findModel(table, current.speed_variant_of);
-    return base ? { base, fast: current, isFast: true } : null;
+    return base ? { base, fast: current, isFast: true, ...ids(base, current) } : null;
   }
   const fast = table.models.find((m) => m.speed_variant_of === current.model_id && m.tier !== null);
-  return fast ? { base: current, fast, isFast: false } : null;
+  return fast ? { base: current, fast, isFast: false, ...ids(current, fast) } : null;
 }
 
 /** 模型选择器：只按模型档位分组展示上架模型（有模型档位 = 上架，ADR 0005）。 */

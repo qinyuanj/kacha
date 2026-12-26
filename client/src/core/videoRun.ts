@@ -7,8 +7,8 @@ import { CancelledError, errorText } from "./errors";
 import { GatewayError, type GatewayConfig, type GatewayErrorCategory } from "./gateway";
 import type { RunResult } from "./layout";
 import { joinPath } from "./paths";
-import { readRemoteTask, writeRemoteTask, type RemoteTaskRecord } from "./remoteTask";
-import type { RunDeps, WrittenJob } from "./run";
+import { readRemoteTask, remoteSourcePrefix, writeRemoteTask, type RemoteTaskRecord } from "./remoteTask";
+import type { DownloadToFileRequest, RunDeps, WrittenJob } from "./run";
 import type { SizeSpec } from "./size";
 import { LocalError } from "./taskDir";
 import { defaultVideoParams, resolvedVideoAspectRatio, videoWatermarkFixed } from "./video";
@@ -22,6 +22,7 @@ import {
   type VideoTaskMeta,
 } from "./videoGateway";
 import { extractAndSaveVideoPoster, type VideoPosterOutcome } from "./videoPoster";
+import { normalizeSourceBaseUrl, sourcePrefixOf } from "./modelSources";
 
 /** 任务目录内视频成片文件名。 */
 export const VIDEO_RESULT_FILE = "result.mp4";
@@ -200,6 +201,14 @@ async function ensureRemoteTask(
 ): Promise<RemoteTaskRecord> {
   const existing = callbacks.existingRemote ?? (await readRemoteTask(deps, userRoot, job.taskId));
   if (existing) {
+    const expectedPrefix = remoteSourcePrefix(existing);
+    const configuredPrefix = config.sourcePrefix ?? "lzxsvn";
+    if (expectedPrefix !== configuredPrefix) {
+      throw new GatewayError("config", `续查任务来源 ${expectedPrefix} 与当前路由 ${configuredPrefix} 不一致，不能换源续查`);
+    }
+    if (existing.base_url && normalizeSourceBaseUrl(existing.base_url) !== normalizeSourceBaseUrl(config.baseUrl)) {
+      throw new GatewayError("config", `模型来源 ${expectedPrefix} 的地址已变更，不再匹配原任务固化的来源地址`);
+    }
     callbacks.onRemoteTask?.(existing);
     return existing;
   }
@@ -220,6 +229,8 @@ async function ensureRemoteTask(
     submitted_at: deps.now().toISOString(),
     request_shape: model.request_shape,
     model: model.model_id,
+    source_prefix: config.sourcePrefix ?? sourcePrefixOf(job.plan.model),
+    base_url: normalizeSourceBaseUrl(config.baseUrl),
     ...(created.pollPath ? { poll_path: created.pollPath } : {}),
     ...(created.requestId !== null ? { request_id: created.requestId } : {}),
   };
@@ -298,6 +309,26 @@ async function pollUntilDone(
   }
 }
 
+function isSameSourceVideoUrl(videoUrl: string, baseUrl: string): boolean {
+  if (!/^https?:\/\//i.test(videoUrl)) return true;
+  try {
+    return new URL(videoUrl).origin === new URL(baseUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
+function videoDownloadRequest(done: SucceededPoll, targetPath: string, signal: AbortSignal | undefined, config: GatewayConfig): DownloadToFileRequest {
+  const sameSource = isSameSourceVideoUrl(done.videoUrl, config.baseUrl);
+  return {
+    url: done.videoUrl,
+    targetPath,
+    ...(done.downloadHeaders ? { headers: done.downloadHeaders } : {}),
+    ...(sameSource && config.sourcePrefix ? { sourcePrefix: config.sourcePrefix } : {}),
+    signal,
+  };
+}
+
 async function downloadVideoResult(
   deps: RunDeps,
   userRoot: string,
@@ -305,6 +336,7 @@ async function downloadVideoResult(
   done: SucceededPoll,
   signal: AbortSignal | undefined,
   onDownload: VideoExecutionCallbacks["onDownload"],
+  config: GatewayConfig,
 ): Promise<{ absPath: string; relPath: string; file: string }> {
   if (!deps.downloadToFile) {
     const err = new LocalError("当前环境不支持视频流式下载");
@@ -313,12 +345,8 @@ async function downloadVideoResult(
   }
   const absPath = joinPath(userRoot, ...relDir.split("/"), VIDEO_RESULT_FILE);
   try {
-    await deps.downloadToFile({
-      url: done.videoUrl,
-      targetPath: absPath,
-      ...(done.downloadHeaders ? { headers: done.downloadHeaders } : {}),
-      signal,
-    });
+    // 同源成片（相对地址或与来源同 origin）由壳层带着该来源的托管凭据下载；外链 CDN 不附加来源。
+    await deps.downloadToFile(videoDownloadRequest(done, absPath, signal, config));
     if (signal?.aborted) throw new CancelledError();
   } catch (e) {
     const mapped = mapDownloadError(e, signal);
@@ -351,13 +379,15 @@ export async function executeVideoJob(
     userRoot: string;
     baseUrl: string;
     apiKey: string;
+    sourcePrefix?: string;
+    managedCredential?: boolean;
     signal?: AbortSignal;
     callbacks?: VideoExecutionCallbacks;
   },
 ): Promise<RunResult> {
   const { job, model, userRoot, signal } = args;
   const callbacks = args.callbacks ?? {};
-  const config: GatewayConfig = { baseUrl: args.baseUrl, apiKey: args.apiKey, fetch: deps.fetch };
+  const config: GatewayConfig = { baseUrl: args.baseUrl, apiKey: args.apiKey, fetch: deps.fetch, sourcePrefix: args.sourcePrefix, managedCredential: args.managedCredential };
   const policy = resolvePollPolicy(deps.videoPollPolicy);
 
   const absPath = joinPath(userRoot, ...job.relDir.split("/"), VIDEO_RESULT_FILE);
@@ -368,7 +398,7 @@ export async function executeVideoJob(
   if (!hasLocalVideo) {
     const remote = await ensureRemoteTask(deps, config, model, job, userRoot, policy, callbacks, signal);
     const done = await pollUntilDone(deps, config, remote, policy, callbacks, signal);
-    await downloadVideoResult(deps, userRoot, job.relDir, done, signal, callbacks.onDownload);
+    await downloadVideoResult(deps, userRoot, job.relDir, done, signal, callbacks.onDownload, config);
     pollMeta = done.meta;
   }
   const poster = await extractAndSaveVideoPoster(deps, {

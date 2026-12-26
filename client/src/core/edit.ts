@@ -1,8 +1,8 @@
 // 画板编辑：画板变更的唯一负责方（ADR 0014）。编辑(画板, 画板变更, 环境) → 新画板 + 撤销步 + 提示 + 建议选中。
 // 同步、纯：弹确认框、选文件、读图片宽高与 sha 等副作用由界面先做完，把事实放进变更；时钟不进来，撤销步由 sessions 落账。
 // 规则都在这里：变更属于哪一类、撤销步描述与归并键（由变更种类决定）、后置管线（图片端口同步 → 自动宽高比）、运行期锁定。
-import type { OptimizePromptMode, OutputOptions } from "./gateway";
-import { DEFAULT_OUTPUT_OPTIONS, defaultOptimizePromptMode, isLayerSize, isOptimizePromptMode, outputOptions, sameOutputOptionsValue, supportedOptimizePromptModes } from "./gateway";
+import type { GptImageComplexity, GptImageQuality, OptimizePromptMode, OutputOptions } from "./gateway";
+import { DEFAULT_OUTPUT_OPTIONS, GPT_IMAGE_COMPLEXITIES, GPT_IMAGE_QUALITIES, defaultOptimizePromptMode, effectiveOutputOptions, isGptImageShape, isLayerSize, isOptimizePromptMode, outputOptions, sameOutputOptionsValue, supportedOptimizePromptModes } from "./gateway";
 import { isDefaultPromptOptions, resolvePromptOptions, type PromptOptions } from "./sendPlan";
 import { syncAutoRatios } from "./autoRatio";
 import { isVideoResult, taskCount, type Board, type BoardEdge, type PortRef, type PromptNode, type Region, type TaskNode, type VideoParams } from "./board";
@@ -17,7 +17,7 @@ import { addResultNode, PROMPT_NODE_SIZE, type RunResult } from "./layout";
 import { IMAGE_NODE_WIDTH, imageNodeSize } from "./nodeSize";
 import { setEdgeRegion } from "./region";
 import { duplicateNodes, nudgeNodes, settleAltDrag } from "./selection";
-import type { Discovery } from "./settings";
+import type { Discovery, SourceState } from "./settings";
 import { autoSizeSpec, manualSizeSpec, withSizeTier } from "./size";
 
 type Pos = [number, number];
@@ -27,6 +27,8 @@ export interface EditEnv {
   table: CapabilityTable;
   /** 新建任务、以此继续编辑选默认模型用。 */
   discovery: Discovery;
+  /** 多来源快照；提供后新建任务与继续编辑只用已配置密钥且已发现的来源模型，并保留完整来源标识。 */
+  sources?: readonly SourceState[] | Readonly<Record<string, SourceState>>;
   /** 本画板排队 / 执行中的任务节点：参数（位置、尺寸除外）与输入连线锁定。 */
   locked: ReadonlySet<string>;
   /** 图片节点 path → 像素 [宽, 高]；还没读到为 undefined。 */
@@ -89,6 +91,8 @@ export type BoardChange =
   /** 拆分图层的输出张数；范围由能力表该工作流约束，这里只挡非正整数。 */
   | { kind: "setLayerMaxImages"; taskId: string; count: number }
   | { kind: "setOutputOptions"; taskId: string; options: OutputOptions }
+  | { kind: "setImageQuality"; taskId: string; quality: GptImageQuality }
+  | { kind: "setImageComplexity"; taskId: string; complexity: GptImageComplexity }
   | { kind: "setPromptOptions"; taskId: string; options: PromptOptions }
   | { kind: "setOptimizePromptMode"; taskId: string; mode: OptimizePromptMode }
   /** 份数：正整数；可选范围（不超过并发上限）由控件约束，核心不按页面设置改写。 */
@@ -256,7 +260,7 @@ function newPromptDraft(board: Board, change: ChangeOf<"newPrompt">, env: EditEn
 
 function newTaskDraft(board: Board, change: ChangeOf<"newTask">, env: EditEnv): Draft {
   const id = env.newId();
-  return fromOutcome(board, newTask(board, env.table, env.discovery, id, round(change.at), change.promptId ?? undefined), { label: "新建生成任务" }, [id]);
+  return fromOutcome(board, newTask(board, env.table, env.discovery, id, round(change.at), change.promptId ?? undefined, env.sources), { label: "新建生成任务" }, [id]);
 }
 
 /** 逐张错开落点、尺寸按图片宽高算；id 按导入顺序取。 */
@@ -335,7 +339,7 @@ function forkPromptDraft(board: Board, change: ChangeOf<"forkPrompt">, env: Edit
 function continueEditingDraft(board: Board, change: ChangeOf<"continueEditing">, env: EditEnv): Draft {
   const ids = { taskId: env.newId(), promptId: env.newId() };
   const layers = change.sourceLayer === null ? null : new Map([[change.trigger, change.sourceLayer]]);
-  const r = continueEditing(board, env.table, env.discovery, change.sources, change.trigger, ids, layers, change.at && round(change.at));
+  const r = continueEditing(board, env.table, env.discovery, change.sources, change.trigger, ids, layers, change.at && round(change.at), env.sources);
   return fromOutcome(board, r, { label: "以此继续编辑" }, [ids.promptId]);
 }
 
@@ -388,6 +392,32 @@ function layerDraft(board: Board, change: ChangeOf<"setLayerSize" | "setLayerMax
 function outputOptionsDraft(board: Board, change: ChangeOf<"setOutputOptions">): Draft {
   const next = outputOptions(change.options);
   return { board: mapTask(board, change.taskId, (t) => (sameOutputOptions(t.output_options, next) ? t : { ...t, output_options: next })), step: { label: "修改输出选项" } };
+}
+
+type GptOptionChange = ChangeOf<"setImageQuality" | "setImageComplexity">;
+
+function isValidGptOptionChange(change: GptOptionChange): boolean {
+  if (change.kind === "setImageQuality") return GPT_IMAGE_QUALITIES.includes(change.quality);
+  return GPT_IMAGE_COMPLEXITIES.includes(change.complexity);
+}
+
+function gptOptionLabel(kind: GptOptionChange["kind"]): string {
+  return kind === "setImageQuality" ? "修改输出质量" : "修改输出复杂度";
+}
+
+function gptOptionNext(current: OutputOptions, change: GptOptionChange): OutputOptions {
+  return change.kind === "setImageQuality" ? { ...current, quality: change.quality } : { ...current, complexity: change.complexity };
+}
+
+/** GPT Image 2.6 的 quality / complexity：只对 GPT 形态生效，写入完整输出选项并保留其它字段。 */
+function gptOptionDraft(board: Board, change: GptOptionChange, env: EditEnv): Draft {
+  if (!isValidGptOptionChange(change)) return { board };
+  const task = board.nodes.find((n): n is TaskNode => n.type === "task" && n.id === change.taskId);
+  const model = task ? findModel(env.table, task.model) : undefined;
+  if (!task || !isGptImageShape(model)) return { board };
+  const current = effectiveOutputOptions(model, task.output_options);
+  const next = gptOptionNext(current, change);
+  return { board: mapTask(board, change.taskId, (t) => (sameOutputOptions(t.output_options, next) ? t : { ...t, output_options: next })), step: { label: gptOptionLabel(change.kind) } };
 }
 
 function samePromptOptions(a: PromptOptions | undefined, b: PromptOptions): boolean {
@@ -602,6 +632,8 @@ const HANDLERS: DraftHandlers = {
   setLayerSize: layerDraft,
   setLayerMaxImages: layerDraft,
   setOutputOptions: outputOptionsDraft,
+  setImageQuality: gptOptionDraft,
+  setImageComplexity: gptOptionDraft,
   setPromptOptions: promptOptionsDraft,
   setOptimizePromptMode: optimizePromptModeDraft,
   setCount: countDraft,

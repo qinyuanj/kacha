@@ -5,6 +5,7 @@ import type { BoardAction, MenuTarget } from "../core/contextMenu";
 import type { BoardChange } from "../core/edit";
 import type { NodeImage } from "../core/graph";
 import type { NodeRunState } from "../core/runner";
+import type { AvailableSourceModel } from "../core/settings";
 import { createInterruptedLog, interruptedCandidates, storedStatuses } from "../core/submission";
 import type { TaskFs } from "../core/taskDir";
 import type { ImageInfo, ShellPort } from "../shell/port";
@@ -16,6 +17,8 @@ export interface BoardActions {
   table: CapabilityTable;
   userRoot: string;
   availableModels: ModelCapability[];
+  /** 多来源模式下的来源限定选项；旧测试/调用方不提供时按 availableModels 展示。 */
+  availableSourceModels?: AvailableSourceModel[];
   concurrency: number;
   apply: (change: BoardChange) => void;
   switchModel: (taskId: string, model: string) => void;

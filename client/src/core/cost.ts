@@ -15,7 +15,7 @@ import {
   type VideoResolution,
   type WorkflowName,
 } from "./capabilities";
-import { isFlashShape, type LayerSize } from "./gateway";
+import { isFlashShape, isGptImageShape, type LayerSize } from "./gateway";
 import { imagePortSlots, workflowOf } from "./graph";
 import { resolveSize } from "./size";
 import { defaultVideoParams } from "./video";
@@ -69,9 +69,15 @@ function videoPricingLines(model: ModelCapability, pricing: VideoModelPricing): 
   return parts.length > 0 ? [`视频生成：${parts.join(" · ")}`] : [];
 }
 
-/** 模型说明浮层的计费规则条目；模型未配置 pricing 时返回空数组。 */
+/** GPT Image 2.6 的官方美元 token 价目提示：不计入人民币按张预估，只用于帮助用户理解来源账单。 */
+export const GPT_IMAGE_TOKEN_PRICING_LINES: readonly string[] = [
+  "OpenAI 官方按 token 以美元计费：文本输入 $5 / 百万 token，缓存输入 $1.25 / 百万 token，图像输入 $8 / 百万 token，输出 $30 / 百万 token",
+  "不提供人民币按张预估；实际费用受输入、缓存、输出 token 数与来源加价影响，以所用来源账单为准",
+];
+
+/** 模型说明浮层的计费规则条目；未配置 pricing 的 GPT Image 2.6 返回官方美元 token 单价提示，其余无计费模型返回空数组。 */
 export function modelPricingLines(model: ModelCapability): string[] {
-  if (!model.pricing) return [];
+  if (!model.pricing) return isGptImageShape(model) ? [...GPT_IMAGE_TOKEN_PRICING_LINES] : [];
   return model.pricing.kind === "video" ? videoPricingLines(model, model.pricing) : imagePricingLines(model, model.pricing);
 }
 

@@ -116,6 +116,8 @@ export interface DesktopDownloadRequest {
   target_path: string;
   max_bytes?: number;
   download_id?: string;
+  /** 目标模型来源前缀；非空时由 Go 按已保存来源凭据注入鉴权头。 */
+  source_prefix?: string;
 }
 export interface DesktopDownloadOutcome {
   ok: boolean;
@@ -127,11 +129,13 @@ export interface DesktopDownloadOutcome {
 }
 export interface DesktopGatewayBridge {
   request(url: string, method: string, headers: Record<string, string>, body?: string): Promise<DesktopGatewayResponse>;
+  /** 带来源请求：draftApiKey 非空只允许该次测连使用；为空时由 Go 按已保存来源注入 Bearer。 */
+  requestForSource(url: string, method: string, headers: Record<string, string>, body: string, sourcePrefix: string, draftApiKey: string): Promise<DesktopGatewayResponse>;
   downloadToFile(req: DesktopDownloadRequest): Promise<DesktopDownloadOutcome>;
   cancelDownload(downloadId: string): Promise<boolean>;
-  readApiKey(): Promise<string | null>;
-  writeApiKey(key: string): Promise<void>;
-  deleteApiKey(): Promise<void>;
+  hasApiKey(sourcePrefix: string): Promise<boolean>;
+  writeApiKeyForSource(sourcePrefix: string, key: string): Promise<void>;
+  deleteApiKeyForSource(sourcePrefix: string): Promise<void>;
 }
 export interface DesktopDiagnosticsOutcome { ok: boolean; kind: string; message: string; bytes: number }
 export interface DesktopDiagnosticsBundle { ok: boolean; kind: string; message?: string; name: string; data: string; bytes: number }

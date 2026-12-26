@@ -48,15 +48,16 @@ function desktopHarness() {
     local,
     gateway: {
       request: async () => ({ status: 200, headers: {}, body: "{}" }),
+      requestForSource: async () => ({ status: 200, headers: {}, body: "{}" }),
       downloadToFile: async (req) => {
         if (files.has(req.target_path)) return { ok: false, kind: "alreadyExists", message: "目标已存在" };
         files.set(req.target_path, "AAAAIGZ0eXBpc29t");
         return { ok: true, kind: "", message: "", status: 200, bytes: 12, format: "mp4" };
       },
       cancelDownload: async () => true,
-      readApiKey: async () => null,
-      writeApiKey: async () => undefined,
-      deleteApiKey: async () => undefined,
+      hasApiKey: async () => true,
+      writeApiKeyForSource: async () => undefined,
+      deleteApiKeyForSource: async () => undefined,
     },
   })).then(({ port }) => ({
     port,

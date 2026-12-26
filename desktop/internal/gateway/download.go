@@ -30,11 +30,12 @@ const (
 )
 
 type DownloadRequest struct {
-	URL        string            `json:"url"`
-	Headers    map[string]string `json:"headers,omitempty"`
-	TargetPath string            `json:"target_path"`
-	MaxBytes   int64             `json:"max_bytes,omitempty"`
-	DownloadID string            `json:"download_id,omitempty"`
+	URL          string            `json:"url"`
+	Headers      map[string]string `json:"headers,omitempty"`
+	TargetPath   string            `json:"target_path"`
+	MaxBytes     int64             `json:"max_bytes,omitempty"`
+	DownloadID   string            `json:"download_id,omitempty"`
+	SourcePrefix string            `json:"source_prefix,omitempty"`
 }
 
 type DownloadOutcome struct {
@@ -85,7 +86,38 @@ func DownloadToFileWithContext(parentCtx context.Context, s *Service, req Downlo
 		return downloadFail("invalid", "目标文件扩展名不是受支持的视频格式", 0)
 	}
 
-	absTarget, err := s.resolveTaskTarget(req.TargetPath)
+	root, releaseRoot, rootErr := s.beginRootIO()
+	if rootErr != nil {
+		if errors.Is(rootErr, ErrMoving) {
+			return downloadFail("moving", "正在迁移数据位置，完成前不能写入", 0)
+		}
+		return downloadFail("failed", rootErr.Error(), 0)
+	}
+	defer releaseRoot()
+
+	effectiveHeaders := stripSensitiveHeaderMap(req.Headers)
+	if req.SourcePrefix != "" {
+		if err := validateSourcePrefix(req.SourcePrefix); err != nil {
+			return downloadFail("invalid", err.Error(), 0)
+		}
+		base, err := resolveStoredSource(root, req.SourcePrefix)
+		if err != nil {
+			return downloadFail("invalid", err.Error(), 0)
+		}
+		if err := validateSourceDownloadURL(parsedURL, base); err != nil {
+			return downloadFail("invalid", err.Error(), 0)
+		}
+		key, err := s.loadStoredSourceKey(root, req.SourcePrefix)
+		if err != nil {
+			return downloadFail("failed", "读取来源密钥失败", 0)
+		}
+		if key == "" {
+			return downloadFail("unauthenticated", fmt.Sprintf("来源 %q 未配置 API 密钥", req.SourcePrefix), 0)
+		}
+		effectiveHeaders = injectSourceHeaders(req.Headers, key)
+	}
+
+	absTarget, err := s.resolveTaskTargetAt(root, req.TargetPath)
 	if err != nil {
 		return downloadFail("invalid", err.Error(), 0)
 	}
@@ -100,8 +132,11 @@ func DownloadToFileWithContext(parentCtx context.Context, s *Service, req Downlo
 		return *preFail
 	}
 	defer release()
+	// beginDownload has incremented inFlight under the same service mutex, so
+	// active-download protection now keeps this pinned root from moving.
+	releaseRoot()
 
-	resp, outcome := s.doDownloadRequest(ctx, parsedURL, req.Headers)
+	resp, outcome := s.doDownloadRequest(ctx, parsedURL, effectiveHeaders)
 	if outcome != nil {
 		return *outcome
 	}
@@ -111,7 +146,7 @@ func DownloadToFileWithContext(parentCtx context.Context, s *Service, req Downlo
 		return downloadFail("tooLarge", fmt.Sprintf("视频体积超过 %d 字节上限，已中止下载", limit), resp.StatusCode)
 	}
 
-	return s.streamAndCommit(ctx, resp, absTarget, expectedFormat, limit, req.Headers, req.URL)
+	return s.streamAndCommit(ctx, resp, absTarget, expectedFormat, limit, effectiveHeaders, req.URL)
 }
 
 func validateDownloadURL(raw string) (*url.URL, error) {
@@ -186,10 +221,17 @@ func (s *Service) resolveTaskTarget(targetPath string) (string, error) {
 	if s.roots == nil || strings.TrimSpace(s.roots.Current()) == "" {
 		return "", errors.New("数据根未初始化")
 	}
+	return s.resolveTaskTargetAt(filepath.Clean(s.roots.Current()), targetPath)
+}
+
+func (s *Service) resolveTaskTargetAt(root, targetPath string) (string, error) {
+	if strings.TrimSpace(root) == "" {
+		return "", errors.New("数据根未初始化")
+	}
 	if strings.TrimSpace(targetPath) == "" {
 		return "", errors.New("目标路径为空")
 	}
-	root := filepath.Clean(s.roots.Current())
+	root = filepath.Clean(root)
 	abs := targetPath
 	if !filepath.IsAbs(abs) {
 		abs = filepath.Join(root, filepath.FromSlash(targetPath))
@@ -278,9 +320,7 @@ func (s *Service) doDownloadRequest(ctx context.Context, parsedURL *url.URL, hea
 		}
 		origin := via[0].URL
 		prev := via[len(via)-1].URL
-		crossHost := !strings.EqualFold(next.URL.Host, origin.Host) || !strings.EqualFold(next.URL.Host, prev.Host)
-		downgrade := (origin.Scheme == "https" || prev.Scheme == "https") && next.URL.Scheme != "https"
-		if crossHost || downgrade {
+		if stripSensitiveOnRedirect(origin, prev, next.URL) {
 			stripSensitiveHeaders(next.Header)
 		}
 		return nil
@@ -425,6 +465,14 @@ func isSensitiveHeaderName(name string) bool {
 		return true
 	}
 	return strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "key") || strings.Contains(lower, "auth")
+}
+
+// stripSensitiveOnRedirect is shared by ordinary/source requests and streaming
+// downloads: never carry credentials across hosts or from HTTPS to plain HTTP.
+func stripSensitiveOnRedirect(origin, prev, next *url.URL) bool {
+	crossHost := !strings.EqualFold(next.Host, origin.Host) || !strings.EqualFold(next.Host, prev.Host)
+	downgrade := (origin.Scheme == "https" || prev.Scheme == "https") && next.Scheme != "https"
+	return crossHost || downgrade
 }
 
 func stripSensitiveHeaders(h http.Header) {

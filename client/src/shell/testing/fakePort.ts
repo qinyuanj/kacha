@@ -53,6 +53,8 @@ export interface FakePortOptions {
   diagnosticsPackOutcome?: DiagnosticsPackOutcome;
   downloadToFile?: DownloadToFileLike;
   extractVideoPoster?: VideoPosterExtractor;
+  /** 已配置密钥的来源前缀（只模拟“是否已配置”，不会读取明文）。 */
+  configuredSources?: string[];
 }
 
 export interface FakeCalls {
@@ -91,6 +93,9 @@ export interface FakeCalls {
   dataRootRoot?: string;
   nativeTheme: ThemeChoice[];
   downloadToFile: DownloadToFileRequest[];
+  hasApiKey: string[];
+  writeApiKeyForSource: { prefix: string; key: string }[];
+  deleteApiKeyForSource: string[];
 }
 
 export type FakePort = ShellPort & { calls: FakeCalls };
@@ -119,7 +124,9 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
     updateCheck: 0, updateInstall: 0, copyImage: [], copyText: [], pickImages: [], pickVideo: [], pickPackFile: [],
     saveCopyAs: [], openTaskDir: [], log: [], uploadReference: [], inspectImage: [], list: 0, uiStateWrites: [],
     exportDiagnostics: 0, feedback: [], diagnosticsPack: 0, nativeTheme: [], downloadToFile: [],
+    hasApiKey: [], writeApiKeyForSource: [], deleteApiKeyForSource: [],
   };
+  const configuredKeys = new Set(options.configuredSources ?? []);
   const slots = options.slots ?? { used: 0, total: 20 };
 
   const moveBoard = async (from: string, to: string, archived: boolean) => {
@@ -303,9 +310,11 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
     packFs: { isFile: files.isFile, sha256: files.sha256 },
     imageProbe: { inspectImage: files.inspectImage },
     settingsPorts: {
-      readSettings: meta.readSettings, defaultBaseUrl: async () => "http://gateway.invalid", writeSettings: meta.writeSettings,
+      readSettings: meta.readSettings, defaultBaseUrl: async () => "http://lzxsvn:3001", writeSettings: meta.writeSettings,
       readModelsCache: meta.readModelsCache, writeModelsCache: meta.writeModelsCache,
-      readApiKey: async () => null, writeApiKey: async () => undefined, deleteApiKey: async () => undefined,
+      hasApiKey: async (prefix) => { calls.hasApiKey.push(prefix); return configuredKeys.has(prefix); },
+      writeApiKeyForSource: async (prefix, key) => { calls.writeApiKeyForSource.push({ prefix, key }); configuredKeys.add(prefix); },
+      deleteApiKeyForSource: async (prefix) => { calls.deleteApiKeyForSource.push(prefix); configuredKeys.delete(prefix); },
       fetch: async () => new Response(null, { status: 500 }), now: () => new Date(0), log: () => undefined,
     },
   };

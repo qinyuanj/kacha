@@ -3,6 +3,7 @@ import { type Board } from "./core/board";
 import { BUILTIN_TABLE, type CapabilityTable } from "./core/capabilities";
 import type { BoardChange } from "./core/edit";
 import type { Runner, RunTarget } from "./core/runner";
+import type { Discovery, SourceState } from "./core/settings";
 import type { UpdatePreparationPorts } from "./core/updatePreparation";
 import { shouldShowUpdateNotice } from "./core/changelog";
 import { useUsageLimit } from "./ui/useUsageLimit";
@@ -80,8 +81,17 @@ export function App({ version }: AppProps) {
   const [table, setTable] = useState<CapabilityTable>(BUILTIN_TABLE);
   const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
-  const envRef = useRef({ table, discovery: settings.discovery });
-  envRef.current = { table, discovery: settings.discovery };
+  // 旧编辑/成本辅助仍消费单一 Discovery：这里只镜像内置来源，多来源任务视图直接用 sourcesRecord。
+  const builtinDiscovery = useMemo<Discovery>(
+    () => settings.sources.find((state) => state.source.prefix === "lzxsvn")?.discovery ?? { source: "none" },
+    [settings.sources],
+  );
+  const sourcesRecord = useMemo<Record<string, SourceState>>(
+    () => Object.fromEntries(settings.sources.map((state) => [state.source.prefix, state])),
+    [settings.sources],
+  );
+  const envRef = useRef({ table, discovery: builtinDiscovery, sources: sourcesRecord });
+  envRef.current = { table, discovery: builtinDiscovery, sources: sourcesRecord };
   const runnerRef = useRef<Runner | null>(null);
   const boards = useBoardSessions(
     userRoot,
@@ -126,19 +136,24 @@ export function App({ version }: AppProps) {
   useVersionNotice(state.metadataReady, version, state.lastSeenVersion, store.uiReadFailedRef.current, store.setLastSeenVersion);
 
   const confirmCtx = useMemo(
-    () => ({ table, discovery: settings.discovery, concurrency: settings.settings.concurrency, probe: port.core.imageProbe }),
-    [table, settings.discovery, settings.settings.concurrency],
+    () => ({ table, discovery: builtinDiscovery, sources: sourcesRecord, concurrency: settings.settings.concurrency, probe: port.core.imageProbe }),
+    [table, builtinDiscovery, sourcesRecord, settings.settings.concurrency],
   );
 
   const targetOf = useCallback(
-    (boardKey: string): RunTarget => ({ boardKey, boardFile: boards.boardFileName(boardKey), table, userRoot, baseUrl: settings.settings.base_url, apiKey: settings.apiKey }),
-    [boards, table, userRoot, settings.settings.base_url, settings.apiKey],
+    (boardKey: string): RunTarget => ({
+      boardKey, boardFile: boards.boardFileName(boardKey), table, userRoot,
+      baseUrl: settings.settings.base_url, apiKey: "",
+      sources: settings.settings.model_sources,
+      sourceKeys: Object.fromEntries(settings.sources.map((state) => [state.source.prefix, state.keyConfigured])),
+    }),
+    [boards, table, userRoot, settings.settings.base_url, settings.settings.model_sources, settings.sources],
   );
 
   const { openRun, viewSendText, copyText, doRegenerate, runNow } = useRunCallbacks({
     activeKey,
     userRoot,
-    apiKey: settings.apiKey,
+    hasApiKey: settings.anyApiKeyConfigured,
     boards,
     runner,
     runState,
@@ -154,7 +169,7 @@ export function App({ version }: AppProps) {
     sessions,
     userRoot,
     enabled: settings.loaded && state.metadataReady,
-    hasApiKey: Boolean(settings.apiKey),
+    hasApiKey: settings.anyApiKeyConfigured,
     runner,
     targetOf,
     onNeedsApiKey: (n) => toast(`有 ${n} 个视频任务待续查，请先配置 API 密钥，配置后将自动续查`),
@@ -339,9 +354,9 @@ export function App({ version }: AppProps) {
           board: canvasBoard(view.active, EMPTY_BOARD), boardFile: boardFileOf(view.active), table, userRoot: orEmpty(userRoot),
           apply: onCanvasApply, check: onCanvasCheck, locked: lockedOf(activeRun.locked),
           onUndo: onCanvasUndo, onRedo: onCanvasRedo, undoLabel: view.undoLabel, redoLabel: view.redoLabel, toast,
-          discovery: settings.discovery, concurrency: settings.settings.concurrency,
+          discovery: builtinDiscovery, sources: settings.sources, concurrency: settings.settings.concurrency,
           runNodes: activeRun.nodes, handled: handledOf(activeRun.handled),
-          apiKeyConfigured: !settings.loaded || Boolean(settings.apiKey),
+          apiKeyConfigured: !settings.loaded || settings.anyApiKeyConfigured,
           onRun: onCanvasRun, onCancelTask: cancelTask, onRegenerate: doRegenerate, onViewSendText: onCanvasViewSendText,
           toolbarSlot, theme: theme.effective, readOnly: view.activeArchived, modalOpen, focus: focusFor(state.focus, view.active),
         }}

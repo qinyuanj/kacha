@@ -58,11 +58,12 @@ export function makeBridge(overrides: Partial<DesktopBridge> = {}): DesktopBridg
   };
   const gateway: DesktopGatewayBridge = {
     request: vi.fn(async () => ({ status: 200, headers: { "Content-Type": "application/json" }, body: '{"ok":true}' })),
+    requestForSource: vi.fn(async () => ({ status: 200, headers: { "Content-Type": "application/json" }, body: '{"ok":true}' })),
     downloadToFile: vi.fn(async () => ({ ok: true, kind: "", message: "", status: 200, bytes: 1024, format: "mp4" })),
     cancelDownload: vi.fn(async () => true),
-    readApiKey: vi.fn(async () => "sk-1"),
-    writeApiKey: vi.fn(async () => undefined),
-    deleteApiKey: vi.fn(async () => undefined),
+    hasApiKey: vi.fn(async () => true),
+    writeApiKeyForSource: vi.fn(async () => undefined),
+    deleteApiKeyForSource: vi.fn(async () => undefined),
   };
   const diagnostics: DesktopDiagnosticsBridge = {
     log: vi.fn(),

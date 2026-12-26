@@ -225,7 +225,7 @@ describe("App 工作台集成", () => {
     port.board.list = async () => listing([{ name: "视频续查.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
     port.meta.readCapabilityOverride = async () => JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [makeTestVideoModelRaw()] });
     port.core.settingsPorts.readSettings = async () => JSON.stringify({ format_version: 1, base_url: "https://gw.test", concurrency: 2, theme: "light" });
-    port.core.settingsPorts.readApiKey = async () => "sk-ui-video-test";
+    port.core.settingsPorts.hasApiKey = async (prefix) => prefix === "lzxsvn";
     port.core.runDeps.now = () => new Date("2026-04-16T08:05:00.000Z");
     port.core.runDeps.videoPollPolicy = { initialIntervalMs: 1, maxIntervalMs: 5, transientBackoffMs: [1], maxWaitMs: 10_000 };
     port.core.runDeps.fetch = async (url, init) => {
@@ -339,7 +339,7 @@ describe("App 工作台集成", () => {
       port.board.list = async () => listing([{ name: "视频缺密钥.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
       port.meta.readCapabilityOverride = async () => JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [makeTestVideoModelRaw()] });
       port.core.settingsPorts.readSettings = async () => JSON.stringify({ format_version: 1, base_url: "https://gw.test", concurrency: 2, theme: "light" });
-      port.core.settingsPorts.readApiKey = async () => "";
+      port.core.settingsPorts.hasApiKey = async () => false;
 
       await renderApp(port);
       await vi.waitFor(() => {
