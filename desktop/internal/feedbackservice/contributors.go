@@ -119,7 +119,7 @@ func (s *Service) fetchContributorPage(ctx context.Context, page int) ([]contrib
 	query.Set("type", "issues")
 	query.Set("limit", strconv.Itoa(contributorsPageSize))
 	query.Set("page", strconv.Itoa(page))
-	endpoint := s.apiURL("/repos/"+s.cfg.OwnerRepo+"/issues") + "?" + query.Encode()
+	endpoint := s.apiURL(s.issuesPath()) + "?" + query.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {

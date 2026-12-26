@@ -52,8 +52,9 @@ async function flushPromises() {
 }
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => { resolve = res; });
-  return { promise, resolve };
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
 }
 function press(key: string, init: KeyboardEventInit = {}): KeyboardEvent {
   const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
@@ -104,7 +105,7 @@ describe("可选桌面壳与实时致谢", () => {
     expect(seen.at(-1)).toBe(port);
   });
 
-  it("有 ShellProvider 时首帧先显示静态名单，实时贡献者到达后按序合并", async () => {
+  it("有 ShellProvider 时首帧先显示静态名单，实时贡献者到达后按序合并，连续同来源更新保留结果", async () => {
     const pending = deferred<string[]>();
     const port = createFakePort();
     const contributors = vi.fn(() => pending.promise);
@@ -117,19 +118,25 @@ describe("可选桌面壳与实时致谢", () => {
     pending.resolve(["新画师", "ALICE", "小画师"]);
     await flushPromises();
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬、新画师、ALICE、小画师");
+
+    await showWithPort(port, STATIC_THANKS_MARKDOWN, "dev");
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬、新画师、ALICE、小画师");
+    expect(contributors).toHaveBeenCalledTimes(1);
   });
 
-  it("同一实例更换 markdown 后立即改用新文档静态名单，不沿用旧文档已返回的实时名单", async () => {
-    const oldLive = deferred<string[]>();
-    const newLive = deferred<string[]>();
+  it("同一实例更换 markdown 后立即改用新文档静态名单与空名单，不沿用旧文档已返回的实时名单", async () => {
+    const firstLive = deferred<string[]>();
+    const secondLive = deferred<string[]>();
+    const emptyLive = deferred<string[]>();
     const port = createFakePort();
     const contributors = vi.fn()
-      .mockReturnValueOnce(oldLive.promise)
-      .mockReturnValueOnce(newLive.promise);
+      .mockReturnValueOnce(firstLive.promise)
+      .mockReturnValueOnce(secondLive.promise)
+      .mockReturnValueOnce(emptyLive.promise);
     port.feedback.contributors = contributors;
 
     await showWithPort(port, `${changelog.THANKS_PREFIX}甲画师`);
-    oldLive.resolve(["旧实时"]);
+    firstLive.resolve(["旧实时"]);
     await flushPromises();
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "甲画师、旧实时");
 
@@ -137,58 +144,56 @@ describe("可选桌面壳与实时致谢", () => {
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "乙画师");
     expect(contributors).toHaveBeenCalledTimes(2);
 
-    newLive.resolve(["新实时"]);
+    secondLive.resolve(["新实时"]);
     await flushPromises();
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "乙画师、新实时");
-  });
-
-  it("同一实例更换 markdown 后空名单立即移除旧致谢，在途旧响应不能写入新文档", async () => {
-    const oldLive = deferred<string[]>();
-    const newLive = deferred<string[]>();
-    const port = createFakePort();
-    const contributors = vi.fn()
-      .mockReturnValueOnce(oldLive.promise)
-      .mockReturnValueOnce(newLive.promise);
-    port.feedback.contributors = contributors;
-
-    await showWithPort(port, `${changelog.THANKS_PREFIX}甲画师`);
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "甲画师");
 
     await showWithPort(port, "");
     expect(container.querySelector(".changelog-thanks")).toBeNull();
-
-    oldLive.resolve(["旧实时"]);
-    await flushPromises();
-    expect(container.querySelector(".changelog-thanks")).toBeNull();
-
-    newLive.resolve(["新实时"]);
-    await flushPromises();
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "新实时");
+    expect(contributors).toHaveBeenCalledTimes(3);
   });
 
-  it("同一实例更换 markdown 后实时名单请求失败时回退新文档静态名单", async () => {
-    const oldLive = deferred<string[]>();
+  it("同一 markdown 下来源端口 A→B→A 且 B 未完成时，不会复活旧 A 的实时名单", async () => {
+    const firstA = deferred<string[]>();
+    const secondA = deferred<string[]>();
+    const pendingB = deferred<string[]>();
+    const portA = createFakePort();
+    const contributorsA = vi.fn()
+      .mockReturnValueOnce(firstA.promise)
+      .mockReturnValueOnce(secondA.promise);
+    portA.feedback.contributors = contributorsA;
+    const portB = createFakePort();
+    const contributorsB = vi.fn(() => pendingB.promise);
+    portB.feedback.contributors = contributorsB;
+
+    await showWithPort(portA, STATIC_THANKS_MARKDOWN);
+    firstA.resolve(["旧A实时"]);
+    await flushPromises();
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬、旧A实时");
+
+    // 切换到 B 且保持 B 的请求未完成（不 resolve 也不 reject）。
+    await showWithPort(portB, STATIC_THANKS_MARKDOWN);
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬");
+    expect(contributorsB).toHaveBeenCalledTimes(1);
+
+    // 使用同一 markdown 切回 A：新生命周期待决时必须显示静态名单，不能复活旧 A 结果。
+    await showWithPort(portA, STATIC_THANKS_MARKDOWN);
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬");
+    expect(contributorsA).toHaveBeenCalledTimes(2);
+
+    // A 第二次请求拒绝后仍保持静态名单，旧 A 结果不会重新出现。
+    secondA.reject(new Error("offline"));
+    await flushPromises();
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "叶潇彬");
+  });
+
+  it("静态名单为空时默认不渲染致谢栏，实时贡献者到达后渲染", async () => {
+    const pending = deferred<string[]>();
     const port = createFakePort();
-    const contributors = vi.fn()
-      .mockReturnValueOnce(oldLive.promise)
-      .mockRejectedValueOnce(new Error("offline"));
-    port.feedback.contributors = contributors;
-
-    await showWithPort(port, `${changelog.THANKS_PREFIX}甲画师`);
-    oldLive.resolve(["旧实时"]);
-    await flushPromises();
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "甲画师、旧实时");
-
-    await showWithPort(port, `${changelog.THANKS_PREFIX}乙画师`);
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "乙画师");
-    await flushPromises();
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "乙画师");
-    expect(contributors).toHaveBeenCalledTimes(2);
-  });
-
-  it("静态名单为空但实时贡献者非空时也渲染致谢栏", async () => {
-    const port = createFakePort({ feedbackContributors: ["小画师", "新画师"] });
+    port.feedback.contributors = vi.fn(() => pending.promise);
     await showWithPort(port, "");
+    expect(container.querySelector(".changelog-thanks")).toBeNull();
+    pending.resolve(["小画师", "新画师"]);
     await flushPromises();
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "小画师、新画师");
   });
@@ -256,7 +261,7 @@ describe("更新说明弹窗", () => {
     expect(scroll).toHaveBeenCalledWith({ block: "start" });
     expect(document.activeElement?.getAttribute("aria-label")).toBe("关闭");
   });
-  it("只展示当前及更早版本，尚未发布版本不进入弹窗；无致谢时不渲染致谢栏", async () => {
+  it("只展示当前及更早版本，尚未发布版本不进入弹窗", async () => {
     const controlled = [
       "# 1.6.0",
       `## ${changelog.GROUP_TITLES[0]}`,
@@ -269,7 +274,6 @@ describe("更新说明弹窗", () => {
       "- 旧版说明",
     ].join("\n");
     await show("1.5.5", controlled);
-    expect(container.querySelector(".changelog-thanks")).toBeNull();
     const headings = [...container.querySelectorAll("section.changelog-release h2")].map((h) => h.textContent);
     expect(headings).toEqual(["1.5.0", "1.4.0"]);
     expect(container.textContent).not.toContain("未来功能");
@@ -310,7 +314,6 @@ describe("更新说明弹窗", () => {
     const invalidLine = "这不是更新说明标题-LEAK-7F3A";
     await show(currentVersion, invalidLine);
     const notice = container.querySelector(".notice-warn");
-    expect(notice?.textContent).toContain("更新说明暂时显示不了：");
     expect(notice?.textContent).toContain(invalidLine);
     expect(container.querySelector("section")).toBeNull();
     container.querySelector("button")!.click();

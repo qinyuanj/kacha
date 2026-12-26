@@ -35,27 +35,32 @@ function handleTabCycle(
   order[(start + direction + order.length) % order.length]?.focus();
 }
 
-interface LiveThanks {
-  shell: ShellPort;
-  doc: ChangelogDocument;
-  names: readonly string[];
+interface ThanksSource {
+  readonly shell: ShellPort | null;
+  readonly doc: ChangelogDocument;
 }
 
-/** 实时名单只归属取得它的壳端口与文档；渲染时按当前来源派生，切换文档立即回退到该文档的静态名单。 */
+interface LiveThanks {
+  readonly source: ThanksSource;
+  readonly names: readonly string[];
+}
+
+/** 每次 shell 或 doc 转换都生成新来源身份；渲染时按身份匹配，避免 A→B→A 切回后复活旧结果。 */
 function useChangelogThanks(doc: ChangelogDocument): string | null {
   const shell = useOptionalShell();
+  const source = useMemo<ThanksSource>(() => ({ shell, doc }), [shell, doc]);
   const [live, setLive] = useState<LiveThanks | null>(null);
 
   useEffect(() => {
-    if (!shell) return;
+    if (!source.shell) return;
     let active = true;
-    void shell.feedback.contributors()
-      .then((names) => { if (active) setLive({ shell, doc, names }); })
+    void source.shell.feedback.contributors()
+      .then((names) => { if (active) setLive({ source, names }); })
       .catch(() => undefined);
     return () => { active = false; };
-  }, [shell, doc]);
+  }, [source]);
 
-  const names = live && live.shell === shell && live.doc === doc ? live.names : [];
+  const names = live?.source === source ? live.names : [];
   return mergeThanks(doc.thanks, names);
 }
 

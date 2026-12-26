@@ -10,7 +10,7 @@ import { createDesktopPort } from "./desktop";
 import { mygoBridge } from "./desktopBridge";
 import { clipboardContentOf, extensionOf } from "./desktopClipboard";
 import { servedFileUrl, updateSnapshotOf } from "./desktopStores";
-import { PortError, portFailureOf } from "./port";
+import { PortError, portFailureOf, type FeedbackAuthStart, type FeedbackAuthStatus } from "./port";
 import { createFakePort } from "./testing/fakePort";
 import { makeBridge, TEST_INFO as INFO } from "./testing/portContracts";
 
@@ -57,35 +57,73 @@ describe("port / bridge / boot", () => {
     b.diagnostics.log("system", {});
   });
 
-  it("feedback 授权状态桥接保持透传，authReset 真正触发底层桥的复位", async () => {
+  it("feedback 授权状态与开始回执按真实边界完整透传，authReset 等待底层复位完成", async () => {
     const bridge = makeBridge();
-    const authStatusValue = {
-      authorized: false,
-      pending: true,
-      message: "等待浏览器完成授权",
-      user_id: 42,
-      user_name: "测试画师",
-    };
-    const authStartValue = {
-      ok: false,
-      url: "http://lzxsvn:3000/login/oauth/authorize?state=passthrough",
-      message: "回调端口暂时不可用",
-    };
-    // 字段都是平面原始值：传给 mock 独立浅拷贝，期望值保留初始化对象；适配器若原地删改返回对象，断言就会失败。
-    vi.mocked(bridge.feedback.authStatus).mockResolvedValueOnce({ ...authStatusValue });
-    vi.mocked(bridge.feedback.authStart).mockResolvedValueOnce({ ...authStartValue });
-    let resets = 0;
-    const authReset = vi.fn(async () => { resets += 1; });
+    // 夹具对照 desktop/internal/feedbackservice 与 feedbackauth 的真实可发生回执：已授权且非 pending 才带用户身份，开始成功才带授权地址。
+    const statusCases: Array<{ label: string; input: FeedbackAuthStatus; expected: FeedbackAuthStatus }> = [
+      {
+        label: "已授权带身份",
+        input: { authorized: true, pending: false, message: "已完成授权", user_id: 42, user_name: "测试画师" },
+        expected: { authorized: true, pending: false, message: "已完成授权", user_id: 42, user_name: "测试画师" },
+      },
+      {
+        label: "授权等待中",
+        input: { authorized: false, pending: true, message: "等待浏览器完成授权" },
+        expected: { authorized: false, pending: true, message: "等待浏览器完成授权" },
+      },
+      {
+        label: "未授权失败回执",
+        input: { authorized: false, pending: false, message: "授权失败，请重试" },
+        expected: { authorized: false, pending: false, message: "授权失败，请重试" },
+      },
+    ];
+    const startCases: Array<{ label: string; input: FeedbackAuthStart; expected: FeedbackAuthStart }> = [
+      {
+        label: "授权开始成功带测试地址",
+        input: { ok: true, url: "https://auth.example.invalid/start?state=case-1", message: "正在打开授权页" },
+        expected: { ok: true, url: "https://auth.example.invalid/start?state=case-1", message: "正在打开授权页" },
+      },
+      {
+        label: "授权开始失败无地址",
+        input: { ok: false, url: "", message: "回调端口暂时不可用" },
+        expected: { ok: false, url: "", message: "回调端口暂时不可用" },
+      },
+    ];
+    let releaseReset!: () => void;
+    let resetDone = false;
+    const authReset = vi.fn(() => new Promise<void>((resolve) => {
+      releaseReset = () => {
+        resetDone = true;
+        resolve();
+      };
+    }));
     bridge.feedback.authReset = authReset;
     const { port } = await createDesktopPort(bridge);
-    expect(await port.feedback.authStatus()).toEqual(authStatusValue);
-    expect(await port.feedback.authStart()).toEqual(authStartValue);
-    expect(bridge.feedback.authStatus).toHaveBeenCalledTimes(1);
-    expect(bridge.feedback.authStart).toHaveBeenCalledTimes(1);
-    expect(resets).toBe(0);
-    await port.feedback.authReset();
-    expect(resets).toBe(1);
+
+    for (const c of statusCases) {
+      vi.mocked(bridge.feedback.authStatus).mockResolvedValueOnce({ ...c.input });
+      expect(await port.feedback.authStatus(), c.label).toEqual(c.expected);
+    }
+    expect(bridge.feedback.authStatus).toHaveBeenCalledTimes(statusCases.length);
+
+    for (const c of startCases) {
+      vi.mocked(bridge.feedback.authStart).mockResolvedValueOnce({ ...c.input });
+      expect(await port.feedback.authStart(), c.label).toEqual(c.expected);
+    }
+    expect(bridge.feedback.authStart).toHaveBeenCalledTimes(startCases.length);
+
+    let settled = false;
+    const resetPromise = port.feedback.authReset().then(() => { settled = true; });
     expect(authReset).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(resetDone).toBe(false);
+
+    releaseReset();
+    await resetPromise;
+    expect(settled).toBe(true);
+    expect(resetDone).toBe(true);
   });
 
   it("feedback.contributors 在 RPC 返回非法值时静默过滤或回退空数组", async () => {
