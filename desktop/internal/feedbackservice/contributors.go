@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/qinyuanj/kacha/contracts"
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -852,16 +853,22 @@ func contributorsFromIssues(issues []contributorIssue) []string {
 	return names
 }
 
-// contributorDedupKey normalizes contributor names for cross-language
-// deduplication using the pinned Unicode CaseFolding table shared with the
-// TypeScript client; unlisted code points stay unchanged without unicode.ToLower.
+// contributorDedupKey builds the canonical caseless deduplication key shared
+// with the TypeScript client: NFC precomposition first so decomposed I+U+0307
+// hits the pinned U+0130->i override, then Unicode D145 NFD->FoldCase->NFD so
+// precomposed/decomposed diacritics (e.g. José/José), canonical combining mark
+// ordering, and Greek U+0345->ι match without NFKC compatibility folding or
+// rewriting display text.
 func contributorDedupKey(name string) string {
-	return contracts.FoldCase(name)
+	folded := contracts.FoldCase(norm.NFC.String(name))
+	return norm.NFD.String(contracts.FoldCase(norm.NFD.String(folded)))
 }
+
+const contributorAuthorAccount = "qinyuanj"
 
 func contributorName(user giteaUser) (string, bool) {
 	switch contracts.FoldCase(contracts.CleanContributorName(user.Login)) {
-	case "qinyuanj", "admin", "root":
+	case contributorAuthorAccount, "admin", "root":
 		return "", false
 	}
 
@@ -874,7 +881,7 @@ func contributorName(user giteaUser) (string, bool) {
 	}
 	candidate = contracts.CleanContributorName(candidate)
 	switch contracts.FoldCase(candidate) {
-	case "", "覃远杰", "qinyuanj", "匿名":
+	case "", "覃远杰", contributorAuthorAccount, "匿名":
 		return "", false
 	}
 	return candidate, true

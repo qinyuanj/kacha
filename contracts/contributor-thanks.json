@@ -1082,6 +1082,126 @@
         "❤🏽🔥",
         "❤️‍🔥"
       ]
+    },
+    {
+      "name": "canonical-precomposed-and-decomposed-jose",
+      "inputs": [
+        "José",
+        "José",
+        "JOSÉ",
+        "JOSÉ",
+        "josé",
+        "josé"
+      ],
+      "want": [
+        "José"
+      ]
+    },
+    {
+      "name": "canonical-decomposed-first-preserves-raw-display",
+      "inputs": [
+        "José",
+        "José",
+        "JOSÉ"
+      ],
+      "want": [
+        "José"
+      ]
+    },
+    {
+      "name": "canonical-combining-mark-order-and-partial-composition",
+      "inputs": [
+        "Ẹ́",
+        "Ẹ́",
+        "Ẹ́",
+        "ẹ́",
+        "ẹ́",
+        "ế",
+        "ế",
+        "é̂"
+      ],
+      "want": [
+        "Ẹ́",
+        "ế",
+        "é̂"
+      ]
+    },
+    {
+      "name": "canonical-turkish-decomposed-dotted-i",
+      "inputs": [
+        "İSTANBUL",
+        "İSTANBUL",
+        "istanbul",
+        "ISTANBUL"
+      ],
+      "want": [
+        "İSTANBUL"
+      ]
+    },
+    {
+      "name": "canonical-greek-dialytika-tonos-and-ypogegrammeni",
+      "inputs": [
+        "ΐ",
+        "Ϊ́",
+        "Ϊ́",
+        "ΐ",
+        "ᾈ",
+        "ᾀ",
+        "ᾈ",
+        "ἈΙ",
+        "ἀι",
+        "ᾴ",
+        "ᾴ",
+        "ΆΙ",
+        "άι",
+        "αί"
+      ],
+      "want": [
+        "ΐ",
+        "ᾈ",
+        "ᾴ",
+        "αί"
+      ]
+    },
+    {
+      "name": "canonical-singletons-hangul-cjk-and-non-nfkc-distinct",
+      "inputs": [
+        "Å",
+        "Å",
+        "Å",
+        "å",
+        "å",
+        "Ω",
+        "Ω",
+        "ω",
+        "豈",
+        "豈",
+        "각",
+        "각",
+        "Ａ",
+        "A",
+        "x²",
+        "x2",
+        "ﬀ",
+        "ff",
+        "ẞ",
+        "ß",
+        "ss"
+      ],
+      "want": [
+        "Å",
+        "Ω",
+        "豈",
+        "각",
+        "Ａ",
+        "A",
+        "x²",
+        "x2",
+        "ﬀ",
+        "ff",
+        "ẞ",
+        "ss"
+      ]
     }
   ]
 }

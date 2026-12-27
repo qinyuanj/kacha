@@ -339,7 +339,7 @@ describe("可选桌面壳与实时致谢", () => {
 
   it("从离线首帧起按有效分段显示静态致谢，再追加独立的实时条目", async () => {
     const pending = deferred<string[]>();
-    const markdown = changelog.THANKS_PREFIX + joinThanks("علي ", "", "  ", " بدر");
+    const markdown = changelog.THANKS_PREFIX + joinThanks("علي ", "", "  ", "\u0085", "\u200b", " بدر");
     const readItems = () => Array.from(
       container.querySelectorAll('.changelog-thanks [role="list"] [role="listitem"] .changelog-thanks-item'),
       (item) => item.textContent,
@@ -347,6 +347,9 @@ describe("可选桌面壳与实时致谢", () => {
 
     await show(currentVersion, markdown);
     expect(readItems()).toEqual(["علي ", " بدر"]);
+
+    await show(currentVersion, changelog.THANKS_PREFIX + "\u0085");
+    expect(container.querySelector(".changelog-thanks")).toBeNull();
 
     await showWithPort(createFakePort({ feedbackContributors: () => pending.promise }), markdown);
     pending.resolve(['Sam "甲、乙"']);

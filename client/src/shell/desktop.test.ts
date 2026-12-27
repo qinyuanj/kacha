@@ -57,16 +57,17 @@ describe("port / bridge / boot", () => {
   });
 
   it("mygoBridge 经底层 Feedback.Contributors RPC 回执把实时贡献者按原序交给端口调用者", async () => {
+    const contributorsRoute = "Feedback.Contributors";
     const transportReceipt = ["回执画师甲", "回执画师乙"];
     runtime.call.mockImplementation((method: string) => {
       if (method === "Shell.Info") return Promise.resolve(INFO);
-      if (method === "Feedback.Contributors") return Promise.resolve(transportReceipt);
+      if (method === contributorsRoute) return Promise.resolve(transportReceipt);
       return Promise.reject(new Error(`unexpected rpc: ${method}`));
     });
     const { port } = await createDesktopPort(mygoBridge());
     // 期望数组与交给底层 transport 的可变数组独立，防止原地改写回执绕过断言。
     await expect(port.feedback.contributors()).resolves.toEqual(["回执画师甲", "回执画师乙"]);
-    expect(runtime.call.mock.calls.filter(([method]) => method === "Feedback.Contributors")).toEqual([["Feedback.Contributors"]]);
+    expect(runtime.call.mock.calls.filter(([method]) => method === contributorsRoute)).toEqual([[contributorsRoute]]);
   });
 
   it("feedback 授权状态与开始回执按真实边界完整透传", async () => {

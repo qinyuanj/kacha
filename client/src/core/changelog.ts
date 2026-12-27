@@ -97,6 +97,13 @@ function foldCase(value: string): string {
   return out;
 }
 
+// 规范等价无大小写去重键（与 Go contributorDedupKey 同构）：先 NFC 预组合以命中 U+0130→i 固定覆盖，
+// 再按 Unicode D145 做 NFD→FoldCase→NFD，对齐 José/José、组合附加符规范序与希腊语 U+0345→ι，不引入 NFKC 兼容折叠且保留展示原文。
+function thanksDedupKey(value: string): string {
+  const folded = foldCase(value.normalize("NFC"));
+  return foldCase(folded.normalize("NFD")).normalize("NFD");
+}
+
 /** 固定版本 Unicode 17.0.0 码点属性查询（二分查找紧凑区间表），与 Go contributorProp 共用同一份数据。 */
 function thanksProp(cp: number): number {
   let lo = 0;
@@ -319,7 +326,13 @@ export function cleanThanksName(value: string): string {
 
 /** 拆分静态名单，跳过空段并保留各条目的展示原文。 */
 export function splitStaticThanks(staticThanks: string | null): string[] {
-  return (staticThanks ?? "").split(THANKS_SEPARATOR).filter((part) => part.trim() !== "");
+  const invisible = THANKS_FLAGS.white_space | THANKS_FLAGS.ignorable;
+  return (staticThanks ?? "").split(THANKS_SEPARATOR).filter((part) => {
+    for (const ch of part) {
+      if ((thanksProp(ch.codePointAt(0)!) & invisible) === 0) return true;
+    }
+    return false;
+  });
 }
 
 function parseStaticThanksEntries(staticThanks: string | null): { display: string; key: string }[] {
@@ -327,8 +340,8 @@ function parseStaticThanksEntries(staticThanks: string | null): { display: strin
   for (const part of splitStaticThanks(staticThanks)) {
     const normalized = sanitizeThanksText(part, null);
     if (normalized === "") continue;
-    // 去重键只对已清理文本做固定版本 Unicode 大小写折叠；不把不同的内部标点（如「、」与「，」）视为等价。
-    entries.push({ display: part, key: foldCase(normalized) });
+    // 去重键对已清理文本做规范等价无大小写归一化；不改写展示原文，也不把不同的内部标点（如「、」与「，」）视为等价。
+    entries.push({ display: part, key: thanksDedupKey(normalized) });
   }
   return entries;
 }
@@ -348,7 +361,7 @@ export function mergeThanksEntries(staticThanks: string | null, liveContributors
     merged.push(display);
   };
   for (const entry of baseline) append(entry.display, entry.key);
-  for (const cleaned of liveEntries) append(cleaned, foldCase(cleaned));
+  for (const cleaned of liveEntries) append(cleaned, thanksDedupKey(cleaned));
   return merged;
 }
 
