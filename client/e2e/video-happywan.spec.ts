@@ -1,7 +1,16 @@
 // 受控网关替身下的 HappyWan 视频工作台端到端验收（#287 AC4）：
 // 覆盖模型选择器「图片 / 视频」分区、默认安全参数、切模型/模式冲突确认弹窗、
 // 二次确认份数与时长高亮、异步生成到静态封面展示与预览弹层播放，以及无封面降级占位。
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
+
+/** 打开任务节点的模型选择浮层并点选指定候选。 */
+async function pickModel(task: Locator, modelId: string): Promise<void> {
+  await task.getByLabel("模型", { exact: true }).click();
+  await task
+    .getByRole("listbox", { name: "可用模型" })
+    .locator(`[role="option"][data-model-id="${modelId}"]`)
+    .click();
+}
 
 test("HappyWan 端到端工作台：分区选择、冲突确认、默认安全参数、高亮确认、异步生成、静态封面与无封面降级播放", async ({ page }) => {
   const errors: string[] = [];
@@ -16,20 +25,25 @@ test("HappyWan 端到端工作台：分区选择、冲突确认、默认安全�
   await task.locator(".node-title").click();
 
   // 1. 模型选择器按「图片 / 视频」分区，只露出一个 HappyWan（happywan-prime 不在下拉并列）
-  const modelSelect = task.getByLabel("模型", { exact: true });
-  await expect(modelSelect).toBeVisible();
-  const groupLabels = await modelSelect.locator("optgroup").evaluateAll((els) => els.map((e) => e.getAttribute("label")));
-  expect(groupLabels.some((l) => l?.startsWith("图片"))).toBe(true);
+  const modelPicker = task.getByLabel("模型", { exact: true });
+  await expect(modelPicker).toBeVisible();
+  await modelPicker.click();
+  const modelList = task.getByRole("listbox", { name: "可用模型" });
+  await expect(modelList).toBeVisible();
+  const groupLabels = await modelList.locator(".model-picker-group-label").allTextContents();
+  expect(groupLabels.some((l) => l.startsWith("图片"))).toBe(true);
   expect(groupLabels).toContain("视频");
   expect(groupLabels).not.toContain("视频 · 经济");
   expect(groupLabels).not.toContain("视频 · 旗舰");
-  await expect(modelSelect.locator('optgroup[label="视频"] option[value="lzxsvn/happywan"]')).toHaveCount(1);
-  await expect(modelSelect.locator('option[value="lzxsvn/happywan-prime"]')).toHaveCount(0);
+  await expect(modelList.locator('[role="option"][data-model-id="lzxsvn/happywan"]')).toHaveCount(1);
+  await expect(modelList.locator('[role="option"][data-model-id="lzxsvn/happywan-prime"]')).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(modelList).toHaveCount(0);
 
   // 2. 已有图片参考连线时切到 HappyWan（关键帧模式）弹出冲突确认弹窗：先取消保持原状，再确认原子断开并切换
   const refEdge = page.locator('[aria-label="Edge from r1 to t1"]');
   await expect(refEdge).toHaveCount(1);
-  await modelSelect.selectOption("lzxsvn/happywan");
+  await pickModel(task, "lzxsvn/happywan");
   await expect
     .poll(() =>
       page.evaluate(
@@ -42,11 +56,11 @@ test("HappyWan 端到端工作台：分区选择、冲突确认、默认安全�
   );
   expect(firstAsk.message).toContain("需要断开 1 条不兼容图片连线（图1）");
   expect(firstAsk.okLabel).toBe("断开并切换");
-  await expect(modelSelect).toHaveValue("lzxsvn/doubao-seedream-5-5-261028");
+  await expect(modelPicker).toHaveAttribute("title", /Seedream 5\.5/);
   await expect(refEdge).toHaveCount(1);
 
-  await modelSelect.selectOption("lzxsvn/happywan");
-  await expect(modelSelect).toHaveValue("lzxsvn/happywan");
+  await pickModel(task, "lzxsvn/happywan");
+  await expect(modelPicker).toHaveAttribute("title", /HappyWan/);
   await expect(refEdge).toHaveCount(0);
 
   // 3. 验证 HappyWan 默认安全参数（默认标准速度、720P、5 秒、自动宽高比、首尾帧端口、隐藏未支持的音频开关）
@@ -107,7 +121,7 @@ test("HappyWan 端到端工作台：分区选择、冲突确认、默认安全�
   await task.locator(".node-title").click();
   await speedGroup.getByRole("button", { name: "极速" }).click();
   await expect(speedGroup.getByRole("button", { name: "极速" })).toHaveAttribute("aria-pressed", "true");
-  await expect(modelSelect).toHaveValue("lzxsvn/happywan");
+  await expect(modelPicker).toHaveAttribute("title", /HappyWan/);
   await task.getByRole("button", { name: "10s", exact: true }).click();
   await task.getByRole("button", { name: "运行 ≈ ¥9.00", exact: true }).click();
   await expect(runDialog).toContainText("HappyWan Prime");
