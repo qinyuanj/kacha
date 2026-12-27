@@ -21,7 +21,7 @@ import { useShell } from "./ui/shell";
 import { useUpdate } from "./ui/useUpdate";
 import { useUpdateAutoInstall } from "./ui/useUpdateAutoInstall";
 import { updateStatusView } from "./ui/updateView";
-import { modalOpenOf, uiStateOf, uiStateText } from "./ui/appHelpers";
+import { modalOpenOf, persistUiState } from "./ui/appHelpers";
 import { AppOverlays } from "./ui/appDialogs";
 import { createDataRootActions } from "./ui/dataRootMove";
 import { AppShell } from "./ui/appShell";
@@ -380,11 +380,18 @@ export function App({ version }: AppProps) {
 
   // 从已解析的 ui-state 读取未知顶层字段；实际写回时把它们和本次收藏一起保留。
   const preservedUi = state.metadataReady ? store.initialUi.current?.extra : undefined;
-  const writeUi = useCallback(() => {
-    const uiState = uiStateOf(boards.snapshot(), state.lastSeenVersion, state.favoriteModels, preservedUi);
-    const text = uiStateText(uiState);
-    return port.meta.writeUiState(text);
-  }, [boards, state.lastSeenVersion, state.favoriteModels, preservedUi, port]);
+  const uiReadFailedRef = store.uiReadFailedRef;
+  const writeUi = useCallback(
+    () => persistUiState(
+      (text) => port.meta.writeUiState(text),
+      boards.snapshot(),
+      state.lastSeenVersion,
+      state.favoriteModels,
+      preservedUi,
+      uiReadFailedRef.current,
+    ),
+    [boards, state.lastSeenVersion, state.favoriteModels, preservedUi, port, uiReadFailedRef],
+  );
   const persistUi = useUiStateWriter(writeUi);
 
   const updateDeps = useMemo<UpdatePreparationPorts>(

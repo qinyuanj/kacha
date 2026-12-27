@@ -313,7 +313,7 @@ interface TriggerProps {
   label: string;
   currentAvailable: boolean;
   disabled: boolean;
-  listboxId: string;
+  listboxId: string | undefined;
   onOpen: () => void;
   onClose: () => void;
 }
@@ -327,7 +327,7 @@ function ModelPickerTrigger({ triggerRef, open, label, currentAvailable, disable
       aria-label="模型"
       aria-haspopup="listbox"
       aria-expanded={open}
-      aria-controls={open ? listboxId : undefined}
+      aria-controls={open && listboxId ? listboxId : undefined}
       title={label}
       disabled={disabled}
       onClick={open ? onClose : onOpen}
@@ -342,7 +342,7 @@ function ModelPickerTrigger({ triggerRef, open, label, currentAvailable, disable
 interface SearchProps {
   searchRef: RefObject<HTMLInputElement | null>;
   query: string;
-  listboxId: string;
+  listboxId: string | undefined;
   activeOptionId: string | undefined;
   onChange: (value: string) => void;
   onKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
@@ -359,9 +359,9 @@ function ModelPickerSearch({ searchRef, query, listboxId, activeOptionId, onChan
         role="combobox"
         aria-label="搜索模型"
         aria-autocomplete="list"
-        aria-expanded="true"
+        aria-expanded={listboxId ? "true" : "false"}
         aria-controls={listboxId}
-        aria-activedescendant={activeOptionId}
+        aria-activedescendant={listboxId ? activeOptionId : undefined}
         autoComplete="off"
         spellCheck={false}
         placeholder="搜索模型名称、ID 或来源…"
@@ -482,8 +482,7 @@ function ModelPickerOptionRow({ baseId, choice, optionIndex, isActive, isCurrent
 
 interface ListProps {
   baseId: string;
-  listboxId: string;
-  listRef: RefObject<HTMLDivElement | null>;
+  listboxId: string | undefined;
   ordered: readonly ModelChoice[];
   groups: readonly ChoiceGroup[];
   optionIndex: ReadonlyMap<string, number>;
@@ -501,7 +500,6 @@ interface ListProps {
 function ModelPickerList({
   baseId,
   listboxId,
-  listRef,
   ordered,
   groups,
   optionIndex,
@@ -517,14 +515,16 @@ function ModelPickerList({
 }: ListProps) {
   const optionIds = ordered.map((_, index) => optionIdFor(baseId, index)).filter((id): id is string => Boolean(id));
   return (
-    <div ref={listRef} className="model-picker-list">
-      <div
-        id={listboxId}
-        role="listbox"
-        aria-label="可用模型"
-        aria-owns={optionIds.length > 0 ? optionIds.join(" ") : undefined}
-        className="model-picker-listbox"
-      />
+    <div className="model-picker-list">
+      {listboxId && ordered.length > 0 && (
+        <div
+          id={listboxId}
+          role="listbox"
+          aria-label="可用模型"
+          aria-owns={optionIds.join(" ")}
+          className="model-picker-listbox"
+        />
+      )}
       {ordered.length === 0 ? (
         <div className="model-picker-empty" role="status">{emptyText}</div>
       ) : groups.flatMap((group, groupIndex) => [
@@ -562,7 +562,7 @@ function ModelPickerList({
 
 interface PopoverProps extends Omit<ListProps, "baseId" | "listboxId" | "emptyText"> {
   baseId: string;
-  listboxId: string;
+  listboxId: string | undefined;
   searchRef: RefObject<HTMLInputElement | null>;
   query: string;
   scope: ModelScope;
@@ -601,7 +601,6 @@ function ModelPickerPopover(props: PopoverProps) {
       <ModelPickerList
         baseId={props.baseId}
         listboxId={props.listboxId}
-        listRef={props.listRef}
         ordered={props.ordered}
         groups={props.groups}
         optionIndex={props.optionIndex}
@@ -647,6 +646,9 @@ function toggleFavoriteWithFocus(
     const index = ordered.findIndex((choice) => choice.favoriteId === favoriteId);
     const neighbor = ordered[index + 1] ?? ordered[index - 1];
     pendingFavoriteFocusRef.current = neighbor ? neighbor.favoriteId : null;
+  } else {
+    // 取消/添加置顶会让行跨分组迁移；重排后把焦点目标滚回可视区，而不是只滚动活动项。
+    pendingFavoriteFocusRef.current = favoriteId;
   }
   onToggleFavorite?.(favoriteId);
 }
@@ -692,7 +694,13 @@ function useRestoreFavoriteFocus(
       searchRef.current?.focus();
       return;
     }
-    favoriteRefs.current.get(target)?.focus();
+    const element = favoriteRefs.current.get(target);
+    if (!element) {
+      searchRef.current?.focus();
+      return;
+    }
+    element.focus();
+    element.scrollIntoView?.({ block: "nearest" });
   }, [open, ordered, favorites, pendingFavoriteFocusRef, favoriteRefs, searchRef]);
 }
 
@@ -717,13 +725,11 @@ export function ModelPicker({
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
   const composingRef = useRef(false);
   const optionRefs = useRef(new Map<string, HTMLDivElement>());
   const favoriteRefs = useRef(new Map<string, HTMLButtonElement>());
   const pendingFavoriteFocusRef = useRef<string | null | undefined>(undefined);
   const baseId = useId();
-  const listboxId = `${baseId}-listbox`;
   const controls: PickerControls = { setOpen, setQuery, setScope, setCategory, setActiveId };
 
   const choices = useMemo(
@@ -738,10 +744,12 @@ export function ModelPicker({
   );
   const groups = useMemo(() => groupsOf(ordered, favoriteSet), [ordered, favoriteSet]);
   const optionIndex = useMemo(() => new Map(ordered.map((choice, index) => [choice.favoriteId, index])), [ordered]);
+  // 无候选时不渲染空 listbox：组合框收起语义，等候选恢复后重新关联列表与活动项。
+  const listboxId = ordered.length > 0 ? `${baseId}-listbox` : undefined;
   const foundActive = foundActiveIndex(ordered, activeId);
   const effectiveActive = effectiveActiveIndex(foundActive, ordered.length);
   const activeChoice = activeChoiceAt(ordered, effectiveActive);
-  const activeOptionId = optionIdFor(baseId, effectiveActive);
+  const activeOptionId = listboxId ? optionIdFor(baseId, effectiveActive) : undefined;
 
   useFocusSearch(open, searchRef);
   useCloseWhenDisabled(disabled, open, setOpen);
@@ -783,7 +791,6 @@ export function ModelPicker({
         <ModelPickerPopover
           baseId={baseId}
           listboxId={listboxId}
-          listRef={listRef}
           ordered={ordered}
           groups={groups}
           optionIndex={optionIndex}

@@ -156,3 +156,28 @@ test("模型选择浮层的活动行在限高滚动列表内始终可见", async
   await expect.poll(visibleInList).toBe(true);
   await page.keyboard.press("Escape");
 });
+
+test("键盘取消收藏置顶后焦点星标在限高滚动列表内保持可见", async ({ page }) => {
+  await page.goto("/e2e/video-happywan.html?favorite=happywan");
+  await expect(page.locator(".app")).toBeVisible();
+  await page.addStyleTag({ content: ".model-picker-list { max-height: 140px; }" });
+  const task = page.locator('.react-flow__node[data-id="t1"]');
+  await expect(task).toBeVisible();
+  await task.locator(".node-title").click();
+  await task.getByLabel("模型", { exact: true }).click();
+  const list = task.locator(".model-picker-list");
+  const star = task.locator('.model-picker-row[data-model-id="lzxsvn/happywan"] .model-picker-favorite');
+  await expect(star).toHaveAttribute("aria-label", "取消收藏 HappyWan（lzxsvn）");
+  await star.focus();
+  await page.keyboard.press("Enter");
+  await expect(star).toHaveAttribute("aria-label", "收藏 HappyWan（lzxsvn）");
+  await expect(task.locator('[role="option"]').last()).toHaveAttribute("data-model-id", "lzxsvn/happywan");
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("aria-label"))).toBe("收藏 HappyWan（lzxsvn）");
+  const visibleInList = async () => {
+    const listBox = await list.boundingBox();
+    const starBox = await star.boundingBox();
+    return Boolean(listBox && starBox && starBox.y >= listBox.y - 1 && starBox.y + starBox.height <= listBox.y + listBox.height + 1);
+  };
+  await expect.poll(visibleInList).toBe(true);
+  await page.keyboard.press("Escape");
+});

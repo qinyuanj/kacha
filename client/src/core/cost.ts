@@ -86,19 +86,20 @@ export function modelPricingLines(model: ModelCapability): string[] {
  * 无人民币按张/按秒预估时如实说明；美元 token 模型不生成任何人民币数字。
  */
 export function modelPriceSummary(model: ModelCapability): string {
+  const noEstimate = "暂无人民币预估";
   const pricing = model.pricing;
-  if (!pricing) return isGptImageShape(model) ? "按美元 token 计费 · 无人民币预估" : "暂无人民币预估";
+  if (!pricing) return isGptImageShape(model) ? "按美元 token 计费 · 无人民币预估" : noEstimate;
   if (pricing.kind === "video") {
     const order = model.video?.resolutions ?? (Object.keys(pricing.per_second) as VideoResolution[]);
     const rates = order.flatMap((resolution) => {
       const rate = pricing.per_second[resolution];
       return typeof rate === "number" ? [rate] : [];
     });
-    if (rates.length === 0) return "暂无人民币预估";
+    if (rates.length === 0) return noEstimate;
     return `参考价 ${formatCnyRange(Math.min(...rates), Math.max(...rates), false)}/秒`;
   }
   const rates = pricing.output_tiers.map((tier) => tier.per_image);
-  if (rates.length === 0) return "暂无人民币预估";
+  if (rates.length === 0) return noEstimate;
   return `参考价 ${formatCnyRange(Math.min(...rates), Math.max(...rates), false)}/张`;
 }
 

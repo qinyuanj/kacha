@@ -3,7 +3,7 @@
 // 候选排序、搜索/筛选与偏好持久化的纯逻辑由 core/modelPicker.test.ts 与 core/modelFavorites.test.ts 证明。
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { newBoard, type Board } from "../core/board";
 import { BUILTIN_TABLE } from "../core/capabilities";
 import { toggleFavoriteModel } from "../core/modelFavorites";
@@ -52,23 +52,14 @@ const TWO_SOURCES: readonly SourceState[] = [
 
 let container: HTMLDivElement;
 let root: Root;
-let scrollCalls: { el: HTMLElement; args: unknown[] }[] = [];
-const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
 beforeEach(() => {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
-  scrollCalls = [];
-  HTMLElement.prototype.scrollIntoView = function (this: HTMLElement, ...args: unknown[]) {
-    scrollCalls.push({ el: this, args });
-  } as typeof HTMLElement.prototype.scrollIntoView;
 });
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
-});
-afterAll(() => {
-  HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
 });
 
 function boardWith(model: string): Board {
@@ -285,9 +276,18 @@ describe("任务节点模型选择浮层（#345）", () => {
     await typeSearch("not-a-real-model");
     expect(optionIds()).toEqual([]);
     expect(status()?.textContent).toContain("没有匹配");
-    expect(listbox()?.contains(status()!)).toBe(false);
+    expect(listbox()).toBeNull();
+    expect(input.getAttribute("aria-expanded")).toBe("false");
+    expect(input.hasAttribute("aria-controls")).toBe(false);
+    expect(input.hasAttribute("aria-activedescendant")).toBe(false);
 
     await typeSearch("");
+    expect(listbox()).not.toBeNull();
+    expect(input.getAttribute("aria-expanded")).toBe("true");
+    expect(input.getAttribute("aria-controls")).toBe(listbox()?.id);
+    expect(input.getAttribute("aria-activedescendant")).toBe(
+      container.querySelector<HTMLElement>('.model-picker-row.is-active [role="option"]')?.id,
+    );
     await act(async () => chip("openai").click());
     expect(optionIds()).toEqual([`openai/${GPT}`, `openai/${FLASH}`]);
     expect(chip("openai").getAttribute("aria-pressed")).toBe("true");
@@ -308,21 +308,14 @@ describe("任务节点模型选择浮层（#345）", () => {
     expect(trigger().getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("listbox 仅通过 aria-owns 关联 option；收藏按钮与空态在语义树外，活动项变化会滚入可视区", async () => {
+  it("listbox 仅通过 aria-owns 关联 option；收藏按钮与空态在语义树外", async () => {
     const { switchModel } = await mountTask();
-    const input = await openWithClick();
+    await openWithClick();
     const box = listbox()!;
     const options = [...container.querySelectorAll<HTMLElement>('[role="option"]')];
     expect(box.querySelector('button, [role="option"], [role="status"]')).toBeNull();
     expect(box.getAttribute("aria-owns")).toBe(options.map((node) => node.id).join(" "));
     expect(container.querySelectorAll(".model-picker-row .model-picker-favorite")).toHaveLength(options.length);
-    expect(scrollCalls.at(-1)?.el).toBe(option(`lzxsvn/${FLASH}`));
-    expect(scrollCalls.at(-1)?.args).toEqual([{ block: "nearest" }]);
-
-    scrollCalls = [];
-    await press(input, "ArrowDown");
-    expect(scrollCalls.at(-1)?.el).toBe(option(`openai/${FLASH}`));
-    expect(scrollCalls.at(-1)?.args).toEqual([{ block: "nearest" }]);
     expect(switchModel).not.toHaveBeenCalled();
   });
 
@@ -331,7 +324,7 @@ describe("任务节点模型选择浮层（#345）", () => {
     await openWithClick();
     expect(optionIds()).toEqual([]);
     expect(status()?.textContent).toBe("当前没有可用的来源模型");
-    expect(listbox()?.contains(status()!)).toBe(false);
+    expect(listbox()).toBeNull();
     expect(trigger().classList.contains("is-unavailable")).toBe(true);
     expect(trigger().textContent).toContain("来源不可用");
     expect(switchModel).not.toHaveBeenCalled();
@@ -356,6 +349,7 @@ describe("任务节点模型选择浮层（#345）", () => {
     await act(async () => chip("收藏").click());
     expect(optionIds()).toEqual([]);
     expect(status()?.textContent).toContain("没有可用的已收藏模型");
+    expect(listbox()).toBeNull();
     expect(switchModel).not.toHaveBeenCalled();
     expect(apply).not.toHaveBeenCalled();
 
@@ -417,25 +411,15 @@ describe("任务节点模型选择浮层（#345）", () => {
     expect(onPick).not.toHaveBeenCalled();
   });
 
-  it("选中的是已折叠极速变体时展示标准版为当前项，点击当前项不降级改选", async () => {
-    const onPick = vi.fn();
-    await act(async () => root.render(createElement(ModelPicker, {
-      table: BUILTIN_TABLE,
-      availableModels: [],
-      availableSourceModels: availableSourceModels(BUILTIN_TABLE, TWO_SOURCES),
-      selectedId: `lzxsvn/${HAPPYWAN}`,
-      label: "HappyWan Prime · lzxsvn",
-      currentAvailable: true,
-      disabled: false,
-      onPick,
-    })));
+  it("实际选中极速变体的任务节点打开选择器时展示标准版为当前项，点击当前项不降级改选", async () => {
+    const { switchModel } = await mountTask({ model: `lzxsvn/${HAPPYWAN_FAST}` });
     await openWithClick();
     expect(option(`lzxsvn/${HAPPYWAN_FAST}`)).toBeNull();
     const base = option(`lzxsvn/${HAPPYWAN}`)!;
     expect(base.getAttribute("aria-selected")).toBe("true");
     expect(base.textContent).toContain("当前");
     await act(async () => base.click());
-    expect(onPick).not.toHaveBeenCalled();
+    expect(switchModel).not.toHaveBeenCalled();
     expect(search()).toBeNull();
   });
 
@@ -512,6 +496,7 @@ describe("任务节点模型选择浮层（#345）", () => {
     await act(async () => chip("收藏").click());
     expect(optionIds()).toEqual([]);
     expect(status()?.textContent).toContain("没有可用的已收藏模型");
+    expect(listbox()).toBeNull();
     await press(search()!, "Escape");
     expect(first.switchModel).not.toHaveBeenCalled();
     expect(trigger().textContent).toContain(`GPT Image 2.6 Sunburst · openai（未配置密钥）`);
@@ -537,8 +522,6 @@ describe("任务节点模型选择浮层（#345）", () => {
       `openai/${FLASH}`,
       `lzxsvn/${HAPPYWAN}`,
     ]);
-    expect(optionIds()).toHaveLength(6);
-    expect(new Set(optionIds()).size).toBe(6);
     const byokStar = container.querySelector<HTMLButtonElement>(`button[aria-label="取消收藏 GPT Image 2.6 Sunburst（openai）"]`)!;
     expect(byokStar.getAttribute("aria-pressed")).toBe("true");
     expect(byokStar.closest(".model-picker-row")?.querySelector('[role="option"]')?.getAttribute("aria-selected")).toBe("false");
@@ -561,7 +544,6 @@ describe("任务节点模型选择浮层（#345）", () => {
       `openai/${FLASH}`,
       `lzxsvn/${HAPPYWAN}`,
     ]);
-    expect(new Set(optionIds()).size).toBe(6);
     expect([...container.querySelectorAll('[role="option"][aria-selected="true"]')].map((node) => (node as HTMLElement).dataset.modelId)).toEqual([`lzxsvn/${FLASH}`]);
     expect(option(`lzxsvn/${FLASH}`)?.textContent).toContain("当前");
     expect(option(`lzxsvn/${FLASH}`)?.parentElement?.classList.contains("is-selected")).toBe(true);

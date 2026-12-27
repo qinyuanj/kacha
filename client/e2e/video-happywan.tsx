@@ -143,7 +143,13 @@ port.ui.ask = async (message, options) => {
   e2eState.asks.push({ message, title: options?.title, okLabel: options?.okLabel });
   return e2eState.askAnswers.shift() ?? true;
 };
-port.meta.readUiState = async () => JSON.stringify({ open_boards: [boardPath], active_board: boardPath, last_seen_version: "9.9.9" });
+const favoriteModels = new URLSearchParams(window.location.search).get("favorite") === "happywan" ? ["lzxsvn/happywan"] : [];
+port.meta.readUiState = async () => JSON.stringify({
+  open_boards: [boardPath],
+  active_board: boardPath,
+  last_seen_version: "9.9.9",
+  ...(favoriteModels.length > 0 ? { favorite_models: favoriteModels } : {}),
+});
 port.media.thumbUrl = (p) => (p.endsWith(".jpg") || p.endsWith(".png") ? POSTER_DATA_URL : `fake://thumb${p}`);
 port.media.imageUrl = (p) => (p.endsWith(".jpg") || p.endsWith(".png") ? POSTER_DATA_URL : `fake://video${p}`);
 

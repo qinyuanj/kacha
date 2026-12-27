@@ -212,6 +212,28 @@ describe("App 工作台集成", () => {
     expect(relaunched.calls.deleteApiKeyForSource).toEqual([]);
   });
 
+  it("启动读取 ui-state 失败时不写回空偏好；文件缺失（null）仍正常持久化", async () => {
+    const bPath = "/~/画板/读取失败.ugcboard.json";
+    const failed = createFakePort({
+      boards: [{ path: bPath, main: serializeBoard(newBoard("读取失败")), version: "v1" }],
+    });
+    failed.meta.readUiState = async () => { throw new Error("I/O error"); };
+    failed.board.list = async () => listing([{ name: "读取失败.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
+    await renderApp(failed);
+    await act(async () => { await Promise.resolve(); });
+    expect(failed.calls.uiStateWrites).toEqual([]);
+
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    const missing = createFakePort({
+      boards: [{ path: bPath, main: serializeBoard(newBoard("读取失败")), version: "v1" }],
+    });
+    missing.meta.readUiState = async () => null;
+    missing.board.list = async () => listing([{ name: "读取失败.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
+    await renderApp(missing);
+    await vi.waitFor(() => expect(missing.calls.uiStateWrites.length).toBeGreaterThan(0));
+  });
+
   it("冷启动自动续查未完成异步视频任务（不重复 POST）并打通工作台视频结果生成变体入口", async () => {
     const userRoot = "/~";
     const bPath = "/~/画板/视频续查.ugcboard.json";

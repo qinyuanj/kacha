@@ -1,29 +1,20 @@
 // 模型选择浮层的纯逻辑：候选资格沿用 availableSourceModels，分类顺序沿用能力表，
 // 搜索/来源/分类/收藏过滤与收藏置顶都在这里完成；React 层只接 DOM、焦点与键盘。
 import {
-  MEDIA_TYPE_LABELS,
+  MODEL_CATEGORY_LABELS,
+  modelCategoryOf,
   modelReferenceLimit,
   modelsByMediaAndTier,
-  TIER_LABELS,
   type CapabilityTable,
-  type MediaType,
+  type ModelCategory,
   type ModelCapability,
-  type Tier,
 } from "./capabilities";
 import { modelPriceSummary } from "./cost";
 import { canonicalSourceModel, DEFAULT_SOURCE_PREFIX } from "./modelSources";
 import type { AvailableSourceModel } from "./settings";
 
-export type ModelCategory = "image_flagship" | "image_economy" | "video";
 export type ModelCategoryFilter = "all" | ModelCategory;
 export type ModelScope = { kind: "all" } | { kind: "favorites" } | { kind: "source"; prefix: string };
-
-/** 分类文案直接来自能力表的媒体类型与档位定义，筛选器与候选行共用同一份事实。 */
-export const MODEL_CATEGORY_LABELS: Readonly<Record<ModelCategory, string>> = {
-  image_flagship: `${MEDIA_TYPE_LABELS.image} · ${TIER_LABELS.flagship}`,
-  image_economy: `${MEDIA_TYPE_LABELS.image} · ${TIER_LABELS.economy}`,
-  video: MEDIA_TYPE_LABELS.video,
-};
 
 export const MODEL_CATEGORY_FILTERS: readonly { value: ModelCategoryFilter; label: string }[] = [
   { value: "all", label: "全部分类" },
@@ -52,11 +43,6 @@ export interface ModelFilter {
   scope: ModelScope;
   category: ModelCategoryFilter;
   favorites: readonly string[];
-}
-
-function categoryOf(mediaType: MediaType, tier: Tier | null): ModelCategory {
-  if (mediaType === "video") return "video";
-  return tier === "flagship" ? "image_flagship" : "image_economy";
 }
 
 function makeChoice(
@@ -114,7 +100,7 @@ function sourceModelChoices(groups: readonly ModelGroup[], sourceModels: readonl
   const visible = sourceModels.filter((entry) => keepSourceEntry(sourceModels, entry));
   const out: ModelChoice[] = [];
   for (const group of groups) {
-    const category = categoryOf(group.mediaType, group.tier);
+    const category = modelCategoryOf(group.mediaType, group.tier);
     for (const model of group.models) {
       for (const entry of visible) {
         if (entry.model.model_id !== model.model_id) continue;
@@ -133,7 +119,7 @@ function legacyModelChoices(groups: readonly ModelGroup[], legacyAvailable: read
   const availableIds = new Set(legacyAvailable.map((model) => model.model_id));
   const out: ModelChoice[] = [];
   for (const group of groups) {
-    const category = categoryOf(group.mediaType, group.tier);
+    const category = modelCategoryOf(group.mediaType, group.tier);
     for (const model of group.models) {
       if (!keepLegacyModel(model, availableIds)) continue;
       out.push(makeChoice(model.model_id, DEFAULT_SOURCE_PREFIX, model, category));

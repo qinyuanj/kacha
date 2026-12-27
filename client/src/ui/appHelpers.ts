@@ -66,6 +66,19 @@ export function uiStateOf(
   return state;
 }
 export const uiStateText = (state: UiState) => serializeUiState(state);
+
+/** 写回本机界面偏好；启动读取失败时内存里是回退值，绝不拿它覆盖磁盘上的收藏与未知字段。 */
+export function persistUiState(
+  write: (text: string) => Promise<void>,
+  snapshot: SessionSnapshot,
+  lastSeenVersion: string | undefined,
+  favoriteModels: readonly string[],
+  extra: UiState["extra"],
+  uiReadFailed: boolean,
+): Promise<void> {
+  if (uiReadFailed) return Promise.resolve();
+  return write(uiStateText(uiStateOf(snapshot, lastSeenVersion, favoriteModels, extra)));
+}
 export const usageNoticeVisible = (level: SizeTier | null, dismissed: SizeTier | null): boolean =>
   !!level && !(dismissed === "alert" || dismissed === level);
 

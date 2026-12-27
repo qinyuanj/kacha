@@ -161,12 +161,21 @@ describe("即时搜索、来源/分类筛选与收藏置顶", () => {
     expect(picks("not-a-model", "all")).toEqual([]);
   });
 
-  it("大小写折叠不受运行环境 locale 影响，沿用稳定的小写规则匹配大写查询", () => {
+  it("大小写折叠不受运行环境 locale 影响，在模拟生效期间构建索引并匹配大写查询", () => {
     const localeSpy = vi.spyOn(String.prototype, "toLocaleLowerCase").mockImplementation(function (this: string) {
       return this.replace(/I/g, "ı").toLowerCase();
     });
     try {
-      expect(picks("GPT-IMAGE-2.6-SUNBURST", "all")).toEqual([`lzxsvn/${GPT}`, `openai/${GPT}`]);
+      // 索引与查询都在同一 locale 模拟下执行：显示名含大写 I，查询覆盖显示名（空格）与完整大写模型 ID（连字符）。
+      const localeItems = choices(BUILTIN_TABLE, [state(TEAM, [GPT])]);
+      const query = (text: string) => filterModelChoices(localeItems, {
+        query: text,
+        scope: { kind: "all" },
+        category: "all",
+        favorites: [],
+      }).map((item) => item.id);
+      expect(query("GPT IMAGE")).toEqual([`lzxsvn/${GPT}`]);
+      expect(query("GPT-IMAGE-2.6-SUNBURST")).toEqual([`lzxsvn/${GPT}`]);
     } finally {
       localeSpy.mockRestore();
     }
