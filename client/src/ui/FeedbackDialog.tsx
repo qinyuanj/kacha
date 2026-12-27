@@ -234,7 +234,7 @@ function redactNonUrlText(segment: string): string {
   return segment
     .replace(/(^|[^A-Za-z])([A-Za-z]:[\\/][^\s，。；,;]+)/g, '$1<本地路径>')
     .replace(/\\\\[^\s，。；,;]+/g, '<本地路径>')
-    .replace(/(?:[A-Za-z]:)?[\\/](?:[^\s:："'<>|*?]+[\\/])+[^\s:："'<>|*?]*/g, '<本地路径>')
+    .replace(/(^|[\s(（])\/(?:Users|home|tmp|var|mnt)\/[^\s，。；,;]+/g, '$1<本地路径>')
     .replace(/\{\{SECRET_[A-Za-z0-9_]+\}\}/gi, HIDDEN_MARK)
     .replace(/(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})/g, HIDDEN_MARK)
     .replace(/\b[0-9a-f]{40}\b/gi, HIDDEN_MARK)

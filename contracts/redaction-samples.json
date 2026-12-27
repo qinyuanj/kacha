@@ -72,6 +72,34 @@
       "go": "生成失败，请重试。"
     },
     {
+      "name": "无协议头仓库引用（对照）",
+      "text": "参考yetone/magpie/internal/gui/assets/app.js",
+      "hidden": [],
+      "ts": "参考yetone/magpie/internal/gui/assets/app.js",
+      "go": "参考yetone/magpie/internal/gui/assets/app.js"
+    },
+    {
+      "name": "无协议头域名路径（对照）",
+      "text": "github.com/yetone/magpie/blob/main/internal/gui/assets/app.js",
+      "hidden": [],
+      "ts": "github.com/yetone/magpie/blob/main/internal/gui/assets/app.js",
+      "go": "github.com/yetone/magpie/blob/main/internal/gui/assets/app.js"
+    },
+    {
+      "name": "无协议头相对模块路径（对照）",
+      "text": "client/src/ui/nodes.tsx",
+      "hidden": [],
+      "ts": "client/src/ui/nodes.tsx",
+      "go": "client/src/ui/nodes.tsx"
+    },
+    {
+      "name": "无协议头模型与组织仓库标识（对照）",
+      "text": "模型 kimi/kimi-k3.1-pro 与来源 lzxsvn/kimi/kimi-k3.1-pro，仓库 yetone/magpie",
+      "hidden": [],
+      "ts": "模型 kimi/kimi-k3.1-pro 与来源 lzxsvn/kimi/kimi-k3.1-pro，仓库 yetone/magpie",
+      "go": "模型 kimi/kimi-k3.1-pro 与来源 lzxsvn/kimi/kimi-k3.1-pro，仓库 yetone/magpie"
+    },
+    {
       "name": "HTTPS 链接带查询参数（对照）",
       "text": "参考 https://example.com/models/foo?capability=image-generation 的说明",
       "hidden": [],
@@ -163,6 +191,17 @@
       ],
       "ts": "本地 <本地路径> 与 <本地路径> 及 https://example.com/D:/ok 对照",
       "go": "本地 [REDACTED] 与 [REDACTED] 及 https://example.com/D:/ok 对照"
+    },
+    {
+      "name": "无协议头引用旁的本地路径与凭据仍隐藏",
+      "text": "参考 yetone/magpie/internal/gui/assets/app.js，本机 C:\\Users\\me\\board.md 与 /home/me/board.kacha，token=LocalSecret88",
+      "hidden": [
+        "C:\\Users\\me",
+        "/home/me/board.kacha",
+        "LocalSecret88"
+      ],
+      "ts": "参考 yetone/magpie/internal/gui/assets/app.js，本机 <本地路径> 与 <本地路径>，<已隐藏>",
+      "go": "参考 yetone/magpie/internal/gui/assets/app.js，本机 [REDACTED] 与 [REDACTED]，token=[REDACTED]"
     },
     {
       "name": "URL api-key 与 gatewaykey 变体参数隐藏",
@@ -788,6 +827,11 @@
       "name": "前端 NBSP Bearer 标记二次脱敏保持",
       "ts_redacted": "Bearer <已隐藏>",
       "go": "Bearer <已隐藏>"
+    },
+    {
+      "name": "无协议头引用与客户端标记二次兜底保持",
+      "ts_redacted": "参考 yetone/magpie/internal/gui/assets/app.js，本机 <本地路径> 与 <本地路径>，<已隐藏>",
+      "go": "参考 yetone/magpie/internal/gui/assets/app.js，本机 <本地路径> 与 <本地路径>，<已隐藏>"
     }
   ]
 }
