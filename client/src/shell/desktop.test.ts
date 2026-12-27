@@ -10,7 +10,7 @@ import { createDesktopPort } from "./desktop";
 import { mygoBridge } from "./desktopBridge";
 import { clipboardContentOf, extensionOf } from "./desktopClipboard";
 import { servedFileUrl, updateSnapshotOf } from "./desktopStores";
-import { PortError, portFailureOf } from "./port";
+import { PortError, portFailureOf, type FeedbackAuthStart, type FeedbackAuthStatus } from "./port";
 import { createFakePort } from "./testing/fakePort";
 import { makeBridge, TEST_INFO as INFO } from "./testing/portContracts";
 
@@ -54,6 +54,76 @@ describe("port / bridge / boot", () => {
     expect(names).not.toContain("Gateway.ReadApiKey");
     runtime.call.mockRejectedValueOnce(new Error("ignore"));
     b.diagnostics.log("system", {});
+  });
+
+  it("mygoBridge 经底层 Feedback.Contributors RPC 回执把实时贡献者按原序交给端口调用者", async () => {
+    const contributorsRoute = "Feedback.Contributors";
+    const transportReceipt = ["回执画师甲", "回执画师乙"];
+    runtime.call.mockImplementation((method: string) => {
+      if (method === "Shell.Info") return Promise.resolve(INFO);
+      if (method === contributorsRoute) return Promise.resolve(transportReceipt);
+      return Promise.reject(new Error(`unexpected rpc: ${method}`));
+    });
+    const { port } = await createDesktopPort(mygoBridge());
+    // 期望数组与交给底层 transport 的可变数组独立，防止原地改写回执绕过断言。
+    await expect(port.feedback.contributors()).resolves.toEqual(["回执画师甲", "回执画师乙"]);
+    expect(runtime.call.mock.calls.filter(([method]) => method === contributorsRoute)).toEqual([[contributorsRoute]]);
+  });
+
+  it("feedback 授权状态与开始回执按真实边界完整透传", async () => {
+    const bridge = makeBridge();
+    // 夹具对照 desktop/internal/feedbackservice 与 feedbackauth 的真实可发生回执：已授权且非 pending 才带用户身份，开始成功才带授权地址。
+    const statusCases: Array<{ label: string; input: FeedbackAuthStatus; expected: FeedbackAuthStatus }> = [
+      {
+        label: "已授权带身份",
+        input: { authorized: true, pending: false, message: "已完成授权", user_id: 42, user_name: "测试画师" },
+        expected: { authorized: true, pending: false, message: "已完成授权", user_id: 42, user_name: "测试画师" },
+      },
+      {
+        label: "授权等待中",
+        input: { authorized: false, pending: true, message: "等待浏览器完成授权" },
+        expected: { authorized: false, pending: true, message: "等待浏览器完成授权" },
+      },
+      {
+        label: "未授权失败回执",
+        input: { authorized: false, pending: false, message: "授权失败，请重试" },
+        expected: { authorized: false, pending: false, message: "授权失败，请重试" },
+      },
+    ];
+    const startCases: Array<{ label: string; input: FeedbackAuthStart; expected: FeedbackAuthStart }> = [
+      {
+        label: "授权开始成功带测试地址",
+        input: { ok: true, url: "https://auth.example.invalid/start?state=case-1", message: "正在打开授权页" },
+        expected: { ok: true, url: "https://auth.example.invalid/start?state=case-1", message: "正在打开授权页" },
+      },
+      {
+        label: "授权开始失败无地址",
+        input: { ok: false, url: "", message: "回调端口暂时不可用" },
+        expected: { ok: false, url: "", message: "回调端口暂时不可用" },
+      },
+    ];
+    const { port } = await createDesktopPort(bridge);
+
+    for (const c of statusCases) {
+      vi.mocked(bridge.feedback.authStatus).mockResolvedValueOnce({ ...c.input });
+      expect(await port.feedback.authStatus(), c.label).toEqual(c.expected);
+    }
+    expect(bridge.feedback.authStatus).toHaveBeenCalledTimes(statusCases.length);
+
+    for (const c of startCases) {
+      vi.mocked(bridge.feedback.authStart).mockResolvedValueOnce({ ...c.input });
+      expect(await port.feedback.authStart(), c.label).toEqual(c.expected);
+    }
+    expect(bridge.feedback.authStart).toHaveBeenCalledTimes(startCases.length);
+  });
+
+  it("feedback.contributors 在 RPC 返回非法值时静默过滤或回退空数组", async () => {
+    const bridge = makeBridge();
+    const { port } = await createDesktopPort(bridge);
+    vi.mocked(bridge.feedback.contributors).mockResolvedValueOnce(null as unknown as string[]);
+    expect(await port.feedback.contributors()).toEqual([]);
+    vi.mocked(bridge.feedback.contributors).mockResolvedValueOnce(["有效画师", 42, null] as unknown as string[]);
+    expect(await port.feedback.contributors()).toEqual(["有效画师"]);
   });
 
   it("desktopBoot 缺少 MyGo 时拒绝，就绪后缓存端口", async () => {
@@ -252,6 +322,20 @@ describe("内存壳端口替身与 Go 来源设置同形", () => {
     });
     expect(retried.revisions?.["lzxsvn"]).toBe("fake-rev:lzxsvn:1");
     expect(retried.revisions?.["openai"]).toBe(before.openai);
+  });
+});
+
+describe("标准内存壳端口替身反馈授权复位计数", () => {
+  // authReset 待决与失败透传同形契约已由 feedbackPortContract 独占守卫；这里仅验证替身默认兑现与 calls 计数。
+  it("无选项默认兑现并累加 calls.feedbackAuthReset，注入失败时同样记录调用次数", async () => {
+    const defaultPort = createFakePort();
+    await expect(defaultPort.feedback.authReset()).resolves.toBeUndefined();
+    expect(defaultPort.calls.feedbackAuthReset).toBe(1);
+
+    const injected = vi.fn().mockRejectedValueOnce(new Error("boom"));
+    const port = createFakePort({ feedbackAuthReset: injected });
+    await port.feedback.authReset().catch(() => undefined);
+    expect(port.calls.feedbackAuthReset).toBe(1);
   });
 });
 

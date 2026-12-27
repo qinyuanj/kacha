@@ -30,7 +30,7 @@ func TestFeedbackSendAuthRedactionAndDedup(t *testing.T) {
 	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		authHeader = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/api/v1/user" {
+		if r.URL.Path == testUserPath {
 			_, _ = w.Write([]byte(`{"id":7,"login":"artist","full_name":"小画师"}`))
 			return
 		}
@@ -57,7 +57,7 @@ func TestFeedbackSendAuthRedactionAndDedup(t *testing.T) {
 	auth := &stubAuth{}
 	const arbitrarySecret = "arbitrary-byok-feedback-secret-without-sk"
 	svc := New(Config{
-		GiteaBase: gitea.URL, OwnerRepo: "org/repo", Auth: auth,
+		GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, Auth: auth,
 		Secrets: func() []string { return []string{arbitrarySecret} },
 	})
 
@@ -102,7 +102,7 @@ func TestFeedbackSubmitterFallsBackToLoginAndNeverSubmitsWithoutUser(t *testing.
 	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/api/v1/user":
+		case testUserPath:
 			if r.Header.Get("Authorization") != "token tok-user" {
 				w.WriteHeader(http.StatusUnauthorized)
 				_, _ = w.Write([]byte(`{"message":"unauthorized"}`))
@@ -110,7 +110,7 @@ func TestFeedbackSubmitterFallsBackToLoginAndNeverSubmitsWithoutUser(t *testing.
 			}
 			w.WriteHeader(userStatus)
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": 11, "login": "artist", "full_name": fullName})
-		case "/api/v1/repos/org/repo/issues":
+		case testIssuesPath:
 			issuePosts++
 			var payload map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&payload)
@@ -123,7 +123,7 @@ func TestFeedbackSubmitterFallsBackToLoginAndNeverSubmitsWithoutUser(t *testing.
 	}))
 	defer gitea.Close()
 
-	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", Auth: &stubAuth{token: "tok-user"}, HTTPClient: gitea.Client()})
+	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, Auth: &stubAuth{token: "tok-user"}, HTTPClient: gitea.Client()})
 	if out := svc.Send(Spec{Category: "bug", Body: "回退到 login"}); !out.OK {
 		t.Fatalf("Send with empty full_name = %+v", out)
 	}
@@ -132,7 +132,7 @@ func TestFeedbackSubmitterFallsBackToLoginAndNeverSubmitsWithoutUser(t *testing.
 	}
 
 	issuePosts = 0
-	svc2 := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", Auth: &stubAuth{token: "tok-user"}, HTTPClient: gitea.Client()})
+	svc2 := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, Auth: &stubAuth{token: "tok-user"}, HTTPClient: gitea.Client()})
 	userStatus = http.StatusForbidden
 	out := svc2.Send(Spec{Category: "bug", Body: "缺少 read:user 权限"})
 	if out.OK || out.Kind != KindUnauthorized || issuePosts != 0 {
@@ -169,15 +169,15 @@ func TestSendWithExpiredOAuthTokenRefreshesInsteadOfUnauthorized(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": expiredToken, "refresh_token": "rt-1", "expires_in": -3600})
 	})
-	mux.HandleFunc("/api/v1/repos/org/repo/labels", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(testLabelsPath, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`[]`))
 	})
-	mux.HandleFunc("/api/v1/user", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(testUserPath, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":3,"login":"refreshed","full_name":"续期用户"}`))
 	})
-	mux.HandleFunc("/api/v1/repos/org/repo/issues", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(testIssuesPath, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "token "+freshToken {
 			w.WriteHeader(http.StatusUnauthorized)
 			_ = json.NewEncoder(w).Encode(map[string]string{"message": "invalid username, password or token"})
@@ -210,7 +210,7 @@ func TestSendWithExpiredOAuthTokenRefreshesInsteadOfUnauthorized(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 
-	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: "org/repo", Auth: authSvc, HTTPClient: gitea.Client()})
+	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, Auth: authSvc, HTTPClient: gitea.Client()})
 	out := svc.Send(Spec{Category: "bug", Body: "崩溃反馈"})
 	if !out.OK || out.Number != 42 || authedIssues != 1 {
 		t.Fatalf("Send with expired OAuth token = %+v, authedIssues=%d, want success #42 without token error", out, authedIssues)

@@ -94,6 +94,10 @@ func (s *Service) apiURL(path string) string {
 	return strings.TrimRight(s.cfg.GiteaBase, "/") + "/api/v1" + path
 }
 
+func (s *Service) issuesPath() string {
+	return "/repos/" + s.cfg.OwnerRepo + "/issues"
+}
+
 func (s *Service) doJSON(method, path, token string, in any, out any) error {
 	var body io.Reader
 	if in != nil {
@@ -131,12 +135,12 @@ func (s *Service) createIssue(title, body, category, token string) (createdIssue
 		opt["labels"] = ids
 	}
 	var out createdIssue
-	err := s.doJSON(http.MethodPost, fmt.Sprintf("/repos/%s/issues", s.cfg.OwnerRepo), token, opt, &out)
+	err := s.doJSON(http.MethodPost, s.issuesPath(), token, opt, &out)
 	return out, err
 }
 
 func (s *Service) patchIssue(number int, body, token string) error {
-	return s.doJSON(http.MethodPatch, fmt.Sprintf("/repos/%s/issues/%d", s.cfg.OwnerRepo, number), token, map[string]string{"body": body}, nil)
+	return s.doJSON(http.MethodPatch, fmt.Sprintf("%s/%d", s.issuesPath(), number), token, map[string]string{"body": body}, nil)
 }
 
 func (s *Service) labelIDs(category, token string) []int64 {
@@ -188,7 +192,7 @@ func (s *Service) uploadAsset(number int, attachment Attachment, token string) (
 		return "", err
 	}
 
-	address := s.apiURL(fmt.Sprintf("/repos/%s/issues/%d/assets", s.cfg.OwnerRepo, number)) + "?name=" + url.QueryEscape(attachment.Name)
+	address := s.apiURL(fmt.Sprintf("%s/%d/assets", s.issuesPath(), number)) + "?name=" + url.QueryEscape(attachment.Name)
 	req, err := http.NewRequest(http.MethodPost, address, &buf)
 	if err != nil {
 		return "", err

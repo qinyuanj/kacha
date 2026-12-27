@@ -21,7 +21,7 @@ func TestDefaultGiteaClientBypassesProxyForIssueAndAttachments(t *testing.T) {
 	// 独立契约字面量：Gitea API 路径来自服务端接口约定，不从被测代码推导。
 	apiBase := "/api/v1/repos/" + DefaultOwnerRepo
 	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/user" {
+		if r.URL.Path == testUserPath {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"id":5,"login":"lan","full_name":"局域网用户"}`))
 			return

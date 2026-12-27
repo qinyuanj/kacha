@@ -2,7 +2,7 @@ import { createDesktopPort, type DesktopLocalBridge } from "../desktop";
 import { sha256Hex } from "../../core/sha256";
 import { createFakePort } from "./fakePort";
 import { boardStoreContract, downloadToFileContract, fileStoreContract, makeBridge } from "./portContracts";
-import { feedbackPortContract } from "./feedbackContract";
+import { FEEDBACK_CONTRIBUTORS, feedbackPortContract } from "./feedbackContract";
 import type { FeedbackOutcome, FeedbackSpec } from "../port";
 
 const BOARD_PATH = "C:/data/画板/共享.ugcboard.json";
@@ -82,19 +82,44 @@ fileStoreContract("桌面壳", desktopHarness);
 fileStoreContract("内存替身", () => ({ port: createFakePort(), filePath: FILE_PATH, fileDir: FILE_DIR, bytes: BYTES }));
 downloadToFileContract("桌面壳", desktopHarness);
 downloadToFileContract("内存替身", () => ({ port: createFakePort(), targetPath: "C:/data/2026-12-11/20261211T120000Z-abcdef01/result.mp4" }));
-feedbackPortContract("桌面壳", async (outcome: FeedbackOutcome) => {
+feedbackPortContract("桌面壳", async (outcome: FeedbackOutcome, contributors: string[] = [...FEEDBACK_CONTRIBUTORS]) => {
   let sent: FeedbackSpec | undefined;
+  let contributorsFailed = false;
+  let authResetHandler: () => Promise<void> = async () => undefined;
   const { port } = await createDesktopPort(makeBridge({
     feedback: {
       send: async (s) => { sent = s; return outcome; },
       authStatus: async () => ({ authorized: true, pending: false, message: "" }),
       authStart: async () => ({ ok: true, url: "", message: "" }),
-      authReset: async () => undefined,
+      authReset: () => authResetHandler(),
+      contributors: async () => {
+        if (contributorsFailed) throw new Error("offline");
+        return contributors;
+      },
     },
   }));
-  return { port, lastSpec: () => sent };
+  return {
+    port,
+    lastSpec: () => sent,
+    failContributors: () => { contributorsFailed = true; },
+    setAuthReset: (handler) => { authResetHandler = handler; },
+  };
 });
-feedbackPortContract("内存替身", (outcome: FeedbackOutcome) => {
-  const port = createFakePort({ feedbackOutcome: outcome });
-  return { port, lastSpec: () => port.calls.feedback.at(-1) };
+feedbackPortContract("内存替身", (outcome: FeedbackOutcome, contributors: string[] = [...FEEDBACK_CONTRIBUTORS]) => {
+  let contributorsFailed = false;
+  let authResetHandler: () => Promise<void> = async () => undefined;
+  const port = createFakePort({
+    feedbackOutcome: outcome,
+    feedbackAuthReset: () => authResetHandler(),
+    feedbackContributors: async () => {
+      if (contributorsFailed) throw new Error("offline");
+      return contributors;
+    },
+  });
+  return {
+    port,
+    lastSpec: () => port.calls.feedback.at(-1),
+    failContributors: () => { contributorsFailed = true; },
+    setAuthReset: (handler) => { authResetHandler = handler; },
+  };
 });
