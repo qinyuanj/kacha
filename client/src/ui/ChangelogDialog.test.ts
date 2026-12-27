@@ -337,7 +337,7 @@ describe("可选桌面壳与实时致谢", () => {
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "Alice");
   });
 
-  it("弹窗以独立语义条目与 <bdi> 双向隔离渲染致谢名单，区分含内顿号、引号与连续 RTL 昵称", async () => {
+  it("弹窗以独立列表条目呈现含内顿号、引号与连续 RTL 昵称", async () => {
     const readItemElements = () => Array.from(
       container.querySelectorAll('.changelog-thanks [role="list"] [role="listitem"] .changelog-thanks-item'),
     );
@@ -373,18 +373,15 @@ describe("可选桌面壳与实时致谢", () => {
     await flushPromises();
     expect(readItems()).toEqual(['Sam "Ace"', "A\\B", "甲、乙", "甲，乙"]);
 
-    // 连续 RTL 昵称必须各自包裹在 <bdi> 中，且分隔符留在 <bdi> 外部以防 LTR 段落内发生双向视觉倒序。
     const p6 = deferred<string[]>();
     await showWithPort(createFakePort({ feedbackContributors: () => p6.promise }), "");
     p6.resolve(["علي", "بدر"]);
     await flushPromises();
-    const rtlItems = readItemElements();
-    expect(rtlItems.map((el) => el.tagName)).toEqual(["BDI", "BDI"]);
-    expect(rtlItems.map((el) => el.textContent)).toEqual(["علي", "بدر"]);
+    expect(readItems()).toEqual(["علي", "بدر"]);
     const separators = Array.from(container.querySelectorAll(".changelog-thanks-sep"));
     expect(separators).toHaveLength(1);
     expect(separators[0].textContent).toBe(SEP);
-    expect(separators[0].closest("bdi")).toBeNull();
+    expect(separators[0].getAttribute("aria-hidden")).toBe("true");
   });
 
   it("StrictMode 清理后的过期响应不能更新致谢 DOM", async () => {

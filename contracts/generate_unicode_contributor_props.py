@@ -82,6 +82,7 @@ FLAG_EVS_BASE = 1 << 11
 FLAG_VS16 = 1 << 12
 FLAG_KEYCAP_BASE = 1 << 13
 FLAG_EMOJI_TAG_SPEC = 1 << 14
+FLAG_EMOJI_MODIFIER_BASE = 1 << 15
 
 FLAGS: dict[str, int] = {
     "white_space": FLAG_WHITE_SPACE,
@@ -93,11 +94,15 @@ FLAGS: dict[str, int] = {
     "join_causing": FLAG_JOIN_CAUSING,
     "extended_pictographic": FLAG_EXTENDED_PICTOGRAPHIC,
     "emoji_modifier": FLAG_EMOJI_MODIFIER,
+    "emoji_modifier_base": FLAG_EMOJI_MODIFIER_BASE,
     "evs_base": FLAG_EVS_BASE,
     "vs16": FLAG_VS16,
     "keycap_base": FLAG_KEYCAP_BASE,
     "emoji_tag_spec": FLAG_EMOJI_TAG_SPEC,
 }
+
+# Scripts that use pre-virama ZWJ touching conjuncts (Consonant + ZWJ + Virama + Consonant).
+PRE_VIRAMA_ZWJ_SCRIPTS: frozenset[str] = frozenset({"Sinhala"})
 
 # Zero-ink blank glyphs outside Unicode White_Space that represent blank surface/cells:
 # U+2800 BRAILLE PATTERN BLANK, U+13441 EGYPTIAN HIEROGLYPH FULL BLANK, U+13442 HALF BLANK.
@@ -112,7 +117,8 @@ POLICY = (
     "blanks U+2800/U+13441/U+13442) to single ASCII space; removes Cc, Cf, Cs, Co, Cn, "
     "Default_Ignorable_Code_Point, and U+16FE4/U+1D159 except contextually valid "
     "shaping joiners (U+200C ZWNJ, U+200D ZWJ for Unicode Chapter 9 cursive shaping, "
-    "same-script Indic consonant + optional nukta + virama, and UTS #51 Emoji ZWJ), "
+    "same-script Indic consonant + optional nukta + virama, Sinhala touching conjunct "
+    "consonant + ZWJ + U+0DCA + consonant, and UTS #51 Emoji ZWJ with Emoji_Modifier_Base), "
     "official UTS #51 emoji variation sequences (including ASCII bases), and "
     "RGI emoji tag sequences. Drops unattached leading combining marks."
 )
@@ -198,6 +204,7 @@ def indic_contexts(texts: dict[str, str]) -> list[dict[str, object]]:
             "viramas": sorted(cp for cp in viramas if script in scripts[cp]),
             "nuktas": sorted(cp for cp in nuktas if script in scripts[cp]),
             "consonants": compact_ranges(cp for cp in consonants if script in scripts[cp]),
+            **({"pre_virama_zwj": True} if script in PRE_VIRAMA_ZWJ_SCRIPTS else {}),
         }
         for script in sorted(set().union(*(scripts[cp] for cp in viramas)))
     ]
@@ -251,6 +258,9 @@ def build_document(texts: dict[str, str]) -> dict[str, object]:
         texts["emoji/emoji-data.txt"], "Extended_Pictographic"
     )
     emoji_modifier = parse_property_set(texts["emoji/emoji-data.txt"], "Emoji_Modifier")
+    emoji_modifier_base = parse_property_set(
+        texts["emoji/emoji-data.txt"], "Emoji_Modifier_Base"
+    )
     evs_bases = parse_evs_bases(texts["emoji/emoji-variation-sequences.txt"])
     sequences = texts["emoji/emoji-sequences.txt"]
     keycap_bases = {seq[0] for seq in emoji_sequences(sequences, "Emoji_Keycap_Sequence")}
@@ -267,6 +277,7 @@ def build_document(texts: dict[str, str]) -> dict[str, object]:
         (FLAG_JOIN_CAUSING, join_causing),
         (FLAG_EXTENDED_PICTOGRAPHIC, extended_pictographic),
         (FLAG_EMOJI_MODIFIER, emoji_modifier),
+        (FLAG_EMOJI_MODIFIER_BASE, emoji_modifier_base),
         (FLAG_EVS_BASE, evs_bases),
         (FLAG_KEYCAP_BASE, keycap_bases),
         (FLAG_VS16, {0xFE0F}),

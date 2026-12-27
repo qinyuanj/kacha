@@ -103,7 +103,7 @@ func TestContributorsAggregatesAnonymousAuthorsAndCaches(t *testing.T) {
 	}
 
 	var mu sync.Mutex
-	var pages, authHeaders, badQueries []string
+	var pages, badQueries []string
 	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != testIssuesPath {
 			http.NotFound(w, r)
@@ -113,7 +113,6 @@ func TestContributorsAggregatesAnonymousAuthorsAndCaches(t *testing.T) {
 		page, _ := strconv.Atoi(query.Get("page"))
 		mu.Lock()
 		pages = append(pages, query.Get("page"))
-		authHeaders = append(authHeaders, r.Header.Get("Authorization"))
 		if query.Get("state") != "all" || query.Get("type") != "issues" || query.Get("limit") != "50" || page < 1 {
 			badQueries = append(badQueries, r.URL.RawQuery)
 		}
@@ -155,11 +154,6 @@ func TestContributorsAggregatesAnonymousAuthorsAndCaches(t *testing.T) {
 	defer mu.Unlock()
 	if strings.Join(pages, ",") != "1,2" {
 		t.Fatalf("requested pages = %v, want [1 2] once each", pages)
-	}
-	for i, header := range authHeaders {
-		if header != "" {
-			t.Fatalf("request %d carried Authorization %q, want anonymous", i+1, header)
-		}
 	}
 	if len(badQueries) != 0 {
 		t.Fatalf("unexpected query strings: %v", badQueries)
@@ -611,9 +605,9 @@ func TestParseLinkHasNext(t *testing.T) {
 		{name: "valid-percent-encoded-brackets-path-query-fragment", values: []string{`</api/a%5Bb%5D?k=%5B1%5D#sec%5B2%5D>; rel="next"`}, want: true},
 		{name: "valid-percent-encoded-at-in-userinfo", values: []string{`<http://user%40domain@evil.invalid/p>; rel="next"`}, want: true},
 		{name: "valid-percent-encoded-at-with-ipv6", values: []string{`<http://user%40domain@[::1]:3000/a%5Bb%5D#sec%5B1%5D>; rel="next"`}, want: true},
-		{name: "valid-relative-uri-gitea", values: []string{`</api/v1/repos/org/repo/issues?page=2&limit=50>; rel="next"`}, want: true},
+		{name: "valid-relative-uri-gitea", values: []string{`<` + testIssuesPath + `?page=2&limit=50>; rel="next"`}, want: true},
 		{name: "valid-query-relative-uri", values: []string{`<?page=2>; rel=next`}, want: true},
-		{name: "valid-ipv6-uri", values: []string{`<http://[::1]:3000/api/v1/repos/org/repo/issues?page=2>; rel="next"`}, want: true},
+		{name: "valid-ipv6-uri", values: []string{`<http://[::1]:3000` + testIssuesPath + `?page=2>; rel="next"`}, want: true},
 		{name: "valid-ipv6-embedded-ipv4", values: []string{`<http://[2001:db8::192.0.2.1]:443/p>; rel="next"`}, want: true},
 		{name: "ipv6-zone-id-rejected-by-rfc3986", values: []string{`<http://[fe80::1%25eth0]/p>; rel="next"`}, want: false},
 		{name: "ipv6-non-digit-port-rejected", values: []string{`<http://[::1]:abc/p>; rel="next"`}, want: false},
@@ -643,7 +637,7 @@ func TestParseLinkHasNext(t *testing.T) {
 		{name: "extension-uri-rel-alone-is-not-next", values: []string{`<http://evil.invalid/p>; rel="https://example.com/rels/next"`}, want: false},
 		{name: "relative-uri-not-valid-extension-rel", values: []string{`<http://evil.invalid/p>; rel="/relative/ext next"`}, want: false},
 		{name: "malformed-extension-uri-rel-rejected", values: []string{`<http://evil.invalid/p>; rel="http://[::1 next"`}, want: false},
-		{name: "invalid-uri-entry-followed-by-valid-relative-next", values: []string{`<not a URI>; rel=next, </api/v1/repos/org/repo/issues?page=2>; rel="next"`}, want: true},
+		{name: "invalid-uri-entry-followed-by-valid-relative-next", values: []string{`<not a URI>; rel=next, <` + testIssuesPath + `?page=2>; rel="next"`}, want: true},
 		{name: "invalid-rel-entry-followed-by-valid-next", values: []string{`<http://evil.invalid/p>; rel="prev,other next", <http://evil.invalid/p2>; rel="next"`}, want: true},
 		{name: "anchor-before-rel-ignored", values: []string{`<http://evil.invalid/p>; anchor="#other"; rel="next"`}, want: false},
 		{name: "anchor-after-rel-ignored", values: []string{`<http://evil.invalid/p>; rel="next"; anchor="/other"`}, want: false},
@@ -857,14 +851,17 @@ func TestContributorsOmitsClientJarCookiesAndURLUserinfo(t *testing.T) {
 				mu.Lock()
 				anonReqs = append(anonReqs, rec)
 				mu.Unlock()
+				headers := http.Header{"Set-Cookie": []string{"anon_leak=should-not-persist; Path=/"}}
+				body := `[]`
+				if req.URL.Query().Get("page") == "1" {
+					headers.Set("Link", `<`+testIssuesPath+`?page=2>; rel="next"`)
+					body = `[{"number":1,"state":"open","user":{"login":"anon-artist","full_name":"匿名隔离画师"}}]`
+				}
 				return &http.Response{
 					StatusCode: http.StatusOK,
-					Header: http.Header{
-						"Content-Type": []string{"application/json"},
-						"Set-Cookie":   []string{"anon_leak=should-not-persist; Path=/"},
-					},
-					Body:    io.NopCloser(strings.NewReader(`[{"number":1,"state":"open","user":{"login":"anon-artist","full_name":"匿名隔离画师"}}]`)),
-					Request: req,
+					Header:     headers,
+					Body:       io.NopCloser(strings.NewReader(body)),
+					Request:    req,
 				}, nil
 			case req.Method == http.MethodGet && req.URL.Path == testUserPath:
 				return &http.Response{
@@ -907,24 +904,6 @@ func TestContributorsOmitsClientJarCookiesAndURLUserinfo(t *testing.T) {
 	if len(got) != 1 || got[0] != "匿名隔离画师" {
 		t.Fatalf("Contributors() = %#v, want [%q]", got, "匿名隔离画师")
 	}
-	mu.Lock()
-	gotAnon := append([]observedReq(nil), anonReqs...)
-	mu.Unlock()
-	if len(gotAnon) != 1 {
-		t.Fatalf("anonymous issues requests = %d, want 1", len(gotAnon))
-	}
-	if gotAnon[0].cookie != "" {
-		t.Fatalf("anonymous request carried Cookie %q, want empty (client.Jar must be cleared on clone)", gotAnon[0].cookie)
-	}
-	if gotAnon[0].auth != "" {
-		t.Fatalf("anonymous request carried Authorization %q, want empty (req.URL.User must be cleared)", gotAnon[0].auth)
-	}
-	if gotAnon[0].hasUser {
-		t.Fatal("anonymous request kept URL userinfo, want req.URL.User == nil")
-	}
-	if gotAnon[0].host != testHost {
-		t.Fatalf("anonymous request host = %q, want %q", gotAnon[0].host, testHost)
-	}
 	if client.Jar != jar {
 		t.Fatal("shared HTTPClient.Jar was mutated; want caller Jar preserved")
 	}
@@ -947,6 +926,23 @@ func TestContributorsOmitsClientJarCookiesAndURLUserinfo(t *testing.T) {
 	}
 	if gotSend[0].auth != "token "+sentinelToken {
 		t.Fatalf("Send() Authorization = %q, want token auth preserved", gotSend[0].auth)
+	}
+
+	// Both reads must remain anonymous on their first and subsequent pages,
+	// including after the authenticated submission used the shared client.
+	_ = svc.Contributors()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(anonReqs) != 4 {
+		t.Fatalf("anonymous issue requests = %d, want two pages before and after Send", len(anonReqs))
+	}
+	for i, req := range anonReqs {
+		if req.cookie != "" || req.auth != "" || req.hasUser {
+			t.Fatalf("anonymous request %d carried cookies, authorization, or URL userinfo", i+1)
+		}
+		if req.host != testHost {
+			t.Fatalf("anonymous request %d host = %q, want %q", i+1, req.host, testHost)
+		}
 	}
 }
 
@@ -2218,18 +2214,29 @@ func TestContributorsFailuresReturnNonNilEmptySlice(t *testing.T) {
 		}
 	})
 
-	t.Run("timeout", func(t *testing.T) {
-		gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			<-r.Context().Done()
-		}))
-		defer gitea.Close()
-		client := gitea.Client()
-		client.Timeout = 20 * time.Millisecond
-		svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, HTTPClient: client})
-		got := svc.Contributors()
-		if got == nil || len(got) != 0 {
-			t.Fatalf("Contributors() on timeout = %#v, want non-nil empty slice", got)
-		}
+	t.Run("client-timeout", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			client := &http.Client{
+				Timeout: 20 * time.Millisecond,
+				Transport: feedbackRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+					// A valid response arrives after the client timeout and before the service deadline.
+					select {
+					case <-req.Context().Done():
+						return nil, req.Context().Err()
+					case <-time.After(100 * time.Millisecond):
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Body:       io.NopCloser(strings.NewReader(`[{"number":1,"user":{"login":"slow-artist"}}]`)),
+							Request:    req,
+						}, nil
+					}
+				}),
+			}
+			svc := New(Config{GiteaBase: "http://gitea.test", OwnerRepo: testOwnerRepo, HTTPClient: client})
+			if got := svc.Contributors(); got == nil || len(got) != 0 {
+				t.Fatalf("Contributors() after HTTP client timeout = %#v, want non-nil empty slice", got)
+			}
+		})
 	})
 
 	t.Run("null-first-page", func(t *testing.T) {

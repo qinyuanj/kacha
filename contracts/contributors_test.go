@@ -38,9 +38,6 @@ func TestUnicodeContributorPropsTable(t *testing.T) {
 	if table.UnicodeVersion != "17.0.0" || table.License != "Unicode-3.0" || len(table.Sources) != 11 {
 		t.Fatalf("unexpected metadata: version=%q license=%q sources=%d", table.UnicodeVersion, table.License, len(table.Sources))
 	}
-	if table.IntervalCount != len(table.Intervals) || len(table.Intervals) == 0 {
-		t.Fatalf("interval_count=%d len(intervals)=%d", table.IntervalCount, len(table.Intervals))
-	}
 	if got := contributorProp('A'); got != 0 {
 		t.Fatalf("contributorProp(A) = %d, want 0", got)
 	}

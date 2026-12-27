@@ -64,9 +64,10 @@ type UnicodeContributorPropsSource struct {
 }
 
 type indicContext struct {
-	Viramas    []rune    `json:"viramas"`
-	Nuktas     []rune    `json:"nuktas"`
-	Consonants [][2]rune `json:"consonants"`
+	Viramas      []rune    `json:"viramas"`
+	Nuktas       []rune    `json:"nuktas"`
+	Consonants   [][2]rune `json:"consonants"`
+	PreViramaZWJ bool      `json:"pre_virama_zwj,omitempty"`
 }
 
 func (ctx indicContext) consonant(r rune) bool {
@@ -107,12 +108,12 @@ type contributorPropMasks struct {
 	joinCausing          int
 	extendedPictographic int
 	emojiModifier        int
+	emojiModifierBase    int
 	evsBase              int
 	vs16                 int
 	keycapBase           int
 	emojiTagSpec         int
 
-	emojiTrailer int
 	cursive      int
 	canJoinLeft  int
 	canJoinRight int
@@ -184,6 +185,7 @@ func contributorMasks(flags map[string]int) (contributorPropMasks, int) {
 		joinCausing:          flag("join_causing"),
 		extendedPictographic: flag("extended_pictographic"),
 		emojiModifier:        flag("emoji_modifier"),
+		emojiModifierBase:    flag("emoji_modifier_base"),
 		evsBase:              flag("evs_base"),
 		vs16:                 flag("vs16"),
 		keycapBase:           flag("keycap_base"),
@@ -192,7 +194,6 @@ func contributorMasks(flags map[string]int) (contributorPropMasks, int) {
 	if len(flags) != loaded {
 		panic("contracts: unicode-contributor-props.json unexpected flags")
 	}
-	masks.emojiTrailer = masks.emojiModifier | masks.vs16
 	masks.cursive = masks.joiningLeft | masks.joiningRight | masks.joinCausing
 	masks.canJoinLeft = masks.joiningLeft | masks.joinCausing
 	masks.canJoinRight = masks.joiningRight | masks.joinCausing
@@ -415,6 +416,9 @@ func pruneContributorControls(cps []rune) []rune {
 }
 
 func isContributorShapingJoin(cps []rune, i int, joiner rune) bool {
+	if i == 0 {
+		return false
+	}
 	if isContributorIndicJoin(cps, i, joiner) {
 		return true
 	}
@@ -422,18 +426,42 @@ func isContributorShapingJoin(cps []rune, i int, joiner rune) bool {
 		return false
 	}
 	if joiner == contributorJoinZWJ {
-		if contributorProp(cps[i+1])&contributorProps.extendedPictographic != 0 &&
-			contributorBaseLeftProps(cps, i, contributorProps.emojiTrailer)&contributorProps.extendedPictographic != 0 {
-			return true
-		}
-		return isContributorCursiveZWJ(cps, i)
+		return isContributorEmojiJoin(cps, i) || isContributorCursiveZWJ(cps, i)
 	}
 	return isContributorCursiveZWNJ(cps, i)
 }
 
-// A half-form/chillu can end at ZWJ. ZWNJ needs a same-script consonant
-// on its right to interrupt a conjunct. Both require a shaping base on the left.
+// UTS #51 Emoji ZWJ: right side must be Extended_Pictographic; left side must be
+// Extended_Pictographic, Extended_Pictographic + VS16, or Emoji_Modifier_Base + Emoji_Modifier.
+func isContributorEmojiJoin(cps []rune, i int) bool {
+	if contributorProp(cps[i+1])&contributorProps.extendedPictographic == 0 {
+		return false
+	}
+	prev := contributorProp(cps[i-1])
+	if prev&contributorProps.extendedPictographic != 0 {
+		return true
+	}
+	if i < 2 {
+		return false
+	}
+	if prev&contributorProps.vs16 != 0 {
+		return contributorProp(cps[i-2])&contributorProps.extendedPictographic != 0
+	}
+	return prev&contributorProps.emojiModifier != 0 &&
+		contributorProp(cps[i-2])&contributorProps.emojiModifierBase != 0
+}
+
+// A half-form/chillu can end at post-virama ZWJ. ZWNJ and pre-virama Sinhala
+// touching conjuncts (Consonant + ZWJ + U+0DCA + Consonant) require a same-script
+// consonant on both sides.
 func isContributorIndicJoin(cps []rune, i int, joiner rune) bool {
+	if isContributorPostViramaJoin(cps, i, joiner) {
+		return true
+	}
+	return joiner == contributorJoinZWJ && isContributorPreViramaZWJ(cps, i)
+}
+
+func isContributorPostViramaJoin(cps []rune, i int, joiner rune) bool {
 	if i < 2 {
 		return false
 	}
@@ -447,6 +475,19 @@ func isContributorIndicJoin(cps []rune, i int, joiner rune) bool {
 		}
 		if ctx.consonant(cps[base]) {
 			return joiner == contributorJoinZWJ || (i+1 < len(cps) && ctx.consonant(cps[i+1]))
+		}
+	}
+	return false
+}
+
+func isContributorPreViramaZWJ(cps []rune, i int) bool {
+	if i+2 >= len(cps) {
+		return false
+	}
+	for _, ctx := range UnicodeContributorProps.IndicContexts {
+		if ctx.PreViramaZWJ && slices.Contains(ctx.Viramas, cps[i+1]) &&
+			ctx.consonant(cps[i-1]) && ctx.consonant(cps[i+2]) {
+			return true
 		}
 	}
 	return false

@@ -671,6 +671,91 @@
       "name": "overlong-join-control-run-retains-suffix",
       "raw": "A‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌B",
       "want": "AB"
+    },
+    {
+      "name": "sinhala-touching-conjunct-preserved",
+      "raw": "ක‍්ව",
+      "want": "ක‍්ව"
+    },
+    {
+      "name": "sinhala-post-virama-trailing-zwj-preserved",
+      "raw": "ක්‍",
+      "want": "ක්‍"
+    },
+    {
+      "name": "sinhala-touching-conjunct-trailing-dropped",
+      "raw": "ක‍්",
+      "want": "ක්"
+    },
+    {
+      "name": "sinhala-pre-virama-zwnj-dropped",
+      "raw": "ක‌්ව",
+      "want": "ක්ව"
+    },
+    {
+      "name": "sinhala-touching-conjunct-non-sinhala-left-dropped",
+      "raw": "A‍්ව",
+      "want": "A්ව"
+    },
+    {
+      "name": "sinhala-touching-conjunct-vowel-left-dropped",
+      "raw": "අ‍්ව",
+      "want": "අ්ව"
+    },
+    {
+      "name": "sinhala-touching-conjunct-non-sinhala-right-dropped",
+      "raw": "ක‍්क",
+      "want": "ක්क"
+    },
+    {
+      "name": "sinhala-touching-conjunct-double-zwj-dropped",
+      "raw": "ක‍්‍ව",
+      "want": "ක්ව"
+    },
+    {
+      "name": "non-sinhala-pre-virama-zwj-dropped",
+      "raw": "क‍्ष",
+      "want": "क्ष"
+    },
+    {
+      "name": "sinhala-touching-conjunct-exact-32-preserved",
+      "raw": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAක‍්ව",
+      "want": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAක‍්ව"
+    },
+    {
+      "name": "sinhala-touching-conjunct-truncated-before-second-consonant",
+      "raw": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAක‍්ව",
+      "want": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAක්"
+    },
+    {
+      "name": "sinhala-touching-conjunct-truncated-before-virama",
+      "raw": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAක‍්ව",
+      "want": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAක"
+    },
+    {
+      "name": "sinhala-touching-conjunct-invalid-right-not-consuming-slot",
+      "raw": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAක‍්X",
+      "want": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAක්X"
+    },
+    {
+      "name": "emoji-non-modifier-base-skin-tone-zwj-dropped",
+      "raw": "❤🏽‍🔥",
+      "want": "❤🏽🔥"
+    },
+    {
+      "name": "emoji-vs16-skin-tone-zwj-dropped",
+      "raw": "❤️🏽‍🔥",
+      "want": "❤️🏽🔥"
+    },
+    {
+      "name": "emoji-duplicate-skin-tone-zwj-dropped",
+      "raw": "👩🏽🏽‍💻",
+      "want": "👩🏽🏽💻"
+    },
+    {
+      "name": "emoji-ascii-evs-vs16-zwj-dropped",
+      "raw": "0️‍🔥",
+      "want": "0️🔥"
     }
   ],
   "dedup_cases": [
@@ -968,6 +1053,34 @@
         "0︎",
         "0️",
         "0️⃣"
+      ]
+    },
+    {
+      "name": "sinhala-touching-post-virama-and-plain-distinct",
+      "inputs": [
+        "ක‍්ව",
+        "ක්‍ව",
+        "ක්ව",
+        "ක‍්ව",
+        "ක්‍ව",
+        "ක‌්ව"
+      ],
+      "want": [
+        "ක‍්ව",
+        "ක්‍ව",
+        "ක්ව"
+      ]
+    },
+    {
+      "name": "emoji-non-modifier-base-skin-tone-zwj-dedups",
+      "inputs": [
+        "❤🏽‍🔥",
+        "❤🏽🔥",
+        "❤️‍🔥"
+      ],
+      "want": [
+        "❤🏽🔥",
+        "❤️‍🔥"
       ]
     }
   ]

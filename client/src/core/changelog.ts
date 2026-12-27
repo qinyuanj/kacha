@@ -47,9 +47,17 @@ const MAX_THANKS_NAME_RUNES = contributorThanksPolicy.max_runes;
 const THANKS_EDGE_SET = new Set(Array.from(contributorThanksPolicy.edge_separators, (ch) => ch.codePointAt(0)!));
 // 不可见码点与非成形连字的上下文判定共用 contracts/unicode-contributor-props.json（Unicode 17.0.0 固定表），
 // 与 Go contracts.CleanContributorName 逐条对齐，不依赖 Node/Go 运行时 Unicode 版本。
+interface ThanksIndicContext {
+  readonly viramas: readonly number[];
+  readonly nuktas: readonly number[];
+  readonly consonants: readonly (readonly number[])[];
+  readonly pre_virama_zwj?: boolean;
+}
+
 const THANKS_FLAGS = unicodeContributorProps.flags;
 const THANKS_PROP_INTERVALS = unicodeContributorProps.intervals;
-const THANKS_EMOJI_TRAILER_MASK = THANKS_FLAGS.emoji_modifier | THANKS_FLAGS.vs16;
+const THANKS_INDIC_CONTEXTS: readonly ThanksIndicContext[] = unicodeContributorProps.indic_contexts;
+const THANKS_PRE_VIRAMA_ZWJ_CONTEXTS = THANKS_INDIC_CONTEXTS.filter((ctx) => ctx.pre_virama_zwj);
 const THANKS_CURSIVE_MASK = THANKS_FLAGS.joining_left | THANKS_FLAGS.joining_right | THANKS_FLAGS.join_causing;
 const THANKS_CAN_JOIN_LEFT = THANKS_FLAGS.joining_left | THANKS_FLAGS.join_causing;
 const THANKS_CAN_JOIN_RIGHT = THANKS_FLAGS.joining_right | THANKS_FLAGS.join_causing;
@@ -207,21 +215,44 @@ function contributorBaseRightProps(cps: number[], i: number, skipMask: number): 
   return 0;
 }
 
-// 同一文字系统内，virama 左侧必须是辅音，可带一个 Nukta。ZWJ 可作词尾半形或 chillu。
-function isThanksIndicJoin(cps: number[], i: number, joiner: number): boolean {
-  if (i < 2) return false;
-  const ctx = unicodeContributorProps.indic_contexts.find(({ viramas }) => viramas.includes(cps[i - 1]));
-  if (!ctx) return false;
-  const base = ctx.nuktas.includes(cps[i - 2]) ? i - 3 : i - 2;
-  const consonant = (cp: number) => ctx.consonants.some(([lo, hi]) => lo <= cp && cp <= hi);
-  if (base < 0 || !consonant(cps[base])) return false;
-  return joiner === THANKS_JOIN_ZWJ || (i + 1 < cps.length && consonant(cps[i + 1]));
+function isIndicConsonant(ctx: ThanksIndicContext, cp: number): boolean {
+  return ctx.consonants.some(([lo, hi]) => lo <= cp && cp <= hi);
 }
 
-// Emoji ZWJ 序列按 UTS #51：左侧只允许 emoji_modifier/VS16 这类官方 ZWJ 元素尾部，不允许任意组合标记。
+// 同一文字系统内，virama 左侧必须是辅音，可带一个 Nukta。后置 ZWJ 可作词尾半形或 chillu。
+function isThanksPostViramaJoin(cps: number[], i: number, joiner: number): boolean {
+  if (i < 2) return false;
+  const ctx = THANKS_INDIC_CONTEXTS.find(({ viramas }) => viramas.includes(cps[i - 1]));
+  if (!ctx) return false;
+  const base = ctx.nuktas.includes(cps[i - 2]) ? i - 3 : i - 2;
+  if (base < 0 || !isIndicConsonant(ctx, cps[base])) return false;
+  return joiner === THANKS_JOIN_ZWJ || (i + 1 < cps.length && isIndicConsonant(ctx, cps[i + 1]));
+}
+
+// Sinhala touching conjunct：辅音 + ZWJ + U+0DCA + 辅音（由配置表 pre_virama_zwj 声明）。
+function isThanksPreViramaZwj(cps: number[], i: number): boolean {
+  if (i + 2 >= cps.length) return false;
+  const ctx = THANKS_PRE_VIRAMA_ZWJ_CONTEXTS.find(({ viramas }) => viramas.includes(cps[i + 1]));
+  return ctx !== undefined && isIndicConsonant(ctx, cps[i - 1]) && isIndicConsonant(ctx, cps[i + 2]);
+}
+
+function isThanksIndicJoin(cps: number[], i: number, joiner: number): boolean {
+  return isThanksPostViramaJoin(cps, i, joiner)
+    || (joiner === THANKS_JOIN_ZWJ && isThanksPreViramaZwj(cps, i));
+}
+
+// Emoji ZWJ 序列按 UTS #51：右侧为 Extended_Pictographic；左侧须为 Extended_Pictographic、
+// Extended_Pictographic + VS16，或 Emoji_Modifier_Base + Emoji_Modifier。
 function isThanksEmojiJoin(cps: number[], i: number): boolean {
-  return (thanksProp(cps[i + 1]) & THANKS_FLAGS.extended_pictographic) !== 0
-    && (contributorBaseLeftProps(cps, i, THANKS_EMOJI_TRAILER_MASK) & THANKS_FLAGS.extended_pictographic) !== 0;
+  if ((thanksProp(cps[i + 1]) & THANKS_FLAGS.extended_pictographic) === 0) return false;
+  const prev = thanksProp(cps[i - 1]);
+  if ((prev & THANKS_FLAGS.extended_pictographic) !== 0) return true;
+  if (i < 2) return false;
+  if ((prev & THANKS_FLAGS.vs16) !== 0) {
+    return (thanksProp(cps[i - 2]) & THANKS_FLAGS.extended_pictographic) !== 0;
+  }
+  return (prev & THANKS_FLAGS.emoji_modifier) !== 0
+    && (thanksProp(cps[i - 2]) & THANKS_FLAGS.emoji_modifier_base) !== 0;
 }
 
 // Unicode Chapter 9 连写 ZWJ：两侧最近非透明邻字都属于连写类型、原本不能直接相连，
