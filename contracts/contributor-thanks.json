@@ -1,6 +1,7 @@
 {
   "max_runes": 32,
   "edge_separators": " \t\r\n、,，;；",
+  "preserved_join_controls": "\u200c\u200d",
   "cases": [
     {
       "name": "whitespace-and-edge-separators",
@@ -56,6 +57,36 @@
       "name": "only-invisible-and-separators",
       "raw": " ﻿​、、\u0000 ",
       "want": ""
+    },
+    {
+      "name": "zwj-emoji-preserved",
+      "raw": "👩\u200d💻",
+      "want": "👩\u200d💻"
+    },
+    {
+      "name": "zwnj-script-preserved",
+      "raw": "می\u200cروم",
+      "want": "می\u200cروم"
+    },
+    {
+      "name": "trailing-zwnj-preserved",
+      "raw": "می\u200c",
+      "want": "می\u200c"
+    },
+    {
+      "name": "bidi-cf-still-removed",
+      "raw": "A\u202eB",
+      "want": "AB"
+    },
+    {
+      "name": "only-join-controls-empty",
+      "raw": " \u200c\u200d、 ",
+      "want": ""
+    },
+    {
+      "name": "truncated-to-only-join-controls-empty",
+      "raw": "\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200dA",
+      "want": ""
     }
   ],
   "dedup_cases": [
@@ -83,6 +114,16 @@
       "name": "whitespace-and-ascii-case-folding",
       "inputs": ["Alice  Art", "alice art", "ALICE\u0085ART", "Bob"],
       "want": ["Alice Art", "Bob"]
+    },
+    {
+      "name": "zwj-emoji-distinct-from-unjoined",
+      "inputs": ["👩\u200d💻", "👩💻", "👩\u200d💻"],
+      "want": ["👩\u200d💻", "👩💻"]
+    },
+    {
+      "name": "zwnj-script-distinct-from-unjoined",
+      "inputs": ["می\u200cروم", "میروم", "می\u200cروم"],
+      "want": ["می\u200cروم", "میروم"]
     }
   ]
 }

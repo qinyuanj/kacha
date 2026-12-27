@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
-import { act, createElement, StrictMode } from "react";
+import { act, createElement, StrictMode, useLayoutEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import contributorThanksContract from "../../../contracts/contributor-thanks.json" with { type: "json" };
@@ -45,6 +45,13 @@ async function showWithPort(port: ReturnType<typeof createFakePort>, markdown: s
     children: createElement(ChangelogDialog, { currentVersion: version, onClose, markdown }),
   })));
 }
+/** 在被动 useEffect 尚未运行的首个同步提交里读取一次 DOM，证明静态致谢首帧直出而非 effect 补写。 */
+function FirstCommitObserver({ onFirstCommit, children }: { onFirstCommit: () => void; children: ReactNode }) {
+  useLayoutEffect(() => {
+    onFirstCommit();
+  }, []);
+  return children;
+}
 async function flushPromises() {
   await act(async () => {
     await Promise.resolve();
@@ -84,7 +91,7 @@ describe("mergeThanks 致谢合并", () => {
     expect(changelog.mergeThanks(null, ["小画师"])).toBe("小画师");
   });
 
-  it("与 Go 共用 contracts/contributor-thanks.json 的实时清洗、限长与 Unicode White_Space/Cc/Cf/FEFF 契约", () => {
+  it("与 Go 共用 contracts/contributor-thanks.json 的实时清洗、限长与 Unicode White_Space/Cc/Cf/ZWNJ/ZWJ 契约", () => {
     expect(contributorThanksContract.cases.length).toBeGreaterThan(0);
     for (const tc of contributorThanksContract.cases) {
       expect(changelog.cleanThanksName(tc.raw), tc.name).toBe(tc.want);
@@ -161,8 +168,25 @@ describe("可选桌面壳与实时致谢", () => {
     const pending = deferred<string[]>();
     const contributors = vi.fn(() => pending.promise);
     const port = createFakePort({ feedbackContributors: contributors });
-    await showWithPort(port, STATIC_THANKS_MARKDOWN);
+    let firstCommitThanks: string | null | undefined;
+    let callsAtFirstCommit = -1;
+    const onFirstCommit = () => {
+      firstCommitThanks = container.querySelector(".changelog-thanks")?.textContent ?? null;
+      callsAtFirstCommit = contributors.mock.calls.length;
+    };
+    const renderObserved = async (version = currentVersion) => {
+      await act(async () => root.render(createElement(FirstCommitObserver, {
+        onFirstCommit,
+        children: createElement(ShellProvider, {
+          port,
+          children: createElement(ChangelogDialog, { currentVersion: version, onClose, markdown: STATIC_THANKS_MARKDOWN }),
+        }),
+      })));
+    };
+    await renderObserved();
 
+    expect(callsAtFirstCommit).toBe(0);
+    expect(firstCommitThanks).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME);
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME);
     expect(contributors).toHaveBeenCalledTimes(1);
 
@@ -170,7 +194,7 @@ describe("可选桌面壳与实时致谢", () => {
     await flushPromises();
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME + "、新画师、\"甲、乙\"、甲，乙、ALICE、小画师");
 
-    await showWithPort(port, STATIC_THANKS_MARKDOWN, "dev");
+    await renderObserved("dev");
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME + "、新画师、\"甲、乙\"、甲，乙、ALICE、小画师");
     expect(contributors).toHaveBeenCalledTimes(1);
   });
@@ -265,17 +289,30 @@ describe("可选桌面壳与实时致谢", () => {
   });
 
   it("静态原文清理后为空时，初始帧、实时空数组与请求失败都直接从 doc.thanks 渲染", async () => {
-    // 纯 mergeThanks 按已清理名单判空（见上）；弹窗展示接线在无实时条目时仍须原样呈现解析出的 doc.thanks。
+    // 纯 mergeThanks 判空已由上方单测独占守卫；此处验证弹窗在首个提交与无实时条目时原样呈现 doc.thanks。
     const punctuationOnly = "；";
     const markdown = changelog.THANKS_PREFIX + punctuationOnly;
-    expect(changelog.mergeThanks(punctuationOnly, [])).toBeNull();
 
     await show(currentVersion, markdown);
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + punctuationOnly);
 
     const pending = deferred<string[]>();
-    const pendingPort = createFakePort({ feedbackContributors: () => pending.promise });
-    await showWithPort(pendingPort, markdown);
+    const pendingContributors = vi.fn(() => pending.promise);
+    const pendingPort = createFakePort({ feedbackContributors: pendingContributors });
+    let firstCommitThanks: string | null | undefined;
+    let callsAtFirstCommit = -1;
+    await act(async () => root.render(createElement(FirstCommitObserver, {
+      onFirstCommit: () => {
+        firstCommitThanks = container.querySelector(".changelog-thanks")?.textContent ?? null;
+        callsAtFirstCommit = pendingContributors.mock.calls.length;
+      },
+      children: createElement(ShellProvider, {
+        port: pendingPort,
+        children: createElement(ChangelogDialog, { currentVersion, onClose, markdown }),
+      }),
+    })));
+    expect(callsAtFirstCommit).toBe(0);
+    expect(firstCommitThanks).toBe(changelog.THANKS_PREFIX + punctuationOnly);
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + punctuationOnly);
 
     pending.resolve([]);

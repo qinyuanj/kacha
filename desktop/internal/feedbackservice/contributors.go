@@ -882,10 +882,13 @@ func contributorName(user giteaUser) (string, bool) {
 }
 
 // cleanContributorName normalizes a live contributor name using the shared
-// contracts/contributor-thanks.json limits and edge separators. Unicode
-// White_Space (including U+0085, excluding U+FEFF) collapses to a single ASCII
-// space; remaining Cc/Cf characters (including U+FEFF) are removed.
+// contracts/contributor-thanks.json limits, edge separators, and preserved
+// Unicode join controls (ZWNJ/ZWJ). Unicode White_Space (including U+0085,
+// excluding U+FEFF) collapses to a single ASCII space; other Cc/Cf characters
+// (including U+FEFF and bidi controls) are removed, and names with no visible
+// characters left after normalization or truncation return empty.
 func cleanContributorName(raw string) string {
+	policy := contracts.ContributorThanks
 	var b strings.Builder
 	pendingSpace := false
 	for _, r := range raw {
@@ -895,7 +898,7 @@ func cleanContributorName(raw string) string {
 			}
 			continue
 		}
-		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) {
+		if (unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r)) && !strings.ContainsRune(policy.PreservedJoinControls, r) {
 			continue
 		}
 		if pendingSpace {
@@ -904,11 +907,23 @@ func cleanContributorName(raw string) string {
 		}
 		b.WriteRune(r)
 	}
-	policy := contracts.ContributorThanks
 	name := strings.Trim(b.String(), policy.EdgeSeparators)
 	runes := []rune(name)
 	if len(runes) > policy.MaxRunes {
 		runes = runes[:policy.MaxRunes]
 	}
-	return strings.Trim(string(runes), policy.EdgeSeparators)
+	name = strings.Trim(string(runes), policy.EdgeSeparators)
+	if !hasVisibleContributorRune(name, policy) {
+		return ""
+	}
+	return name
+}
+
+func hasVisibleContributorRune(s string, policy contracts.ContributorThanksPolicy) bool {
+	for _, r := range s {
+		if !strings.ContainsRune(policy.EdgeSeparators, r) && !strings.ContainsRune(policy.PreservedJoinControls, r) {
+			return true
+		}
+	}
+	return false
 }

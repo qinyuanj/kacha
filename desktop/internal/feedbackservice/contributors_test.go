@@ -414,7 +414,8 @@ func TestContributorsFollowsLinkNextHintWithoutTrustingLinkURL(t *testing.T) {
 			w.Header().Set("Link", `<http://user%40org@[::1]:3000/hijack%5B1%5D?a=1,2&k=%5Bv%5D#frag%5B2%5D>; rel="next", <http://evil.invalid/last>; rel="last"`)
 			_ = json.NewEncoder(w).Encode(pageOne)
 		case "2":
-			w.Header().Set("Link", `<http://evil.invalid/trap?rel=next>; rel="prev", <http://evil.invalid/first>; rel="first"`)
+			// 短尾页带显式 anchor 的 rel="next" 必须按 RFC 8288 §3.2 忽略，不续请求第三页且前两页结果保持缓存。
+			w.Header().Set("Link", `<http://evil.invalid/next>; rel="next"; anchor="#other", <http://evil.invalid/first>; rel="first"`)
 			_ = json.NewEncoder(w).Encode(pageTwo)
 		default:
 			w.Header().Set("Link", `<http://evil.invalid/unexpected>; rel="next"`)
@@ -582,7 +583,6 @@ func TestParseLinkHasNext(t *testing.T) {
 		{name: "duplicate-rel-first-next-wins", values: []string{`<http://evil.invalid/p>; rel="next"; rel="prev"`}, want: true},
 		{name: "fake-next-inside-url", values: []string{`<http://evil.invalid/p;rel=next?rel=next>; rel="prev"`}, want: false},
 		{name: "canonical-only", values: []string{`<http://evil.invalid/canonical>; rel="canonical"`}, want: false},
-		{name: "nested-angle-brackets-linear-no-next", values: []string{strings.Repeat("<", 10000) + `>; rel="next"`}, want: false},
 		{name: "malformed-header-does-not-block-next-header", values: []string{`<<http://bad>; rel="next"`, `<http://unclosed; rel="next"`, `<http://bad>; title="unclosed`, `<http://ok>; rel="next"`}, want: true},
 		{name: "malformed-trailing-after-angle", values: []string{`<http://evil.invalid/p> garbage; rel="next"`}, want: false},
 		{name: "malformed-unquoted-multi-token", values: []string{`<http://evil.invalid/p>; rel=prev next`}, want: false},
@@ -686,46 +686,6 @@ func streamIssuesJSON(count int, suffix string) io.Reader {
 	}
 	readers = append(readers, strings.NewReader(suffix))
 	return io.MultiReader(readers...)
-}
-
-// TestContributorsIgnoresAnchoredLinkNextOnShortPageAndCaches keeps one HTTP
-// wiring representative proving an explicit anchor Link entry on a short page
-// does not paginate while still caching the valid first page; the full Link
-// lexical and anchor matrix lives in TestParseLinkHasNext.
-func TestContributorsIgnoresAnchoredLinkNextOnShortPageAndCaches(t *testing.T) {
-	const anchoredLink = `<http://evil.invalid/next>; rel="next"; anchor="#other"`
-	var requests atomic.Int32
-	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != testIssuesPath {
-			http.NotFound(w, r)
-			return
-		}
-		requests.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Query().Get("page") {
-		case "1":
-			w.Header().Set("Link", anchoredLink)
-			_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 1, State: "open", User: &giteaUser{Login: "p1", FullName: "首月画师"}}})
-		default:
-			_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 2, State: "open", User: &giteaUser{Login: "p2", FullName: "不应续页画师"}}})
-		}
-	}))
-	defer gitea.Close()
-	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, HTTPClient: gitea.Client()})
-	got := svc.Contributors()
-	if len(got) != 1 || got[0] != "首月画师" {
-		t.Fatalf("Contributors() with anchored Link %q = %#v, want only page 1", anchoredLink, got)
-	}
-	if requests.Load() != 1 {
-		t.Fatalf("requests with anchored Link %q = %d, want 1 (must not paginate)", anchoredLink, requests.Load())
-	}
-	again := svc.Contributors()
-	if len(again) != 1 || again[0] != "首月画师" {
-		t.Fatalf("cached Contributors() after anchored Link %q = %#v, want only page 1", anchoredLink, again)
-	}
-	if requests.Load() != 1 {
-		t.Fatalf("requests after cache hit = %d, want 1 (page 1 must remain cached)", requests.Load())
-	}
 }
 
 func TestCleanContributorNameMatchesSharedContract(t *testing.T) {

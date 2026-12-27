@@ -48,24 +48,24 @@ describe("port / bridge / boot", () => {
     await b.diagnostics.pack();
     b.diagnostics.log("system", { a: "1" });
     await b.feedback.authStatus();
-    await b.feedback.contributors();
     await b.dataRoot.status();
     const names = runtime.call.mock.calls.map((c) => c[0]);
-    expect(names).toEqual(expect.arrayContaining(["Shell.Info", "Shell.SetTheme", "Local.ReadBoard", "Local.PickVideo", "Local.OpenTaskDir", "Clipboard.Read", "Pack.Export", "Gateway.HasApiKey", "Gateway.WriteApiKeyForSource", "Gateway.DeleteApiKeyForSource", "Gateway.ApplySourceSettings", "Gateway.RequestForSource", "Gateway.DownloadToFile", "Gateway.CancelDownload", "Usage.Usage", "Update.Check", "Diagnostics.Export", "Diagnostics.Bundle", "Diagnostics.Log", "Feedback.AuthStatus", "Feedback.Contributors", "Storage.Status"]));
+    expect(names).toEqual(expect.arrayContaining(["Shell.Info", "Shell.SetTheme", "Local.ReadBoard", "Local.PickVideo", "Local.OpenTaskDir", "Clipboard.Read", "Pack.Export", "Gateway.HasApiKey", "Gateway.WriteApiKeyForSource", "Gateway.DeleteApiKeyForSource", "Gateway.ApplySourceSettings", "Gateway.RequestForSource", "Gateway.DownloadToFile", "Gateway.CancelDownload", "Usage.Usage", "Update.Check", "Diagnostics.Export", "Diagnostics.Bundle", "Diagnostics.Log", "Feedback.AuthStatus", "Storage.Status"]));
     expect(names).not.toContain("Gateway.ReadApiKey");
     runtime.call.mockRejectedValueOnce(new Error("ignore"));
     b.diagnostics.log("system", {});
   });
 
-  it("mygoBridge 经底层 Feedback.Contributors RPC 回执把实时贡献者交给端口调用者", async () => {
-    const receipt = ["回执画师甲", "回执画师乙"];
+  it("mygoBridge 经底层 Feedback.Contributors RPC 回执把实时贡献者按原序交给端口调用者", async () => {
+    const transportReceipt = ["回执画师甲", "回执画师乙"];
     runtime.call.mockImplementation((method: string) => {
       if (method === "Shell.Info") return Promise.resolve(INFO);
-      if (method === "Feedback.Contributors") return Promise.resolve(receipt);
+      if (method === "Feedback.Contributors") return Promise.resolve(transportReceipt);
       return Promise.reject(new Error(`unexpected rpc: ${method}`));
     });
     const { port } = await createDesktopPort(mygoBridge());
-    await expect(port.feedback.contributors()).resolves.toEqual(receipt);
+    // 期望数组与交给底层 transport 的可变数组独立，防止原地改写回执绕过断言。
+    await expect(port.feedback.contributors()).resolves.toEqual(["回执画师甲", "回执画师乙"]);
     expect(runtime.call.mock.calls.filter(([method]) => method === "Feedback.Contributors")).toEqual([["Feedback.Contributors"]]);
   });
 

@@ -28,12 +28,14 @@ type ContributorThanksDedupCase struct {
 }
 
 // ContributorThanksPolicy is the single source of truth for live contributor name
-// truncation limit and edge separators shared between Go and TypeScript.
+// truncation limit, edge separators, and preserved Unicode join controls shared
+// between Go and TypeScript.
 type ContributorThanksPolicy struct {
-	MaxRunes       int                          `json:"max_runes"`
-	EdgeSeparators string                       `json:"edge_separators"`
-	Cases          []ContributorThanksCase      `json:"cases"`
-	DedupCases     []ContributorThanksDedupCase `json:"dedup_cases"`
+	MaxRunes              int                          `json:"max_runes"`
+	EdgeSeparators        string                       `json:"edge_separators"`
+	PreservedJoinControls string                       `json:"preserved_join_controls"`
+	Cases                 []ContributorThanksCase      `json:"cases"`
+	DedupCases            []ContributorThanksDedupCase `json:"dedup_cases"`
 }
 
 // UnicodeCaseFoldingTable holds the pinned-version Unicode CaseFolding data
@@ -63,7 +65,7 @@ func mustLoadContributorThanks() ContributorThanksPolicy {
 	if err := json.Unmarshal(contributorThanksJSON, &p); err != nil {
 		panic("contracts: invalid contributor-thanks.json: " + err.Error())
 	}
-	if p.MaxRunes <= 0 || p.EdgeSeparators == "" {
+	if p.MaxRunes <= 0 || p.EdgeSeparators == "" || p.PreservedJoinControls == "" {
 		panic("contracts: contributor-thanks.json missing required fields")
 	}
 	return p

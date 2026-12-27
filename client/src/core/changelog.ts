@@ -44,13 +44,16 @@ const THANKS_SEPARATOR = "、";
 // 仅当实时昵称含内部「、」（会与名单分隔符混淆）或含 ASCII 双引号（需保护同款引号语义）时，
 // 才在展示时用 JSON 字符串字面量加引号（同时转义内部引号与反斜杠）；静态分段仍按原文展示。
 const THANKS_LIVE_NEEDS_QUOTING = /[、"]/u;
-// 实时单名上限与边缘分隔符由 contracts/contributor-thanks.json 唯一声明，Go 经 //go:embed 消费，避免前后端配置漂移。
+// 实时单名上限、边缘分隔符与保留连字控制符（ZWNJ/ZWJ）由 contracts/contributor-thanks.json 唯一声明，Go 经 //go:embed 消费，避免前后端配置漂移。
 const MAX_THANKS_NAME_RUNES = contributorThanksPolicy.max_runes;
-const THANKS_EDGE_CLASS = contributorThanksPolicy.edge_separators.replace(/[\\\]^-]/g, "\\$&");
+const escapeCharClass = (chars: string): string => chars.replace(/[\\\]^-]/g, "\\$&");
+const THANKS_EDGE_CLASS = escapeCharClass(contributorThanksPolicy.edge_separators);
+const THANKS_JOIN_CONTROLS_CLASS = escapeCharClass(contributorThanksPolicy.preserved_join_controls);
 const THANKS_EDGE_SEPARATORS = new RegExp(`^[${THANKS_EDGE_CLASS}]+|[${THANKS_EDGE_CLASS}]+$`, "gu");
-// 与 Go 保持一致的 Unicode White_Space / Cc / Cf 次序：先移除非 White_Space 的 Cc/Cf（含 U+FEFF），
-// 再把 Unicode White_Space（含 U+0085、不含 U+FEFF）折叠为单空格。
-const THANKS_INVISIBLE = /(?!\p{White_Space})[\p{Cc}\p{Cf}]/gu;
+// 与 Go 保持一致的 Unicode White_Space / Cc / Cf 次序：先移除非 White_Space 且非保留连字（ZWNJ/ZWJ）的 Cc/Cf（含 U+FEFF、双向控制），
+// 再把 Unicode White_Space（含 U+0085、不含 U+FEFF）折叠为单空格；仅剩边缘分隔符与连字控制符时判空。
+const THANKS_INVISIBLE = new RegExp(`(?![\\p{White_Space}${THANKS_JOIN_CONTROLS_CLASS}])[\\p{Cc}\\p{Cf}]`, "gu");
+const THANKS_EMPTY_OR_JOIN_ONLY = new RegExp(`^[${THANKS_EDGE_CLASS}${THANKS_JOIN_CONTROLS_CLASS}]*$`, "u");
 const THANKS_WHITESPACE = /\p{White_Space}+/gu;
 
 function buildCaseFoldMap(table: {
@@ -80,16 +83,18 @@ function foldCase(value: string): string {
 
 /** 未限长的致谢文本清理：供静态比较/判空与实时清洗共用，不裁切长度、不重写静态展示原文。 */
 function sanitizeThanksText(value: string): string {
-  return value
+  const compact = value
     .replace(THANKS_INVISIBLE, "")
     .replace(THANKS_WHITESPACE, " ")
     .replace(THANKS_EDGE_SEPARATORS, "");
+  return THANKS_EMPTY_OR_JOIN_ONLY.test(compact) ? "" : compact;
 }
 
-/** 实时贡献者清洗（与 Go cleanContributorName 共用限长与边缘分隔符契约，保留昵称内部标点）。 */
+/** 实时贡献者清洗（与 Go cleanContributorName 共用限长、边缘分隔符与连字保留契约，保留昵称内部标点）。 */
 export function cleanThanksName(value: string): string {
   const compact = sanitizeThanksText(value);
-  return Array.from(compact).slice(0, MAX_THANKS_NAME_RUNES).join("").replace(THANKS_EDGE_SEPARATORS, "");
+  const trimmed = Array.from(compact).slice(0, MAX_THANKS_NAME_RUNES).join("").replace(THANKS_EDGE_SEPARATORS, "");
+  return THANKS_EMPTY_OR_JOIN_ONLY.test(trimmed) ? "" : trimmed;
 }
 
 function formatLiveThanksDisplay(cleaned: string): string {
