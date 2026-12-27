@@ -14,12 +14,14 @@ import {
 import type { CapabilityTable, ModelCapability } from "../core/capabilities";
 import {
   filterModelChoices,
+  MODEL_CATEGORY_FILTERS,
   modelChoices,
   modelSourcePrefixes,
   type ModelCategoryFilter,
   type ModelChoice,
   type ModelScope,
 } from "../core/modelPicker";
+import { DEFAULT_SOURCE_PREFIX } from "../core/modelSources";
 import type { AvailableSourceModel } from "../core/settings";
 
 export interface ModelPickerProps {
@@ -39,12 +41,11 @@ export interface ModelPickerProps {
   onPick: (modelId: string) => void;
 }
 
-const CATEGORY_FILTERS: readonly { value: ModelCategoryFilter; label: string }[] = [
-  { value: "all", label: "全部分类" },
-  { value: "image_flagship", label: "图片 · 旗舰" },
-  { value: "image_economy", label: "图片 · 经济" },
-  { value: "video", label: "视频" },
-];
+const IME_PROCESS_KEY = 229;
+
+function isImeComposing(event: { isComposing?: boolean; keyCode?: number }, composing: boolean): boolean {
+  return composing || event.isComposing === true || event.keyCode === IME_PROCESS_KEY;
+}
 
 interface ChoiceGroup {
   key: string;
@@ -179,12 +180,14 @@ function searchKeyAction(key: string, hasChoices: boolean): SearchKeyAction {
 
 function handleSearchKeyDown(
   event: ReactKeyboardEvent<HTMLInputElement>,
+  composing: boolean,
   ordered: readonly ModelChoice[],
   foundActive: number,
   activeChoice: ModelChoice | null,
   controls: PickerControls,
   onChoose: (choice: ModelChoice) => void,
 ): void {
+  if (isImeComposing(event.nativeEvent, composing)) return;
   const action = searchKeyAction(event.key, ordered.length > 0);
   if (action === "none") return;
   event.preventDefault();
@@ -241,9 +244,10 @@ function outsideClickHandler(
 function escapeKeyHandler(
   setOpen: Dispatch<SetStateAction<boolean>>,
   triggerRef: RefObject<HTMLButtonElement | null>,
+  composingRef: RefObject<boolean>,
 ): (event: KeyboardEvent) => void {
   return (event) => {
-    if (event.key !== "Escape" || event.defaultPrevented) return;
+    if (event.key !== "Escape" || event.defaultPrevented || isImeComposing(event, composingRef.current)) return;
     event.preventDefault();
     event.stopPropagation();
     setOpen(false);
@@ -284,11 +288,12 @@ function useDismissPicker(
   rootRef: RefObject<HTMLDivElement | null>,
   triggerRef: RefObject<HTMLButtonElement | null>,
   setOpen: Dispatch<SetStateAction<boolean>>,
+  composingRef: RefObject<boolean>,
 ): void {
   useEffect(() => {
     if (!open) return;
     const outside = outsideClickHandler(rootRef, triggerRef, setOpen);
-    const escape = escapeKeyHandler(setOpen, triggerRef);
+    const escape = escapeKeyHandler(setOpen, triggerRef, composingRef);
     document.addEventListener("pointerdown", outside);
     document.addEventListener("mousedown", outside);
     document.addEventListener("click", outside);
@@ -299,7 +304,7 @@ function useDismissPicker(
       document.removeEventListener("click", outside);
       document.removeEventListener("keydown", escape);
     };
-  }, [open, rootRef, triggerRef, setOpen]);
+  }, [open, rootRef, triggerRef, setOpen, composingRef]);
 }
 
 interface TriggerProps {
@@ -341,9 +346,11 @@ interface SearchProps {
   activeOptionId: string | undefined;
   onChange: (value: string) => void;
   onKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
+  onCompositionStart: () => void;
+  onCompositionEnd: () => void;
 }
 
-function ModelPickerSearch({ searchRef, query, listboxId, activeOptionId, onChange, onKeyDown }: SearchProps) {
+function ModelPickerSearch({ searchRef, query, listboxId, activeOptionId, onChange, onKeyDown, onCompositionStart, onCompositionEnd }: SearchProps) {
   return (
     <div className="model-picker-search">
       <input
@@ -361,6 +368,8 @@ function ModelPickerSearch({ searchRef, query, listboxId, activeOptionId, onChan
         value={query}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={onKeyDown}
+        onCompositionStart={onCompositionStart}
+        onCompositionEnd={onCompositionEnd}
       />
     </div>
   );
@@ -388,7 +397,7 @@ function ModelPickerFilters({ scope, category, sourcePrefixes, onScope, onCatego
               type="button"
               className="model-picker-chip"
               aria-pressed={isSourceScope(scope, prefix)}
-              title={prefix === "lzxsvn" ? "内置团队网关" : `只看来源 ${prefix}`}
+              title={prefix === DEFAULT_SOURCE_PREFIX ? "内置团队网关" : `只看来源 ${prefix}`}
               onClick={() => onScope({ kind: "source", prefix })}
             >
               {prefix}
@@ -399,7 +408,7 @@ function ModelPickerFilters({ scope, category, sourcePrefixes, onScope, onCatego
       <div className="model-picker-filter-group" role="group" aria-label="筛选分类">
         <span className="model-picker-filter-label">分类</span>
         <div className="model-picker-chips">
-          {CATEGORY_FILTERS.map((item) => (
+          {MODEL_CATEGORY_FILTERS.map((item) => (
             <button
               key={item.value}
               type="button"
@@ -426,13 +435,16 @@ interface OptionRowProps {
   onActivate: () => void;
   onChoose: () => void;
   onToggleFavorite: () => void;
+  optionRef: (el: HTMLDivElement | null) => void;
+  favoriteRef: (el: HTMLButtonElement | null) => void;
 }
 
-function ModelPickerOptionRow({ baseId, choice, optionIndex, isActive, isCurrent, isFavorite, onActivate, onChoose, onToggleFavorite }: OptionRowProps) {
+function ModelPickerOptionRow({ baseId, choice, optionIndex, isActive, isCurrent, isFavorite, onActivate, onChoose, onToggleFavorite, optionRef, favoriteRef }: OptionRowProps) {
   const favoriteAction = isFavorite ? "取消收藏" : "收藏";
   return (
     <div className={rowClass(isActive, isCurrent)} data-model-id={choice.id} onMouseMove={onActivate}>
       <div
+        ref={optionRef}
         id={`${baseId}-option-${optionIndex}`}
         role="option"
         aria-selected={isCurrent}
@@ -454,6 +466,7 @@ function ModelPickerOptionRow({ baseId, choice, optionIndex, isActive, isCurrent
         </div>
       </div>
       <button
+        ref={favoriteRef}
         type="button"
         className="model-picker-favorite"
         aria-pressed={isFavorite}
@@ -470,6 +483,7 @@ function ModelPickerOptionRow({ baseId, choice, optionIndex, isActive, isCurrent
 interface ListProps {
   baseId: string;
   listboxId: string;
+  listRef: RefObject<HTMLDivElement | null>;
   ordered: readonly ModelChoice[];
   groups: readonly ChoiceGroup[];
   optionIndex: ReadonlyMap<string, number>;
@@ -480,11 +494,14 @@ interface ListProps {
   onActivate: (favoriteId: string) => void;
   onChoose: (choice: ModelChoice) => void;
   onToggleFavorite: (favoriteId: string) => void;
+  onOptionRef: (favoriteId: string, el: HTMLDivElement | null) => void;
+  onFavoriteRef: (favoriteId: string, el: HTMLButtonElement | null) => void;
 }
 
 function ModelPickerList({
   baseId,
   listboxId,
+  listRef,
   ordered,
   groups,
   optionIndex,
@@ -495,38 +512,50 @@ function ModelPickerList({
   onActivate,
   onChoose,
   onToggleFavorite,
+  onOptionRef,
+  onFavoriteRef,
 }: ListProps) {
+  const optionIds = ordered.map((_, index) => optionIdFor(baseId, index)).filter((id): id is string => Boolean(id));
   return (
-    <div id={listboxId} role="listbox" aria-label="可用模型" className="model-picker-list">
+    <div ref={listRef} className="model-picker-list">
+      <div
+        id={listboxId}
+        role="listbox"
+        aria-label="可用模型"
+        aria-owns={optionIds.length > 0 ? optionIds.join(" ") : undefined}
+        className="model-picker-listbox"
+      />
       {ordered.length === 0 ? (
         <div className="model-picker-empty" role="status">{emptyText}</div>
-      ) : (
-        groups.map((group) => {
-          const headingId = `${baseId}-group-${group.key}`;
+      ) : groups.flatMap((group, groupIndex) => [
+        <div
+          key={`heading-${group.key}`}
+          role="presentation"
+          aria-hidden="true"
+          className={`model-picker-group-label${groupIndex === 0 ? " is-first" : ""}`}
+        >
+          {group.label}
+        </div>,
+        ...group.items.map((choice) => {
+          const index = optionIndex.get(choice.favoriteId) ?? 0;
           return (
-            <div key={group.key} role="group" aria-labelledby={headingId} className="model-picker-group">
-              <div id={headingId} role="presentation" className="model-picker-group-label">{group.label}</div>
-              {group.items.map((choice) => {
-                const index = optionIndex.get(choice.favoriteId) ?? 0;
-                return (
-                  <ModelPickerOptionRow
-                    key={choice.favoriteId}
-                    baseId={baseId}
-                    choice={choice}
-                    optionIndex={index}
-                    isActive={index === effectiveActive}
-                    isCurrent={choice.id === selectedId}
-                    isFavorite={favoriteSet.has(choice.favoriteId)}
-                    onActivate={() => onActivate(choice.favoriteId)}
-                    onChoose={() => onChoose(choice)}
-                    onToggleFavorite={() => onToggleFavorite(choice.favoriteId)}
-                  />
-                );
-              })}
-            </div>
+            <ModelPickerOptionRow
+              key={choice.favoriteId}
+              baseId={baseId}
+              choice={choice}
+              optionIndex={index}
+              isActive={index === effectiveActive}
+              isCurrent={choice.id === selectedId}
+              isFavorite={favoriteSet.has(choice.favoriteId)}
+              onActivate={() => onActivate(choice.favoriteId)}
+              onChoose={() => onChoose(choice)}
+              onToggleFavorite={() => onToggleFavorite(choice.favoriteId)}
+              optionRef={(el) => onOptionRef(choice.favoriteId, el)}
+              favoriteRef={(el) => onFavoriteRef(choice.favoriteId, el)}
+            />
           );
-        })
-      )}
+        }),
+      ])}
     </div>
   );
 }
@@ -543,6 +572,8 @@ interface PopoverProps extends Omit<ListProps, "baseId" | "listboxId" | "emptyTe
   emptyText: string;
   onQueryChange: (value: string) => void;
   onSearchKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
+  onCompositionStart: () => void;
+  onCompositionEnd: () => void;
   onScope: (next: ModelScope) => void;
   onCategory: (next: ModelCategoryFilter) => void;
 }
@@ -557,6 +588,8 @@ function ModelPickerPopover(props: PopoverProps) {
         activeOptionId={props.activeOptionId}
         onChange={props.onQueryChange}
         onKeyDown={props.onSearchKeyDown}
+        onCompositionStart={props.onCompositionStart}
+        onCompositionEnd={props.onCompositionEnd}
       />
       <ModelPickerFilters
         scope={props.scope}
@@ -568,6 +601,7 @@ function ModelPickerPopover(props: PopoverProps) {
       <ModelPickerList
         baseId={props.baseId}
         listboxId={props.listboxId}
+        listRef={props.listRef}
         ordered={props.ordered}
         groups={props.groups}
         optionIndex={props.optionIndex}
@@ -578,10 +612,88 @@ function ModelPickerPopover(props: PopoverProps) {
         onActivate={props.onActivate}
         onChoose={props.onChoose}
         onToggleFavorite={props.onToggleFavorite}
+        onOptionRef={props.onOptionRef}
+        onFavoriteRef={props.onFavoriteRef}
       />
       <div className="model-picker-hint muted small">↑↓ 选择 · Enter 确认 · Esc 取消</div>
     </div>
   );
+}
+
+const NO_FAVORITES: readonly string[] = [];
+
+function favoritesOf(favoriteModels: readonly string[] | undefined): readonly string[] {
+  return favoriteModels ?? NO_FAVORITES;
+}
+
+function activeFavoriteIdOf(choice: ModelChoice | null): string | null {
+  return choice?.favoriteId ?? null;
+}
+
+function rememberRef<T>(refs: Map<string, T>, favoriteId: string, element: T | null): void {
+  if (element) refs.set(favoriteId, element);
+  else refs.delete(favoriteId);
+}
+
+function toggleFavoriteWithFocus(
+  favoriteId: string,
+  scope: ModelScope,
+  favoriteSet: ReadonlySet<string>,
+  ordered: readonly ModelChoice[],
+  pendingFavoriteFocusRef: RefObject<string | null | undefined>,
+  onToggleFavorite: ((favoriteId: string) => void) | undefined,
+): void {
+  if (scope.kind === "favorites" && favoriteSet.has(favoriteId)) {
+    const index = ordered.findIndex((choice) => choice.favoriteId === favoriteId);
+    const neighbor = ordered[index + 1] ?? ordered[index - 1];
+    pendingFavoriteFocusRef.current = neighbor ? neighbor.favoriteId : null;
+  }
+  onToggleFavorite?.(favoriteId);
+}
+
+function useResetPickerWhenClosed(
+  open: boolean,
+  composingRef: RefObject<boolean>,
+  pendingFavoriteFocusRef: RefObject<string | null | undefined>,
+): void {
+  useEffect(() => {
+    if (!open) {
+      composingRef.current = false;
+      pendingFavoriteFocusRef.current = undefined;
+    }
+  }, [open, composingRef, pendingFavoriteFocusRef]);
+}
+
+function useScrollActiveChoice(
+  open: boolean,
+  activeFavoriteId: string | null,
+  ordered: readonly ModelChoice[],
+  optionRefs: RefObject<Map<string, HTMLDivElement>>,
+): void {
+  useEffect(() => {
+    if (!open || activeFavoriteId === null) return;
+    optionRefs.current.get(activeFavoriteId)?.scrollIntoView?.({ block: "nearest" });
+  }, [open, activeFavoriteId, ordered, optionRefs]);
+}
+
+function useRestoreFavoriteFocus(
+  open: boolean,
+  ordered: readonly ModelChoice[],
+  favorites: readonly string[],
+  pendingFavoriteFocusRef: RefObject<string | null | undefined>,
+  favoriteRefs: RefObject<Map<string, HTMLButtonElement>>,
+  searchRef: RefObject<HTMLInputElement | null>,
+): void {
+  useEffect(() => {
+    if (!open || pendingFavoriteFocusRef.current === undefined) return;
+    const target = pendingFavoriteFocusRef.current;
+    pendingFavoriteFocusRef.current = undefined;
+    if (target === null || !ordered.some((choice) => choice.favoriteId === target)) {
+      searchRef.current?.focus();
+      return;
+    }
+    favoriteRefs.current.get(target)?.focus();
+  }, [open, ordered, favorites, pendingFavoriteFocusRef, favoriteRefs, searchRef]);
 }
 
 export function ModelPicker({
@@ -596,7 +708,7 @@ export function ModelPicker({
   onToggleFavorite,
   onPick,
 }: ModelPickerProps) {
-  const favorites = favoriteModels ?? [];
+  const favorites = favoritesOf(favoriteModels);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<ModelScope>({ kind: "all" });
@@ -605,6 +717,11 @@ export function ModelPicker({
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const composingRef = useRef(false);
+  const optionRefs = useRef(new Map<string, HTMLDivElement>());
+  const favoriteRefs = useRef(new Map<string, HTMLButtonElement>());
+  const pendingFavoriteFocusRef = useRef<string | null | undefined>(undefined);
   const baseId = useId();
   const listboxId = `${baseId}-listbox`;
   const controls: PickerControls = { setOpen, setQuery, setScope, setCategory, setActiveId };
@@ -629,13 +746,26 @@ export function ModelPicker({
   useFocusSearch(open, searchRef);
   useCloseWhenDisabled(disabled, open, setOpen);
   useKeepActiveValid(open, ordered, activeId, setActiveId);
-  useDismissPicker(open, rootRef, triggerRef, setOpen);
+  useDismissPicker(open, rootRef, triggerRef, setOpen, composingRef);
+
+  const activeFavoriteId = activeFavoriteIdOf(activeChoice);
+  useResetPickerWhenClosed(open, composingRef, pendingFavoriteFocusRef);
+  useScrollActiveChoice(open, activeFavoriteId, ordered, optionRefs);
+  useRestoreFavoriteFocus(open, ordered, favorites, pendingFavoriteFocusRef, favoriteRefs, searchRef);
 
   const close = () => closePickerWithFocus(controls, triggerRef);
   const openMenu = () => openPicker(controls, disabled, open, choices, selectedId);
   const choose = (choice: ModelChoice) => chooseModel(choice, selectedId, onPick, controls, triggerRef);
   const activate = (favoriteId: string) => activateChoice(controls, activeId, favoriteId);
-  const toggleFavorite = (favoriteId: string) => onToggleFavorite?.(favoriteId);
+  const toggleFavorite = (favoriteId: string) => toggleFavoriteWithFocus(favoriteId, scope, favoriteSet, ordered, pendingFavoriteFocusRef, onToggleFavorite);
+  const onOptionRef = (favoriteId: string, el: HTMLDivElement | null) => rememberRef(optionRefs.current, favoriteId, el);
+  const onFavoriteRef = (favoriteId: string, el: HTMLButtonElement | null) => rememberRef(favoriteRefs.current, favoriteId, el);
+  const onCompositionStart = () => {
+    composingRef.current = true;
+  };
+  const onCompositionEnd = () => {
+    composingRef.current = false;
+  };
 
   return (
     <div ref={rootRef} className="model-picker">
@@ -653,6 +783,7 @@ export function ModelPicker({
         <ModelPickerPopover
           baseId={baseId}
           listboxId={listboxId}
+          listRef={listRef}
           ordered={ordered}
           groups={groups}
           optionIndex={optionIndex}
@@ -663,6 +794,8 @@ export function ModelPicker({
           onActivate={activate}
           onChoose={choose}
           onToggleFavorite={toggleFavorite}
+          onOptionRef={onOptionRef}
+          onFavoriteRef={onFavoriteRef}
           searchRef={searchRef}
           query={query}
           scope={scope}
@@ -670,7 +803,9 @@ export function ModelPicker({
           sourcePrefixes={sourcePrefixes}
           activeOptionId={activeOptionId}
           onQueryChange={(next) => changeQuery(controls, next)}
-          onSearchKeyDown={(event) => handleSearchKeyDown(event, ordered, foundActive, activeChoice, controls, choose)}
+          onSearchKeyDown={(event) => handleSearchKeyDown(event, composingRef.current, ordered, foundActive, activeChoice, controls, choose)}
+          onCompositionStart={onCompositionStart}
+          onCompositionEnd={onCompositionEnd}
           onScope={(next) => pickScope(controls, next)}
           onCategory={(next) => pickCategory(controls, next)}
         />

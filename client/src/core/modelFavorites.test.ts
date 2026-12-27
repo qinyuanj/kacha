@@ -24,16 +24,18 @@ describe("模型收藏偏好：完整来源标识、往返与损坏回退", () =
     expect(toggleFavoriteModel([GPT_TEAM, GPT_BYOK], "openai/gpt-image-2.6-sunburst")).toEqual([GPT_TEAM]);
   });
 
-  it("ui-state 旧文件仍按原形状读取，收藏与未知偏好字段可无损往返", () => {
-    const legacy = parseUiState(JSON.stringify({ open_boards: ["/a"], active_board: "/a", last_seen_version: "1.9.13" }));
+  it("ui-state 旧文件丢弃遗留 window，收藏与真正的未知偏好字段可无损往返", () => {
+    const legacy = parseUiState(JSON.stringify({ open_boards: ["/a"], active_board: "/a", last_seen_version: "1.9.13", window: { width: 1280, height: 720 } }));
     expect(legacy).toEqual({ open_boards: ["/a"], active_board: "/a", last_seen_version: "1.9.13" });
     expect(parseUiState(serializeUiState(legacy))).toEqual(legacy);
+    expect(JSON.parse(serializeUiState(legacy))).not.toHaveProperty("window");
 
     const withPreferences = parseUiState(
       JSON.stringify({
         open_boards: ["/a", "/b"],
         active_board: "/b",
         last_seen_version: "1.9.13",
+        window: { width: 1280, height: 720 },
         favorite_models: [GPT_BYOK, GPT_TEAM, GPT_BYOK],
         future_toggle: true,
         nested_pref: { density: "compact", columns: [1, 2] },
@@ -42,6 +44,7 @@ describe("模型收藏偏好：完整来源标识、往返与损坏回退", () =
     expect(withPreferences.favorite_models).toEqual([GPT_BYOK, GPT_TEAM]);
     expect(withPreferences.extra).toEqual({ future_toggle: true, nested_pref: { density: "compact", columns: [1, 2] } });
     const text = serializeUiState(withPreferences);
+    expect(JSON.parse(text)).not.toHaveProperty("window");
     expect(JSON.parse(text)).toMatchObject({
       open_boards: ["/a", "/b"],
       active_board: "/b",

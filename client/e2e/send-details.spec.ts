@@ -1,5 +1,6 @@
 // 真实浏览器：白话模型参数、按需白话提示词补充 + 纯文本预览、默认折叠的调试详情、连线对齐与折叠态摘要。
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+import { pickModel } from "./modelPicker";
 
 /** 量一条连线终点（右侧入端口处）与目标 Handle 圆心在屏幕坐标上的垂直偏差（px）。 */
 async function edgeHandleDriftY(page: Page, edgeSelector: string, handleId: string): Promise<number> {
@@ -16,15 +17,6 @@ async function edgeHandleDriftY(page: Page, edgeSelector: string, handleId: stri
     const handleCenterY = rect.top + rect.height / 2;
     return Math.abs(screenY - handleCenterY);
   }, { edgeSelector, handleId });
-}
-
-/** 打开任务节点的模型选择浮层并点选指定候选。 */
-async function pickModel(task: Locator, modelId: string): Promise<void> {
-  await task.getByLabel("模型", { exact: true }).click();
-  await task
-    .getByRole("listbox", { name: "可用模型" })
-    .locator(`[role="option"][data-model-id="${modelId}"]`)
-    .click();
 }
 
 test("画布主面板只显示白话项与生效开关，调试详情默认折叠，纯文本预览与载荷实时同步且连线不漂移", async ({ page }) => {

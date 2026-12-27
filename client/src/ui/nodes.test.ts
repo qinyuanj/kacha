@@ -264,11 +264,11 @@ describe("nodes 节点组件契约", () => {
     expect(port.calls.inspectImage).toEqual([]);
   });
 
-  it("MOSS 文生图任务隐藏参考图与未支持控件并显示参考成本；模型入口只列当前发现交集（#300）", async () => {
+  it("MOSS 文生图任务隐藏参考图与未支持控件并显示参考成本（#300）", async () => {
     const mossBaseId = "moss-image-base-1.0";
     const mossSftId = "moss-image-sft-1.0";
     const mossIds = [mossBaseId, mossSftId];
-    // 展开态任务节点：不露出原生模型 select、参考图端口/拖图空位、负向端口、图层/透明/文字识别/水印/润色/框选控件
+    // 展开态任务节点：不露出参考图端口/拖图空位、负向端口、图层/透明/文字识别/水印/润色/框选控件
     const makeBoard = (modelId: string, tier: string, ratio: string): Board => ({
       ...newBoard("MOSS 画板"),
       nodes: [
@@ -315,13 +315,6 @@ describe("nodes 节点组件契约", () => {
     expect(container.textContent).not.toContain("提示词润色");
     expect(container.querySelector('select[aria-label="保存格式"]')).toBeNull();
     expect(container.querySelector('button[aria-label="框选修改区域"]')).toBeNull();
-    // 自定义模型选择器只露出发现交集内的 MOSS 条目。
-    expect(container.querySelector('select[aria-label="模型"]')).toBeNull();
-    await act(async () => (container.querySelector('button[aria-label="模型"]') as HTMLButtonElement).click());
-    expect([...container.querySelectorAll<HTMLElement>('[role="option"]')].map((node) => node.dataset.modelId)).toEqual(
-      expect.arrayContaining([mossBaseId, mossSftId]),
-    );
-    expect(container.textContent).not.toContain("Seedream");
     // 默认 1K 1:1 → 1024×1024 → 低档参考价 ¥0.03
     expect(container.querySelector('[aria-label="发送像素"]')?.textContent).toBe("1024×1024");
     expect(container.textContent).toContain("¥0.03");

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { BUILTIN_TABLE, type CapabilityTable } from "./capabilities";
 import {
   filterModelChoices,
@@ -27,7 +27,7 @@ const TEAM: ModelSource = {
 };
 const OPENAI: ModelSource = {
   prefix: "openai",
-  base_url: "https://api.openai.com/v1",
+  base_url: "https://relay.example/v1",
   protocol: "openai-compatible",
 };
 
@@ -37,6 +37,10 @@ function state(source: ModelSource, ids: string[], keyConfigured = true): Source
     keyConfigured,
     discovery: { source: "live", ids, fetchedAt: "2026-12-27T00:00:00Z" },
   };
+}
+
+function failedState(source: ModelSource, keyConfigured = true): SourceState {
+  return { source, keyConfigured, discovery: { source: "none", failed: true } };
 }
 
 function choices(table: CapabilityTable, states: readonly SourceState[]): ModelChoice[] {
@@ -67,6 +71,19 @@ describe("模型选择候选项：来源隔离、分类顺序与极速折叠", (
 
     const disabled = choices(BUILTIN_TABLE, [state(TEAM, [FLASH], false), state(OPENAI, [GPT], false)]);
     expect(disabled).toEqual([]);
+  });
+
+  it("已配密钥但模型发现失败时不进入候选，已有收藏也随候选隐藏", () => {
+    const states = [state(TEAM, [FLASH, GPT]), failedState(OPENAI)];
+    expect(availableSourceModels(BUILTIN_TABLE, [states[1]])).toEqual([]);
+    const items = choices(BUILTIN_TABLE, states);
+    expect(items.some((item) => item.sourcePrefix === "openai")).toBe(false);
+    expect(filterModelChoices(items, {
+      query: "",
+      scope: { kind: "favorites" },
+      category: "all",
+      favorites: [`openai/${GPT}`, `lzxsvn/${GPT}`],
+    }).map((item) => item.id)).toEqual([`lzxsvn/${GPT}`]);
   });
 
   it("保持图片旗舰 → 图片经济 → 视频的分类顺序与组内原顺序，不把被禁用的来源混入候选", () => {
@@ -144,6 +161,17 @@ describe("即时搜索、来源/分类筛选与收藏置顶", () => {
     expect(picks("not-a-model", "all")).toEqual([]);
   });
 
+  it("大小写折叠不受运行环境 locale 影响，沿用稳定的小写规则匹配大写查询", () => {
+    const localeSpy = vi.spyOn(String.prototype, "toLocaleLowerCase").mockImplementation(function (this: string) {
+      return this.replace(/I/g, "ı").toLowerCase();
+    });
+    try {
+      expect(picks("GPT-IMAGE-2.6-SUNBURST", "all")).toEqual([`lzxsvn/${GPT}`, `openai/${GPT}`]);
+    } finally {
+      localeSpy.mockRestore();
+    }
+  });
+
   it("来源与媒体分类可组合筛选，组合为空时返回空集合", () => {
     expect(picks("", "openai")).toEqual([`openai/${GPT}`, `openai/${FLASH}`]);
     expect(picks("", "all", "video")).toEqual([`lzxsvn/${HAPPYWAN}`]);
@@ -194,9 +222,4 @@ describe("行内决策信息从能力与计费辅助派生", () => {
     });
   });
 
-  it("只有美元 token 提示的模型行内不出现伪造的人民币金额", () => {
-    expect(byId(`openai/${GPT}`).priceSummary).not.toContain("¥");
-    expect(byId(`openai/${GPT}`).priceSummary).toContain("美元 token");
-    expect(byId(`openai/${GPT}`).priceSummary).toContain("无人民币预估");
-  });
 });

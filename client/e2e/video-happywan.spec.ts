@@ -1,16 +1,8 @@
 // 受控网关替身下的 HappyWan 视频工作台端到端验收（#287 AC4）：
 // 覆盖模型选择器「图片 / 视频」分区、默认安全参数、切模型/模式冲突确认弹窗、
 // 二次确认份数与时长高亮、异步生成到静态封面展示与预览弹层播放，以及无封面降级占位。
-import { expect, test, type Locator } from "@playwright/test";
-
-/** 打开任务节点的模型选择浮层并点选指定候选。 */
-async function pickModel(task: Locator, modelId: string): Promise<void> {
-  await task.getByLabel("模型", { exact: true }).click();
-  await task
-    .getByRole("listbox", { name: "可用模型" })
-    .locator(`[role="option"][data-model-id="${modelId}"]`)
-    .click();
-}
+import { expect, test } from "@playwright/test";
+import { pickModel } from "./modelPicker";
 
 test("HappyWan 端到端工作台：分区选择、冲突确认、默认安全参数、高亮确认、异步生成、静态封面与无封面降级播放", async ({ page }) => {
   const errors: string[] = [];
@@ -28,7 +20,7 @@ test("HappyWan 端到端工作台：分区选择、冲突确认、默认安全�
   const modelPicker = task.getByLabel("模型", { exact: true });
   await expect(modelPicker).toBeVisible();
   await modelPicker.click();
-  const modelList = task.getByRole("listbox", { name: "可用模型" });
+  const modelList = task.locator(".model-picker-list");
   await expect(modelList).toBeVisible();
   const groupLabels = await modelList.locator(".model-picker-group-label").allTextContents();
   expect(groupLabels.some((l) => l.startsWith("图片"))).toBe(true);
@@ -140,4 +132,27 @@ test("HappyWan 端到端工作台：分区选择、冲突确认、默认安全�
   await page.keyboard.press("Escape");
 
   expect(errors).toEqual([]);
+});
+
+test("模型选择浮层的活动行在限高滚动列表内始终可见", async ({ page }) => {
+  await page.goto("/e2e/video-happywan.html");
+  await expect(page.locator(".app")).toBeVisible();
+  await page.addStyleTag({ content: ".model-picker-list { max-height: 140px; }" });
+  const task = page.locator('.react-flow__node[data-id="t1"]');
+  await expect(task).toBeVisible();
+  await task.locator(".node-title").click();
+  await task.getByLabel("模型", { exact: true }).click();
+  const list = task.locator(".model-picker-list");
+  const activeRow = task.locator(".model-picker-row.is-active");
+  const visibleInList = async () => {
+    const listBox = await list.boundingBox();
+    const rowBox = await activeRow.boundingBox();
+    return Boolean(listBox && rowBox && rowBox.y >= listBox.y - 1 && rowBox.y + rowBox.height <= listBox.y + listBox.height + 1);
+  };
+  await expect.poll(visibleInList).toBe(true);
+  await page.keyboard.press("End");
+  await expect.poll(visibleInList).toBe(true);
+  await page.keyboard.press("Home");
+  await expect.poll(visibleInList).toBe(true);
+  await page.keyboard.press("Escape");
 });

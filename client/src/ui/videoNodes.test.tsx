@@ -531,21 +531,8 @@ describe("视频输入模式端口、切换冲突确认与二次确认弹窗（#
     });
     expect(std.switchModel).toHaveBeenCalledWith(std.tId, "happywan-prime");
 
-    // 切到 Prime 后：触发器显示当前名称与来源，选择浮层只列同来源标准版（不并列 Prime），极速高亮。
+    // 切到 Prime 后：节点内「标准 / 极速」分段控件保持极速高亮，点击标准切回标准版。
     const fast = await renderHappywanTask("happywan-prime", bothDiscovery);
-    const fastTrigger = container.querySelector('button[aria-label="模型"]') as HTMLButtonElement;
-    expect(fastTrigger.textContent).toContain("HappyWan Prime");
-    expect(fastTrigger.textContent).toContain("lzxsvn");
-    await act(async () => fastTrigger.click());
-    expect([...container.querySelectorAll<HTMLElement>('[role="option"]')].map((node) => node.dataset.modelId)).toEqual(
-      expect.arrayContaining(["happywan", PREFERRED_TASK_MODEL]),
-    );
-    expect(container.querySelector('[role="option"][data-model-id="happywan-prime"]')).toBeNull();
-    // 选择已折叠的「HappyWan」当前项只收起浮层，不把节点从 Prime 偷偷降回标准版。
-    await act(async () => (container.querySelector('[role="option"][data-model-id="happywan"]') as HTMLElement).click());
-    expect(fast.switchModel).not.toHaveBeenCalled();
-    expect(fastTrigger.textContent).toContain("HappyWan Prime");
-    expect(container.querySelector('.model-picker-popover')).toBeNull();
     const [stdBtn2, fastBtn2] = [...container.querySelectorAll('[role="group"][aria-label="生成速度"] button')] as HTMLButtonElement[];
     expect(fastBtn2.getAttribute("aria-pressed")).toBe("true");
     await act(async () => {

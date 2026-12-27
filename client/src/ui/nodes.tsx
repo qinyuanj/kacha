@@ -40,7 +40,7 @@ import type { TaskStatus } from "../core/run";
 import type { SummaryTone } from "../core/runner";
 import { inputImageAdviceAll } from "../core/fitImage";
 import { isFlashShape, isGptImageShape, isLayerSize, LAYER_SIZES } from "../core/gateway";
-import { canonicalSourceModel, parseSourceModel } from "../core/modelSources";
+import { canonicalSourceModel, DEFAULT_SOURCE_PREFIX, parseSourceModel } from "../core/modelSources";
 import { FIRST_FRAME_PORT, IMAGE_PORT_PREFIX, LAST_FRAME_PORT, type KeyframePort, type TaskPorts } from "../core/graph";
 import { videoModeLabel } from "../core/video";
 import { imageMinSize } from "../core/nodeSize";
@@ -1326,7 +1326,7 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
               availableModels={availableModels}
               availableSourceModels={availableSourceModels}
               selectedId={selectedModelValue}
-              label={sourced ? modelLabel : listed ? `${modelLabel} · lzxsvn` : modelLabel}
+              label={sourced ? modelLabel : listed ? `${modelLabel} · ${DEFAULT_SOURCE_PREFIX}` : modelLabel}
               currentAvailable={listed}
               disabled={locked || readOnly}
               favoriteModels={favoriteModels}

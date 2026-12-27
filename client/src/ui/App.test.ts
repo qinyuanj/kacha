@@ -183,6 +183,9 @@ describe("App 工作台集成", () => {
       future_toggle: true,
       nested_pref: { density: "compact", columns: [1, 2] },
     });
+    expect(port.calls.write).toEqual([]);
+    expect(port.calls.writeApiKeyForSource).toEqual([]);
+    expect(port.calls.deleteApiKeyForSource).toEqual([]);
 
     // 模拟退出后重启：新实例只从本机 ui-state 恢复收藏，再收藏另一个完整来源标识。
     await act(async () => root.unmount());
@@ -204,6 +207,9 @@ describe("App 工作台集成", () => {
       future_toggle: true,
       nested_pref: { density: "compact", columns: [1, 2] },
     });
+    expect(relaunched.calls.write).toEqual([]);
+    expect(relaunched.calls.writeApiKeyForSource).toEqual([]);
+    expect(relaunched.calls.deleteApiKeyForSource).toEqual([]);
   });
 
   it("冷启动自动续查未完成异步视频任务（不重复 POST）并打通工作台视频结果生成变体入口", async () => {

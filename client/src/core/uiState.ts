@@ -27,7 +27,7 @@ export function parseUiState(text: string | null): UiState {
     if (typeof raw.last_seen_version === "string") state.last_seen_version = raw.last_seen_version;
     const favorites = normalizeFavoriteModels(raw.favorite_models);
     if (favorites.length > 0) state.favorite_models = favorites;
-    const { open_boards: _open, active_board: _active, last_seen_version: _version, favorite_models: _favorites, ...extra } = raw;
+    const { open_boards: _open, active_board: _active, last_seen_version: _version, favorite_models: _favorites, window: _window, ...extra } = raw;
     if (Object.keys(extra).length > 0) state.extra = extra;
     return state;
   } catch {
