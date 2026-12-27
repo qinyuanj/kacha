@@ -85,28 +85,41 @@ downloadToFileContract("内存替身", () => ({ port: createFakePort(), targetPa
 feedbackPortContract("桌面壳", async (outcome: FeedbackOutcome, contributors: string[] = [...FEEDBACK_CONTRIBUTORS]) => {
   let sent: FeedbackSpec | undefined;
   let contributorsFailed = false;
+  let authResetHandler: () => Promise<void> = async () => undefined;
   const { port } = await createDesktopPort(makeBridge({
     feedback: {
       send: async (s) => { sent = s; return outcome; },
       authStatus: async () => ({ authorized: true, pending: false, message: "" }),
       authStart: async () => ({ ok: true, url: "", message: "" }),
-      authReset: async () => undefined,
+      authReset: () => authResetHandler(),
       contributors: async () => {
         if (contributorsFailed) throw new Error("offline");
         return contributors;
       },
     },
   }));
-  return { port, lastSpec: () => sent, failContributors: () => { contributorsFailed = true; } };
+  return {
+    port,
+    lastSpec: () => sent,
+    failContributors: () => { contributorsFailed = true; },
+    setAuthReset: (handler) => { authResetHandler = handler; },
+  };
 });
 feedbackPortContract("内存替身", (outcome: FeedbackOutcome, contributors: string[] = [...FEEDBACK_CONTRIBUTORS]) => {
   let contributorsFailed = false;
+  let authResetHandler: () => Promise<void> = async () => undefined;
   const port = createFakePort({
     feedbackOutcome: outcome,
+    feedbackAuthReset: () => authResetHandler(),
     feedbackContributors: async () => {
       if (contributorsFailed) throw new Error("offline");
       return contributors;
     },
   });
-  return { port, lastSpec: () => port.calls.feedback.at(-1), failContributors: () => { contributorsFailed = true; } };
+  return {
+    port,
+    lastSpec: () => port.calls.feedback.at(-1),
+    failContributors: () => { contributorsFailed = true; },
+    setAuthReset: (handler) => { authResetHandler = handler; },
+  };
 });

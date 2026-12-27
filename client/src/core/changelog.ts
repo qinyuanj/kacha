@@ -55,9 +55,14 @@ const THANKS_CAN_JOIN_LEFT = THANKS_FLAGS.joining_left | THANKS_FLAGS.join_causi
 const THANKS_CAN_JOIN_RIGHT = THANKS_FLAGS.joining_right | THANKS_FLAGS.join_causing;
 const THANKS_JOIN_ZWNJ = 0x200c;
 const THANKS_JOIN_ZWJ = 0x200d;
+const THANKS_VS15 = 0xfe0e;
 const THANKS_VS16 = 0xfe0f;
 const THANKS_ENCLOSING_KEYCAP = 0x20e3;
+const THANKS_BLACK_FLAG = 0x1f3f4;
+const THANKS_CANCEL_TAG = 0xe007f;
 const THANKS_ASCII_SPACE = 0x20;
+const THANKS_MIN_TAG_SPECS = 2;
+const THANKS_MAX_TAG_SPECS = 6;
 
 function buildCaseFoldMap(table: {
   ranges: readonly (readonly number[])[];
@@ -98,17 +103,34 @@ function thanksProp(cp: number): number {
   return 0;
 }
 
-// 首遍扫描时处理 Cc/Cf/Default_Ignorable：只有紧跟可附着基字的 ZWJ/ZWNJ 或 VS16 才暂存给第二遍做上下文判定。
-// 连字控制符不打断「可附着」状态，后续组合标记仍能挂在同一基字上（如 A\u200D\u0301 清 ZWJ 后保留 A\u0301）。
-function appendThanksIgnorable(cps: number[], cp: number, attachable: boolean): boolean {
-  if (!attachable) return false;
-  if (cp === THANKS_VS16) {
-    cps.push(cp);
-    return true;
+function trailingTagSpecCount(cps: number[]): number {
+  let count = 0;
+  for (let i = cps.length - 1; i >= 0 && (thanksProp(cps[i]) & THANKS_FLAGS.emoji_tag_spec) !== 0; i--) {
+    count++;
   }
-  if (cp === THANKS_JOIN_ZWNJ || cp === THANKS_JOIN_ZWJ) {
+  return count;
+}
+
+function canAppendThanksTag(cps: number[], cp: number, props: number): boolean {
+  if ((props & THANKS_FLAGS.emoji_tag_spec) !== 0) {
+    const count = trailingTagSpecCount(cps);
+    return cps.length > count && cps[cps.length - 1 - count] === THANKS_BLACK_FLAG && count <= THANKS_MAX_TAG_SPECS;
+  }
+  return cp === THANKS_CANCEL_TAG && (thanksProp(cps[cps.length - 1]) & THANKS_FLAGS.emoji_tag_spec) !== 0;
+}
+
+function canAppendThanksSelector(lastProps: number, cp: number): boolean {
+  if (cp === THANKS_VS15) return (lastProps & THANKS_FLAGS.evs_base) !== 0;
+  if (cp === THANKS_VS16) return (lastProps & (THANKS_FLAGS.evs_base | THANKS_FLAGS.keycap_base)) !== 0;
+  return cp === THANKS_JOIN_ZWNJ || cp === THANKS_JOIN_ZWJ;
+}
+
+// 首遍扫描时处理 Cc/Cf/Default_Ignorable：只把可能成立的连字控制符、变体选择符与旗帜标签候选暂存给第二遍。
+// 连字控制符不打断「可附着」状态，后续组合标记仍能挂在同一基字上（如 A\u200D\u0301 清 ZWJ 后保留 A\u0301）。
+function appendThanksIgnorable(cps: number[], cp: number, props: number, attachable: boolean): boolean {
+  if (!attachable || cps.length === 0) return false;
+  if (canAppendThanksSelector(thanksProp(cps[cps.length - 1]), cp) || canAppendThanksTag(cps, cp, props)) {
     cps.push(cp);
-    return true;
   }
   return true;
 }
@@ -125,7 +147,7 @@ function collectThanksCodePoints(value: string): number[] {
       if (cps.length > 0) pendingSpace = true;
       attachable = false;
     } else if ((props & THANKS_FLAGS.ignorable) !== 0) {
-      attachable = appendThanksIgnorable(cps, cp, attachable);
+      attachable = appendThanksIgnorable(cps, cp, props, attachable);
     } else if ((props & THANKS_FLAGS.combining_mark) === 0 || attachable) {
       if (pendingSpace) {
         cps.push(THANKS_ASCII_SPACE);
@@ -136,6 +158,15 @@ function collectThanksCodePoints(value: string): number[] {
     }
   }
   return cps;
+}
+
+// 识别 UTS #51 行政区旗帜标签序列：U+1F3F4 + 2..6 个标签字符 + U+E007F，返回追加的码点数（无效返回 0）。
+function matchThanksEmojiTagSequence(cps: number[], i: number): number {
+  if (cps[i] !== THANKS_BLACK_FLAG) return 0;
+  let n = 0;
+  while (i + 1 + n < cps.length && (thanksProp(cps[i + 1 + n]) & THANKS_FLAGS.emoji_tag_spec) !== 0) n++;
+  if (n < THANKS_MIN_TAG_SPECS || n > THANKS_MAX_TAG_SPECS) return 0;
+  return cps[i + 1 + n] === THANKS_CANCEL_TAG ? n + 1 : 0;
 }
 
 // 只有官方 UTS #51 emoji variation sequences 的基字（含默认 Emoji 呈现的 ⌚ 等），
@@ -164,9 +195,9 @@ function contributorBaseRightProps(cps: number[], i: number, skipMask: number): 
   return 0;
 }
 
-function isThanksIndicJoin(cps: number[], i: number): boolean {
-  return (thanksProp(cps[i - 1]) & THANKS_FLAGS.virama) !== 0
-    && (thanksProp(cps[i + 1]) & THANKS_FLAGS.indic_follow) !== 0;
+function isThanksIndicJoin(cps: number[], i: number, joiner: number): boolean {
+  if ((thanksProp(cps[i - 1]) & THANKS_FLAGS.virama) === 0) return false;
+  return joiner === THANKS_JOIN_ZWJ || (i + 1 < cps.length && (thanksProp(cps[i + 1]) & THANKS_FLAGS.indic_follow) !== 0);
 }
 
 // Emoji ZWJ 序列按 UTS #51：左侧只允许 emoji_modifier/VS16 这类官方 ZWJ 元素尾部，不允许任意组合标记。
@@ -198,28 +229,40 @@ function isThanksCursiveZwnj(cps: number[], i: number): boolean {
   return (leftProps & THANKS_FLAGS.joining_left) !== 0 || (rightProps & THANKS_FLAGS.joining_right) !== 0;
 }
 
-// 连字控制符只有在同词内的成形语境才保留：Indic virama 辅音连写；UTS #51 Emoji ZWJ；连写文字 ZWNJ 或 ZWJ。
-// 前导、尾随、孤立、空白/分隔符相邻或夹在无成形作用的普通字符之间时一律移除。
+// 连字控制符只有在同词内的成形语境才保留：Indic virama 辅音/词尾半形与 chillu；UTS #51 Emoji ZWJ；连写文字 ZWNJ 或 ZWJ。
+// 前导、孤立、空白/分隔符相邻或夹在无成形作用的普通字符之间时一律移除。
 function isThanksShapingJoin(cps: number[], i: number, joiner: number): boolean {
-  if (i === 0 || i + 1 >= cps.length) return false;
-  if (isThanksIndicJoin(cps, i)) return true;
+  if (i === 0) return false;
+  if (isThanksIndicJoin(cps, i, joiner)) return true;
+  if (i + 1 >= cps.length) return false;
   if (joiner === THANKS_JOIN_ZWJ) {
-    if (isThanksEmojiJoin(cps, i)) return true;
-    return isThanksCursiveZwj(cps, i);
+    return isThanksEmojiJoin(cps, i) || isThanksCursiveZwj(cps, i);
   }
   return isThanksCursiveZwnj(cps, i);
 }
 
 function keepThanksControl(cps: number[], i: number): boolean {
   const cp = cps[i];
+  if (cp === THANKS_CANCEL_TAG || (thanksProp(cp) & THANKS_FLAGS.emoji_tag_spec) !== 0) return false;
+  if (cp === THANKS_VS15) return i > 0 && (thanksProp(cps[i - 1]) & THANKS_FLAGS.evs_base) !== 0;
   if (cp === THANKS_VS16) return i > 0 && isThanksVs16Attached(cps, i);
   if (cp === THANKS_JOIN_ZWNJ || cp === THANKS_JOIN_ZWJ) return isThanksShapingJoin(cps, i, cp);
   return true;
 }
 
-/** 第二遍：按上下文剔除不成形的 VS16 与连字控制符，在截断前后各执行一次以清除切口处的悬挂控制符。 */
+/** 第二遍：按上下文剔除不成形的变体选择符、标签字符与连字控制符，在截断前后各执行一次以清除切口处的悬挂控制符。 */
 function pruneThanksControls(cps: number[]): number[] {
-  return cps.filter((_, i) => keepThanksControl(cps, i));
+  const out: number[] = [];
+  for (let i = 0; i < cps.length; i++) {
+    const extra = matchThanksEmojiTagSequence(cps, i);
+    if (extra > 0) {
+      out.push(...cps.slice(i, i + 1 + extra));
+      i += extra;
+    } else if (keepThanksControl(cps, i)) {
+      out.push(cps[i]);
+    }
+  }
+  return out;
 }
 
 function trimThanksEdges(cps: number[]): number[] {
@@ -244,27 +287,20 @@ export function cleanThanksName(value: string): string {
   return sanitizeThanksText(value, MAX_THANKS_NAME_RUNES);
 }
 
-// 去重键只对已清理文本做固定版本 Unicode 大小写折叠；不把不同的内部标点（如「、」与「，」）视为等价。
-function thanksKey(normalized: string): string {
-  return foldCase(normalized);
-}
-
 function parseStaticThanksEntries(staticThanks: string | null): { display: string; key: string }[] {
   const entries: { display: string; key: string }[] = [];
   for (const part of (staticThanks ?? "").split(THANKS_SEPARATOR)) {
     const normalized = sanitizeThanksText(part, null);
     if (normalized === "") continue;
-    entries.push({
-      display: part,
-      key: thanksKey(normalized),
-    });
+    // 去重键只对已清理文本做固定版本 Unicode 大小写折叠；不把不同的内部标点（如「、」与「，」）视为等价。
+    entries.push({ display: part, key: foldCase(normalized) });
   }
   return entries;
 }
 
-/** 更新弹窗的致谢合并：静态基线保留原名与静态优先，联网贡献者清洗去重后按序追加，原样保留内部标点与引号而不注入转义符；
- *  返回独立条目数组（空返回 null），由弹窗渲染语义与视觉边界，避免含「、」或带引号昵称拼接后丢失条目边界。 */
-export function mergeThanks(staticThanks: string | null, liveContributors: readonly string[]): string[] | null {
+/** 合并静态与实时致谢为独立有序条目（空返回 null）：静态基线保留原名与静态优先，联网贡献者清洗去重后按序追加。
+ *  供更新弹窗以独立语义/视觉边界与 <bdi> 双向隔离渲染，避免含内部「、」或 RTL 昵称在展示时发生边界混淆或视觉倒序。 */
+export function mergeThanksEntries(staticThanks: string | null, liveContributors: readonly string[]): string[] | null {
   const baseline = parseStaticThanksEntries(staticThanks);
   const liveEntries = liveContributors.map(cleanThanksName).filter((name) => name !== "");
   if (baseline.length === 0 && liveEntries.length === 0) return null;
@@ -277,8 +313,14 @@ export function mergeThanks(staticThanks: string | null, liveContributors: reado
     merged.push(display);
   };
   for (const entry of baseline) append(entry.display, entry.key);
-  for (const cleaned of liveEntries) append(cleaned, thanksKey(cleaned));
+  for (const cleaned of liveEntries) append(cleaned, foldCase(cleaned));
   return merged;
+}
+
+/** @public 合并静态与实时致谢并以 `、` 拼接（空返回 null），满足规格字符串合同。 */
+export function mergeThanks(staticThanks: string | null, liveContributors: readonly string[]): string | null {
+  const entries = mergeThanksEntries(staticThanks, liveContributors);
+  return entries ? entries.join(THANKS_SEPARATOR) : null;
 }
 
 type VersionParts = [number, number, number];

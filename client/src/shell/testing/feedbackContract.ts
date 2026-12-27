@@ -44,6 +44,7 @@ export interface FeedbackPortHarness {
   port: ShellPort;
   lastSpec(): FeedbackSpec | undefined;
   failContributors(): void;
+  setAuthReset(handler: () => Promise<void>): void;
 }
 
 /** 真实端口与内存替身共用这一组断言：失败是返回值，不靠异常或 HTTP 状态分支。 */
@@ -85,6 +86,42 @@ export function feedbackPortContract(
       const harness = await createHarness(FEEDBACK_SUCCESS);
       harness.failContributors();
       await expect(harness.port.feedback.contributors()).resolves.toEqual([]);
+    });
+
+    it("authReset() 等待底层复位完成并在底层拒绝时原样透传失败", async () => {
+      const harness = await createHarness(FEEDBACK_SUCCESS);
+      let releaseReset!: () => void;
+      let resetCalls = 0;
+      harness.setAuthReset(() => {
+        resetCalls += 1;
+        return new Promise<void>((resolve) => { releaseReset = resolve; });
+      });
+      let settled = false;
+      const resetPromise = harness.port.feedback.authReset();
+      resetPromise.then(() => { settled = true; }, () => { settled = true; });
+      expect(resetCalls).toBe(1);
+      // 跨过真实事件循环宏任务以排空微任务链，证实底层仍待决时不会提前完成。
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(settled).toBe(false);
+      releaseReset();
+      await expect(resetPromise).resolves.toBeUndefined();
+      expect(settled).toBe(true);
+
+      let rejectReset!: (reason?: unknown) => void;
+      const failure = new Error("reset failed");
+      harness.setAuthReset(() => {
+        resetCalls += 1;
+        return new Promise<void>((_resolve, reject) => { rejectReset = reject; });
+      });
+      let failureSettled = false;
+      const failingReset = harness.port.feedback.authReset();
+      failingReset.then(() => { failureSettled = true; }, () => { failureSettled = true; });
+      expect(resetCalls).toBe(2);
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(failureSettled).toBe(false);
+      rejectReset(failure);
+      await expect(failingReset).rejects.toBe(failure);
+      expect(failureSettled).toBe(true);
     });
   });
 }

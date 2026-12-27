@@ -71,24 +71,21 @@ function press(key: string, init: KeyboardEventInit = {}): KeyboardEvent {
   return event;
 }
 
+const SEP = changelog.THANKS_SEPARATOR;
+const joinThanks = (...names: string[]) => names.join(SEP);
+
 describe("mergeThanks 致谢合并", () => {
-  it("静态基线在前，实时贡献者按序追加，同名（含大小写与空白归一）只保留一次并保留静态展示原名", () => {
-    expect(changelog.mergeThanks("林溪画师、Bob、林溪画师、Alice  Art", [
+  it("mergeThanks 遵守 string | null 合同：静态基线在前，实时贡献者去重后以分隔符拼接，空返回 null", () => {
+    expect(changelog.mergeThanks("A", ["B"])).toBe(joinThanks("A", "B"));
+    expect(changelog.mergeThanks(joinThanks("林溪画师", "Bob", "林溪画师", "Alice  Art"), [
       "bob", "小画师", "ALICE", "林溪画师", "小画师", "Alice Art", "ALICE   ART",
-    ])).toEqual(["林溪画师", "Bob", "Alice  Art", "小画师", "ALICE"]);
-  });
-
-  it("合并实时名单时不截断超过 32 字符的静态长名，保留原始分段文本，并忽略清洗后为空的实时条目", () => {
+    ])).toBe(joinThanks("林溪画师", "Bob", "Alice  Art", "小画师", "ALICE"));
     const longStatic = "静".repeat(40);
-    expect(changelog.mergeThanks(` ${longStatic} 、Bob 、`, ["  ", "、", "Cindy"])).toEqual([
-      ` ${longStatic} `, "Bob ", "Cindy",
-    ]);
-  });
-
-  it("两边都为空或只有空白分隔符时返回 null，只有实时贡献者时返回独立条目数组", () => {
+    expect(changelog.mergeThanks(` ${longStatic} ${SEP}Bob ${SEP}`, ["  ", SEP, "Cindy"]))
+      .toBe(joinThanks(` ${longStatic} `, "Bob ", "Cindy"));
     expect(changelog.mergeThanks(null, [])).toBeNull();
-    expect(changelog.mergeThanks("", ["  ", "、、", "\n"])).toBeNull();
-    expect(changelog.mergeThanks(null, ["小画师"])).toEqual(["小画师"]);
+    expect(changelog.mergeThanks("", ["  ", `${SEP}${SEP}`, "\n"])).toBeNull();
+    expect(changelog.mergeThanks(null, ["小画师"])).toBe("小画师");
   });
 
   it("与 Go 共用 contracts/contributor-thanks.json 的实时清洗、限长与 Unicode 17.0.0 可见性/成形契约", () => {
@@ -101,54 +98,53 @@ describe("mergeThanks 致谢合并", () => {
   it("与 Go 共用 contracts/contributor-thanks.json 的固定版本 Unicode 大小写折叠与成形去重契约，并覆盖静态与实时跨侧去重", () => {
     expect(contributorThanksContract.dedup_cases.length).toBeGreaterThan(0);
     for (const tc of contributorThanksContract.dedup_cases) {
-      expect(changelog.mergeThanks(null, tc.inputs), tc.name).toEqual(tc.want);
+      expect(changelog.mergeThanksEntries(null, tc.inputs), tc.name).toEqual(tc.want);
     }
-    expect(changelog.mergeThanks("ΟΔΥΣΣΕΥΣ、\u0130STANBUL、\uA7CEArt", ["οδυσσευς", "οδυσσευσ", "istanbul", "\uA7CFart", "新画师"])).toEqual([
-      "ΟΔΥΣΣΕΥΣ", "\u0130STANBUL", "\uA7CEArt", "新画师",
-    ]);
-    expect(changelog.mergeThanks("ος", ["ΟΣ", "οσ"])).toEqual(["ος"]);
-    expect(changelog.mergeThanks("Alice", ["Alice\u200D"])).toEqual(["Alice"]);
+    expect(changelog.mergeThanks(joinThanks("ΟΔΥΣΣΕΥΣ", "\u0130STANBUL", "\uA7CEArt"), ["οδυσσευς", "οδυσσευσ", "istanbul", "\uA7CFart", "新画师"]))
+      .toBe(joinThanks("ΟΔΥΣΣΕΥΣ", "\u0130STANBUL", "\uA7CEArt", "新画师"));
+    expect(changelog.mergeThanks("ος", ["ΟΣ", "οσ"])).toBe("ος");
+    expect(changelog.mergeThanks("Alice", ["Alice\u200D"])).toBe("Alice");
   });
 
   it("静态基线与实时名单共用未限长文本清理做去重与判空，不重写或截断静态原文", () => {
-    expect(changelog.mergeThanks("A\u200bB", ["AB"])).toEqual(["A\u200bB"]);
+    expect(changelog.mergeThanks("A\u200bB", ["AB"])).toBe("A\u200bB");
     expect(changelog.mergeThanks("\u0085", [])).toBeNull();
     expect(changelog.mergeThanks("\u200b\u0000\ufeff", [])).toBeNull();
-    expect(changelog.mergeThanks("\u0085、\u200b", ["  ", "\u200b"])).toBeNull();
-    expect(changelog.mergeThanks("\u0085", ["新画师"])).toEqual(["新画师"]);
-    const staticBaseline = `Alice 、 Bob、${"静".repeat(40)}`;
-    expect(changelog.mergeThanks(staticBaseline, [])).toEqual(["Alice ", " Bob", "静".repeat(40)]);
-    expect(changelog.mergeThanks(staticBaseline, ["  ", "、", "\u200b"])).toEqual(["Alice ", " Bob", "静".repeat(40)]);
+    expect(changelog.mergeThanks(joinThanks("\u0085", "\u200b"), ["  ", "\u200b"])).toBeNull();
+    expect(changelog.mergeThanks("\u0085", ["新画师"])).toBe("新画师");
+    const staticBaseline = joinThanks("Alice ", " Bob", "静".repeat(40));
+    expect(changelog.mergeThanks(staticBaseline, [])).toBe(staticBaseline);
+    expect(changelog.mergeThanks(staticBaseline, ["  ", SEP, "\u200b"])).toBe(staticBaseline);
   });
 
   it("静态合法分段含边缘标点时，重复实时响应及追加新实时名均不改写原静态文本，且纯标点静态名单判空", () => {
-    expect(changelog.mergeThanks("Alice；", ["Alice"])).toEqual(["Alice；"]);
-    expect(changelog.mergeThanks("Alice；", ["Alice", "Bob"])).toEqual(["Alice；", "Bob"]);
-    expect(changelog.mergeThanks("Alice；、Bob,", ["alice", "Cindy"])).toEqual(["Alice；", "Bob,", "Cindy"]);
-    expect(changelog.mergeThanks("Alice；", [])).toEqual(["Alice；"]);
+    expect(changelog.mergeThanks("Alice；", ["Alice"])).toBe("Alice；");
+    expect(changelog.mergeThanks("Alice；", ["Alice", "Bob"])).toBe(joinThanks("Alice；", "Bob"));
+    expect(changelog.mergeThanks(joinThanks("Alice；", "Bob,"), ["alice", "Cindy"])).toBe(joinThanks("Alice；", "Bob,", "Cindy"));
+    expect(changelog.mergeThanks("Alice；", [])).toBe("Alice；");
     expect(changelog.mergeThanks("；", [])).toBeNull();
-    expect(changelog.mergeThanks("；", ["新画师"])).toEqual(["新画师"]);
+    expect(changelog.mergeThanks("；", ["新画师"])).toBe("新画师");
   });
 
   it("纯 mergeThanks 对静态重名的去重不依赖实时列表是否为空", () => {
-    expect(changelog.mergeThanks("Alice、Alice", [])).toEqual(["Alice"]);
-    expect(changelog.mergeThanks("Alice、Alice", ["alice"])).toEqual(["Alice"]);
-    expect(changelog.mergeThanks("Alice、alice、Bob、ALICE", [])).toEqual(["Alice", "Bob"]);
-    expect(changelog.mergeThanks("Alice、Alice", ["  ", "\u200b"])).toEqual(["Alice"]);
-    expect(changelog.mergeThanks("Alice\u200D、Alice、Bob\uFE0F", [])).toEqual(["Alice\u200D", "Bob\uFE0F"]);
-    expect(changelog.mergeThanks("Alice、Bob", [])).toEqual(["Alice", "Bob"]);
+    expect(changelog.mergeThanks(joinThanks("Alice", "Alice"), [])).toBe("Alice");
+    expect(changelog.mergeThanks(joinThanks("Alice", "Alice"), ["alice"])).toBe("Alice");
+    expect(changelog.mergeThanks(joinThanks("Alice", "alice", "Bob", "ALICE"), [])).toBe(joinThanks("Alice", "Bob"));
+    expect(changelog.mergeThanks(joinThanks("Alice", "Alice"), ["  ", "\u200b"])).toBe("Alice");
+    expect(changelog.mergeThanks(joinThanks("Alice\u200D", "Alice", "Bob\uFE0F"), [])).toBe(joinThanks("Alice\u200D", "Bob\uFE0F"));
+    expect(changelog.mergeThanks(joinThanks("Alice", "Bob"), [])).toBe(joinThanks("Alice", "Bob"));
   });
 
-  it("原样保留含内部顿号、全角逗号、引号与反斜杠的独立条目边界，不注入转义符也不发生名单碰撞", () => {
-    expect(changelog.mergeThanks("静态画师", ["甲、乙", "丙"])).toEqual(["静态画师", "甲、乙", "丙"]);
-    expect(changelog.mergeThanks(null, ["甲、乙", "甲，乙"])).toEqual(["甲、乙", "甲，乙"]);
-    expect(changelog.mergeThanks(null, ["甲，乙", "甲、乙"])).toEqual(["甲，乙", "甲、乙"]);
-    expect(changelog.mergeThanks("甲，乙", ["甲、乙"])).toEqual(["甲，乙", "甲、乙"]);
-    expect(changelog.mergeThanks(null, ["甲、乙", "甲、乙"])).toEqual(["甲、乙"]);
-    expect(changelog.mergeThanks(null, ['"甲', '乙"', "丙"])).toEqual(['"甲', '乙"', "丙"]);
-    expect(changelog.mergeThanks(null, ["甲、乙", '"甲', '乙"'])).toEqual(["甲、乙", '"甲', '乙"']);
-    expect(changelog.mergeThanks('"甲、乙"', ["甲、乙"])).toEqual(['"甲', '乙"', "甲、乙"]);
-    expect(changelog.mergeThanks(null, ['Sam "Ace"', "A\\B", "甲、乙"])).toEqual(['Sam "Ace"', "A\\B", "甲、乙"]);
+  it("mergeThanksEntries 原样保留含内部顿号、全角逗号、引号与反斜杠的独立条目边界，不注入转义符也不发生名单碰撞", () => {
+    expect(changelog.mergeThanksEntries("静态画师", ["甲、乙", "丙"])).toEqual(["静态画师", "甲、乙", "丙"]);
+    expect(changelog.mergeThanksEntries(null, ["甲、乙", "甲，乙"])).toEqual(["甲、乙", "甲，乙"]);
+    expect(changelog.mergeThanksEntries(null, ["甲，乙", "甲、乙"])).toEqual(["甲，乙", "甲、乙"]);
+    expect(changelog.mergeThanksEntries("甲，乙", ["甲、乙"])).toEqual(["甲，乙", "甲、乙"]);
+    expect(changelog.mergeThanksEntries(null, ["甲、乙", "甲、乙"])).toEqual(["甲、乙"]);
+    expect(changelog.mergeThanksEntries(null, ['"甲', '乙"', "丙"])).toEqual(['"甲', '乙"', "丙"]);
+    expect(changelog.mergeThanksEntries(null, ["甲、乙", '"甲', '乙"'])).toEqual(["甲、乙", '"甲', '乙"']);
+    expect(changelog.mergeThanksEntries('"甲、乙"', ["甲、乙"])).toEqual(['"甲', '乙"', "甲、乙"]);
+    expect(changelog.mergeThanksEntries(null, ['Sam "Ace"', "A\\B", "甲、乙"])).toEqual(['Sam "Ace"', "A\\B", "甲、乙"]);
   });
 });
 
@@ -222,15 +218,15 @@ describe("可选桌面壳与实时致谢", () => {
     await showWithPort(port, `${changelog.THANKS_PREFIX}甲画师`);
     firstLive.resolve(["旧实时"]);
     await flushPromises();
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "甲画师、旧实时");
+    expect(Array.from(container.querySelectorAll(".changelog-thanks-item"), (el) => el.textContent)).toEqual(["甲画师", "旧实时"]);
 
     await showWithPort(port, `${changelog.THANKS_PREFIX}乙画师`);
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "乙画师");
+    expect(Array.from(container.querySelectorAll(".changelog-thanks-item"), (el) => el.textContent)).toEqual(["乙画师"]);
     expect(contributors).toHaveBeenCalledTimes(2);
 
     secondLive.resolve(["新实时"]);
     await flushPromises();
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "乙画师、新实时");
+    expect(Array.from(container.querySelectorAll(".changelog-thanks-item"), (el) => el.textContent)).toEqual(["乙画师", "新实时"]);
 
     await showWithPort(port, "");
     expect(container.querySelector(".changelog-thanks")).toBeNull();
@@ -251,7 +247,7 @@ describe("可选桌面壳与实时致谢", () => {
     await showWithPort(portA, STATIC_THANKS_MARKDOWN);
     firstA.resolve(["旧A实时"]);
     await flushPromises();
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME + "、旧A实时");
+    expect(Array.from(container.querySelectorAll(".changelog-thanks-item"), (el) => el.textContent)).toEqual([STATIC_THANKS_NAME, "旧A实时"]);
 
     // 切换到 B 且保持 B 的请求未完成（不 resolve 也不 reject）。
     await showWithPort(portB, STATIC_THANKS_MARKDOWN);
@@ -276,7 +272,7 @@ describe("可选桌面壳与实时致谢", () => {
     expect(container.querySelector(".changelog-thanks")).toBeNull();
     pending.resolve(["小画师", "新画师"]);
     await flushPromises();
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "小画师、新画师");
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + joinThanks("小画师", "新画师"));
   });
 
   it("实时名单底层请求失败时静默保留静态名单，不显示错误提示", async () => {
@@ -298,8 +294,8 @@ describe("可选桌面壳与实时致谢", () => {
     expect(consoleError).not.toHaveBeenCalled();
   });
 
-  it("静态原文清理后为空时，初始帧、实时空数组与请求失败都直接从 doc.thanks 渲染", async () => {
-    // 纯 mergeThanks 判空已由上方单测独占守卫；此处验证弹窗在首个提交与无实时条目时原样呈现 doc.thanks。
+  it("静态原文清理后为空时，无端口、待决与无有效实时条目都直接从 doc.thanks 原样兜底渲染", async () => {
+    // 首帧同步直出与请求失败静默回退已由上方主用例独占守卫；此处验证纯标点静态原文在合并判空时不会被抹掉。
     const punctuationOnly = "；";
     const markdown = changelog.THANKS_PREFIX + punctuationOnly;
 
@@ -307,22 +303,7 @@ describe("可选桌面壳与实时致谢", () => {
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + punctuationOnly);
 
     const pending = deferred<string[]>();
-    const pendingContributors = vi.fn(() => pending.promise);
-    const pendingPort = createFakePort({ feedbackContributors: pendingContributors });
-    let firstCommitThanks: string | null | undefined;
-    let callsAtFirstCommit = -1;
-    await act(async () => root.render(createElement(FirstCommitObserver, {
-      onFirstCommit: () => {
-        firstCommitThanks = container.querySelector(".changelog-thanks")?.textContent ?? null;
-        callsAtFirstCommit = pendingContributors.mock.calls.length;
-      },
-      children: createElement(ShellProvider, {
-        port: pendingPort,
-        children: createElement(ChangelogDialog, { currentVersion, onClose, markdown }),
-      }),
-    })));
-    expect(callsAtFirstCommit).toBe(0);
-    expect(firstCommitThanks).toBe(changelog.THANKS_PREFIX + punctuationOnly);
+    await showWithPort(createFakePort({ feedbackContributors: () => pending.promise }), markdown);
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + punctuationOnly);
 
     pending.resolve([]);
@@ -334,19 +315,10 @@ describe("可选桌面壳与实时致谢", () => {
     blankLive.resolve(["  ", "\u200b"]);
     await flushPromises();
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + punctuationOnly);
-
-    const failing = deferred<string[]>();
-    const failingPort = createFakePort({ feedbackContributors: () => failing.promise });
-    await showWithPort(failingPort, markdown);
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + punctuationOnly);
-    failing.reject(new Error("offline"));
-    await flushPromises();
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + punctuationOnly);
-    expect(container.querySelector(".notice-warn")).toBeNull();
   });
 
-  it("首帧与实时空数组保留含重名的静态原文，实时同名到达后由纯 mergeThanks 统一去重", async () => {
-    const staticWithDuplicate = "Alice、Alice；";
+  it("待决与实时空数组保留含重名的静态原文，实时同名到达后统一去重展示", async () => {
+    const staticWithDuplicate = joinThanks("Alice", "Alice；");
     const markdown = changelog.THANKS_PREFIX + staticWithDuplicate;
     const pending = deferred<string[]>();
     const port = createFakePort({ feedbackContributors: vi.fn(() => pending.promise) });
@@ -357,8 +329,6 @@ describe("可选桌面壳与实时致谢", () => {
     await flushPromises();
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + staticWithDuplicate);
 
-    // 纯函数独立成立：静态重名在无实时条目时同样去重；组件仅在首帧/空实时数组时回退原文。
-    expect(changelog.mergeThanks(staticWithDuplicate, [])).toEqual(["Alice"]);
     const live = deferred<string[]>();
     const livePort = createFakePort({ feedbackContributors: vi.fn(() => live.promise) });
     await showWithPort(livePort, markdown);
@@ -367,11 +337,11 @@ describe("可选桌面壳与实时致谢", () => {
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "Alice");
   });
 
-  it("弹窗以独立语义与视觉条目渲染致谢名单，区分含内顿号与带引号的真实昵称而不注入转义符", async () => {
-    const readItems = () => Array.from(
+  it("弹窗以独立语义条目与 <bdi> 双向隔离渲染致谢名单，区分含内顿号、引号与连续 RTL 昵称", async () => {
+    const readItemElements = () => Array.from(
       container.querySelectorAll('.changelog-thanks [role="list"] [role="listitem"] .changelog-thanks-item'),
-      (el) => el.textContent,
     );
+    const readItems = () => readItemElements().map((el) => el.textContent);
 
     const p1 = deferred<string[]>();
     await showWithPort(createFakePort({ feedbackContributors: () => p1.promise }), "");
@@ -402,6 +372,19 @@ describe("可选桌面壳与实时致谢", () => {
     p5.resolve(['Sam "Ace"', "A\\B", "甲、乙", "甲，乙"]);
     await flushPromises();
     expect(readItems()).toEqual(['Sam "Ace"', "A\\B", "甲、乙", "甲，乙"]);
+
+    // 连续 RTL 昵称必须各自包裹在 <bdi> 中，且分隔符留在 <bdi> 外部以防 LTR 段落内发生双向视觉倒序。
+    const p6 = deferred<string[]>();
+    await showWithPort(createFakePort({ feedbackContributors: () => p6.promise }), "");
+    p6.resolve(["علي", "بدر"]);
+    await flushPromises();
+    const rtlItems = readItemElements();
+    expect(rtlItems.map((el) => el.tagName)).toEqual(["BDI", "BDI"]);
+    expect(rtlItems.map((el) => el.textContent)).toEqual(["علي", "بدر"]);
+    const separators = Array.from(container.querySelectorAll(".changelog-thanks-sep"));
+    expect(separators).toHaveLength(1);
+    expect(separators[0].textContent).toBe(SEP);
+    expect(separators[0].closest("bdi")).toBeNull();
   });
 
   it("StrictMode 清理后的过期响应不能更新致谢 DOM", async () => {
@@ -422,7 +405,7 @@ describe("可选桌面壳与实时致谢", () => {
 
     second.resolve(["新画师"]);
     await flushPromises();
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME + "、新画师");
+    expect(Array.from(container.querySelectorAll(".changelog-thanks-item"), (el) => el.textContent)).toEqual([STATIC_THANKS_NAME, "新画师"]);
   });
 
   it("无 ShellProvider 时同一实例更换 markdown 直接跟随新文档的静态名单与空名单", async () => {

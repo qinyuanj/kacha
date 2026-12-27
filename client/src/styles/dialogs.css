@@ -117,7 +117,7 @@
 .changelog-thanks-list,
 .changelog-thanks-entry { display: inline; }
 .changelog-thanks-sep { margin: 0 2px; }
-.changelog-thanks-item { display: inline; padding: 0 4px; background: var(--surface-sunken); border: 1px solid var(--border-1); border-radius: var(--radius-xs); -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.changelog-thanks-item { display: inline; unicode-bidi: isolate; padding: 0 4px; background: var(--surface-sunken); border: 1px solid var(--border-1); border-radius: var(--radius-xs); -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .changelog-releases { flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; min-height: 0; padding-right: 4px; line-height: 1.75; }
 .changelog-release { scroll-margin-top: 8px; }
 .changelog-release + .changelog-release { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--border-1); }

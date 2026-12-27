@@ -5,10 +5,13 @@ export const CONTROLLED_THANKS_BASELINE = "可控基线画师";
 export const CONTROLLED_RELEASE_MARK = "受控版本长文案";
 export const CONTROLLED_RELEASE_COUNT = 6;
 export const CONTROLLED_CURRENT_VERSION = `0.0.${CONTROLLED_RELEASE_COUNT}`;
-export const CONTROLLED_CONTRIBUTORS = Array.from(
-  { length: 48 },
-  (_, index) => `反馈画师${String(index + 1).padStart(2, "0")}`,
-);
+export const CONTROLLED_RTL_FIRST = "علي";
+export const CONTROLLED_RTL_SECOND = "بدر";
+export const CONTROLLED_CONTRIBUTORS = [
+  CONTROLLED_RTL_FIRST,
+  CONTROLLED_RTL_SECOND,
+  ...Array.from({ length: 46 }, (_, index) => `反馈画师${String(index + 1).padStart(2, "0")}`),
+];
 export const CONTROLLED_CONTRIBUTOR_FIRST = CONTROLLED_CONTRIBUTORS[0];
 export const CONTROLLED_CONTRIBUTOR_LAST = CONTROLLED_CONTRIBUTORS[CONTROLLED_CONTRIBUTORS.length - 1];
 

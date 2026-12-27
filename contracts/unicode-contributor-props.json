@@ -30,7 +30,7 @@
       "sha256": "bb3d09ef03f206012c7532dd52dc0a21c9efddba0135ea4cf0d9201b8b9bba7e"
     }
   },
-  "policy": "Pinned Unicode 17.0.0 character classification and contextual shaping table for contributor names across Go and TypeScript: collapses White_Space (plus zero-ink blanks U+2800/U+13441/U+13442) to single ASCII space; removes Cc, Cf, Cs, Co, Cn, Default_Ignorable_Code_Point, and U+16FE4/U+1D159 except contextually valid shaping joiners (U+200C ZWNJ, U+200D ZWJ for Unicode Chapter 9 cursive shaping, Indic virama conjuncts, and UTS #51 Emoji ZWJ) and official UTS #51 emoji variation sequences (U+FE0F on registered bases and keycaps); drops unattached leading combining marks.",
+  "policy": "Pinned Unicode 17.0.0 character classification and contextual shaping table for contributor names across Go and TypeScript: collapses White_Space (plus zero-ink blanks U+2800/U+13441/U+13442) to single ASCII space; removes Cc, Cf, Cs, Co, Cn, Default_Ignorable_Code_Point, and U+16FE4/U+1D159 except contextually valid shaping joiners (U+200C ZWNJ, U+200D ZWJ for Unicode Chapter 9 cursive shaping, Indic virama half-form/chillu/conjuncts, and UTS #51 Emoji ZWJ), official UTS #51 emoji variation sequences (U+FE0E/U+FE0F on registered bases and keycaps), and UTS #51 subdivision emoji tag sequences (U+1F3F4 + 2..6 ASCII lowercase tag specs + U+E007F); drops unattached leading combining marks.",
   "license": "Unicode-3.0",
   "license_url": "https://www.unicode.org/license.txt",
   "license_notice": "UNICODE LICENSE V3\n\nCOPYRIGHT AND PERMISSION NOTICE\n\nCopyright © 1991-2026 Unicode, Inc.\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of data files and any associated documentation (the \"Data Files\") or software and any associated documentation (the \"Software\") to deal in the Data Files or Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, and/or sell copies of the Data Files or Software, and to permit persons to whom the Data Files or Software are furnished to do so, provided that either (a) this copyright and permission notice appear with all copies of the Data Files or Software, or (b) this copyright and permission notice appear in associated Documentation.\n\nTHE DATA FILES AND SOFTWARE ARE PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF THIRD PARTY RIGHTS.\n\nIN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES, OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA FILES OR SOFTWARE.\n\nExcept as contained in this notice, the name of a copyright holder shall not be used in advertising or otherwise to promote the sale, use or other dealings in these Data Files or Software without prior written authorization of the copyright holder.",
@@ -48,9 +48,10 @@
     "emoji_modifier": 1024,
     "evs_base": 2048,
     "vs16": 4096,
-    "keycap_base": 8192
+    "keycap_base": 8192,
+    "emoji_tag_spec": 16384
   },
-  "interval_count": 2019,
+  "interval_count": 2023,
   "intervals": [
     [0,8,2],
     [9,13,1],
@@ -2070,6 +2071,10 @@
     [192094,194559,2],
     [195102,196607,2],
     [201547,201551,2],
-    [210042,1114111,2]
+    [210042,917551,2],
+    [917552,917561,16386],
+    [917562,917600,2],
+    [917601,917626,16386],
+    [917627,1114111,2]
   ]
 }

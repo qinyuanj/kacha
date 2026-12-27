@@ -421,6 +421,131 @@
       "name": "extra-ignorable-null-glyphs-dropped",
       "raw": "𖿤𝅙",
       "want": ""
+    },
+    {
+      "name": "emoji-tag-scotland-preserved",
+      "raw": "🏴󠁧󠁢󠁳󠁣󠁴󠁿",
+      "want": "🏴󠁧󠁢󠁳󠁣󠁴󠁿"
+    },
+    {
+      "name": "emoji-tag-wales-preserved",
+      "raw": "🏴󠁧󠁢󠁷󠁬󠁳󠁿",
+      "want": "🏴󠁧󠁢󠁷󠁬󠁳󠁿"
+    },
+    {
+      "name": "emoji-tag-england-preserved",
+      "raw": "🏴󠁧󠁢󠁥󠁮󠁧󠁿",
+      "want": "🏴󠁧󠁢󠁥󠁮󠁧󠁿"
+    },
+    {
+      "name": "emoji-tag-unterminated-pruned",
+      "raw": "🏴󠁧󠁢",
+      "want": "🏴"
+    },
+    {
+      "name": "emoji-tag-on-non-flag-dropped",
+      "raw": "Alice󠁧󠁢󠁿",
+      "want": "Alice"
+    },
+    {
+      "name": "emoji-tag-on-smiley-dropped",
+      "raw": "😀󠁧󠁢󠁿",
+      "want": "😀"
+    },
+    {
+      "name": "emoji-tag-standalone-dropped",
+      "raw": "󠁧󠁢󠁿",
+      "want": ""
+    },
+    {
+      "name": "emoji-tag-overlong-spec-dropped",
+      "raw": "🏴󠁧󠁢󠁳󠁣󠁴󠁸󠁹󠁿",
+      "want": "🏴"
+    },
+    {
+      "name": "emoji-tag-truncated-mid-sequence-pruned",
+      "raw": "AAAAAAAAAAAAAAAAAAAAAAAAAAAA🏴󠁧󠁢󠁳󠁣󠁴󠁿",
+      "want": "AAAAAAAAAAAAAAAAAAAAAAAAAAAA🏴"
+    },
+    {
+      "name": "emoji-tag-exact-32-runes-preserved",
+      "raw": "AAAAAAAAAAAAAAAAAAAAAAAAA🏴󠁧󠁢󠁳󠁣󠁴󠁿",
+      "want": "AAAAAAAAAAAAAAAAAAAAAAAAA🏴󠁧󠁢󠁳󠁣󠁴󠁿"
+    },
+    {
+      "name": "official-evs-watch-vs15-preserved",
+      "raw": "⌚︎",
+      "want": "⌚︎"
+    },
+    {
+      "name": "official-evs-heart-vs15-preserved",
+      "raw": "❤︎",
+      "want": "❤︎"
+    },
+    {
+      "name": "official-evs-duplicate-vs15-dropped",
+      "raw": "⌚︎︎",
+      "want": "⌚︎"
+    },
+    {
+      "name": "official-evs-conflicting-vs16-vs15-dropped",
+      "raw": "⌚️︎",
+      "want": "⌚️"
+    },
+    {
+      "name": "non-evs-vs15-dropped",
+      "raw": "Alice︎",
+      "want": "Alice"
+    },
+    {
+      "name": "keycap-base-vs15-dropped",
+      "raw": "0︎",
+      "want": "0"
+    },
+    {
+      "name": "standalone-vs15-empty",
+      "raw": "︎",
+      "want": ""
+    },
+    {
+      "name": "invalid-vs15-before-arabic-zwj-pruned-first",
+      "raw": "ب︎‍ب",
+      "want": "بب"
+    },
+    {
+      "name": "malayalam-chillu-n-trailing-zwj-preserved",
+      "raw": "ന്‍",
+      "want": "ന്‍"
+    },
+    {
+      "name": "malayalam-chillu-n-before-space-preserved",
+      "raw": "ന്‍ Art",
+      "want": "ന്‍ Art"
+    },
+    {
+      "name": "devanagari-half-form-trailing-zwj-preserved",
+      "raw": "क्‍",
+      "want": "क्‍"
+    },
+    {
+      "name": "malayalam-chillu-duplicate-zwj-dropped",
+      "raw": "ന്‍‍",
+      "want": "ന്‍"
+    },
+    {
+      "name": "standalone-virama-zwj-dropped",
+      "raw": "്‍",
+      "want": ""
+    },
+    {
+      "name": "malayalam-chillu-exact-32-runes-preserved",
+      "raw": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAന്‍",
+      "want": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAന്‍"
+    },
+    {
+      "name": "malayalam-chillu-truncated-at-32-runes",
+      "raw": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAന്‍",
+      "want": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAന്"
     }
   ],
   "dedup_cases": [
@@ -649,6 +774,46 @@
         "ب‌َب",
         "ب‌ب",
         "بَب"
+      ]
+    },
+    {
+      "name": "emoji-tag-flags-distinct-from-black-flag",
+      "inputs": [
+        "🏴󠁧󠁢󠁳󠁣󠁴󠁿",
+        "🏴󠁧󠁢󠁷󠁬󠁳󠁿",
+        "🏴",
+        "🏴󠁧󠁢󠁳󠁣󠁴󠁿"
+      ],
+      "want": [
+        "🏴󠁧󠁢󠁳󠁣󠁴󠁿",
+        "🏴󠁧󠁢󠁷󠁬󠁳󠁿",
+        "🏴"
+      ]
+    },
+    {
+      "name": "official-evs-vs15-vs16-plain-distinct",
+      "inputs": [
+        "⌚",
+        "⌚︎",
+        "⌚️",
+        "⌚︎"
+      ],
+      "want": [
+        "⌚",
+        "⌚︎",
+        "⌚️"
+      ]
+    },
+    {
+      "name": "malayalam-chillu-trailing-zwj-distinct-from-virama",
+      "inputs": [
+        "ന്‍",
+        "ന്",
+        "ന്‍"
+      ],
+      "want": [
+        "ന്‍",
+        "ന്"
       ]
     }
   ]

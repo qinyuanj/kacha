@@ -62,8 +62,8 @@ type UnicodeContributorPropsSource struct {
 	SHA256 string `json:"sha256"`
 }
 
-// UnicodeContributorPropsTable holds the pinned Unicode 17.0.0 character
-// classification and contextual shaping table shared between Go and TypeScript.
+// UnicodeContributorPropsTable holds the pinned Unicode property table
+// shared between Go and TypeScript.
 type UnicodeContributorPropsTable struct {
 	UnicodeVersion string                                   `json:"unicode_version"`
 	Sources        map[string]UnicodeContributorPropsSource `json:"sources"`
@@ -77,30 +77,30 @@ type UnicodeContributorPropsTable struct {
 
 const maxUnicodeCodePoint = 0x10FFFF
 
-// Contributor name character flags, matching the flags map in unicode-contributor-props.json.
-const (
-	contributorPropWhiteSpace = 1 << iota
-	contributorPropIgnorable
-	contributorPropCombiningMark
-	contributorPropJoinTransparent
-	contributorPropJoiningLeft
-	contributorPropJoiningRight
-	contributorPropJoinCausing
-	contributorPropVirama
-	contributorPropIndicFollow
-	contributorPropExtendedPictographic
-	contributorPropEmojiModifier
-	contributorPropEVSBase
-	contributorPropVS16
-	contributorPropKeycapBase
-)
+// contributorPropMasks binds flag bits directly from unicode-contributor-props.json
+// so bit positions are defined in a single place across Python, Go, and TypeScript.
+type contributorPropMasks struct {
+	whiteSpace           int
+	ignorable            int
+	combiningMark        int
+	joinTransparent      int
+	joiningLeft          int
+	joiningRight         int
+	joinCausing          int
+	virama               int
+	indicFollow          int
+	extendedPictographic int
+	emojiModifier        int
+	evsBase              int
+	vs16                 int
+	keycapBase           int
+	emojiTagSpec         int
 
-const (
-	contributorMaskEmojiTrailer = contributorPropEmojiModifier | contributorPropVS16
-	contributorMaskCursive      = contributorPropJoiningLeft | contributorPropJoiningRight | contributorPropJoinCausing
-	contributorMaskCanJoinLeft  = contributorPropJoiningLeft | contributorPropJoinCausing
-	contributorMaskCanJoinRight = contributorPropJoiningRight | contributorPropJoinCausing
-)
+	emojiTrailer int
+	cursive      int
+	canJoinLeft  int
+	canJoinRight int
+}
 
 // ContributorThanks holds the parsed shared policy embedded from contributor-thanks.json.
 var ContributorThanks = mustLoadContributorThanks()
@@ -108,8 +108,8 @@ var ContributorThanks = mustLoadContributorThanks()
 // UnicodeCaseFolding holds the parsed metadata and compact table embedded from unicode-case-folding.json.
 var UnicodeCaseFolding, unicodeCaseFoldingMap = mustLoadUnicodeCaseFolding()
 
-// UnicodeContributorProps holds the pinned Unicode 17.0.0 property table embedded from unicode-contributor-props.json.
-var UnicodeContributorProps = mustLoadUnicodeContributorProps()
+// UnicodeContributorProps holds the pinned Unicode property table embedded from unicode-contributor-props.json.
+var UnicodeContributorProps, contributorProps = mustLoadUnicodeContributorProps()
 
 func mustLoadContributorThanks() ContributorThanksPolicy {
 	var p ContributorThanksPolicy
@@ -122,46 +122,60 @@ func mustLoadContributorThanks() ContributorThanksPolicy {
 	return p
 }
 
-func mustLoadUnicodeContributorProps() UnicodeContributorPropsTable {
+func mustLoadUnicodeContributorProps() (UnicodeContributorPropsTable, contributorPropMasks) {
 	var t UnicodeContributorPropsTable
 	if err := json.Unmarshal(unicodeContributorPropsJSON, &t); err != nil {
 		panic("contracts: invalid unicode-contributor-props.json: " + err.Error())
 	}
-	if t.UnicodeVersion != "17.0.0" || t.License != "Unicode-3.0" || t.IntervalCount <= 0 || t.IntervalCount != len(t.Intervals) {
+	if t.UnicodeVersion == "" || t.UnicodeVersion != UnicodeCaseFolding.UnicodeVersion ||
+		t.License == "" || t.License != UnicodeCaseFolding.License ||
+		t.IntervalCount <= 0 || t.IntervalCount != len(t.Intervals) {
 		panic("contracts: unicode-contributor-props.json metadata mismatch")
 	}
-	expectedFlags := map[string]int{
-		"white_space":           contributorPropWhiteSpace,
-		"ignorable":             contributorPropIgnorable,
-		"combining_mark":        contributorPropCombiningMark,
-		"join_transparent":      contributorPropJoinTransparent,
-		"joining_left":          contributorPropJoiningLeft,
-		"joining_right":         contributorPropJoiningRight,
-		"join_causing":          contributorPropJoinCausing,
-		"virama":                contributorPropVirama,
-		"indic_follow":          contributorPropIndicFollow,
-		"extended_pictographic": contributorPropExtendedPictographic,
-		"emoji_modifier":        contributorPropEmojiModifier,
-		"evs_base":              contributorPropEVSBase,
-		"vs16":                  contributorPropVS16,
-		"keycap_base":           contributorPropKeycapBase,
-	}
-	if len(t.Flags) != len(expectedFlags) {
-		panic("contracts: unicode-contributor-props.json flags mismatch")
-	}
-	for name, want := range expectedFlags {
-		if t.Flags[name] != want {
-			panic("contracts: unicode-contributor-props.json flag " + name + " mismatch")
+	seen := 0
+	loaded := 0
+	flag := func(name string) int {
+		v, ok := t.Flags[name]
+		if !ok || v <= 0 || (v&(v-1)) != 0 || seen&v != 0 {
+			panic("contracts: unicode-contributor-props.json invalid flag " + name)
 		}
+		seen |= v
+		loaded++
+		return v
 	}
+	masks := contributorPropMasks{
+		whiteSpace:           flag("white_space"),
+		ignorable:            flag("ignorable"),
+		combiningMark:        flag("combining_mark"),
+		joinTransparent:      flag("join_transparent"),
+		joiningLeft:          flag("joining_left"),
+		joiningRight:         flag("joining_right"),
+		joinCausing:          flag("join_causing"),
+		virama:               flag("virama"),
+		indicFollow:          flag("indic_follow"),
+		extendedPictographic: flag("extended_pictographic"),
+		emojiModifier:        flag("emoji_modifier"),
+		evsBase:              flag("evs_base"),
+		vs16:                 flag("vs16"),
+		keycapBase:           flag("keycap_base"),
+		emojiTagSpec:         flag("emoji_tag_spec"),
+	}
+	if len(t.Flags) != loaded {
+		panic("contracts: unicode-contributor-props.json unexpected flags")
+	}
+	masks.emojiTrailer = masks.emojiModifier | masks.vs16
+	masks.cursive = masks.joiningLeft | masks.joiningRight | masks.joinCausing
+	masks.canJoinLeft = masks.joiningLeft | masks.joinCausing
+	masks.canJoinRight = masks.joiningRight | masks.joinCausing
+
 	prevEnd := -1
 	for _, iv := range t.Intervals {
-		if iv[0] > iv[1] || iv[0] <= prevEnd || iv[1] > maxUnicodeCodePoint || iv[2] <= 0 {
+		if iv[0] > iv[1] || iv[0] <= prevEnd || iv[1] > maxUnicodeCodePoint || iv[2] <= 0 || iv[2]&^seen != 0 {
 			panic("contracts: unicode-contributor-props.json invalid interval ordering")
 		}
 		prevEnd = iv[1]
 	}
-	return t
+	return t, masks
 }
 
 func mustLoadUnicodeCaseFolding() (UnicodeCaseFoldingTable, map[rune]rune) {
@@ -206,13 +220,19 @@ func FoldCase(s string) string {
 }
 
 const (
-	contributorJoinZWNJ = '\u200C'
-	contributorJoinZWJ  = '\u200D'
-	contributorVS16     = '\uFE0F'
-	contributorSpace    = ' '
+	contributorJoinZWNJ     = '\u200C'
+	contributorJoinZWJ      = '\u200D'
+	contributorVS15         = '\uFE0E'
+	contributorVS16         = '\uFE0F'
+	contributorEnclosingKey = '\u20E3'
+	contributorBlackFlag    = '\U0001F3F4'
+	contributorCancelTag    = '\U000E007F'
+	contributorSpace        = ' '
+	contributorMinTagSpecs  = 2
+	contributorMaxTagSpecs  = 6
 )
 
-// contributorProp returns the pinned Unicode 17.0.0 property mask for r via binary search.
+// contributorProp returns the pinned Unicode property mask for r via binary search.
 func contributorProp(r rune) int {
 	if r < 0 || r > maxUnicodeCodePoint {
 		return 0
@@ -235,10 +255,11 @@ func isContributorEdgeSeparator(r rune) bool {
 // zero-ink blanks U+2800/U+13441/U+13442) collapses to ASCII space; Cc/Cf/Cs/Co/Cn
 // and Default_Ignorable_Code_Point (plus U+16FE4/U+1D159) are removed unless they
 // are contextually valid shaping joiners (Unicode Chapter 9 cursive ZWNJ/ZWJ,
-// Indic virama conjuncts, UTS #51 emoji ZWJ) or official UTS #51 VS16 sequences.
-// Unattached leading combining marks and non-shaping join controls are pruned
-// both before and after rune truncation so invisible padding cannot bypass
-// exclusion or deduplication.
+// Indic virama half-form/chillu/conjuncts, UTS #51 emoji ZWJ), official UTS #51
+// variation sequences (VS15/VS16), or UTS #51 subdivision emoji tag sequences.
+// Unattached leading combining marks and non-shaping controls are pruned both
+// before and after rune truncation so invisible padding cannot bypass exclusion
+// or deduplication.
 func CleanContributorName(raw string) string {
 	policy := ContributorThanks
 	initCap := min(len(raw), policy.MaxRunes*2)
@@ -250,22 +271,22 @@ func CleanContributorName(raw string) string {
 	for _, r := range raw {
 		props := contributorProp(r)
 		if nonControlCount > policy.MaxRunes {
-			if !awaitingJoinRight || props&contributorPropWhiteSpace != 0 {
+			if !awaitingJoinRight || props&contributorProps.whiteSpace != 0 {
 				break
 			}
-			if props&contributorPropIgnorable != 0 {
-				if r == contributorVS16 || r == contributorJoinZWNJ || r == contributorJoinZWJ {
+			if props&contributorProps.ignorable != 0 {
+				if r == contributorVS15 || r == contributorVS16 || r == contributorJoinZWNJ || r == contributorJoinZWJ {
 					break
 				}
 				continue
 			}
-			if props&contributorPropJoinTransparent != 0 {
+			if props&contributorProps.joinTransparent != 0 {
 				continue
 			}
 			cps = append(cps, r)
 			break
 		}
-		if props&contributorPropWhiteSpace != 0 {
+		if props&contributorProps.whiteSpace != 0 {
 			if len(cps) > 0 {
 				pendingSpace = true
 			}
@@ -273,19 +294,19 @@ func CleanContributorName(raw string) string {
 			awaitingJoinRight = false
 			continue
 		}
-		if props&contributorPropIgnorable != 0 {
+		if props&contributorProps.ignorable != 0 {
 			prevLen := len(cps)
-			cps, attachable = appendContributorIgnorable(cps, r, attachable)
+			cps, attachable = appendContributorIgnorable(cps, r, props, attachable)
 			if !attachable {
 				awaitingJoinRight = false
 			} else if len(cps) > prevLen && (r == contributorJoinZWNJ || r == contributorJoinZWJ) {
 				awaitingJoinRight = true
-			} else if len(cps) > prevLen && r == contributorVS16 {
+			} else if len(cps) > prevLen && (r == contributorVS15 || r == contributorVS16) {
 				awaitingJoinRight = false
 			}
 			continue
 		}
-		if props&contributorPropCombiningMark != 0 && !attachable {
+		if props&contributorProps.combiningMark != 0 && !attachable {
 			continue
 		}
 		if len(cps) == 0 && isContributorEdgeSeparator(r) {
@@ -302,7 +323,7 @@ func CleanContributorName(raw string) string {
 		cps = append(cps, r)
 		nonControlCount++
 		attachable = !isContributorEdgeSeparator(r)
-		awaitingJoinRight = awaitingJoinRight && props&contributorPropJoinTransparent != 0
+		awaitingJoinRight = awaitingJoinRight && props&contributorProps.joinTransparent != 0
 	}
 	cps = trimContributorEdges(pruneContributorControls(cps))
 	if len(cps) > policy.MaxRunes {
@@ -312,28 +333,92 @@ func CleanContributorName(raw string) string {
 }
 
 // appendContributorIgnorable handles ignorable code points encountered during the
-// first pass. Contextual join controls and VS16 are kept for the second pass only
-// when they directly follow an attachable base (never whitespace or edge separator).
-func appendContributorIgnorable(cps []rune, r rune, attachable bool) ([]rune, bool) {
-	if !attachable {
+// first pass. Contextual join controls, valid variation selector candidates, and
+// bounded subdivision tag candidates are kept for the second pass only when they
+// follow an attachable base (never whitespace or edge separator).
+func appendContributorIgnorable(cps []rune, r rune, props int, attachable bool) ([]rune, bool) {
+	if !attachable || len(cps) == 0 {
 		return cps, false
 	}
-	switch r {
-	case contributorJoinZWNJ, contributorJoinZWJ:
+	switch {
+	case r == contributorJoinZWNJ || r == contributorJoinZWJ:
 		return append(cps, r), true
-	case contributorVS16:
-		return append(cps, r), true
+	case r == contributorVS15:
+		if contributorProp(cps[len(cps)-1])&contributorProps.evsBase != 0 {
+			return append(cps, r), true
+		}
+		return cps, true
+	case r == contributorVS16:
+		if contributorProp(cps[len(cps)-1])&(contributorProps.evsBase|contributorProps.keycapBase) != 0 {
+			return append(cps, r), true
+		}
+		return cps, true
+	case props&contributorProps.emojiTagSpec != 0:
+		count := trailingTagSpecCount(cps)
+		if len(cps) > count && cps[len(cps)-1-count] == contributorBlackFlag && count <= contributorMaxTagSpecs {
+			return append(cps, r), true
+		}
+		return cps, true
+	case r == contributorCancelTag:
+		if contributorProp(cps[len(cps)-1])&contributorProps.emojiTagSpec != 0 {
+			return append(cps, r), true
+		}
+		return cps, true
 	default:
 		return cps, true
 	}
 }
 
-// pruneContributorControls removes VS16 and join controls that are not part of a
-// valid emoji/keycap/Indic/cursive shaping context. It runs on the collected runes
-// and again on the truncated prefix so slicing never leaves a dangling control.
+func trailingTagSpecCount(cps []rune) int {
+	count := 0
+	for i := len(cps) - 1; i >= 0 && contributorProp(cps[i])&contributorProps.emojiTagSpec != 0; i-- {
+		count++
+	}
+	return count
+}
+
+// matchContributorEmojiTagSequence returns the extra rune count after U+1F3F4
+// when cps[i:] starts a valid UTS #51 subdivision tag sequence (2..6 tag specs
+// terminated by U+E007F), or 0 otherwise.
+func matchContributorEmojiTagSequence(cps []rune, i int) int {
+	if cps[i] != contributorBlackFlag {
+		return 0
+	}
+	n := 0
+	for j := i + 1; j < len(cps) && contributorProp(cps[j])&contributorProps.emojiTagSpec != 0; j++ {
+		n++
+	}
+	if n < contributorMinTagSpecs || n > contributorMaxTagSpecs {
+		return 0
+	}
+	if i+1+n < len(cps) && cps[i+1+n] == contributorCancelTag {
+		return n + 1
+	}
+	return 0
+}
+
+// pruneContributorControls removes variation selectors, emoji tags, and join
+// controls that are not part of a valid emoji/keycap/Indic/cursive shaping context.
+// It runs on the collected runes and again on the truncated prefix so slicing
+// never leaves a dangling control.
 func pruneContributorControls(cps []rune) []rune {
 	out := make([]rune, 0, min(len(cps), ContributorThanks.MaxRunes*2))
-	for i, r := range cps {
+	for i := 0; i < len(cps); i++ {
+		r := cps[i]
+		if extra := matchContributorEmojiTagSequence(cps, i); extra > 0 {
+			out = append(out, cps[i:i+1+extra]...)
+			i += extra
+			continue
+		}
+		if r == contributorCancelTag || contributorProp(r)&contributorProps.emojiTagSpec != 0 {
+			continue
+		}
+		if r == contributorVS15 {
+			if i > 0 && contributorProp(cps[i-1])&contributorProps.evsBase != 0 {
+				out = append(out, r)
+			}
+			continue
+		}
 		if r == contributorVS16 {
 			if i > 0 && isContributorVS16Attached(cps, i) {
 				out = append(out, r)
@@ -357,28 +442,34 @@ func pruneContributorControls(cps []rune) []rune {
 // keycap base followed by U+20E3 COMBINING ENCLOSING KEYCAP.
 func isContributorVS16Attached(cps []rune, i int) bool {
 	prevProps := contributorProp(cps[i-1])
-	if prevProps&contributorPropEVSBase != 0 {
+	if prevProps&contributorProps.evsBase != 0 {
 		return true
 	}
-	return prevProps&contributorPropKeycapBase != 0 && i+1 < len(cps) && cps[i+1] == '\u20E3'
+	return prevProps&contributorProps.keycapBase != 0 && i+1 < len(cps) && cps[i+1] == contributorEnclosingKey
 }
 
 // isContributorShapingJoin reports whether the join control at i is contextually
-// functional: an Indic virama join before a consonant/vowel, an emoji ZWJ sequence
-// (UTS #51), or an internal Unicode Chapter 9 cursive ZWJ/ZWNJ join across
-// Joining_Type=T transparent marks.
+// functional: an Indic virama ZWJ (including word-final half-form/chillu) or virama
+// ZWNJ before a following Indic letter, an emoji ZWJ sequence (UTS #51), or an
+// internal Unicode Chapter 9 cursive ZWJ/ZWNJ join across Joining_Type=T marks.
 func isContributorShapingJoin(cps []rune, i int, joiner rune) bool {
-	if i == 0 || i+1 >= len(cps) {
+	if i == 0 {
 		return false
 	}
 	prevProps := contributorProp(cps[i-1])
+	if joiner == contributorJoinZWJ && prevProps&contributorProps.virama != 0 {
+		return true
+	}
+	if i+1 >= len(cps) {
+		return false
+	}
 	nextProps := contributorProp(cps[i+1])
-	if prevProps&contributorPropVirama != 0 && nextProps&contributorPropIndicFollow != 0 {
+	if prevProps&contributorProps.virama != 0 && nextProps&contributorProps.indicFollow != 0 {
 		return true
 	}
 	if joiner == contributorJoinZWJ {
-		if nextProps&contributorPropExtendedPictographic != 0 &&
-			contributorBaseLeftProps(cps, i, contributorMaskEmojiTrailer)&contributorPropExtendedPictographic != 0 {
+		if nextProps&contributorProps.extendedPictographic != 0 &&
+			contributorBaseLeftProps(cps, i, contributorProps.emojiTrailer)&contributorProps.extendedPictographic != 0 {
 			return true
 		}
 		return isContributorCursiveZWJ(cps, i)
@@ -391,36 +482,36 @@ func isContributorShapingJoin(cps []rune, i int, joiner rune) bool {
 // not already join each other, and at least one side has a joining glyph form
 // ({L,D} or {R,D}) that connects to ZWJ (Type C) -- e.g. DAL + [T*] + ZWJ + BEH.
 func isContributorCursiveZWJ(cps []rune, i int) bool {
-	rightProps := contributorBaseRightProps(cps, i, contributorPropJoinTransparent)
-	if rightProps&contributorMaskCursive == 0 {
+	rightProps := contributorBaseRightProps(cps, i, contributorProps.joinTransparent)
+	if rightProps&contributorProps.cursive == 0 {
 		return false
 	}
-	leftProps := contributorBaseLeftProps(cps, i, contributorPropJoinTransparent)
-	if leftProps&contributorMaskCursive == 0 {
+	leftProps := contributorBaseLeftProps(cps, i, contributorProps.joinTransparent)
+	if leftProps&contributorProps.cursive == 0 {
 		return false
 	}
-	leftCanJoin := leftProps&contributorMaskCanJoinLeft != 0
-	rightCanJoin := rightProps&contributorMaskCanJoinRight != 0
+	leftCanJoin := leftProps&contributorProps.canJoinLeft != 0
+	rightCanJoin := rightProps&contributorProps.canJoinRight != 0
 	if leftCanJoin && rightCanJoin {
 		return false
 	}
-	return (!leftCanJoin && rightProps&contributorPropJoiningRight != 0) ||
-		(!rightCanJoin && leftProps&contributorPropJoiningLeft != 0)
+	return (!leftCanJoin && rightProps&contributorProps.joiningRight != 0) ||
+		(!rightCanJoin && leftProps&contributorProps.joiningLeft != 0)
 }
 
 // isContributorCursiveZWNJ preserves cursive ZWNJ when the nearest non-transparent
 // neighbors would otherwise join ({L,D,C} before {R,D,C}) and at least one side has
 // a joining glyph form ({L,D} or {R,D}) changed by breaking the join.
 func isContributorCursiveZWNJ(cps []rune, i int) bool {
-	rightProps := contributorBaseRightProps(cps, i, contributorPropJoinTransparent)
-	if rightProps&contributorMaskCanJoinRight == 0 {
+	rightProps := contributorBaseRightProps(cps, i, contributorProps.joinTransparent)
+	if rightProps&contributorProps.canJoinRight == 0 {
 		return false
 	}
-	leftProps := contributorBaseLeftProps(cps, i, contributorPropJoinTransparent)
-	if leftProps&contributorMaskCanJoinLeft == 0 {
+	leftProps := contributorBaseLeftProps(cps, i, contributorProps.joinTransparent)
+	if leftProps&contributorProps.canJoinLeft == 0 {
 		return false
 	}
-	return leftProps&contributorPropJoiningLeft != 0 || rightProps&contributorPropJoiningRight != 0
+	return leftProps&contributorProps.joiningLeft != 0 || rightProps&contributorProps.joiningRight != 0
 }
 
 // contributorBaseLeftProps scans left from i skipping transparent runes in skipMask

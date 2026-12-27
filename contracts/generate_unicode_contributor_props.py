@@ -8,45 +8,46 @@ normal builds and tests are strictly offline and consume the committed JSON.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import sys
-import time
-import urllib.request
 
-UNICODE_VERSION = "17.0.0"
-BASE_URL = f"https://www.unicode.org/Public/{UNICODE_VERSION}/ucd"
-LICENSE_ID = "Unicode-3.0"
-LICENSE_URL = "https://www.unicode.org/license.txt"
+from unicode_ucd_common import (
+    LICENSE_ID,
+    LICENSE_URL,
+    UCD_BASE_URL,
+    UNICODE_LICENSE_NOTICE,
+    UNICODE_VERSION,
+    load_verified_bytes,
+)
 
 SOURCES: dict[str, dict[str, str]] = {
     "UnicodeData.txt": {
-        "url": f"{BASE_URL}/UnicodeData.txt",
+        "url": f"{UCD_BASE_URL}/UnicodeData.txt",
         "sha256": "2e1efc1dcb59c575eedf5ccae60f95229f706ee6d031835247d843c11d96470c",
     },
     "PropList.txt": {
-        "url": f"{BASE_URL}/PropList.txt",
+        "url": f"{UCD_BASE_URL}/PropList.txt",
         "sha256": "130dcddcaadaf071008bdfce1e7743e04fdfbc910886f017d9f9ac931d8c64dd",
     },
     "DerivedCoreProperties.txt": {
-        "url": f"{BASE_URL}/DerivedCoreProperties.txt",
+        "url": f"{UCD_BASE_URL}/DerivedCoreProperties.txt",
         "sha256": "24c7fed1195c482faaefd5c1e7eb821c5ee1fb6de07ecdbaa64b56a99da22c08",
     },
     "ArabicShaping.txt": {
-        "url": f"{BASE_URL}/ArabicShaping.txt",
+        "url": f"{UCD_BASE_URL}/ArabicShaping.txt",
         "sha256": "39afa01e680e27d0fd10b67a9b27be13fbaa3d0efecfb5be45991de9a0d267d0",
     },
     "IndicSyllabicCategory.txt": {
-        "url": f"{BASE_URL}/IndicSyllabicCategory.txt",
+        "url": f"{UCD_BASE_URL}/IndicSyllabicCategory.txt",
         "sha256": "3fc122f4cf58b0c19268d5f810263b04ab4e1e67743386ec0e0ada9c76aec5be",
     },
     "emoji/emoji-data.txt": {
-        "url": f"{BASE_URL}/emoji/emoji-data.txt",
+        "url": f"{UCD_BASE_URL}/emoji/emoji-data.txt",
         "sha256": "2cb2bb9455cda83e8481541ecf5b6dfda66a3bb89efa3fa7c5297eccf607b72b",
     },
     "emoji/emoji-variation-sequences.txt": {
-        "url": f"{BASE_URL}/emoji/emoji-variation-sequences.txt",
+        "url": f"{UCD_BASE_URL}/emoji/emoji-variation-sequences.txt",
         "sha256": "bb3d09ef03f206012c7532dd52dc0a21c9efddba0135ea4cf0d9201b8b9bba7e",
     },
 }
@@ -65,6 +66,7 @@ FLAG_EMOJI_MODIFIER = 1 << 10
 FLAG_EVS_BASE = 1 << 11
 FLAG_VS16 = 1 << 12
 FLAG_KEYCAP_BASE = 1 << 13
+FLAG_EMOJI_TAG_SPEC = 1 << 14
 
 FLAGS: dict[str, int] = {
     "white_space": FLAG_WHITE_SPACE,
@@ -81,6 +83,7 @@ FLAGS: dict[str, int] = {
     "evs_base": FLAG_EVS_BASE,
     "vs16": FLAG_VS16,
     "keycap_base": FLAG_KEYCAP_BASE,
+    "emoji_tag_spec": FLAG_EMOJI_TAG_SPEC,
 }
 
 # Zero-ink blank glyphs outside Unicode White_Space that represent blank surface/cells:
@@ -96,39 +99,10 @@ POLICY = (
     "blanks U+2800/U+13441/U+13442) to single ASCII space; removes Cc, Cf, Cs, Co, Cn, "
     "Default_Ignorable_Code_Point, and U+16FE4/U+1D159 except contextually valid "
     "shaping joiners (U+200C ZWNJ, U+200D ZWJ for Unicode Chapter 9 cursive shaping, "
-    "Indic virama conjuncts, and UTS #51 Emoji ZWJ) and official UTS #51 emoji "
-    "variation sequences (U+FE0F on registered bases and keycaps); drops "
-    "unattached leading combining marks."
-)
-
-UNICODE_LICENSE_NOTICE = (
-    "UNICODE LICENSE V3\n\n"
-    "COPYRIGHT AND PERMISSION NOTICE\n\n"
-    "Copyright © 1991-2026 Unicode, Inc.\n\n"
-    "Permission is hereby granted, free of charge, to any person obtaining a "
-    "copy of data files and any associated documentation (the \"Data Files\") or "
-    "software and any associated documentation (the \"Software\") to deal in the "
-    "Data Files or Software without restriction, including without limitation "
-    "the rights to use, copy, modify, merge, publish, distribute, and/or sell "
-    "copies of the Data Files or Software, and to permit persons to whom the "
-    "Data Files or Software are furnished to do so, provided that either (a) "
-    "this copyright and permission notice appear with all copies of the Data "
-    "Files or Software, or (b) this copyright and permission notice appear in "
-    "associated Documentation.\n\n"
-    "THE DATA FILES AND SOFTWARE ARE PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY "
-    "KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF "
-    "MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF "
-    "THIRD PARTY RIGHTS.\n\n"
-    "IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE "
-    "BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES, "
-    "OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, "
-    "WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, "
-    "ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA "
-    "FILES OR SOFTWARE.\n\n"
-    "Except as contained in this notice, the name of a copyright holder shall "
-    "not be used in advertising or otherwise to promote the sale, use or other "
-    "dealings in these Data Files or Software without prior written "
-    "authorization of the copyright holder."
+    "Indic virama half-form/chillu/conjuncts, and UTS #51 Emoji ZWJ), official UTS #51 "
+    "emoji variation sequences (U+FE0E/U+FE0F on registered bases and keycaps), and "
+    "UTS #51 subdivision emoji tag sequences (U+1F3F4 + 2..6 ASCII lowercase tag specs "
+    "+ U+E007F); drops unattached leading combining marks."
 )
 
 
@@ -255,33 +229,11 @@ def parse_evs_bases(text: str) -> set[int]:
     return bases
 
 
-def _fetch_url_bytes(url: str, attempts: int = 4) -> bytes:
-    for attempt in range(attempts):
-        try:
-            req = urllib.request.Request(
-                url, headers={"User-Agent": "kacha-ucd-generator/1.0"}
-            )
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                return resp.read()
-        except Exception:
-            if attempt + 1 >= attempts:
-                raise
-            time.sleep(1)
-    raise RuntimeError("unreachable")
-
-
 def load_verified_sources(input_dir: Path | None) -> dict[str, str]:
     decoded: dict[str, str] = {}
     for rel, meta in SOURCES.items():
-        if input_dir is not None:
-            raw = (input_dir / rel).read_bytes()
-        else:
-            raw = _fetch_url_bytes(meta["url"])
-        actual = hashlib.sha256(raw).hexdigest()
-        if actual != meta["sha256"]:
-            raise ValueError(
-                f"{rel} SHA-256 mismatch: got {actual}, expected {meta['sha256']}"
-            )
+        local_path = (input_dir / rel) if input_dir is not None else None
+        raw = load_verified_bytes(meta["url"], meta["sha256"], local_path, rel)
         decoded[rel] = raw.decode("utf-8")
     return decoded
 
@@ -316,6 +268,8 @@ def build_document(texts: dict[str, str]) -> dict[str, object]:
             mask |= FLAG_IGNORABLE
             if cp == 0xFE0F:
                 mask |= FLAG_VS16
+            elif (0xE0030 <= cp <= 0xE0039) or (0xE0061 <= cp <= 0xE007A):
+                mask |= FLAG_EMOJI_TAG_SPEC
         else:
             if cat in ("Mn", "Mc", "Me"):
                 mask |= FLAG_COMBINING_MARK

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { NOTICE_PREFIX, THANKS_PREFIX, THANKS_SEPARATOR, mergeThanks, parseChangelog, visibleReleases, type ChangelogDocument } from "../core/changelog";
+import { NOTICE_PREFIX, THANKS_PREFIX, THANKS_SEPARATOR, mergeThanksEntries, parseChangelog, visibleReleases, type ChangelogDocument } from "../core/changelog";
 import type { ShellPort } from "../shell/port";
 import changelogText from "../../../docs/release/changelog.md?raw";
 import { CloseIcon } from "./icons";
@@ -68,9 +68,9 @@ function useChangelogThanks(doc: ChangelogDocument): readonly string[] | null {
 
   const names = live?.source === source ? live.names : [];
   // 首帧、实时名单为空数组或请求失败（含端口静默回退 []）时直接沿用解析出的 doc.thanks 原文；
-  // 纯 mergeThanks 无论实时列表是否为空都按同一规则清理并去重静态项，这里兜住首帧/失败原文展示。
+  // 纯 mergeThanksEntries 无论实时列表是否为空都按同一规则清理并去重静态项，这里兜住首帧/失败原文展示。
   if (names.length === 0) return rawStaticThanksEntries(doc.thanks);
-  return mergeThanks(doc.thanks, names) ?? rawStaticThanksEntries(doc.thanks);
+  return mergeThanksEntries(doc.thanks, names) ?? rawStaticThanksEntries(doc.thanks);
 }
 
 export function ChangelogDialog({
@@ -113,7 +113,7 @@ export function ChangelogDialog({
               {thanks.map((entry, index) => (
                 <span key={index} className="changelog-thanks-entry" role="listitem">
                   {index > 0 && <span className="changelog-thanks-sep" aria-hidden="true">{THANKS_SEPARATOR}</span>}
-                  <span className="changelog-thanks-item">{entry}</span>
+                  <bdi className="changelog-thanks-item">{entry}</bdi>
                 </span>
               ))}
             </span>
