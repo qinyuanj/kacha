@@ -72,36 +72,39 @@ const THANKS_TAGS = unicodeContributorProps.rgi_tag_sequences.map((sequence) => 
 }));
 const THANKS_ASCII_SPACE = 0x20;
 
-function buildCaseFoldMap(table: {
+function buildFullCaseFoldMap(table: {
   ranges: readonly (readonly number[])[];
   singles: readonly (readonly number[])[];
-}): ReadonlyMap<number, number> {
-  const map = new Map<number, number>();
+  full_mappings: readonly (readonly number[])[];
+}): ReadonlyMap<number, string> {
+  const map = new Map<number, string>();
   for (const [start, end, step, delta] of table.ranges) {
-    for (let cp = start; cp <= end; cp += step) map.set(cp, cp + delta);
+    for (let cp = start; cp <= end; cp += step) map.set(cp, String.fromCodePoint(cp + delta));
   }
-  for (const [from, to] of table.singles) map.set(from, to);
+  for (const [from, to] of table.singles) map.set(from, String.fromCodePoint(to));
+  for (const [from, ...to] of table.full_mappings) map.set(from, String.fromCodePoint(...to));
   return map;
 }
 
-// 固定版本 Unicode 17.0.0 大小写折叠表（含 U+0130→i），与 Go contracts.FoldCase 共用同一份数据；
-// 未列入码点保持原样，不退回运行时版本相关的 String.prototype.toLowerCase。
-const CASE_FOLD_MAP = buildCaseFoldMap(unicodeCaseFolding);
+// 固定版本 Unicode 17.0.0 完整大小写折叠表（状态 C+F，叠加 U+0130→i 兼容覆盖），与 Go contracts.FoldCaseFull 共用同一份数据；
+// 仅用于昵称比较键，未列入码点保持原样，不退回运行时版本相关的 String.prototype.toLowerCase。
+const FULL_CASE_FOLD_MAP = buildFullCaseFoldMap(unicodeCaseFolding);
 
-function foldCase(value: string): string {
+function foldCaseFull(value: string): string {
   let out = "";
   for (const ch of value) {
-    const mapped = CASE_FOLD_MAP.get(ch.codePointAt(0)!);
-    out += mapped === undefined ? ch : String.fromCodePoint(mapped);
+    const mapped = FULL_CASE_FOLD_MAP.get(ch.codePointAt(0)!);
+    out += mapped === undefined ? ch : mapped;
   }
   return out;
 }
 
-// 规范等价无大小写去重键（与 Go contributorDedupKey 同构）：先 NFC 预组合以命中 U+0130→i 固定覆盖，
-// 再按 Unicode D145 做 NFD→FoldCase→NFD，对齐 José/José、组合附加符规范序与希腊语 U+0345→ι，不引入 NFKC 兼容折叠且保留展示原文。
+// 规范等价无大小写去重键（与 Go contracts.ContributorDedupKey 同构）：
+// 以纯 UAX #15 归一化与完整大小写折叠（CaseFolding.txt 状态 C+F）实现 D145 形态（NFD→Fold→NFD），对齐 José/José、Straße/STRASSE、组合附加符规范序与希腊语 U+0345→ι，不引入 NFKC 兼容折叠且保留展示原文；
+// 相对严格 Unicode D145 有一处有意兼容偏离：先 NFC 预组合并保留 U+0130→i 固定覆盖（使 İ/İ/i/I 继续等价去重）。
 function thanksDedupKey(value: string): string {
-  const folded = foldCase(value.normalize("NFC"));
-  return foldCase(folded.normalize("NFD")).normalize("NFD");
+  const folded = foldCaseFull(value.normalize("NFC"));
+  return foldCaseFull(folded.normalize("NFD")).normalize("NFD");
 }
 
 /** 固定版本 Unicode 17.0.0 码点属性查询（二分查找紧凑区间表），与 Go contributorProp 共用同一份数据。 */
@@ -141,11 +144,15 @@ function appendThanksBase(cps: number[], cp: number, value: string, offset: numb
   cps.push(cp);
 }
 
-// 超限后只需补足连写所依赖的最近右邻字。透明标记不能作 EVS 基字，后跟的选择符仍须忽略。
-function thanksLookahead(cps: number[], value: string, start: number): void {
+function hasTrailingThanksJoiner(cps: number[]): boolean {
   let i = cps.length - 1;
   while (i >= 0 && (thanksProp(cps[i]) & THANKS_FLAGS.join_transparent) !== 0) i--;
-  if (i < 0 || !thanksJoiner(cps[i])) return;
+  return i >= 0 && thanksJoiner(cps[i]);
+}
+
+// 超限后只需补足连写所依赖的最近右邻字。透明标记不能作 EVS 基字，后跟的选择符仍须忽略。
+function thanksLookahead(cps: number[], value: string, start: number): void {
+  if (!hasTrailingThanksJoiner(cps)) return;
   for (let offset = start; offset < value.length;) {
     const cp = value.codePointAt(offset)!;
     if (thanksJoiner(cp)) return;
@@ -158,6 +165,24 @@ function thanksLookahead(cps: number[], value: string, start: number): void {
 }
 
 // 实时昵称按不会被剔除的码点计数。静态致谢仅清理判空和比较键，不限长。
+// 前导 ZWJ 可强制后接字母取连写字形；先收集候选，再由剪枝按成形语境决定去留。
+function shouldAdmitThanksControl(cps: number[], cp: number, attachable: boolean): boolean {
+  return (attachable && thanksControlCandidate(cps, cp)) || (cps.length === 0 && cp === THANKS_JOIN_ZWJ);
+}
+
+// 首字符前遇到空白或边缘分隔符时清空未配对的前导 ZWJ，避免大量前导分隔符提前耗尽有界收集预算。
+function clearUnfollowedLeadingZwj(cps: number[], count: number): void {
+  if (count === 0) cps.length = 0;
+}
+
+function canAppendThanksBase(cps: number[], cp: number, props: number, count: number, attachable: boolean): boolean {
+  if (count === 0 && THANKS_EDGE_SET.has(cp)) {
+    cps.length = 0;
+    return false;
+  }
+  return (props & THANKS_FLAGS.combining_mark) === 0 || attachable;
+}
+
 function collectThanksCodePoints(value: string, limit: number): number[] {
   const cps: number[] = [];
   let count = 0;
@@ -172,11 +197,12 @@ function collectThanksCodePoints(value: string, limit: number): number[] {
     const cp = ch.codePointAt(0)!;
     const props = thanksProp(cp);
     if ((props & THANKS_FLAGS.white_space) !== 0) {
-      pendingSpace = cps.length > 0;
+      clearUnfollowedLeadingZwj(cps, count);
+      pendingSpace = count > 0;
       attachable = false;
     } else if ((props & THANKS_FLAGS.ignorable) !== 0) {
-      if (attachable && thanksControlCandidate(cps, cp)) cps.push(cp);
-    } else if (canAppendThanksBase(cps, cp, props, attachable)) {
+      if (shouldAdmitThanksControl(cps, cp, attachable)) cps.push(cp);
+    } else if (canAppendThanksBase(cps, cp, props, count, attachable)) {
       if (pendingSpace) {
         cps.push(THANKS_ASCII_SPACE);
         pendingSpace = false;
@@ -191,11 +217,6 @@ function collectThanksCodePoints(value: string, limit: number): number[] {
   return cps;
 }
 
-function canAppendThanksBase(cps: number[], cp: number, props: number, attachable: boolean): boolean {
-  if ((props & THANKS_FLAGS.combining_mark) !== 0 && !attachable) return false;
-  return cps.length > 0 || !THANKS_EDGE_SET.has(cp);
-}
-
 // 截断完整 keycap 时一并去掉被截断的 VS16，独立 ASCII EVS 仍然保留。
 function truncateThanks(cps: number[], limit: number): number[] {
   if (cps[limit] === THANKS_ENCLOSING_KEYCAP && limit >= 2 && cps[limit - 1] === THANKS_VS16
@@ -204,22 +225,35 @@ function truncateThanks(cps: number[], limit: number): number[] {
   return cps.slice(0, limit);
 }
 
-// 向左跳过 skipMask 指定的透明码点，返回第一个剩余基字的完整属性掩码（没有则 0）。
-function contributorBaseLeftProps(cps: number[], i: number, skipMask: number): number {
+// 向左跳过 skipMask 指定的透明码点，返回第一个剩余基字的完整属性掩码及是否存在。
+function contributorBaseLeftProps(cps: number[], i: number, skipMask: number): [number, boolean] {
   for (let j = i - 1; j >= 0; j--) {
     const props = thanksProp(cps[j]);
-    if ((props & skipMask) === 0) return props;
+    if ((props & skipMask) === 0) return [props, true];
   }
-  return 0;
+  return [0, false];
 }
 
-// 向右跳过 skipMask 指定的透明码点，返回第一个剩余基字的完整属性掩码（没有则 0）。
-function contributorBaseRightProps(cps: number[], i: number, skipMask: number): number {
+// 向右跳过 skipMask 指定的透明码点，返回第一个剩余基字的完整属性掩码及是否存在。
+function contributorBaseRightProps(cps: number[], i: number, skipMask: number): [number, boolean] {
   for (let j = i + 1; j < cps.length; j++) {
     const props = thanksProp(cps[j]);
-    if ((props & skipMask) === 0) return props;
+    if ((props & skipMask) === 0) return [props, true];
   }
-  return 0;
+  return [0, false];
+}
+
+// 先跳过紧邻 ZWJ 的其余重复控制符，再跳过透明码点，返回右侧最近邻字的属性掩码及是否存在。
+// 真正的边界（没有邻字）与非连写邻字必须区分：只有前者才可能构成合法单侧 ZWJ。
+function thanksCursiveRightProps(cps: number[], i: number): [number, boolean] {
+  let j = i + 1;
+  while (j < cps.length && cps[j] === THANKS_JOIN_ZWJ) j++;
+  for (; j < cps.length; j++) {
+    const props = thanksProp(cps[j]);
+    if ((props & THANKS_FLAGS.join_transparent) !== 0) continue;
+    return [props, true];
+  }
+  return [0, false];
 }
 
 function isIndicConsonant(ctx: ThanksIndicContext, cp: number): boolean {
@@ -262,38 +296,61 @@ function isThanksEmojiJoin(cps: number[], i: number): boolean {
     && (thanksProp(cps[i - 2]) & THANKS_FLAGS.emoji_modifier_base) !== 0;
 }
 
-// Unicode Chapter 9 连写 ZWJ：两侧最近非透明邻字都属于连写类型、原本不能直接相连，
-// 且至少一侧有能连到 ZWJ（Type C）的字形变体才保留。
+function isCursiveShape(props: number): boolean {
+  return (props & THANKS_CURSIVE_MASK) !== 0;
+}
+
+function hasInvalidCursiveNeighbor(leftProps: number, hasLeft: boolean, rightProps: number, hasRight: boolean): boolean {
+  return (hasLeft && !isCursiveShape(leftProps)) || (hasRight && !isCursiveShape(rightProps));
+}
+
+function canJoinCursiveLeft(props: number, present: boolean): boolean {
+  return present && (props & THANKS_CAN_JOIN_LEFT) !== 0;
+}
+
+function canJoinCursiveRight(props: number, present: boolean): boolean {
+  return present && (props & THANKS_CAN_JOIN_RIGHT) !== 0;
+}
+
+function singleSidedCursiveZwjApplies(leftProps: number, leftCanJoin: boolean, rightProps: number, rightCanJoin: boolean): boolean {
+  if (!leftCanJoin && (rightProps & THANKS_FLAGS.joining_right) !== 0) return true;
+  return !rightCanJoin && (leftProps & THANKS_FLAGS.joining_left) !== 0;
+}
+
+// Unicode 17 Chapter 9 连写 ZWJ：两侧最近非透明邻字都存在时，二者须属于连写类型、
+// 原本不能直接相连，且至少一侧有能连到 ZWJ（Type C）的字形变体才保留。
+// 单侧 ZWJ 只在连写语境边界合法：{L,D} 后可跟词尾 ZWJ（BEH+ZWJ），{R,D} 前可带词首 ZWJ
+// （ZWJ+BEH、ZWJ+DAL）。错向（仅右连的 DAL+ZWJ）、普通字/空白/分隔符/tatweel 邻字及孤立控制符清理；
+// 紧邻重复 ZWJ 视为同一控制符串，只判断首个：语境合法时只留一个成形控制符，否则整串随语境清理。
 function isThanksCursiveZwj(cps: number[], i: number): boolean {
-  const rightProps = contributorBaseRightProps(cps, i, THANKS_FLAGS.join_transparent);
-  if ((rightProps & THANKS_CURSIVE_MASK) === 0) return false;
-  const leftProps = contributorBaseLeftProps(cps, i, THANKS_FLAGS.join_transparent);
-  if ((leftProps & THANKS_CURSIVE_MASK) === 0) return false;
-  const leftCanJoin = (leftProps & THANKS_CAN_JOIN_LEFT) !== 0;
-  const rightCanJoin = (rightProps & THANKS_CAN_JOIN_RIGHT) !== 0;
+  if (i > 0 && cps[i - 1] === THANKS_JOIN_ZWJ) return false;
+  const [rightProps, hasRight] = thanksCursiveRightProps(cps, i);
+  const [leftProps, hasLeft] = contributorBaseLeftProps(cps, i, THANKS_FLAGS.join_transparent);
+  if (hasInvalidCursiveNeighbor(leftProps, hasLeft, rightProps, hasRight)) return false;
+  const leftCanJoin = canJoinCursiveLeft(leftProps, hasLeft);
+  const rightCanJoin = canJoinCursiveRight(rightProps, hasRight);
   if (leftCanJoin && rightCanJoin) return false;
-  return (!leftCanJoin && (rightProps & THANKS_FLAGS.joining_right) !== 0)
-    || (!rightCanJoin && (leftProps & THANKS_FLAGS.joining_left) !== 0);
+  return singleSidedCursiveZwjApplies(leftProps, leftCanJoin, rightProps, rightCanJoin);
 }
 
 // 连写 ZWNJ：两侧透明跳过后的邻字原本可直接连写，且至少一侧有会被断连改变的字形变体。
 function isThanksCursiveZwnj(cps: number[], i: number): boolean {
-  const rightProps = contributorBaseRightProps(cps, i, THANKS_FLAGS.join_transparent);
+  const [rightProps] = contributorBaseRightProps(cps, i, THANKS_FLAGS.join_transparent);
   if ((rightProps & THANKS_CAN_JOIN_RIGHT) === 0) return false;
-  const leftProps = contributorBaseLeftProps(cps, i, THANKS_FLAGS.join_transparent);
+  const [leftProps] = contributorBaseLeftProps(cps, i, THANKS_FLAGS.join_transparent);
   if ((leftProps & THANKS_CAN_JOIN_LEFT) === 0) return false;
   return (leftProps & THANKS_FLAGS.joining_left) !== 0 || (rightProps & THANKS_FLAGS.joining_right) !== 0;
 }
 
 // 连字控制符只有在同词内的成形语境才保留：Indic virama 辅音/词尾半形与 chillu；UTS #51 Emoji ZWJ；连写文字 ZWNJ 或 ZWJ。
-// 前导、孤立、空白/分隔符相邻或夹在无成形作用的普通字符之间时一律移除。
+// 前导或词尾的单侧 ZWJ 仅在有连写字形作用时由 isThanksCursiveZwj 保留；孤立、错向、空白/分隔符相邻、重复或夹在无成形作用普通字符间时仍移除。
 function isThanksShapingJoin(cps: number[], i: number, joiner: number): boolean {
-  if (i === 0) return false;
+  if (i === 0) return joiner === THANKS_JOIN_ZWJ && isThanksCursiveZwj(cps, i);
   if (isThanksIndicJoin(cps, i, joiner)) return true;
-  if (i + 1 >= cps.length) return false;
   if (joiner === THANKS_JOIN_ZWJ) {
-    return isThanksEmojiJoin(cps, i) || isThanksCursiveZwj(cps, i);
+    return (i + 1 < cps.length && isThanksEmojiJoin(cps, i)) || isThanksCursiveZwj(cps, i);
   }
+  if (i + 1 >= cps.length) return false;
   return isThanksCursiveZwnj(cps, i);
 }
 
@@ -310,11 +367,24 @@ function trimThanksEdges(cps: number[]): number[] {
   return cps.slice(lo, hi);
 }
 
+const MAX_THANKS_NFC_EXPANSION = 4;
+
 /** 未限长的致谢文本清理：供静态比较/判空与实时清洗共用，不裁切长度、不重写静态展示原文。 */
 function sanitizeThanksText(value: string, maxRunes: number | null): string {
-  let cps = trimThanksEdges(pruneThanksControls(collectThanksCodePoints(value, maxRunes ?? Infinity)));
-  if (maxRunes !== null && cps.length > maxRunes) {
-    cps = trimThanksEdges(pruneThanksControls(truncateThanks(cps, maxRunes)));
+  const collectLimit = maxRunes === null ? Infinity : maxRunes * MAX_THANKS_NFC_EXPANSION;
+  let cps = trimThanksEdges(pruneThanksControls(collectThanksCodePoints(value, collectLimit)));
+  if (maxRunes !== null) {
+    const text = cps.map((cp) => String.fromCodePoint(cp)).join("");
+    const nfcText = text.normalize("NFC");
+    const nfc = nfcText === text ? cps : Array.from(nfcText, (ch) => ch.codePointAt(0)!);
+    if (cps.length > maxRunes || nfc.length > maxRunes) {
+      cps = trimThanksEdges(pruneThanksControls(nfc));
+      if (cps.length > maxRunes) {
+        cps = trimThanksEdges(pruneThanksControls(truncateThanks(cps, maxRunes)));
+      }
+    } else {
+      return text;
+    }
   }
   return cps.map((cp) => String.fromCodePoint(cp)).join("");
 }
@@ -324,12 +394,12 @@ export function cleanThanksName(value: string): string {
   return sanitizeThanksText(value, MAX_THANKS_NAME_RUNES);
 }
 
-/** 拆分静态名单，跳过空段并保留各条目的展示原文。 */
+/** 拆分静态名单，跳过空段与仅有空白、不可见码点或孤立组合附加符的段，保留各条目的展示原文。 */
 export function splitStaticThanks(staticThanks: string | null): string[] {
-  const invisible = THANKS_FLAGS.white_space | THANKS_FLAGS.ignorable;
+  const ignored = THANKS_FLAGS.white_space | THANKS_FLAGS.ignorable | THANKS_FLAGS.combining_mark;
   return (staticThanks ?? "").split(THANKS_SEPARATOR).filter((part) => {
     for (const ch of part) {
-      if ((thanksProp(ch.codePointAt(0)!) & invisible) === 0) return true;
+      if ((thanksProp(ch.codePointAt(0)!) & ignored) === 0) return true;
     }
     return false;
   });

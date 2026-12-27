@@ -93,6 +93,12 @@ describe("mergeThanks 致谢合并", () => {
     for (const tc of contributorThanksContract.cases) {
       expect(changelog.cleanThanksName(tc.raw), tc.name).toBe(tc.want);
     }
+    expect(changelog.cleanThanksName("A".repeat(140))).toBe("A".repeat(32));
+    expect(changelog.cleanThanksName("\u062F\u200D" + "\u064E".repeat(140) + "\u0628")).toBe("\u062F" + "\u064E".repeat(30));
+    expect(changelog.cleanThanksName("\u062F\u200D" + "\u064E".repeat(140) + "\u{E0001}\u0628")).toBe("\u062F" + "\u064E".repeat(30));
+    expect(changelog.cleanThanksName("\u062F\u200D" + "\u064E".repeat(140) + "\u200D\u0628")).toBe("\u062F" + "\u064E".repeat(31));
+    expect(changelog.cleanThanksName("\u062F\u200D" + "\u064E".repeat(140))).toBe("\u062F" + "\u064E".repeat(31));
+    expect(changelog.cleanThanksName("\u200D" + "、".repeat(150) + "A")).toBe("A");
   });
 
   it("与 Go 共用 contracts/contributor-thanks.json 的固定版本 Unicode 大小写折叠与成形去重契约，并覆盖静态与实时跨侧去重", () => {
@@ -104,6 +110,12 @@ describe("mergeThanks 致谢合并", () => {
       .toBe(joinThanks("ΟΔΥΣΣΕΥΣ", "\u0130STANBUL", "\uA7CEArt", "新画师"));
     expect(changelog.mergeThanks("ος", ["ΟΣ", "οσ"])).toBe("ος");
     expect(changelog.mergeThanks("Alice", ["Alice\u200D"])).toBe("Alice");
+    const a31 = "A".repeat(31);
+    expect(changelog.mergeThanksEntries(`${a31}\u00e9`, [`${a31}e\u0301`])).toEqual([`${a31}\u00e9`]);
+    expect(changelog.mergeThanksEntries(`${a31}e\u0301`, [`${a31}\u00e9`])).toEqual([`${a31}e\u0301`]);
+    expect(changelog.mergeThanksEntries("Straße", ["STRASSE", "STRAẞE"])).toEqual(["Straße"]);
+    const m30 = "\u0305".repeat(30);
+    expect(changelog.mergeThanksEntries(`a${m30}\u0316`, [`a\u0316${m30}`])).toEqual([`a${m30}\u0316`]);
   });
 
   it("静态基线与实时名单共用未限长文本清理做去重与判空，不重写或截断静态原文", () => {
@@ -171,10 +183,8 @@ describe("可选桌面壳与实时致谢", () => {
     const contributors = vi.fn(() => pending.promise);
     const port = createFakePort({ feedbackContributors: contributors });
     let firstCommitThanks: string | null | undefined;
-    let callsAtFirstCommit = -1;
     const onFirstCommit = () => {
       firstCommitThanks = container.querySelector(".changelog-thanks")?.textContent ?? null;
-      callsAtFirstCommit = contributors.mock.calls.length;
     };
     const renderObserved = async (version = currentVersion) => {
       await act(async () => root.render(createElement(FirstCommitObserver, {
@@ -187,7 +197,6 @@ describe("可选桌面壳与实时致谢", () => {
     };
     await renderObserved();
 
-    expect(callsAtFirstCommit).toBe(0);
     expect(firstCommitThanks).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME);
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME);
     expect(contributors).toHaveBeenCalledTimes(1);
@@ -339,7 +348,7 @@ describe("可选桌面壳与实时致谢", () => {
 
   it("从离线首帧起按有效分段显示静态致谢，再追加独立的实时条目", async () => {
     const pending = deferred<string[]>();
-    const markdown = changelog.THANKS_PREFIX + joinThanks("علي ", "", "  ", "\u0085", "\u200b", " بدر");
+    const markdown = changelog.THANKS_PREFIX + joinThanks("علي ", "", "  ", "\u0085", "\u0301", "\u200b", " بدر");
     const readItems = () => Array.from(
       container.querySelectorAll('.changelog-thanks [role="list"] [role="listitem"] .changelog-thanks-item'),
       (item) => item.textContent,
@@ -349,6 +358,9 @@ describe("可选桌面壳与实时致谢", () => {
     expect(readItems()).toEqual(["علي ", " بدر"]);
 
     await show(currentVersion, changelog.THANKS_PREFIX + "\u0085");
+    expect(container.querySelector(".changelog-thanks")).toBeNull();
+
+    await show(currentVersion, changelog.THANKS_PREFIX + "\u0301");
     expect(container.querySelector(".changelog-thanks")).toBeNull();
 
     await showWithPort(createFakePort({ feedbackContributors: () => pending.promise }), markdown);

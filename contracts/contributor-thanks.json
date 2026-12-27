@@ -333,9 +333,119 @@
       "want": "بَب"
     },
     {
-      "name": "arabic-trailing-zwj-dropped",
+      "name": "arabic-beh-trailing-zwj-preserved",
       "raw": "ب‍",
+      "want": "ب‍"
+    },
+    {
+      "name": "arabic-leading-zwj-beh-preserved",
+      "raw": "‍ب",
+      "want": "‍ب"
+    },
+    {
+      "name": "arabic-leading-zwj-dal-preserved",
+      "raw": "‍د",
+      "want": "‍د"
+    },
+    {
+      "name": "arabic-leading-and-trailing-zwj-around-beh-preserved",
+      "raw": "‍ب‍",
+      "want": "‍ب‍"
+    },
+    {
+      "name": "arabic-accented-beh-trailing-zwj-preserved",
+      "raw": "بَ‍",
+      "want": "بَ‍"
+    },
+    {
+      "name": "arabic-leading-zwj-accented-beh-preserved",
+      "raw": "‍بَ",
+      "want": "‍بَ"
+    },
+    {
+      "name": "arabic-beh-trailing-zwj-before-harakat-preserved",
+      "raw": "ب‍َ",
+      "want": "ب‍َ"
+    },
+    {
+      "name": "arabic-leading-zwj-harakat-beh-drops-unattached-mark",
+      "raw": "‍َب",
+      "want": "‍ب"
+    },
+    {
+      "name": "arabic-beh-zwj-before-latin-dropped",
+      "raw": "ب‍A",
+      "want": "بA"
+    },
+    {
+      "name": "arabic-dal-harakat-trailing-zwj-dropped",
+      "raw": "دَ‍",
+      "want": "دَ"
+    },
+    {
+      "name": "arabic-beh-zwj-before-internal-space-dropped",
+      "raw": "ب‍ ب",
+      "want": "ب ب"
+    },
+    {
+      "name": "arabic-beh-zwj-before-separator-dropped",
+      "raw": "ب‍、ب",
+      "want": "ب、ب"
+    },
+    {
+      "name": "arabic-leading-zwj-before-internal-space-dropped",
+      "raw": "‍ ب",
       "want": "ب"
+    },
+    {
+      "name": "arabic-leading-zwj-before-separator-dropped",
+      "raw": "‍、ب",
+      "want": "ب"
+    },
+    {
+      "name": "arabic-beh-duplicate-trailing-zwj-collapsed",
+      "raw": "ب‍‍",
+      "want": "ب‍"
+    },
+    {
+      "name": "arabic-leading-duplicate-zwj-beh-collapsed",
+      "raw": "‍‍ب",
+      "want": "‍ب"
+    },
+    {
+      "name": "arabic-beh-duplicate-medial-zwj-dropped",
+      "raw": "ب‍‍ب",
+      "want": "بب"
+    },
+    {
+      "name": "arabic-dal-duplicate-trailing-zwj-dropped",
+      "raw": "د‍‍",
+      "want": "د"
+    },
+    {
+      "name": "arabic-leading-zwj-only-empty",
+      "raw": "‍‍",
+      "want": ""
+    },
+    {
+      "name": "arabic-beh-trailing-zwj-exact-32-runes-preserved",
+      "raw": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAب‍",
+      "want": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAب‍"
+    },
+    {
+      "name": "arabic-beh-trailing-zwj-truncated-at-32-runes-dropped",
+      "raw": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAب‍",
+      "want": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAب"
+    },
+    {
+      "name": "arabic-leading-zwj-exact-32-runes-preserved",
+      "raw": "‍بAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "want": "‍بAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    {
+      "name": "arabic-leading-zwj-counts-toward-32-runes",
+      "raw": "‍بAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "want": "‍بAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     },
     {
       "name": "arabic-dal-trailing-zwj-dropped",
@@ -970,7 +1080,7 @@
         "د‍ب",
         "دب",
         "بب",
-        "ب"
+        "ب‍"
       ]
     },
     {
@@ -1198,9 +1308,79 @@
         "x²",
         "x2",
         "ﬀ",
-        "ff",
-        "ẞ",
-        "ss"
+        "ẞ"
+      ]
+    },
+    {
+      "name": "full-case-folding-sharp-s-strasse",
+      "inputs": [
+        "Straße",
+        "STRASSE",
+        "straße",
+        "STRAẞE"
+      ],
+      "want": [
+        "Straße"
+      ]
+    },
+    {
+      "name": "canonical-boundary-32-precomposed-then-decomposed",
+      "inputs": [
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\u00e9",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAe\u0301"
+      ],
+      "want": [
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\u00e9"
+      ]
+    },
+    {
+      "name": "canonical-boundary-32-decomposed-then-precomposed",
+      "inputs": [
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAe\u0301",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\u00e9"
+      ],
+      "want": [
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\u00e9"
+      ]
+    },
+    {
+      "name": "canonical-boundary-32-decomposed-with-ignorable",
+      "inputs": [
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAe\u200b\u0301",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\u00e9"
+      ],
+      "want": [
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\u00e9"
+      ]
+    },
+    {
+      "name": "canonical-boundary-32-nfc-expansion-parity",
+      "inputs": [
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\u0958B",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\u0915\u093cB"
+      ],
+      "want": [
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\u0915\u093c"
+      ]
+    },
+    {
+      "name": "canonical-31-combining-marks-no-stream-safe-cgj",
+      "inputs": [
+        "a\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0316",
+        "a\u0316\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305"
+      ],
+      "want": [
+        "a\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0316"
+      ]
+    },
+    {
+      "name": "canonical-32-combining-marks-boundary-no-stream-safe-cgj",
+      "inputs": [
+        "a\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0316",
+        "a\u0316\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305"
+      ],
+      "want": [
+        "a\u0316\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305\u0305"
       ]
     }
   ]

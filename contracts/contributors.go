@@ -6,6 +6,9 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 //go:embed contributor-thanks.json
@@ -53,8 +56,10 @@ type UnicodeCaseFoldingTable struct {
 	Overrides      map[string]string `json:"overrides"`
 	License        string            `json:"license"`
 	EntryCount     int               `json:"entry_count"`
+	FullEntryCount int               `json:"full_entry_count"`
 	Ranges         [][4]int          `json:"ranges"`
 	Singles        [][2]int          `json:"singles"`
+	FullMappings   [][]int           `json:"full_mappings"`
 }
 
 // UnicodeContributorPropsSource records one verified upstream UCD source file.
@@ -123,7 +128,7 @@ type contributorPropMasks struct {
 var ContributorThanks = mustLoadContributorThanks()
 
 // UnicodeCaseFolding holds the parsed metadata and compact table embedded from unicode-case-folding.json.
-var UnicodeCaseFolding, unicodeCaseFoldingMap = mustLoadUnicodeCaseFolding()
+var UnicodeCaseFolding, unicodeCaseFoldingMap, unicodeFullCaseFoldingMap = mustLoadUnicodeCaseFolding()
 
 // UnicodeContributorProps holds the pinned Unicode property table embedded from unicode-contributor-props.json.
 var UnicodeContributorProps, contributorProps = mustLoadUnicodeContributorProps()
@@ -210,12 +215,12 @@ func validateContributorIntervals(intervals [][3]int, seen int) {
 	}
 }
 
-func mustLoadUnicodeCaseFolding() (UnicodeCaseFoldingTable, map[rune]rune) {
+func mustLoadUnicodeCaseFolding() (UnicodeCaseFoldingTable, map[rune]rune, map[rune]string) {
 	var t UnicodeCaseFoldingTable
 	if err := json.Unmarshal(unicodeCaseFoldingJSON, &t); err != nil {
 		panic("contracts: invalid unicode-case-folding.json: " + err.Error())
 	}
-	if t.UnicodeVersion == "" || t.EntryCount <= 0 {
+	if t.UnicodeVersion == "" || t.EntryCount <= 0 || t.FullEntryCount <= 0 {
 		panic("contracts: unicode-case-folding.json missing required fields")
 	}
 	m := make(map[rune]rune, t.EntryCount)
@@ -228,7 +233,25 @@ func mustLoadUnicodeCaseFolding() (UnicodeCaseFoldingTable, map[rune]rune) {
 	if len(m) != t.EntryCount {
 		panic("contracts: unicode-case-folding.json entry_count mismatch")
 	}
-	return t, m
+	full := make(map[rune]string, t.FullEntryCount)
+	for _, entry := range t.FullMappings {
+		if len(entry) < 3 {
+			panic("contracts: invalid full_mappings entry in unicode-case-folding.json")
+		}
+		src := rune(entry[0])
+		if _, dup := full[src]; dup {
+			panic("contracts: duplicate full_mappings entry in unicode-case-folding.json")
+		}
+		dst := make([]rune, len(entry)-1)
+		for i, cp := range entry[1:] {
+			dst[i] = rune(cp)
+		}
+		full[src] = string(dst)
+	}
+	if len(full) != t.FullEntryCount {
+		panic("contracts: unicode-case-folding.json full_entry_count mismatch")
+	}
+	return t, m, full
 }
 
 func addCaseFoldRange(m map[rune]rune, span [4]int) {
@@ -241,7 +264,8 @@ func addCaseFoldRange(m map[rune]rune, span [4]int) {
 	}
 }
 
-// FoldCaseRune maps r using the pinned Unicode CaseFolding table only.
+// FoldCaseRune maps r using the pinned 1-to-1 simple Unicode CaseFolding table
+// (statuses C + S plus explicit U+0130 -> 'i' compatibility override).
 // Unlisted code points are returned unchanged without falling back to unicode.ToLower.
 func FoldCaseRune(r rune) rune {
 	if mapped, ok := unicodeCaseFoldingMap[r]; ok {
@@ -250,9 +274,261 @@ func FoldCaseRune(r rune) rune {
 	return r
 }
 
-// FoldCase folds every rune in s using the pinned Unicode CaseFolding table.
+// FoldCase folds every rune in s using the pinned 1-to-1 simple CaseFolding table.
 func FoldCase(s string) string {
 	return strings.Map(FoldCaseRune, s)
+}
+
+// FoldCaseFull folds every rune in s using the pinned Unicode Full CaseFolding
+// table (statuses C + F plus the explicit U+0130 -> 'i' compatibility override).
+// Used only for contributor nickname comparison keys so sharp-s (ß/ẞ -> ss) and
+// other full folds match without altering simple 1-to-1 account matching.
+func FoldCaseFull(s string) string {
+	var b strings.Builder
+	last := 0
+	for i, r := range s {
+		if expanded, ok := unicodeFullCaseFoldingMap[r]; ok {
+			if b.Len() == 0 {
+				b.Grow(len(s) + 8)
+			}
+			b.WriteString(s[last:i])
+			b.WriteString(expanded)
+			last = i + utf8.RuneLen(r)
+		} else if mapped, ok := unicodeCaseFoldingMap[r]; ok {
+			if b.Len() == 0 {
+				b.Grow(len(s))
+			}
+			b.WriteString(s[last:i])
+			b.WriteRune(mapped)
+			last = i + utf8.RuneLen(r)
+		}
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+const (
+	hangulSBase  = 0xAC00
+	hangulLBase  = 0x1100
+	hangulVBase  = 0x1161
+	hangulTBase  = 0x11A7
+	hangulLCount = 19
+	hangulVCount = 21
+	hangulTCount = 28
+	hangulNCount = hangulVCount * hangulTCount
+	hangulSCount = hangulLCount * hangulNCount
+)
+
+func isASCIIRunes(cps []rune) bool {
+	for _, r := range cps {
+		if r >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+func appendCanonicalDecomp(dst []rune, r rune) []rune {
+	if r < utf8.RuneSelf {
+		return append(dst, r)
+	}
+	if r >= hangulSBase && r < hangulSBase+hangulSCount {
+		sIdx := r - hangulSBase
+		l := hangulLBase + sIdx/hangulNCount
+		v := hangulVBase + (sIdx%hangulNCount)/hangulTCount
+		t := sIdx % hangulTCount
+		dst = append(dst, l, v)
+		if t > 0 {
+			dst = append(dst, hangulTBase+t)
+		}
+		return dst
+	}
+	var buf [utf8.UTFMax]byte
+	n := utf8.EncodeRune(buf[:], r)
+	decomp := norm.NFD.Properties(buf[:n]).Decomposition()
+	if len(decomp) == 0 {
+		return append(dst, r)
+	}
+	for len(decomp) > 0 {
+		dr, sz := utf8.DecodeRune(decomp)
+		dst = append(dst, dr)
+		decomp = decomp[sz:]
+	}
+	return dst
+}
+
+func runeCCC(r rune) uint8 {
+	if r < utf8.RuneSelf {
+		return 0
+	}
+	var buf [utf8.UTFMax]byte
+	n := utf8.EncodeRune(buf[:], r)
+	return norm.NFD.Properties(buf[:n]).CCC()
+}
+
+// canonicalOrderRunes applies the exact UAX #15 Canonical Ordering Algorithm
+// without Go norm's 30-non-starter stream-safe CGJ insertion, matching JS/ICU.
+func canonicalOrderRunes(cps []rune) {
+	for i := 0; i < len(cps); {
+		if runeCCC(cps[i]) == 0 {
+			i++
+			continue
+		}
+		start := i
+		for i < len(cps) && runeCCC(cps[i]) != 0 {
+			i++
+		}
+		for j := start + 1; j < i; j++ {
+			cur := cps[j]
+			curCCC := runeCCC(cur)
+			k := j - 1
+			for k >= start && runeCCC(cps[k]) > curCCC {
+				cps[k+1] = cps[k]
+				k--
+			}
+			cps[k+1] = cur
+		}
+	}
+}
+
+func canonicalComposePair(starter, ch rune) (rune, bool) {
+	if starter < utf8.RuneSelf && ch < utf8.RuneSelf {
+		return 0, false
+	}
+	var src [2 * utf8.UTFMax]byte
+	n := utf8.EncodeRune(src[:], starter)
+	n += utf8.EncodeRune(src[n:], ch)
+	var dst [2 * utf8.UTFMax]byte
+	out := norm.NFC.Append(dst[:0], src[:n]...)
+	r, sz := utf8.DecodeRune(out)
+	if sz == len(out) {
+		return r, true
+	}
+	return 0, false
+}
+
+func canonicalNFDRunes(cps []rune) []rune {
+	if isASCIIRunes(cps) {
+		return cps
+	}
+	nfd := make([]rune, 0, len(cps))
+	for _, r := range cps {
+		nfd = appendCanonicalDecomp(nfd, r)
+	}
+	canonicalOrderRunes(nfd)
+	return nfd
+}
+
+const streamSafeNonStarterLimit = 30
+
+func hasStreamSafeOverflow(nfd []rune) bool {
+	run := 0
+	var buf [utf8.UTFMax]byte
+	for _, r := range nfd {
+		if r < utf8.RuneSelf {
+			run = 0
+			continue
+		}
+		n := utf8.EncodeRune(buf[:], r)
+		p := norm.NFC.Properties(buf[:n])
+		if p.CCC() != 0 || !p.BoundaryBefore() {
+			run++
+			if run > streamSafeNonStarterLimit {
+				return true
+			}
+		} else {
+			run = 0
+		}
+	}
+	return false
+}
+
+func canonicalNFCRunes(cps []rune) []rune {
+	if isASCIIRunes(cps) {
+		return cps
+	}
+	nfd := canonicalNFDRunes(cps)
+	if !hasStreamSafeOverflow(nfd) {
+		// Safe single-pass norm.NFC: no segment can exceed Go norm's 30-mark CGJ limit.
+		src := make([]byte, 0, len(nfd)*2)
+		for _, r := range nfd {
+			src = utf8.AppendRune(src, r)
+		}
+		dst := norm.NFC.Append(make([]byte, 0, len(src)), src...)
+		out := nfd[:0]
+		for len(dst) > 0 {
+			r, sz := utf8.DecodeRune(dst)
+			out = append(out, r)
+			dst = dst[sz:]
+		}
+		return out
+	}
+	out := nfd[:0]
+	starterIdx := -1
+	var lastCCC uint8
+	for _, r := range nfd {
+		ccc := runeCCC(r)
+		if starterIdx >= 0 && r >= utf8.RuneSelf && (lastCCC == 0 || lastCCC < ccc) {
+			if composed, ok := canonicalComposePair(out[starterIdx], r); ok {
+				out[starterIdx] = composed
+				continue
+			}
+		}
+		out = append(out, r)
+		if ccc == 0 {
+			starterIdx = len(out) - 1
+			lastCCC = 0
+		} else {
+			lastCCC = ccc
+		}
+	}
+	return out
+}
+
+// CanonicalNFD returns pure UAX #15 NFD (Unicode 17.0.0) without Go norm's
+// 30-non-starter stream-safe U+034F CGJ insertion, matching JS String.prototype.normalize.
+func CanonicalNFD(s string) string {
+	if isASCIIString(s) {
+		return s
+	}
+	nfd := make([]rune, 0, len(s))
+	for _, r := range s {
+		nfd = appendCanonicalDecomp(nfd, r)
+	}
+	canonicalOrderRunes(nfd)
+	return string(nfd)
+}
+
+// CanonicalNFC returns pure UAX #15 NFC (Unicode 17.0.0) without Go norm's
+// 30-non-starter stream-safe U+034F CGJ insertion, matching JS String.prototype.normalize.
+func CanonicalNFC(s string) string {
+	if isASCIIString(s) {
+		return s
+	}
+	return string(canonicalNFCRunes([]rune(s)))
+}
+
+// ContributorDedupKey builds the canonical caseless deduplication key shared
+// with the TypeScript client. It applies pure UAX #15 normalization (no stream-safe
+// CGJ insertion) and full case folding (CaseFolding.txt statuses C + F) in the
+// Unicode D145 NFD -> CaseFold -> NFD shape, with one intentional compatibility
+// deviation from strict D145: NFC precomposition runs first so U+0130 (and
+// canonically equivalent I+U+0307) hits the pinned U+0130 -> 'i' override.
+func ContributorDedupKey(name string) string {
+	folded := FoldCaseFull(CanonicalNFC(name))
+	return CanonicalNFD(FoldCaseFull(CanonicalNFD(folded)))
 }
 
 const (
@@ -287,17 +563,24 @@ func isContributorEdgeSeparator(r rune) bool {
 // Unicode 17.0.0 table in unicode-contributor-props.json. White_Space (plus
 // zero-ink blanks U+2800/U+13441/U+13442) collapses to ASCII space; Cc/Cf/Cs/Co/Cn
 // and Default_Ignorable_Code_Point (plus U+16FE4/U+1D159) are removed unless they
-// are contextually valid shaping joiners (Unicode Chapter 9 cursive ZWNJ/ZWJ,
-// Indic virama half-form/chillu/conjuncts, UTS #51 emoji ZWJ), official UTS #51
+// are contextually valid shaping joiners (Unicode Chapter 9 cursive ZWNJ and
+// two-sided or single-sided cursive ZWJ, Indic virama half-form/chillu/conjuncts,
+// UTS #51 emoji ZWJ), official UTS #51
 // variation sequences (VS15/VS16), or complete RGI emoji tag sequences.
 // Unattached leading combining marks and non-shaping controls are pruned both
 // before and after rune truncation so invisible padding cannot bypass exclusion
 // or deduplication.
+const maxContributorNFCExpansion = 4
+
 func CleanContributorName(raw string) string {
 	limit := ContributorThanks.MaxRunes
-	cps := trimContributorEdges(pruneContributorControls(collectContributorRunes(raw, limit)))
-	if len(cps) > limit {
-		cps = trimContributorEdges(pruneContributorControls(truncateContributor(cps, limit)))
+	cps := trimContributorEdges(pruneContributorControls(collectContributorRunes(raw, limit*maxContributorNFCExpansion)))
+	nfc := canonicalNFCRunes(cps)
+	if len(cps) > limit || len(nfc) > limit {
+		cps = trimContributorEdges(pruneContributorControls(nfc))
+		if len(cps) > limit {
+			cps = trimContributorEdges(pruneContributorControls(truncateContributor(cps, limit)))
+		}
 	}
 	return string(cps)
 }
@@ -327,13 +610,21 @@ func collectContributorRunes(raw string, limit int) []rune {
 		case count > limit:
 			return contributorLookahead(cps, raw[offset:])
 		case props&contributorProps.whiteSpace != 0:
-			pendingSpace = len(cps) > 0
+			if count == 0 {
+				cps = cps[:0]
+			}
+			pendingSpace = count > 0
 			attachable = false
 		case props&contributorProps.ignorable != 0:
-			if attachable && contributorControlCandidate(cps, r) {
+			// A leading ZWJ may force the following letter into its joined form.
+			// Admit it as a candidate so pruning can keep or clean it by context.
+			if (attachable && contributorControlCandidate(cps, r)) ||
+				(len(cps) == 0 && r == contributorJoinZWJ) {
 				cps = append(cps, r)
 			}
-		case canAppendContributorBase(cps, r, props, attachable):
+		case count == 0 && isContributorEdgeSeparator(r):
+			cps = cps[:0]
+		case props&contributorProps.combiningMark == 0 || attachable:
 			if pendingSpace {
 				cps = append(cps, contributorSpace)
 				count++
@@ -345,13 +636,6 @@ func collectContributorRunes(raw string, limit int) []rune {
 		}
 	}
 	return cps
-}
-
-func canAppendContributorBase(cps []rune, r rune, props int, attachable bool) bool {
-	if props&contributorProps.combiningMark != 0 && !attachable {
-		return false
-	}
-	return len(cps) > 0 || !isContributorEdgeSeparator(r)
 }
 
 // Compare contiguous raw input so dropping an ignorable cannot forge an RGI
@@ -417,16 +701,16 @@ func pruneContributorControls(cps []rune) []rune {
 
 func isContributorShapingJoin(cps []rune, i int, joiner rune) bool {
 	if i == 0 {
-		return false
+		return joiner == contributorJoinZWJ && isContributorCursiveZWJ(cps, i)
 	}
 	if isContributorIndicJoin(cps, i, joiner) {
 		return true
 	}
+	if joiner == contributorJoinZWJ {
+		return (i+1 < len(cps) && isContributorEmojiJoin(cps, i)) || isContributorCursiveZWJ(cps, i)
+	}
 	if i+1 >= len(cps) {
 		return false
-	}
-	if joiner == contributorJoinZWJ {
-		return isContributorEmojiJoin(cps, i) || isContributorCursiveZWJ(cps, i)
 	}
 	return isContributorCursiveZWNJ(cps, i)
 }
@@ -493,22 +777,33 @@ func isContributorPreViramaZWJ(cps []rune, i int) bool {
 	return false
 }
 
-// isContributorCursiveZWJ preserves internal cursive ZWJ only when both nearest
-// non-transparent neighbors belong to cursive joining types ({L,R,D,C}), they do
-// not already join each other, and at least one side has a joining glyph form
-// ({L,D} or {R,D}) that connects to ZWJ (Type C) -- e.g. DAL + [T*] + ZWJ + BEH.
+// isContributorCursiveZWJ preserves cursive ZWJ that changes a neighbor's joining
+// form (Unicode 17 Chapter 9). With both nearest non-transparent neighbors present
+// ({L,R,D,C}), they must not already join each other and at least one side has a
+// joining glyph form ({L,D} or {R,D}) that connects to ZWJ (Type C) -- e.g.
+// DAL + [T*] + ZWJ + BEH. A single-sided ZWJ is valid only at the boundary of the
+// joining context: {L,D} before a trailing ZWJ (BEH + ZWJ), or {R,D} after a
+// leading ZWJ (ZWJ + BEH, ZWJ + DAL). Wrong-direction forms (R-only DAL + ZWJ),
+// ordinary/whitespace/separator/tatweel neighbors and lone controls are cleaned.
+// Adjacent ZWJs are one control run: only its first ZWJ is considered, so a
+// duplicate never survives as an extra control and is removed with the run if
+// the single-control context is not a shaping one.
 func isContributorCursiveZWJ(cps []rune, i int) bool {
-	rightProps := contributorBaseRightProps(cps, i, contributorProps.joinTransparent)
-	if rightProps&contributorProps.cursive == 0 {
+	if i > 0 && cps[i-1] == contributorJoinZWJ {
 		return false
 	}
-	leftProps := contributorBaseLeftProps(cps, i, contributorProps.joinTransparent)
-	if leftProps&contributorProps.cursive == 0 {
+	rightProps, hasRight := contributorCursiveRightProps(cps, i)
+	leftProps, hasLeft := contributorBaseLeftProps(cps, i, contributorProps.joinTransparent)
+	if !hasLeft && !hasRight {
 		return false
 	}
-	leftCanJoin := leftProps&contributorProps.canJoinLeft != 0
-	rightCanJoin := rightProps&contributorProps.canJoinRight != 0
-	if leftCanJoin && rightCanJoin {
+	if (hasLeft && leftProps&contributorProps.cursive == 0) ||
+		(hasRight && rightProps&contributorProps.cursive == 0) {
+		return false
+	}
+	leftCanJoin := hasLeft && leftProps&contributorProps.canJoinLeft != 0
+	rightCanJoin := hasRight && rightProps&contributorProps.canJoinRight != 0
+	if hasLeft && hasRight && leftCanJoin && rightCanJoin {
 		return false
 	}
 	return (!leftCanJoin && rightProps&contributorProps.joiningRight != 0) ||
@@ -519,11 +814,11 @@ func isContributorCursiveZWJ(cps []rune, i int) bool {
 // neighbors would otherwise join ({L,D,C} before {R,D,C}) and at least one side has
 // a joining glyph form ({L,D} or {R,D}) changed by breaking the join.
 func isContributorCursiveZWNJ(cps []rune, i int) bool {
-	rightProps := contributorBaseRightProps(cps, i, contributorProps.joinTransparent)
+	rightProps, _ := contributorBaseRightProps(cps, i, contributorProps.joinTransparent)
 	if rightProps&contributorProps.canJoinRight == 0 {
 		return false
 	}
-	leftProps := contributorBaseLeftProps(cps, i, contributorProps.joinTransparent)
+	leftProps, _ := contributorBaseLeftProps(cps, i, contributorProps.joinTransparent)
 	if leftProps&contributorProps.canJoinLeft == 0 {
 		return false
 	}
@@ -531,29 +826,47 @@ func isContributorCursiveZWNJ(cps []rune, i int) bool {
 }
 
 // contributorBaseLeftProps scans left from i skipping transparent runes in skipMask
-// and returns the property mask of the first remaining rune (or 0 if none).
-func contributorBaseLeftProps(cps []rune, i, skipMask int) int {
+// and returns the property mask of the first remaining rune and whether one exists.
+func contributorBaseLeftProps(cps []rune, i, skipMask int) (int, bool) {
 	for j := i - 1; j >= 0; j-- {
 		props := contributorProp(cps[j])
 		if props&skipMask != 0 {
 			continue
 		}
-		return props
+		return props, true
 	}
-	return 0
+	return 0, false
 }
 
 // contributorBaseRightProps scans right from i skipping transparent runes in skipMask
-// and returns the property mask of the first remaining rune (or 0 if none).
-func contributorBaseRightProps(cps []rune, i, skipMask int) int {
+// and returns the property mask of the first remaining rune and whether one exists.
+func contributorBaseRightProps(cps []rune, i, skipMask int) (int, bool) {
 	for j := i + 1; j < len(cps); j++ {
 		props := contributorProp(cps[j])
 		if props&skipMask != 0 {
 			continue
 		}
-		return props
+		return props, true
 	}
-	return 0
+	return 0, false
+}
+
+// contributorCursiveRightProps skips the rest of an adjacent ZWJ run, then any
+// transparent marks, and returns the nearest right joining neighbor and whether
+// one exists. A real boundary (no neighbor) is distinct from a non-cursive one.
+func contributorCursiveRightProps(cps []rune, i int) (int, bool) {
+	j := i + 1
+	for j < len(cps) && cps[j] == contributorJoinZWJ {
+		j++
+	}
+	for ; j < len(cps); j++ {
+		props := contributorProp(cps[j])
+		if props&contributorProps.joinTransparent != 0 {
+			continue
+		}
+		return props, true
+	}
+	return 0, false
 }
 
 func trimContributorEdges(cps []rune) []rune {

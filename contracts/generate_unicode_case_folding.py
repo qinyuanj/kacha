@@ -24,19 +24,21 @@ from unicode_ucd_common import (
 
 SOURCE_URL = f"{UCD_BASE_URL}/CaseFolding.txt"
 EXPECTED_SOURCE_SHA256 = "ff8d8fefbf123574205085d6714c36149eb946d717a0c585c27f0f4ef58c4183"
-STATUSES = ["C", "S"]
+STATUSES = ["C", "S", "F"]
 # Explicit compatibility override: map U+0130 (LATIN CAPITAL LETTER I WITH DOT ABOVE)
 # to U+0069 ('i'), matching CaseFolding.txt status T and Go unicode.ToLower so
 # Turkish dotted I (İ) deduplicates consistently with i/I across Go and TypeScript.
 OVERRIDES: dict[int, int] = {0x0130: 0x0069}
 OVERRIDE_POLICY = (
-    "Includes Unicode CaseFolding.txt statuses C and S (1-to-1 simple case folding), "
-    "plus explicit override U+0130 -> U+0069 (matching status T) so İ/i/I deduplicate "
-    "identically across Go and TypeScript without runtime ToLower fallback."
+    "Includes Unicode CaseFolding.txt statuses C and S (1-to-1 simple case folding in "
+    "ranges/singles) plus status F (1-to-many full case folding overrides in full_mappings), "
+    "with explicit compatibility override U+0130 -> U+0069 (matching status T) in both "
+    "simple and full modes so İ/i/I deduplicate identically across Go and TypeScript "
+    "without runtime ToLower fallback."
 )
 
 
-def parse_case_folding(raw: bytes) -> tuple[str, dict[int, int]]:
+def parse_case_folding(raw: bytes) -> tuple[str, dict[int, int], dict[int, list[int]]]:
     text = raw.decode("utf-8")
     source_date = ""
     for line in text.splitlines()[:16]:
@@ -44,6 +46,7 @@ def parse_case_folding(raw: bytes) -> tuple[str, dict[int, int]]:
             source_date = line.split(":", 1)[1].strip()
             break
     mapping: dict[int, int] = {}
+    full_mapping: dict[int, list[int]] = {}
     for line in text.splitlines():
         body = line.split("#", 1)[0].strip()
         if not body:
@@ -56,12 +59,18 @@ def parse_case_folding(raw: bytes) -> tuple[str, dict[int, int]]:
         if status not in STATUSES:
             continue
         targets = [int(tok, 16) for tok in parts[2].split()]
-        if len(targets) != 1:
-            raise ValueError(f"Expected 1-to-1 mapping for status {status} at U+{cp:04X}")
-        mapping[cp] = targets[0]
+        if status == "F":
+            if len(targets) < 2:
+                raise ValueError(f"Expected 1-to-many mapping for status F at U+{cp:04X}")
+            full_mapping[cp] = targets
+        else:
+            if len(targets) != 1:
+                raise ValueError(f"Expected 1-to-1 mapping for status {status} at U+{cp:04X}")
+            mapping[cp] = targets[0]
     for src, dst in OVERRIDES.items():
         mapping[src] = dst
-    return source_date, mapping
+        full_mapping.pop(src, None)
+    return source_date, mapping, full_mapping
 
 
 def compress_mapping(mapping: dict[int, int]) -> tuple[list[list[int]], list[list[int]]]:
@@ -112,10 +121,11 @@ def build_document(raw: bytes) -> dict:
     sha256 = hashlib.sha256(raw).hexdigest()
     if sha256 != EXPECTED_SOURCE_SHA256:
         raise ValueError(f"Source SHA-256 mismatch: got {sha256}, want {EXPECTED_SOURCE_SHA256}")
-    source_date, mapping = parse_case_folding(raw)
+    source_date, mapping, full_mapping = parse_case_folding(raw)
     ranges, singles = compress_mapping(mapping)
     if expand_table(ranges, singles) != mapping:
         raise ValueError("Round-trip verification failed")
+    full_mappings = [[cp, *targets] for cp, targets in sorted(full_mapping.items())]
     return {
         "unicode_version": UNICODE_VERSION,
         "source_url": SOURCE_URL,
@@ -128,20 +138,24 @@ def build_document(raw: bytes) -> dict:
         "license_url": LICENSE_URL,
         "license_notice": UNICODE_LICENSE_NOTICE,
         "entry_count": len(mapping),
+        "full_entry_count": len(full_mappings),
         "ranges": ranges,
         "singles": singles,
+        "full_mappings": full_mappings,
     }
 
 
 def format_json(doc: dict) -> str:
-    meta_keys = [k for k in doc if k not in ("ranges", "singles")]
+    meta_keys = [k for k in doc if k not in ("ranges", "singles", "full_mappings")]
     lines = ["{"]
     for key in meta_keys:
         lines.append(f"  {json.dumps(key)}: {json.dumps(doc[key], ensure_ascii=False)},")
     ranges_str = json.dumps(doc["ranges"], separators=(",", ":"))
     singles_str = json.dumps(doc["singles"], separators=(",", ":"))
+    full_str = json.dumps(doc["full_mappings"], separators=(",", ":"))
     lines.append(f"  \"ranges\": {ranges_str},")
-    lines.append(f"  \"singles\": {singles_str}")
+    lines.append(f"  \"singles\": {singles_str},")
+    lines.append(f"  \"full_mappings\": {full_str}")
     lines.append("}")
     return "\n".join(lines) + "\n"
 

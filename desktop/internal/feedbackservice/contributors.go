@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/qinyuanj/kacha/contracts"
-	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -853,15 +852,11 @@ func contributorsFromIssues(issues []contributorIssue) []string {
 	return names
 }
 
-// contributorDedupKey builds the canonical caseless deduplication key shared
-// with the TypeScript client: NFC precomposition first so decomposed I+U+0307
-// hits the pinned U+0130->i override, then Unicode D145 NFD->FoldCase->NFD so
-// precomposed/decomposed diacritics (e.g. José/José), canonical combining mark
-// ordering, and Greek U+0345->ι match without NFKC compatibility folding or
-// rewriting display text.
+// contributorDedupKey delegates to contracts.ContributorDedupKey so Go and
+// TypeScript share pure UAX #15 normalization (no stream-safe CGJ insertion)
+// and full case folding (C+F) with the explicit U+0130->i compatibility override.
 func contributorDedupKey(name string) string {
-	folded := contracts.FoldCase(norm.NFC.String(name))
-	return norm.NFD.String(contracts.FoldCase(norm.NFD.String(folded)))
+	return contracts.ContributorDedupKey(name)
 }
 
 const contributorAuthorAccount = "qinyuanj"

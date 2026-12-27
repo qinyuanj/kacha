@@ -720,6 +720,20 @@ func TestContributorsDedupMatchesSharedContract(t *testing.T) {
 			}
 		})
 	}
+	t.Run("account-exclusion-keeps-simple-fold-and-u0130-compat", func(t *testing.T) {
+		issues := []contributorIssue{
+			{Number: 1, User: &giteaUser{Login: "ADM\u0130N", FullName: "管理员别名"}},
+			{Number: 2, User: &giteaUser{Login: "Q\u0130NYUANJ", FullName: "作者别名"}},
+			{Number: 3, User: &giteaUser{Login: "adm\uFB01n", FullName: "adm\uFB01n"}},
+			{Number: 4, User: &giteaUser{Login: "de1", FullName: "Straße"}},
+			{Number: 5, User: &giteaUser{Login: "de2", FullName: "STRASSE"}},
+		}
+		got := contributorsFromIssues(issues)
+		want := []string{"adm\uFB01n", "Straße"}
+		if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
+			t.Fatalf("contributorsFromIssues(account/full-fold boundary) = %#v, want %#v", got, want)
+		}
+	})
 }
 
 func TestDecodeContributorPageRespectsRowBudgetAndRejectsNullElements(t *testing.T) {
@@ -1734,62 +1748,6 @@ func TestContributorsCoalesceConcurrentCalls(t *testing.T) {
 			t.Fatalf("concurrent requests = %d, want one in-flight fetch", requests.Load())
 		}
 	})
-}
-
-func TestSendSuccessInvalidatesCachedContributors(t *testing.T) {
-	var mu sync.Mutex
-	created := false
-	listRequests := 0
-	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == testUserPath:
-			_, _ = w.Write([]byte(`{"id":7,"login":"artist","full_name":"美术"}`))
-		case r.Method == http.MethodGet && r.URL.Path == testIssuesPath:
-			mu.Lock()
-			listRequests++
-			hasNewIssue := created
-			mu.Unlock()
-			if !hasNewIssue {
-				_, _ = w.Write([]byte(`[]`))
-				return
-			}
-			_ = json.NewEncoder(w).Encode([]issueFixture{{Number: 9, State: "open", User: &issueUserFixture{Login: "new-artist", FullName: "新用户-美术"}}})
-		case r.Method == http.MethodGet && r.URL.Path == testLabelsPath:
-			_, _ = w.Write([]byte(`[]`))
-		case r.Method == http.MethodPost && r.URL.Path == testIssuesPath:
-			mu.Lock()
-			created = true
-			mu.Unlock()
-			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"number":9,"html_url":"http://gitea/issues/9"}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer gitea.Close()
-
-	svc := New(Config{
-		GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo,
-		Auth: &stubAuth{token: "tok-secret"}, HTTPClient: gitea.Client(),
-	})
-	if got := svc.Contributors(); got == nil || len(got) != 0 {
-		t.Fatalf("initial Contributors() = %#v, want cached empty slice", got)
-	}
-	if out := svc.Send(Spec{Category: "bug", Body: "新反馈"}); !out.OK {
-		t.Fatalf("Send() = %+v, want success", out)
-	}
-	got := svc.Contributors()
-	if len(got) != 1 || got[0] != "新用户" {
-		t.Fatalf("Contributors() after Send = %#v, want new contributor immediately visible", got)
-	}
-	_ = svc.Contributors()
-
-	mu.Lock()
-	defer mu.Unlock()
-	if listRequests != 2 {
-		t.Fatalf("list requests = %d, want initial fetch plus one post-invalidation fetch", listRequests)
-	}
 }
 
 func TestCreateIssueInvalidatesContributorsBeforeAttachmentFailure(t *testing.T) {

@@ -3,6 +3,7 @@ package contracts
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestUnicodeCaseFoldingTable(t *testing.T) {
@@ -12,7 +13,10 @@ func TestUnicodeCaseFoldingTable(t *testing.T) {
 	if UnicodeCaseFolding.License != "Unicode-3.0" {
 		t.Fatalf("License = %q, want Unicode-3.0", UnicodeCaseFolding.License)
 	}
-	cases := []struct {
+	if UnicodeCaseFolding.FullEntryCount != 103 {
+		t.Fatalf("FullEntryCount = %d, want 103", UnicodeCaseFolding.FullEntryCount)
+	}
+	simpleCases := []struct {
 		name string
 		in   string
 		want string
@@ -20,16 +24,73 @@ func TestUnicodeCaseFoldingTable(t *testing.T) {
 		{name: "ascii", in: "Alice-ART", want: "alice-art"},
 		{name: "greek-sigma", in: "Σσς", want: "σσσ"},
 		{name: "turkish-dotted-i", in: "\u0130STANBUL", want: "istanbul"},
+		{name: "simple-sharp-s-stays-1to1", in: "Straße\u1E9E", want: "straßeß"},
+		{name: "simple-ligature-stays-1to1", in: "\uFB00\uFB01", want: "\uFB00\uFB01"},
 		{name: "unicode-17-a7ce", in: "\uA7CE\uA7CF", want: "\uA7CF\uA7CF"},
 		{name: "astral-deseret", in: "\U00010400", want: "\U00010428"},
 		{name: "unmapped-unchanged", in: "画师🎨\U000E0001", want: "画师🎨\U000E0001"},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, tc := range simpleCases {
+		t.Run("simple/"+tc.name, func(t *testing.T) {
 			if got := FoldCase(tc.in); got != tc.want {
 				t.Fatalf("FoldCase(%q) = %q, want %q", tc.in, got, tc.want)
 			}
 		})
+	}
+	fullCases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "sharp-s-strasse", in: "Straße", want: "strasse"},
+		{name: "capital-sharp-s", in: "STRA\u1E9EE", want: "strasse"},
+		{name: "ligatures", in: "\uFB00\uFB01\uFB05", want: "fffist"},
+		{name: "turkish-dotted-i-compat", in: "\u0130STANBUL", want: "istanbul"},
+		{name: "greek-sigma", in: "Σσς", want: "σσσ"},
+		{name: "unicode-17-a7ce", in: "\uA7CE\uA7CF", want: "\uA7CF\uA7CF"},
+		{name: "non-nfkc-unchanged", in: "Ａx²", want: "ａx²"},
+	}
+	for _, tc := range fullCases {
+		t.Run("full/"+tc.name, func(t *testing.T) {
+			if got := FoldCaseFull(tc.in); got != tc.want {
+				t.Fatalf("FoldCaseFull(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCanonicalNormalizationAndBoundaryParity(t *testing.T) {
+	s1 := "a" + strings.Repeat("\u0305", 30) + "\u0316"
+	s2 := "a\u0316" + strings.Repeat("\u0305", 30)
+	if got1, got2 := CanonicalNFD(s1), CanonicalNFD(s2); got1 != got2 || strings.ContainsRune(got1, '\u034F') {
+		t.Fatalf("CanonicalNFD stream-safe mismatch: len1=%d len2=%d eq=%v hasCGJ=%v", utf8.RuneCountInString(got1), utf8.RuneCountInString(got2), got1 == got2, strings.ContainsRune(got1, '\u034F'))
+	}
+	if got1, got2 := CanonicalNFC(s1), CanonicalNFC(s2); got1 != got2 || strings.ContainsRune(got1, '\u034F') {
+		t.Fatalf("CanonicalNFC stream-safe mismatch: len1=%d len2=%d eq=%v hasCGJ=%v", utf8.RuneCountInString(got1), utf8.RuneCountInString(got2), got1 == got2, strings.ContainsRune(got1, '\u034F'))
+	}
+	if got := CanonicalNFD("각"); got != "\u1100\u1161\u11A8" {
+		t.Fatalf("CanonicalNFD(Hangul) = %x, want 1100 1161 11A8", []rune(got))
+	}
+	if got := CanonicalNFC("\u1100\u1161\u11A8"); got != "각" {
+		t.Fatalf("CanonicalNFC(Hangul Jamo) = %q, want 각", got)
+	}
+	if got := CanonicalNFC("\u0CC6\u0CC2\u0CD5"); got != "\u0CCB" {
+		t.Fatalf("CanonicalNFC(Kannada multi-starter) = %x, want 0CCB", []rune(got))
+	}
+	if got := CanonicalNFC("e\u0316\u0302\u0301"); got != "\u1EBF\u0316" {
+		t.Fatalf("CanonicalNFC(multi-mark) = %x, want 1EBF 0316", []rune(got))
+	}
+	a31 := strings.Repeat("A", 31)
+	pre := CleanContributorName(a31 + "\u00E9")
+	dec := CleanContributorName(a31 + "e\u0301")
+	if pre != dec || utf8.RuneCountInString(dec) != ContributorThanks.MaxRunes {
+		t.Fatalf("32-rune boundary mismatch: pre=%q dec=%q runes=%d", pre, dec, utf8.RuneCountInString(dec))
+	}
+	if CleanContributorName(dec) != dec {
+		t.Fatalf("CleanContributorName not idempotent on %q", dec)
+	}
+	if ContributorDedupKey("Straße") != ContributorDedupKey("STRASSE") || ContributorDedupKey("I\u0307STANBUL") != ContributorDedupKey("istanbul") {
+		t.Fatal("ContributorDedupKey failed full casefold or U+0130 compatibility parity")
 	}
 }
 
@@ -125,6 +186,11 @@ func TestCleanContributorNameOverlongInputsStayLinearAndBounded(t *testing.T) {
 			want: "A",
 		},
 		{
+			name: "leading-zwj-before-many-edge-separators",
+			raw:  "\u200D" + strings.Repeat("、", 50000) + "A",
+			want: "A",
+		},
+		{
 			name: "overlong-ascii-truncated",
 			raw:  strings.Repeat("A", 100000),
 			want: strings.Repeat("A", ContributorThanks.MaxRunes),
@@ -159,6 +225,16 @@ func TestCleanContributorNameOverlongInputsStayLinearAndBounded(t *testing.T) {
 			raw:  "\U0001F3F4" + strings.Repeat("\U000E0067", 50000) + "\U000E007F",
 			want: "\U0001F3F4",
 		},
+		{
+			name: "overlong-decomposed-e-acute-nfc-bounded",
+			raw:  strings.Repeat("e\u0301", 25000),
+			want: strings.Repeat("\u00E9", ContributorThanks.MaxRunes),
+		},
+		{
+			name: "overlong-combining-marks-bounded",
+			raw:  "a" + strings.Repeat("\u0305", 50000) + "\u0316",
+			want: "a" + strings.Repeat("\u0305", ContributorThanks.MaxRunes-1),
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -178,6 +254,8 @@ func TestCleanContributorNameOverlongInputsStayLinearAndBounded(t *testing.T) {
 		{name: "zwj-50k-harakat-beh", raw: "\u062F\u200D" + strings.Repeat("\u064E", 50000) + "\u0628", maxBytes: 4096},
 		{name: "joiner-run", raw: "A" + strings.Repeat("\u200D\u200C", 25000) + "B", maxBytes: 4096},
 		{name: "tag-50k-after-black-flag", raw: "\U0001F3F4" + strings.Repeat("\U000E0067", 50000) + "\U000E007F", maxBytes: 4096},
+		{name: "decomposed-e-acute-50k", raw: strings.Repeat("e\u0301", 25000), maxBytes: 4096},
+		{name: "combining-0305-50k-0316", raw: "a" + strings.Repeat("\u0305", 50000) + "\u0316", maxBytes: 4096},
 	} {
 		t.Run("alloc-bound/"+tc.name, func(t *testing.T) {
 			res := testing.Benchmark(func(b *testing.B) {
