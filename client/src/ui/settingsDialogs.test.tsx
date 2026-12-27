@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_SETTINGS, availableSourceModels, serializeSettings, type SettingsPorts } from "../core/settings";
+import { DEFAULT_SETTINGS, availableSourceModels, serializeModelsCaches, serializeSettings, type SettingsPorts } from "../core/settings";
 import { BUILTIN_TABLE } from "../core/capabilities";
 import type { Usage } from "../shell/port";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
@@ -79,7 +79,7 @@ const sampleUsage = (patch: Partial<Usage> = {}): Usage => ({
 });
 
 describe("设置、诊断、数据根与用量界面", () => {
-  it("SettingsPanel 渲染多来源卡片、只显示密钥状态、测试连接、清密钥、保存与诊断导出", async () => {
+  it("SettingsPanel 先渲染紧凑总览，进入单来源详情后只显示密钥状态、测试连接、清密钥、保存与诊断导出", async () => {
     const port = createFakePort({ diagnosticsOutcome: { kind: "saved", bytes: 42 } });
     port.usage.usage = async () => sampleUsage();
     const save = vi.fn(async () => null);
@@ -101,6 +101,12 @@ describe("设置、诊断、数据根与用量界面", () => {
       const btn = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes(text))!;
       await act(async () => btn.click());
     };
+    // 默认是总览：不展开完整表单，也不渲染密钥输入。
+    const overviewRow = container.querySelector('[data-source-prefix="lzxsvn"]') as HTMLElement;
+    expect(container.querySelector('input[aria-label="API 密钥"]')).toBeNull();
+    expect(container.querySelector('input[aria-label="来源前缀"]')).toBeNull();
+    const editButton = [...overviewRow.querySelectorAll("button")].find((button) => button.textContent === "编辑")!;
+    await act(async () => editButton.click());
     // 已保存密钥不回读：密码框初始为空，界面只显示“已配置”。
     const keyInput = container.querySelector('input[aria-label="API 密钥"]') as HTMLInputElement;
     expect(keyInput.type).toBe("password");
@@ -111,7 +117,7 @@ describe("设置、诊断、数据根与用量界面", () => {
     expect(container.textContent).toContain("来源前缀");
 
     await clickBtn("测试连接并刷新模型");
-    expect(testSource).toHaveBeenCalledWith({ prefix: "lzxsvn", base_url: DEFAULT_SETTINGS.model_sources[0].base_url, protocol: "openai-compatible" }, undefined);
+    expect(testSource).toHaveBeenCalledWith({ prefix: "lzxsvn", base_url: DEFAULT_SETTINGS.model_sources[0].base_url, protocol: "openai-compatible", enabled: true }, undefined);
     await clickBtn("导出诊断包");
     expect(port.calls.exportDiagnostics).toBe(1);
     expect(container.textContent).toContain("42 字节");
@@ -124,7 +130,7 @@ describe("设置、诊断、数据根与用量界面", () => {
     expect(diagnosticsMessageOf({ kind: "failed", message: "bad" })).toBe("bad");
   });
 
-  it("SettingsPanel 对 constructor 前缀只读自有密钥状态，不把原型属性当已配置", async () => {
+  it("SettingsPanel 对 constructor 前缀进入详情后只读自有密钥状态，不把原型属性当已配置", async () => {
     const port = createFakePort();
     const ctorSource = { prefix: "constructor", base_url: "https://constructor.example/v1", protocol: "openai-compatible" as const };
     const settings = {
@@ -139,8 +145,10 @@ describe("设置、诊断、数据根与用量界面", () => {
       clearApiKey: vi.fn(async () => null), setTheme: vi.fn(),
     };
     await renderIn(port, createElement(SettingsPanel, { settings: settings as never, onClose: vi.fn() }));
-    const card = container.querySelector('[data-source-prefix="constructor"]') as HTMLElement;
-    expect(card).toBeTruthy();
+    const row = container.querySelector('[data-source-prefix="constructor"]') as HTMLElement;
+    expect(row).toBeTruthy();
+    await act(async () => [...row.querySelectorAll("button")].find((button) => button.textContent === "编辑")!.click());
+    const card = container.querySelector('.source-detail[data-source-prefix="constructor"]') as HTMLElement;
     expect(card.textContent).toContain("未配置");
     expect(card.textContent).not.toContain("已配置");
     expect([...card.querySelectorAll("button")].some((button) => button.textContent?.includes("清除密钥"))).toBe(false);
@@ -346,8 +354,10 @@ describe("设置、诊断、数据根与用量界面", () => {
     port.core.settingsPorts.writeSettings = async (text) => { settingsWrites.push(text); };
     port.core.settingsPorts.writeModelsCache = async (text) => { cacheWrites.push(text); };
     const onClose = vi.fn();
+    const latestRef: { current: ReturnType<typeof useSettings> | null } = { current: null };
     function SettingsHarness() {
       const settings = useSettings();
+      latestRef.current = settings;
       if (!settings.loaded) return null;
       return createElement(SettingsPanel, { settings, onClose });
     }
@@ -369,22 +379,36 @@ describe("设置、诊断、数据根与用量界面", () => {
     const card = container.querySelector('[data-source-prefix="new"]') as HTMLElement;
     expect(card).toBeTruthy();
     const inputs = [...card.querySelectorAll("input")] as HTMLInputElement[];
-    expect(inputs.map((i) => i.getAttribute("aria-label"))).toEqual(["来源前缀", "基础地址", "API 密钥"]);
-    expect(inputs[2].type).toBe("password");
+    expect(inputs.map((i) => i.getAttribute("aria-label"))).toEqual(["搜索预设", "来源前缀", "基础地址", "API 密钥"]);
+    const prefixInput = card.querySelector('input[aria-label="来源前缀"]') as HTMLInputElement;
+    const addressInput = card.querySelector('input[aria-label="基础地址"]') as HTMLInputElement;
+    const keyInput = card.querySelector('input[aria-label="API 密钥"]') as HTMLInputElement;
+    expect(keyInput.type).toBe("password");
+    expect(card.querySelector('[role="group"][aria-label="来源预设目录"]')).toBeTruthy();
     const protocolSelect = card.querySelector('select[aria-label="协议族"]') as HTMLSelectElement;
     expect(protocolSelect).toBeTruthy();
     expect([...protocolSelect.options].map((o) => o.value)).toEqual(["openai-compatible", "openai-standard"]);
     expect(protocolSelect.value).toBe("openai-compatible");
-    await setInput(inputs[0], "openai");
-    await setInput(inputs[1], "https://api.openai.com/v1");
+    await setInput(prefixInput, "openai");
+    await setInput(addressInput, "https://api.openai.com/v1");
     // 未手动触碰协议族时，官方端点自动识别为 openai-standard。
     expect(protocolSelect.value).toBe("openai-standard");
     const testBtn = [...card.querySelectorAll("button")].find((b) => b.textContent?.includes("测试连接并刷新模型")) as HTMLButtonElement;
     expect(testBtn.disabled).toBe(true);
-    await setInput(inputs[2], "sk-draft-secret");
+    await setInput(keyInput, "sk-draft-secret");
     expect(testBtn.disabled).toBe(false);
     await act(async () => { [...card.querySelectorAll("button")].find((b) => b.textContent?.includes("测试连接并刷新模型"))!.click(); });
-    await vi.waitFor(() => expect(container.textContent).toContain("连接成功，网关提供 2 个模型"));
+    await vi.waitFor(() => expect(container.textContent).toContain("连接成功，上游返回 2 个模型"));
+    // 上游 2 个不等于可用 2 个：官方标准协议只承载 GPT Image 2.6，Qwen 的请求形态被排除。
+    // 但草稿测连只展示匹配，不得进入“当前可选”，更不能让任务候选提前出现。
+    expect(container.textContent).toContain("本次测试匹配（仅本次会话）");
+    const previewSummary = container.querySelector(".source-model-details .source-model-summary")?.textContent ?? "";
+    expect(previewSummary).toContain("上游返回 2 个 · 命中能力表 1 个");
+    expect(previewSummary).not.toContain("当前可选");
+    expect(container.querySelector(".source-model-list")?.textContent).toContain("仅匹配，不代表可选");
+    expect(availableSourceModels(BUILTIN_TABLE, latestRef.current!.sources).map((item) => item.id)).not.toContain("openai/gpt-image-2.6-sunburst");
+    const previewIds = [...container.querySelectorAll(".source-model-list code")].map((node) => node.textContent);
+    expect(previewIds).toEqual(["gpt-image-2.6-sunburst"]);
     expect(sourceInits.at(-1)).toEqual({ prefix: "openai", baseUrl: "https://api.openai.com/v1", draftApiKey: "sk-draft-secret" });
     expect(port.calls.writeApiKeyForSource).toEqual([]);
     expect(settingsWrites).toEqual([]);
@@ -396,8 +420,8 @@ describe("设置、诊断、数据根与用量界面", () => {
     await act(async () => (container.querySelector(".modal-foot button.primary") as HTMLButtonElement).click());
     expect(onClose).toHaveBeenCalled();
     expect(JSON.parse(settingsWrites[0]).model_sources).toEqual([
-      { prefix: "lzxsvn", base_url: DEFAULT_SETTINGS.model_sources[0].base_url, protocol: "openai-compatible" },
-      { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-standard" },
+      { prefix: "lzxsvn", base_url: DEFAULT_SETTINGS.model_sources[0].base_url, protocol: "openai-compatible", enabled: true },
+      { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-standard", enabled: true },
     ]);
     expect(settingsWrites.join("\n")).not.toContain("sk-draft-secret");
     expect(port.calls.writeApiKeyForSource).toEqual([{ prefix: "openai", key: "sk-draft-secret" }]);
@@ -406,6 +430,8 @@ describe("设置、诊断、数据根与用量界面", () => {
     expect(sourceInits.at(-1)).toEqual({ prefix: "openai", baseUrl: "https://api.openai.com/v1" });
     await vi.waitFor(() => expect(cacheWrites.join("\n")).toContain("gpt-image-2.6-sunburst"));
     expect(cacheWrites.join("\n")).not.toContain("sk-draft-secret");
+    await vi.waitFor(() => expect(availableSourceModels(BUILTIN_TABLE, latestRef.current!.sources).map((item) => item.model.model_id)).toEqual(previewIds));
+    expect(availableSourceModels(BUILTIN_TABLE, latestRef.current!.sources).every((item) => item.sourcePrefix === "openai")).toBe(true);
   });
 
   it("草稿密钥测连进行中关闭面板不保存，结果不写缓存也不改变正式模型准入", async () => {
@@ -438,10 +464,11 @@ describe("设置、诊断、数据根与用量界面", () => {
     await vi.waitFor(() => expect(sourceInits.filter((s) => !s.draft)).toHaveLength(2));
     await vi.waitFor(() => expect(latest?.sources.find((s) => s.source.prefix === "openai")?.discovery.source).toBe("live"));
     expect(availableSourceModels(BUILTIN_TABLE, latest!.sources).map((m) => m.id)).not.toContain(`openai/${DRAFT_ONLY}`);
-    const keyInputs = [...container.querySelectorAll('input[aria-label="API 密钥"]')] as HTMLInputElement[];
-    const openaiCard = container.querySelector('[data-source-prefix="openai"]') as HTMLElement;
-    const keyInput = [...openaiCard.querySelectorAll('input[aria-label="API 密钥"]')][0] as HTMLInputElement;
-    expect(keyInputs.length).toBe(2);
+    const openaiRow = container.querySelector('[data-source-prefix="openai"]') as HTMLElement;
+    await act(async () => [...openaiRow.querySelectorAll("button")].find((button) => button.textContent === "编辑")!.click());
+    const openaiCard = container.querySelector('.source-detail[data-source-prefix="openai"]') as HTMLElement;
+    const keyInput = openaiCard.querySelector('input[aria-label="API 密钥"]') as HTMLInputElement;
+    expect(container.querySelectorAll('.source-detail[data-source-prefix]')).toHaveLength(1);
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(keyInput, "sk-unsaved-draft");
       keyInput.dispatchEvent(new Event("input", { bubbles: true }));
@@ -462,6 +489,256 @@ describe("设置、诊断、数据根与用量界面", () => {
     expect(cacheWrites.join("\n")).not.toContain(DRAFT_ONLY);
     expect(cacheWrites.join("\n")).not.toContain("sk-unsaved-draft");
     expect(port.calls.writeApiKeyForSource).toEqual([]);
+  });
+
+  it("来源启停端到端：保存保留密钥、凭据修订与同址缓存，停用不参与自动刷新或选择，重载后仍停用，重新启用无需重输密钥", async () => {
+    const TEAM_SOURCE = DEFAULT_SETTINGS.model_sources[0];
+    const RELAY = { prefix: "relay", base_url: "https://relay.example/v1", protocol: "openai-compatible" as const, enabled: true };
+    const RELAY_MODELS = ["gpt-image-2.6-sunburst", "qwen-image-3.0-pro"];
+    const port = createFakePort({ configuredSources: ["lzxsvn", "relay"] });
+    let settingsText = serializeSettings({ ...DEFAULT_SETTINGS, model_sources: [TEAM_SOURCE, RELAY] });
+    let cacheText = serializeModelsCaches({
+      version: 2,
+      sources: { relay: { prefix: "relay", base_url: RELAY.base_url, fetched_at: "2026-12-26T00:00:00Z", model_ids: RELAY_MODELS } },
+    });
+    port.core.settingsPorts.readSettings = async () => settingsText;
+    port.core.settingsPorts.writeSettings = async (text) => { settingsText = text; };
+    port.core.settingsPorts.readModelsCache = async () => cacheText;
+    port.core.settingsPorts.writeModelsCache = async (text) => { cacheText = text; };
+    const fetched: string[] = [];
+    port.core.settingsPorts.fetch = async (_url, init) => {
+      const prefix = (init as unknown as { source?: { prefix?: string } }).source?.prefix ?? "";
+      fetched.push(prefix);
+      const ids = prefix === "relay" ? RELAY_MODELS : ["qwen-image-3.0-pro"];
+      return {
+        status: 200, headers: { get: () => "application/json" },
+        text: async () => JSON.stringify({ data: ids.map((id) => ({ id })) }),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    };
+    let latest: ReturnType<typeof useSettings> | null = null;
+    function Harness(_props: { mountKey?: number }) {
+      const settings = useSettings();
+      latest = settings;
+      if (!settings.loaded) return null;
+      return createElement(SettingsPanel, { settings, onClose: () => undefined });
+    }
+    const buttonIn = (scope: ParentNode, text: string) => [...scope.querySelectorAll("button")].find((button) => button.textContent === text) as HTMLButtonElement;
+    const sourceOf = (prefix: string) => latest!.sources.find((state) => state.source.prefix === prefix)!;
+    await renderIn(port, createElement(Harness, { key: 1, mountKey: 1 } as never));
+    await vi.waitFor(() => expect(latest?.loaded).toBe(true));
+    await vi.waitFor(() => expect(sourceOf("relay").discovery).toMatchObject({ source: "live", ids: RELAY_MODELS }));
+    await vi.waitFor(() => expect(sourceOf("lzxsvn").discovery.source).toBe("live"));
+    const originalRevision = sourceOf("relay").credentialRevision;
+    expect(originalRevision).toBeTruthy();
+    expect(availableSourceModels(BUILTIN_TABLE, latest!.sources).map((item) => item.id)).toEqual(expect.arrayContaining(RELAY_MODELS.map((id) => `relay/${id}`)));
+    fetched.length = 0;
+
+    const row = container.querySelector('.source-overview-row[data-source-prefix="relay"]') as HTMLElement;
+    await act(async () => buttonIn(row, "停用").click());
+    const disabledRow = container.querySelector('.source-overview-row[data-source-prefix="relay"]') as HTMLElement;
+    expect(disabledRow.textContent).toContain("已停用（待保存）");
+    // 保存前仍以已保存的启用态为准：当前可选与真实任务候选保持 2 个/包含 relay。
+    expect(disabledRow.textContent).toContain("匹配 2 个 · 当前可选 2 个");
+    expect(availableSourceModels(BUILTIN_TABLE, latest!.sources).map((item) => item.id)).toEqual(expect.arrayContaining(RELAY_MODELS.map((id) => `relay/${id}`)));
+    expect(settingsText).toContain('"enabled": true');
+    await act(async () => (container.querySelector(".modal-foot button.primary") as HTMLButtonElement).click());
+    await vi.waitFor(() => expect(sourceOf("relay").source.enabled).toBe(false));
+    expect(JSON.parse(settingsText).model_sources.find((source: { prefix: string }) => source.prefix === "relay")).toMatchObject({ enabled: false, base_url: RELAY.base_url, protocol: "openai-compatible" });
+    expect(sourceOf("relay")).toMatchObject({
+      keyConfigured: true, credentialRevision: originalRevision,
+      discovery: { source: "live", ids: RELAY_MODELS },
+    });
+    expect(JSON.parse(cacheText).sources.relay).toMatchObject({ base_url: RELAY.base_url, model_ids: RELAY_MODELS });
+    expect(container.querySelector('.source-overview-row[data-source-prefix="relay"]')?.textContent).toContain("匹配 2 个 · 当前可选 0 个");
+    expect(availableSourceModels(BUILTIN_TABLE, latest!.sources).some((item) => item.sourcePrefix === "relay")).toBe(false);
+    expect(fetched).not.toContain("relay");
+    expect(port.calls.writeApiKeyForSource).toEqual([]);
+    expect(port.calls.deleteApiKeyForSource).toEqual([]);
+
+    // 重新挂载模拟重启：停用来源不参与启动自动刷新，但保留的密钥/缓存仍被读取。
+    await renderIn(port, createElement(Harness, { key: 2, mountKey: 2 } as never));
+    await vi.waitFor(() => expect(latest?.loaded).toBe(true));
+    await vi.waitFor(() => expect(sourceOf("lzxsvn").discovery.source).toBe("live"));
+    expect(sourceOf("relay")).toMatchObject({ keyConfigured: true, source: { enabled: false }, discovery: { source: "cached", ids: RELAY_MODELS } });
+    expect(fetched).toContain("lzxsvn");
+    expect(fetched).not.toContain("relay");
+    expect(availableSourceModels(BUILTIN_TABLE, latest!.sources).some((item) => item.sourcePrefix === "relay")).toBe(false);
+    const cachedRow = container.querySelector('.source-overview-row[data-source-prefix="relay"]') as HTMLElement;
+    expect(cachedRow.textContent).toContain("离线 · 使用同址缓存");
+    expect(cachedRow.textContent).toContain("匹配 2 个 · 当前可选 0 个");
+    fetched.length = 0;
+
+    // 停用状态下仍可进入详情显式测试连接（GET /v1/models），刷新发现后仍保持停用、不进入可选模型。
+    await act(async () => buttonIn(cachedRow, "编辑").click());
+    const disabledDetail = container.querySelector('.source-detail[data-source-prefix="relay"]') as HTMLElement;
+    await act(async () => buttonIn(disabledDetail, "测试连接并刷新模型").click());
+    await vi.waitFor(() => expect(fetched).toContain("relay"));
+    await vi.waitFor(() => expect(sourceOf("relay").discovery.source).toBe("live"));
+    expect(disabledDetail.textContent).toContain("已停用，不可选");
+    expect(disabledDetail.textContent).toContain("当前可选 0 个");
+    expect(availableSourceModels(BUILTIN_TABLE, latest!.sources).some((item) => item.sourcePrefix === "relay")).toBe(false);
+    await act(async () => buttonIn(disabledDetail, "返回列表").click());
+    fetched.length = 0;
+
+    const liveDisabledRow = container.querySelector('.source-overview-row[data-source-prefix="relay"]') as HTMLElement;
+    await act(async () => buttonIn(liveDisabledRow, "启用").click());
+    const enablingRow = container.querySelector('.source-overview-row[data-source-prefix="relay"]') as HTMLElement;
+    expect(enablingRow.textContent).toContain("已启用（待保存）");
+    // 重新启用也要等保存与正式刷新生效，保存前任务候选仍必须排除 relay。
+    expect(enablingRow.textContent).toContain("匹配 2 个 · 当前可选 0 个");
+    expect(JSON.parse(settingsText).model_sources.find((source: { prefix: string }) => source.prefix === "relay").enabled).toBe(false);
+    expect(availableSourceModels(BUILTIN_TABLE, latest!.sources).some((item) => item.sourcePrefix === "relay")).toBe(false);
+    await act(async () => (container.querySelector(".modal-foot button.primary") as HTMLButtonElement).click());
+    await vi.waitFor(() => expect(sourceOf("relay").source.enabled).toBe(true));
+    expect(JSON.parse(settingsText).model_sources.find((source: { prefix: string }) => source.prefix === "relay").enabled).toBe(true);
+    expect(sourceOf("relay")).toMatchObject({ keyConfigured: true, credentialRevision: originalRevision });
+    await vi.waitFor(() => expect(fetched).toContain("relay"));
+    await vi.waitFor(() => expect(sourceOf("relay").discovery.source).toBe("live"));
+    await vi.waitFor(() => expect(container.querySelector('.source-overview-row[data-source-prefix="relay"]')?.textContent).toContain("匹配 2 个 · 当前可选 2 个"));
+    expect(availableSourceModels(BUILTIN_TABLE, latest!.sources).map((item) => item.id)).toEqual(expect.arrayContaining(RELAY_MODELS.map((id) => `relay/${id}`)));
+    expect(port.calls.writeApiKeyForSource).toEqual([]);
+    expect(port.calls.deleteApiKeyForSource).toEqual([]);
+  });
+
+  it("已保存来源仅修改协议族后测连只作草稿预览，不写正式发现或缓存", async () => {
+    const MODEL = "gpt-image-2.6-sunburst";
+    const source = { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-compatible" as const, enabled: true };
+    const port = createFakePort({ configuredSources: ["lzxsvn", "openai"] });
+    port.core.settingsPorts.readSettings = async () => serializeSettings({ ...DEFAULT_SETTINGS, model_sources: [...DEFAULT_SETTINGS.model_sources, source] });
+    port.core.settingsPorts.readModelsCache = async () => null;
+    port.core.settingsPorts.fetch = async () => ({
+      status: 200, headers: { get: () => "application/json" },
+      text: async () => JSON.stringify({ data: [{ id: MODEL }] }), arrayBuffer: async () => new ArrayBuffer(0),
+    });
+    const cacheWrites: string[] = [];
+    port.core.settingsPorts.writeModelsCache = async (text) => { cacheWrites.push(text); };
+    let latest: ReturnType<typeof useSettings> | null = null;
+    function Harness() {
+      const settings = useSettings();
+      latest = settings;
+      if (!settings.loaded) return null;
+      return createElement(SettingsPanel, { settings, onClose: () => undefined });
+    }
+    await renderIn(port, createElement(Harness));
+    await vi.waitFor(() => expect(latest?.sources.every((state) => state.discovery.source === "live")).toBe(true));
+    cacheWrites.length = 0;
+    await act(async () => {
+      const row = container.querySelector('.source-overview-row[data-source-prefix="openai"]') as HTMLElement;
+      [...row.querySelectorAll("button")].find((button) => button.textContent === "编辑")!.click();
+    });
+    const detail = container.querySelector('.source-detail[data-source-prefix="openai"]') as HTMLElement;
+    const protocol = detail.querySelector('select[aria-label="协议族"]') as HTMLSelectElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(protocol, "openai-standard");
+      protocol.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(protocol.value).toBe("openai-standard");
+    const testBtn = [...detail.querySelectorAll("button")].find((button) => button.textContent?.includes("测试连接并刷新模型")) as HTMLButtonElement;
+    expect(testBtn.disabled).toBe(false);
+    await act(async () => testBtn.click());
+    await vi.waitFor(() => expect(container.textContent).toContain("本次测试匹配（仅本次会话）"));
+    expect([...container.querySelectorAll(".source-model-list")].some((list) => list.textContent?.includes("仅匹配，不代表可选"))).toBe(true);
+    expect(cacheWrites).toEqual([]);
+    expect(latest!.sources.find((state) => state.source.prefix === "openai")).toMatchObject({
+      source: { protocol: "openai-compatible" },
+      discovery: { source: "live", ids: [MODEL] },
+    });
+  });
+
+  it("待保存的启停变更测连只更新面板预览，不写正式发现缓存，任务候选仍基于已保存状态", async () => {
+    const MODEL = "gpt-image-2.6-sunburst";
+    const source = { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-compatible" as const, enabled: true };
+    const port = createFakePort({ configuredSources: ["lzxsvn", "openai"] });
+    port.core.settingsPorts.readSettings = async () => serializeSettings({ ...DEFAULT_SETTINGS, model_sources: [...DEFAULT_SETTINGS.model_sources, source] });
+    port.core.settingsPorts.readModelsCache = async () => null;
+    const fetched: string[] = [];
+    port.core.settingsPorts.fetch = async (_url, init) => {
+      fetched.push((init as unknown as { source?: { prefix?: string } }).source?.prefix ?? "");
+      return {
+        status: 200, headers: { get: () => "application/json" },
+        text: async () => JSON.stringify({ data: [{ id: MODEL }] }), arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    };
+    const cacheWrites: string[] = [];
+    port.core.settingsPorts.writeModelsCache = async (text) => { cacheWrites.push(text); };
+    let latest: ReturnType<typeof useSettings> | null = null;
+    function Harness() {
+      const settings = useSettings();
+      latest = settings;
+      if (!settings.loaded) return null;
+      return createElement(SettingsPanel, { settings, onClose: () => undefined });
+    }
+    await renderIn(port, createElement(Harness));
+    await vi.waitFor(() => expect(latest?.sources.every((state) => state.discovery.source === "live")).toBe(true));
+    cacheWrites.length = 0;
+    fetched.length = 0;
+
+    await act(async () => {
+      const row = container.querySelector('.source-overview-row[data-source-prefix="openai"]') as HTMLElement;
+      [...row.querySelectorAll("button")].find((button) => button.textContent === "编辑")!.click();
+    });
+    const detail = container.querySelector('.source-detail[data-source-prefix="openai"]') as HTMLElement;
+    await act(async () => {
+      [...detail.querySelectorAll("button")].find((button) => button.textContent === "停用")!.click();
+    });
+    expect(detail.textContent).toContain("已停用（待保存）");
+    const testBtn = [...detail.querySelectorAll("button")].find((button) => button.textContent?.includes("测试连接并刷新模型")) as HTMLButtonElement;
+    expect(testBtn.disabled).toBe(false);
+    await act(async () => testBtn.click());
+    await vi.waitFor(() => expect(container.textContent).toContain("本次测试匹配（仅本次会话）"));
+    // 探测确实发起，但只是草稿预览：正式缓存、发现态与任务候选都保持已保存的启用态。
+    expect(fetched).toEqual(["openai"]);
+    expect(cacheWrites).toEqual([]);
+    expect(latest!.sources.find((state) => state.source.prefix === "openai")).toMatchObject({
+      source: { enabled: true },
+      discovery: { source: "live", ids: [MODEL] },
+    });
+    expect(availableSourceModels(BUILTIN_TABLE, latest!.sources).map((item) => item.id)).toContain(`openai/${MODEL}`);
+    // 已保存（启用）的明细仍显示可选；只有本次会话的草稿预览按停用展示。
+    expect(detail.querySelector(".source-model-details .source-model-list")?.textContent).toContain("可选");
+    const previewDetails = [...detail.querySelectorAll(".source-model-details")].at(-1)!;
+    expect(previewDetails.textContent).toContain("本次测试匹配（仅本次会话）");
+    expect(previewDetails.querySelector(".source-model-list")?.textContent).toContain("已停用，不可选");
+  });
+
+  it("保存停用并换钥被拒时不会吞掉启动中的发现：来源仍启用，随后返回的发现与缓存照常发布", async () => {
+    const MODEL = "gpt-image-2.6-sunburst";
+    const port = createFakePort({ configuredSources: ["lzxsvn"] });
+    port.core.settingsPorts.readSettings = async () => serializeSettings(DEFAULT_SETTINGS);
+    port.core.settingsPorts.readModelsCache = async () => null;
+    let signalFetch!: () => void;
+    let releaseFetch!: () => void;
+    const started = new Promise<void>((resolve) => { signalFetch = resolve; });
+    const gate = new Promise<void>((resolve) => { releaseFetch = resolve; });
+    port.core.settingsPorts.fetch = async () => {
+      signalFetch();
+      await gate;
+      return {
+        status: 200, headers: { get: () => "application/json" },
+        text: async () => JSON.stringify({ data: [{ id: MODEL }] }),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    };
+    port.core.settingsPorts.applySourceSettings = async () => { throw new Error("disk full"); };
+    const latestRef: { current: ReturnType<typeof useSettings> | null } = { current: null };
+    function Harness() { const settings = useSettings(); latestRef.current = settings; return null; }
+    await renderIn(port, createElement(Harness));
+    await act(async () => { await started; });
+    const next = {
+      ...latestRef.current!.settings,
+      model_sources: latestRef.current!.settings.model_sources.map((source) => ({ ...source, enabled: false })),
+    };
+    let saveResult: string | null = null;
+    // 换钥会进入 affectedPrefixes；若保存前就更新刷新版本号，这次被拒的保存会吞掉在途发现。
+    await act(async () => { saveResult = await latestRef.current!.save(next, [{ prefix: "lzxsvn", action: "replace", key: "sk-new" }]); });
+    expect(saveResult).toContain("disk full");
+    expect(latestRef.current!.sources[0].source.enabled).toBe(true);
+    // 停用没有保存成功，启动刷新仍是当前版本；放行后不能因一次被拒的保存而丢掉发现。
+    await act(async () => { releaseFetch(); });
+    await vi.waitFor(() => expect(latestRef.current?.sources[0].discovery).toMatchObject({ source: "live", ids: [MODEL] }));
+    expect(latestRef.current?.sources[0].source.enabled).toBe(true);
+    expect(latestRef.current?.cache.sources.lzxsvn.model_ids).toEqual([MODEL]);
   });
 
   it("并发：保存 A 提交中 B 刷新完成，保存合并最新状态后保留 B 的发现与缓存", async () => {

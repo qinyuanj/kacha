@@ -41,7 +41,7 @@ import type { SummaryTone } from "../core/runner";
 import { inputImageAdviceAll } from "../core/fitImage";
 import { isFlashShape, isGptImageShape, isLayerSize, LAYER_SIZES } from "../core/gateway";
 import type { AvailableSourceModel } from "../core/settings";
-import { canonicalSourceModel, parseSourceModel } from "../core/modelSources";
+import { DEFAULT_SOURCE_PREFIX, canonicalSourceModel, parseSourceModel } from "../core/modelSources";
 import { FIRST_FRAME_PORT, IMAGE_PORT_PREFIX, LAST_FRAME_PORT, type KeyframePort, type TaskPorts } from "../core/graph";
 import { videoModeLabel } from "../core/video";
 import { imageMinSize } from "../core/nodeSize";
@@ -759,7 +759,7 @@ function ModelTierRow({ model }: { model: ModelCapability }) {
 }
 
 function displaySourcePrefix(prefix: string): string {
-  return prefix === "lzxsvn" ? "lzxsvn（内置团队网关）" : prefix;
+  return prefix === DEFAULT_SOURCE_PREFIX ? `${DEFAULT_SOURCE_PREFIX}（内置团队网关）` : prefix;
 }
 
 function sourceLabelOf(modelId: string): string {
@@ -767,7 +767,7 @@ function sourceLabelOf(modelId: string): string {
     return displaySourcePrefix(parseSourceModel(modelId).prefix);
   } catch {
     // 未知格式回落默认展示；与旧版只读裸 ID 时一致。
-    return displaySourcePrefix("lzxsvn");
+    return displaySourcePrefix(DEFAULT_SOURCE_PREFIX);
   }
 }
 

@@ -17,7 +17,7 @@ import { ownRecordValue } from "../core/modelSources";
 import type { ThemeChoice } from "../core/theme";
 import { settingsFileProblem } from "./settingsPanelView";
 
-export type ConnectionResult = { ok: true; count: number } | { ok: false; message: string };
+export type ConnectionResult = { ok: true; count: number; discoveredIds?: string[] } | { ok: false; message: string };
 
 export interface SettingsState {
   loaded: boolean;

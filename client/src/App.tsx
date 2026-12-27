@@ -225,16 +225,21 @@ export function App({ version }: AppProps) {
     [table, builtinDiscovery, sourcesRecord, settings.settings.concurrency],
   );
 
+  const currentSettings = settings.currentState;
   const targetOf = useCallback(
-    (boardKey: string): RunTarget => ({
-      boardKey, boardFile: boards.boardFileName(boardKey), table, userRoot,
-      baseUrl: settings.settings.base_url, apiKey: "",
-      sources: settings.settings.model_sources,
-      sourceKeys: Object.fromEntries(settings.sources.map((state) => [state.source.prefix, state.keyConfigured])),
-      sourceCredentials: Object.fromEntries(settings.sources.map((state) => [state.source.prefix, state.credentialRevision ?? ""])),
-      sourceStates: Object.fromEntries(settings.sources.map((state) => [state.source.prefix, state])),
-    }),
-    [boards, table, userRoot, settings.settings.base_url, settings.settings.model_sources, settings.sources],
+    (boardKey: string): RunTarget => {
+      // 探测/确认可能跨过保存并发生在下一次 React 渲染前；提交目标必须同步读取最新已发布设置。
+      const latest = currentSettings();
+      return {
+        boardKey, boardFile: boards.boardFileName(boardKey), table, userRoot,
+        baseUrl: latest.settings.base_url, apiKey: "",
+        sources: latest.settings.model_sources,
+        sourceKeys: Object.fromEntries(latest.sources.map((state) => [state.source.prefix, state.keyConfigured])),
+        sourceCredentials: Object.fromEntries(latest.sources.map((state) => [state.source.prefix, state.credentialRevision ?? ""])),
+        sourceStates: Object.fromEntries(latest.sources.map((state) => [state.source.prefix, state])),
+      };
+    },
+    [boards, table, userRoot, currentSettings],
   );
   const awaitingResume = useCallback<AwaitingResumePredicate>(
     (request) => resumeNeedsSourceKey(targetOf(activeKey ?? ""), request.remote.model, request.remote, settings.anyApiKeyConfigured),
@@ -505,6 +510,7 @@ export function App({ version }: AppProps) {
         packDialog={pack.dialog}
         toastText={state.toastText}
         dataRoot={dataRootActions}
+        table={table}
       />
     </>
 

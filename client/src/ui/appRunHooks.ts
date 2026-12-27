@@ -62,10 +62,14 @@ export function useRunCallbacks(options: {
   setSendText(item: ConfirmItem): void;
 }): RunCallbacks {
   const { activeKey, userRoot, boards, runner, runState, ctx, targetOf, toast, openSettings, setConfirm, setSendText } = options;
+  // 确认框/图片探测可能等待很久；到真正提交时才读取最新设置，避免沿用作废闭包里的启用态和来源快照。
+  const targetOfRef = useRef(targetOf);
+  targetOfRef.current = targetOf;
+  const latestTargetOf = useCallback((boardKey: string) => targetOfRef.current(boardKey), []);
   // 内部下游只判断“是否任一来源已配置”；生产路径没有任何明文密钥可传。
   const apiKey = (options.hasApiKey ?? Boolean(options.apiKey)) ? "configured" : "";
-  const run = useRunSubmit({ userRoot, runner, ctx, targetOf, toast, setConfirm });
-  const actions = useRunActions({ activeKey, userRoot, apiKey, boards, runner, runState, ctx, targetOf, toast, openSettings, setConfirm, setSendText, runNow: run.runNow });
+  const run = useRunSubmit({ userRoot, runner, ctx, targetOf: latestTargetOf, toast, setConfirm });
+  const actions = useRunActions({ activeKey, userRoot, apiKey, boards, runner, runState, ctx, targetOf: latestTargetOf, toast, openSettings, setConfirm, setSendText, runNow: run.runNow });
   return { ...actions, runState, runNow: run.runNow };
 }
 
