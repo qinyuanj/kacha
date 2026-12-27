@@ -477,6 +477,85 @@ func TestSourceSettingEnabledStateValidation(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("大小写不同的键按未知字段忽略，与 TS 精确小写读取一致", func(t *testing.T) {
+		const legacy = `{"format_version":1,"base_url":"http://lzxsvn:3001","model_sources":[{"prefix":"lzxsvn","base_url":"http://lzxsvn:3001","protocol":"openai-compatible","ENABLED":"legacy","Enabled":false}]}`
+		parsed, err := validateSettingsTextPayload(legacy)
+		if err != nil {
+			t.Fatalf("大小写不同的未知字段不应阻塞解析：%v", err)
+		}
+		if len(parsed.ModelSources) != 1 || parsed.ModelSources[0].Enabled != nil {
+			t.Fatalf("大小写不同的键不应写入 Enabled：%+v", parsed.ModelSources)
+		}
+		root := t.TempDir()
+		settingsPath := filepath.Join(root, localstore.MetaDir, "settings.json")
+		if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(settingsPath, []byte(legacy), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stored, err := readSourceSettings(root)
+		if err != nil {
+			t.Fatalf("旧文件大小写不同的未知字段应可读：%v", err)
+		}
+		if len(stored.ModelSources) != 1 || stored.ModelSources[0].Enabled != nil {
+			t.Fatalf("读取不应把大小写不同的键当成 enabled：%+v", stored.ModelSources)
+		}
+		svc := NewFollowing(dataroot.NewRoots(root))
+		if _, err := svc.ApplySourceSettings(SourceSettingsRequest{WriteSettings: true, SettingsText: legacy, Prefixes: []string{"lzxsvn"}}); err != nil {
+			t.Fatalf("保留旧文件的未知大小写字段并保存：%v", err)
+		}
+		got, err := os.ReadFile(settingsPath)
+		if err != nil || string(got) != legacy {
+			t.Fatalf("保存应原样保留文本：err=%v got=%q", err, string(got))
+		}
+	})
+
+	t.Run("非法 enabled 的原子保存被拒绝且不改设置、不写密钥", func(t *testing.T) {
+		for _, raw := range []string{`null`, `"legacy"`} {
+			root := t.TempDir()
+			svc := NewFollowing(dataroot.NewRoots(root))
+			old := marshalTestSettings(t,
+				sourceSettingsTestEntry{Prefix: "lzxsvn", BaseURL: "http://lzxsvn:3001", Protocol: "openai-compatible", Enabled: sourceEnabledPtr(true)},
+				sourceSettingsTestEntry{Prefix: "openai", BaseURL: "https://api.openai.com/v1", Protocol: "openai-standard"},
+			)
+			settingsPath := filepath.Join(root, localstore.MetaDir, "settings.json")
+			if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(settingsPath, []byte(old), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.WriteApiKeyForSource("lzxsvn", "sk-team-old"); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.WriteApiKeyForSource("openai", "sk-openai-old"); err != nil {
+				t.Fatal(err)
+			}
+			bad := `{"format_version":1,"base_url":"http://lzxsvn:3001","model_sources":[{"prefix":"lzxsvn","base_url":"http://lzxsvn:3001","protocol":"openai-compatible"},{"prefix":"openai","base_url":"https://api.openai.com/v1","protocol":"openai-standard","enabled":` + raw + `}]}`
+			_, err := svc.ApplySourceSettings(SourceSettingsRequest{
+				WriteSettings: true,
+				SettingsText:  bad,
+				Changes:       []SourceKeyChange{{Prefix: "openai", Action: "replace", Key: "sk-openai-new"}},
+				Prefixes:      []string{"lzxsvn", "openai"},
+			})
+			if err == nil || !strings.Contains(err.Error(), "设置内容无法解析") {
+				t.Fatalf("enabled=%s 应被原子保存拒绝，got %v", raw, err)
+			}
+			gotSettings, readErr := os.ReadFile(settingsPath)
+			if readErr != nil || string(gotSettings) != old {
+				t.Fatalf("非法 enabled=%s 改写了 settings.json：err=%v got=%q", raw, readErr, string(gotSettings))
+			}
+			if key, keyErr := svc.loadSourceKey("openai"); keyErr != nil || key != "sk-openai-old" {
+				t.Fatalf("非法 enabled=%s 写入了新密钥：key=%q err=%v", raw, key, keyErr)
+			}
+			if key, keyErr := svc.loadSourceKey("lzxsvn"); keyErr != nil || key != "sk-team-old" {
+				t.Fatalf("非法 enabled=%s 污染了其它来源密钥：key=%q err=%v", raw, key, keyErr)
+			}
+			assertNoStagedTempFiles(t, root)
+		}
+	})
 }
 
 func TestSourceSettingEnabledStateReadWritePreserved(t *testing.T) {

@@ -428,9 +428,43 @@ function SourceTestActions(input: {
   );
 }
 
-function modelStatusText(item: SourceModelsProjection["models"][number], projection: SourceModelsProjection): string {
+function modelStatusText(item: SourceModelsProjection["models"][number], projection: SourceModelsProjection, preview: boolean): string {
+  if (preview) return projection.enabled ? "仅匹配，不代表可选" : "已停用，不可选";
   if (item.available) return "可选";
   return !projection.enabled ? "已停用，不可选" : "未配置密钥，不可选";
+}
+
+function sourceModelSummaryText(projection: SourceModelsProjection, preview: boolean): string {
+  const base = `上游返回 ${projection.upstreamCount} 个 · 命中能力表 ${projection.matchedCount} 个`;
+  return preview ? base : `${base} · 当前可选 ${projection.availableCount} 个`;
+}
+
+function SourceModelList({ matched, projection, preview }: {
+  matched: SourceModelsProjection["models"];
+  projection: SourceModelsProjection;
+  preview: boolean;
+}) {
+  return (
+    <ul className="source-model-list">
+      {matched.map((item) => (
+        <li key={item.id}>
+          <span>{item.model.display_name}</span>
+          <code>{item.model.model_id}</code>
+          <span className={!preview && item.available ? "ok-text" : "muted"}>{modelStatusText(item, projection, preview)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function SourceModelHint({ projection, matched }: { projection: SourceModelsProjection; matched: SourceModelsProjection["models"] }) {
+  if (projection.discovery.source === "none") {
+    return <div className="muted small form-hint">尚无发现或同址缓存结果；不会把上架清单当作可用模型。</div>;
+  }
+  if (matched.length === 0) {
+    return <div className="muted small form-hint">上游返回的模型未同时命中内置能力表、本地已实现请求形态与当前协议族，不计入匹配或可选。</div>;
+  }
+  return null;
 }
 
 function SourceModelDetails({ projection, preview }: { projection: SourceModelsProjection; preview: boolean }) {
@@ -441,34 +475,24 @@ function SourceModelDetails({ projection, preview }: { projection: SourceModelsP
         <strong>{preview ? "本次测试匹配（仅本次会话）" : "来源模型明细"}</strong>
       </div>
       <div className="source-model-summary">
-        上游返回 {projection.upstreamCount} 个 · 命中能力表 {projection.matchedCount} 个 · 当前可选 {projection.availableCount} 个
+        {sourceModelSummaryText(projection, preview)}
       </div>
-      {!projection.enabled && <div className="notice notice-warn">已停用，不可选。匹配情况仅展示，不计入当前可选数。</div>}
+      {!preview && !projection.enabled && <div className="notice notice-warn">已停用，不可选。匹配情况仅展示，不计入当前可选数。</div>}
       {preview && (
-        <div className="muted small form-hint">草稿测连结果只保留在当前详情会话，不写正式发现缓存，也不提前开放任务选择；保存并完成正式发现后才可使用。</div>
+        <>
+          {!projection.enabled && <div className="notice notice-warn">草稿来源已停用，不可选；以下仅展示匹配情况。</div>}
+          <div className="muted small form-hint">草稿测连结果只保留在当前详情会话，不写正式发现缓存，也不代表已保存或任务可选；保存并完成正式发现后才可使用。</div>
+        </>
       )}
-      {projection.discovery.source === "none" ? (
-        <div className="muted small form-hint">尚无发现或同址缓存结果；不会把上架清单当作可用模型。</div>
-      ) : matched.length === 0 ? (
-        <div className="muted small form-hint">上游返回的模型未同时命中内置能力表、本地已实现请求形态与当前协议族，不计入匹配或可选。</div>
-      ) : (
-        <ul className="source-model-list">
-          {matched.map((item) => (
-            <li key={item.id}>
-              <span>{item.model.display_name}</span>
-              <code>{item.model.model_id}</code>
-              <span className={item.available ? "ok-text" : "muted"}>{modelStatusText(item, projection)}</span>
-            </li>
-          ))}
-        </ul>
-      )}
+      <SourceModelHint projection={projection} matched={matched} />
+      {projection.discovery.source !== "none" && matched.length > 0 && <SourceModelList matched={matched} projection={projection} preview={preview} />}
     </div>
   );
 }
 
-function overviewCountText(projection: SourceModelsProjection, enabled: boolean): string {
+function overviewCountText(projection: SourceModelsProjection): string {
   const base = `匹配 ${projection.matchedCount} 个 · 当前可选 ${projection.availableCount} 个`;
-  return enabled ? base : `${base} · 已停用，不可选`;
+  return projection.enabled ? base : `${base} · 已停用，不可选`;
 }
 
 function SourceOverviewRow(input: {
@@ -483,9 +507,12 @@ function SourceOverviewRow(input: {
 }) {
   const { draft, saved, table, readOnly, saving, onEdit, onToggle, onRemove } = input;
   const enabled = draftEnabledOf(draft);
+  const savedEnabled = isSourceEnabled(saved.source);
+  const pending = enabled !== savedEnabled;
   const prefix = saved.source.prefix;
   const builtin = prefix === "lzxsvn";
-  const projection = projectSourceModels(table, { ...saved, source: { ...saved.source, enabled } });
+  // 当前可选数始终取自已保存状态；启停草稿只表示保存后将生效的意图，不能提前改变任务候选。
+  const projection = projectSourceModels(table, saved);
   return (
     <div className="source-overview-row" data-source-prefix={prefix}>
       <div className="source-overview-main">
@@ -493,10 +520,10 @@ function SourceOverviewRow(input: {
           <strong>{builtin ? "团队网关（内置）" : "自带来源"}</strong>
           <span className="badge">{prefix}</span>
           {builtin && <span className="badge">内置</span>}
-          <span className={enabled ? "ok-text small" : "muted small"}>{enabled ? "已启用" : "已停用"}</span>
+          <span className={enabled ? "ok-text small" : "muted small"}>{enabled ? "已启用" : "已停用"}{pending ? "（待保存）" : ""}</span>
         </div>
         <div className="muted small source-overview-status">{overviewDiscoveryText(saved.discovery)}</div>
-        <div className="small source-overview-count">{overviewCountText(projection, enabled)}</div>
+        <div className="small source-overview-count">{overviewCountText(projection)}</div>
       </div>
       <div className="source-overview-actions">
         <button type="button" onClick={onEdit} disabled={saving}>编辑</button>
@@ -541,60 +568,50 @@ function SourceOverview(input: {
   );
 }
 
-function detailProjectionOf(
+function detailPreviewOf(
   table: CapabilityTable,
   draft: SourceDraft,
-  state: SourceState | undefined,
   testResult: ConnectionResult | null,
-  changedSavedUrl: boolean,
-): { projection: SourceModelsProjection | null; preview: boolean } {
-  if (testResult?.ok && testResult.discoveredIds) {
-    return {
-      preview: true,
-      projection: projectSourceModels(table, {
-        source: sourceFromDraft(draft),
-        keyConfigured: true,
-        discovery: { source: "live", ids: testResult.discoveredIds, fetchedAt: "" },
-      }),
-    };
-  }
-  if (!state || changedSavedUrl) return { projection: null, preview: false };
-  return {
-    preview: false,
-    projection: projectSourceModels(table, { ...state, source: { ...state.source, protocol: draft.protocol, enabled: draftEnabledOf(draft) } }),
-  };
+): SourceModelsProjection | null {
+  if (!(testResult?.ok && testResult.discoveredIds)) return null;
+  return projectSourceModels(table, {
+    source: sourceFromDraft(draft),
+    keyConfigured: true,
+    discovery: { source: "live", ids: testResult.discoveredIds, fetchedAt: "" },
+  });
 }
 
 function SourceDetailHeader(input: {
   draft: SourceDraft;
   builtin: boolean;
   enabled: boolean;
+  pending: boolean;
   canDelete: boolean;
   saving: boolean;
   disabled: boolean;
   onBack(): void;
   onRemove(): void;
 }) {
-  const { draft, builtin, enabled, canDelete, saving, disabled, onBack, onRemove } = input;
+  const { draft, builtin, enabled, pending, canDelete, saving, disabled, onBack, onRemove } = input;
   return (
     <div className="settings-section-head source-detail-head">
       <span className="muted small">模型来源</span>
       <strong>{sourceTitle(draft)}</strong>
       {builtin && <span className="badge">lzxsvn · 内置</span>}
-      <span className={enabled ? "ok-text small" : "muted small"}>{enabled ? "已启用" : "已停用"}</span>
+      <span className={enabled ? "ok-text small" : "muted small"}>{enabled ? "已启用" : "已停用"}{pending ? "（待保存）" : ""}</span>
       <button type="button" onClick={onBack} disabled={saving}>返回列表</button>
       {!builtin && <button type="button" onClick={onRemove} disabled={disabled || !canDelete}>删除来源</button>}
     </div>
   );
 }
 
-function SourceEnableToggle(input: { enabled: boolean; disabled: boolean; onToggle(): void }) {
-  const { enabled, disabled, onToggle } = input;
+function SourceEnableToggle(input: { enabled: boolean; pending: boolean; disabled: boolean; onToggle(): void }) {
+  const { enabled, pending, disabled, onToggle } = input;
   return (
     <div className="form-row">
       <span className="form-row-label">来源状态</span>
       <div className="source-enable-row">
-        <span className={enabled ? "ok-text" : "muted"}>{enabled ? "已启用" : "已停用"}</span>
+        <span className={enabled ? "ok-text" : "muted"}>{enabled ? "已启用" : "已停用"}{pending ? "（待保存）" : ""}</span>
         <button type="button" onClick={onToggle} disabled={disabled}>{enabled ? "停用" : "启用"}</button>
       </div>
       <span className="muted small form-hint">停用只停止模型可选、自动选模与自动刷新；保留前缀、地址、协议、密钥、凭据修订和同址缓存，重新启用无需重输密钥。</span>
@@ -624,12 +641,15 @@ function SourceDetail(input: {
   const view = sourceDraftView({ draft, sources, keyConfigured, testing, saving: disabled, otherNewPrefixes });
   const builtin = draft.originalPrefix === "lzxsvn";
   const enabled = draftEnabledOf(draft);
-  const { projection, preview } = detailProjectionOf(table, draft, state, testResult, view.changedSavedUrl);
+  const pending = state ? enabled !== isSourceEnabled(state.source) : false;
+  // 已保存资格与测试/草稿预览分开：前者与任务候选共用保存态，后者永不计入当前可选。
+  const current = state ? projectSourceModels(table, state) : null;
+  const preview = detailPreviewOf(table, draft, testResult);
   return (
     <div className="settings-section source-detail" data-source-prefix={draft.originalPrefix ?? "new"}>
-      <SourceDetailHeader draft={draft} builtin={builtin} enabled={enabled} canDelete={view.canDelete} saving={saving} disabled={disabled} onBack={onBack} onRemove={onRemove} />
+      <SourceDetailHeader draft={draft} builtin={builtin} enabled={enabled} pending={pending} canDelete={view.canDelete} saving={saving} disabled={disabled} onBack={onBack} onRemove={onRemove} />
       {draft.originalPrefix === null && <SourcePresetPicker sources={sources} disabled={disabled} onPick={onPatch} />}
-      <SourceEnableToggle enabled={enabled} disabled={disabled} onToggle={() => onPatch({ enabled: !enabled })} />
+      <SourceEnableToggle enabled={enabled} pending={pending} disabled={disabled} onToggle={() => onPatch({ enabled: !enabled })} />
       <SourcePrefixField draft={draft} view={view} disabled={disabled} onPatch={onPatch} />
       <SourceAddressFields draft={draft} builtin={builtin} view={view} disabled={disabled} onPatch={onPatch} />
       <SourceProtocolField draft={draft} view={view} disabled={disabled} onPatch={onPatch} />
@@ -637,7 +657,8 @@ function SourceDetail(input: {
       <div className="muted small form-hint">已保存密钥只显示是否配置，不会回读到输入框；输入新值后保存以覆盖。</div>
       <SourceTestActions testing={testing} view={view} testResult={testResult} onTest={onTest} />
       {state && <div className="muted small form-hint">{discoveryText(state.discovery)}</div>}
-      {projection && <SourceModelDetails projection={projection} preview={preview} />}
+      {current && <SourceModelDetails projection={current} preview={false} />}
+      {preview && <SourceModelDetails projection={preview} preview />}
     </div>
   );
 }

@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { BUILTIN_TABLE } from "./capabilities";
+import { newBoard, type Board, type ResultNode, type TaskNode } from "./board";
+import { BUILTIN_TABLE, RETIRED_LITE_MODEL, findModel } from "./capabilities";
+import { newTask } from "./dragCreate";
+import { continueEditing } from "./iterate";
 import {
   DEFAULT_SOURCE_PREFIX,
+  parseSourceModel,
   resolveSourceRoute,
   resumeNeedsSourceKey,
   type ModelSource,
@@ -13,10 +17,11 @@ import {
   parseSettings,
   projectSourceModels,
   serializeSettings,
+  sourceSupportsModel,
   validateModelSources,
   type SourceState,
 } from "./settings";
-import { sourceStateReasons } from "./taskView";
+import { sourceStateReasons, taskView } from "./taskView";
 
 const TEAM: ModelSource = { prefix: DEFAULT_SOURCE_PREFIX, base_url: "http://lzxsvn:3001", protocol: "openai-compatible", enabled: true };
 const OPENAI: ModelSource = { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-compatible", enabled: true };
@@ -29,7 +34,11 @@ function enabledState(source: ModelSource, ids: string[] = [QWEN], keyConfigured
 
 describe("模型来源启停持久化", () => {
   it("旧设置缺失启停字段按启用读取；显式停用往返保存不丢，且不改其它字段", () => {
-    const legacy = parseSettings(JSON.stringify({ format_version: 1, model_sources: [TEAM, OPENAI] }));
+    const legacyTeam = { prefix: TEAM.prefix, base_url: TEAM.base_url, protocol: TEAM.protocol };
+    const legacyOpenai = { prefix: OPENAI.prefix, base_url: OPENAI.base_url, protocol: OPENAI.protocol };
+    const legacyText = JSON.stringify({ format_version: 1, model_sources: [legacyTeam, legacyOpenai] });
+    expect(legacyText).not.toContain('"enabled"');
+    const legacy = parseSettings(legacyText);
     expect(legacy.kind).toBe("ok");
     if (legacy.kind !== "ok") return;
     expect(legacy.settings.model_sources).toEqual([
@@ -66,11 +75,10 @@ describe("单一资格投影", () => {
     expect(noKey.models.find((item) => item.model.model_id === QWEN)?.available).toBe(false);
   });
 
-  it("协议不兼容、未实现请求形态和未发现都不算匹配，严格协议只挑官方支持的形态", () => {
+  it("投影保留协议不兼容、未实现请求形态和未发现的匹配事实，但不把它们计为匹配或可选", () => {
     const strict = projectSourceModels(BUILTIN_TABLE, enabledState({ ...OPENAI, prefix: "strict", protocol: "openai-standard" }, [QWEN, FLARE]));
     expect(strict).toMatchObject({ upstreamCount: 2, matchedCount: 1, availableCount: 1 });
     expect(strict.models.find((item) => item.model.model_id === QWEN)).toMatchObject({ protocolCompatible: false, matched: false, available: false });
-    expect(strict.availableSourceModels.map((item) => item.id)).toEqual([`strict/${FLARE}`]);
 
     const unsupported = {
       ...BUILTIN_TABLE,
@@ -93,6 +101,33 @@ describe("启停影响选模、任务视图与付费提交守卫", () => {
     expect(availableSourceModels(BUILTIN_TABLE, states).map((item) => item.id)).toEqual([`on/${QWEN}`]);
     expect(defaultSourceTaskModel(BUILTIN_TABLE, states, `off/${QWEN}`)).toBe(`on/${QWEN}`);
     expect(defaultSourceTaskModel(BUILTIN_TABLE, [enabledState(off)], `off/${QWEN}`)).toBeNull();
+  });
+
+  it("离线起草回退到 BYOK 时核对本地实现与协议资格，真实新建任务不保存不可运行的团队 Flash", () => {
+    const offTeam = { ...TEAM, enabled: false };
+    const standard: ModelSource = { ...OPENAI, prefix: "openai", protocol: "openai-standard", enabled: true };
+    const unconfigured: SourceState[] = [
+      { source: offTeam, keyConfigured: false, discovery: { source: "none" } },
+      { source: standard, keyConfigured: false, discovery: { source: "none" } },
+    ];
+    const fallback = defaultSourceTaskModel(BUILTIN_TABLE, unconfigured, null);
+    expect(fallback).toBe("openai/gpt-image-2.6-sunburst");
+    const model = findModel(BUILTIN_TABLE, fallback!)!;
+    expect(parseSourceModel(fallback!)).toEqual({ prefix: "openai", upstreamId: model.model_id });
+    expect(sourceSupportsModel(model)).toBe(true);
+    expect(resolveSourceRoute({
+      baseUrl: standard.base_url, apiKey: "", sources: [offTeam, standard], sourceKeys: { openai: false },
+    }, fallback!, undefined, { requireKey: false, requestShape: model.request_shape })).toMatchObject({ ok: true, route: { prefix: "openai" } });
+
+    const created = newTask(newBoard(), BUILTIN_TABLE, { source: "none" }, "t-offline-byok", [0, 0], undefined, unconfigured);
+    expect(created.ok).toBe(true);
+    if (created.ok) expect(created.board.nodes[0]).toMatchObject({ id: "t-offline-byok", type: "task", model: fallback });
+
+    const missingShapeTable = {
+      ...BUILTIN_TABLE,
+      models: BUILTIN_TABLE.models.map((item) => item.model_id === model.model_id ? { ...item, request_shape: "missing-shape" } : { ...item, request_shape: "missing-shape" }),
+    };
+    expect(defaultSourceTaskModel(missingShapeTable, unconfigured, null)).toBeNull();
   });
 
   it("停用来源的已引用任务保留原标识，以明确原因标为不可用，付费路由同样拒绝", () => {
@@ -123,5 +158,44 @@ describe("启停影响选模、任务视图与付费提交守卫", () => {
     expect(resolveSourceRoute(target, `openai/${FLARE}`, { base_url_redacted: true })).toMatchObject({ ok: false, code: "redacted_base_url" });
     expect(resumeNeedsSourceKey(target, `openai/${FLARE}`, remote, true)).toBe(false);
     expect(resumeNeedsSourceKey({ ...target, sourceKeys: { openai: false } }, `openai/${FLARE}`, remote, true)).toBe(true);
+  });
+
+  it("停用的已知来源：退役或未知模型的历史任务仍优先标明来源已停用，继续编辑不再沿用退役原文", () => {
+    const offTeam: ModelSource = { ...TEAM, enabled: false };
+    const offState: SourceState = { ...enabledState(offTeam, [RETIRED_LITE_MODEL]), credentialRevision: "rev-team" };
+    const task = (id: string, model: string): TaskNode => ({
+      id, type: "task", pos: [0, 0], size: [260, 200], extra: {}, model,
+      size_spec: { tier: "1K", ratio: "1:1", width: null, height: null }, image_ports: 0,
+      layer_decomposition: false, transparent_background: false, last_submitted: null,
+    });
+    const facts = { missingNodes: new Set<string>(), alphaByNode: new Map<string, boolean>(), discovery: { source: "none" as const }, sources: { lzxsvn: offState }, concurrency: 2 };
+    const board: Board = {
+      ...newBoard("停用历史"),
+      nodes: [task("retired", `lzxsvn/${RETIRED_LITE_MODEL}`), task("unknown", "lzxsvn/unknown-removed-model")],
+    };
+    const retiredView = taskView(board, BUILTIN_TABLE, "retired", facts)!;
+    const unknownView = taskView(board, BUILTIN_TABLE, "unknown", facts)!;
+    expect(retiredView.model).toMatchObject({ state: "unknown", label: expect.stringContaining("来源已停用") });
+    expect(retiredView.model.label).toContain("Lite");
+    expect(unknownView.model).toMatchObject({ state: "unknown", label: expect.stringContaining("来源已停用") });
+    expect(unknownView.model.label).toContain("unknown-removed-model");
+
+    const liteResult: ResultNode = {
+      id: "res1", type: "result", pos: [300, 0], size: [200, 200], extra: {},
+      task_id: "old", file: "result.png", path: "2026-12-26/old/result.png", layer_count: 0,
+      record: { model: `lzxsvn/${RETIRED_LITE_MODEL}`, prompt: "猫", negative_prompt: "", size_spec: { tier: "1K", ratio: "1:1", width: null, height: null }, submitted_at: "2026-12-26T00:00:00Z" },
+    };
+    const history: Board = { ...newBoard("历史结果"), nodes: [liteResult] };
+    expect(continueEditing(history, BUILTIN_TABLE, { source: "none" }, ["res1"], "res1", { taskId: "t-none", promptId: "p-none" }, null, null, false, [offState])).toEqual({
+      ok: false,
+      reason: "上架清单中没有支持图片编辑的模型",
+    });
+
+    const onOpenai: SourceState = enabledState({ ...OPENAI, prefix: "openai", enabled: true }, [QWEN]);
+    const continued = continueEditing(history, BUILTIN_TABLE, { source: "none" }, ["res1"], "res1", { taskId: "t-next", promptId: "p-next" }, null, null, false, [offState, onOpenai]);
+    expect(continued.ok).toBe(true);
+    if (!continued.ok) return;
+    const nextTask = continued.board.nodes.find((node) => node.id === "t-next");
+    expect(nextTask?.type === "task" && nextTask.model).toBe(`openai/${QWEN}`);
   });
 });

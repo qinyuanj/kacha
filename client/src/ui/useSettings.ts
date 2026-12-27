@@ -197,16 +197,15 @@ async function performSettingsSave(input: {
   const { ports, next, changes, versions, runtime, refreshOne } = input;
   const before = runtime.stateRef.current;
   if (!before.loaded) return "保存设置失败：设置尚未加载完成，请稍后重试";
-  // 提交前就使受影响来源的在途刷新失效：提交等待期间旧密钥/旧地址的刷新结果不得发布。
-  const invalidatedEarly = [...new Set([...affectedPrefixes(before, next, changes), ...enabledChangedPrefixes(before, next)])];
-  invalidateRefreshVersions(versions, invalidatedEarly);
   const result = await saveSettingsForSources(ports, { fileKind: before.file, configured: sourceStatesConfigured(before.sources) }, next, changes);
   if (!result.ok) return saveProblemOf(result);
+  // 只有提交成功才让旧版本的在途刷新失效；保存被拒时来源仍是旧状态，原发现结果仍可安全发布并落缓存。
+  // 提交等待期间旧刷新若已完成，下一步 mergeSavedSources/cacheAfterSave 会按已生效的变更清理，不会回退。
   // 提交等待期间其它来源可能已完成刷新/保存：基于最新 stateRef/cacheRef 合并，不能拿提交前的快照重建。
   const latest = runtime.stateRef.current;
   const applied = result.settingsWritten ? next : latest.settings;
   const affected = affectedPrefixes(latest, applied, changes);
-  const affectedSet = new Set([...invalidatedEarly, ...affected, ...enabledChangedPrefixes(latest, applied)]);
+  const affectedSet = new Set([...affected, ...enabledChangedPrefixes(latest, applied)]);
   invalidateRefreshVersions(versions, [...affectedSet]);
   // 启停不是资源变更：mergeSavedSources/cacheAfterSave 只接收密钥、地址或删除影响，保留停用来源的发现与缓存。
   const sourceStates = mergeSavedSources(latest.sources, applied, result.configured, affected, result.revisions);

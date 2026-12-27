@@ -31,24 +31,35 @@ type sourceSetting struct {
 	Enabled *bool `json:"enabled,omitempty"`
 }
 
-// UnmarshalJSON keeps unknown fields ignored while ensuring a present
-// "enabled" is strictly a JSON boolean: null is not a boolean (omission is).
+// UnmarshalJSON keeps unknown fields ignored while ensuring a present exact
+// lowercase "enabled" is strictly a JSON boolean: null is not a boolean
+// (omission is). Other-case keys stay unknown fields, matching TS JSON.parse.
 func (s *sourceSetting) UnmarshalJSON(data []byte) error {
-	type plain sourceSetting
+	type plain struct {
+		Prefix   string `json:"prefix"`
+		BaseURL  string `json:"base_url"`
+		Protocol string `json:"protocol"`
+	}
 	var decoded plain
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
-	var fields struct {
-		Enabled json.RawMessage `json:"enabled"`
-	}
+	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
 	}
-	if len(fields.Enabled) > 0 && strings.TrimSpace(string(fields.Enabled)) == "null" {
-		return errors.New("enabled 必须是布尔值")
+	var enabled *bool
+	if raw, present := fields["enabled"]; present {
+		if strings.TrimSpace(string(raw)) == "null" {
+			return errors.New("enabled 必须是布尔值")
+		}
+		var value bool
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return errors.New("enabled 必须是布尔值")
+		}
+		enabled = &value
 	}
-	*s = sourceSetting(decoded)
+	*s = sourceSetting{Prefix: decoded.Prefix, BaseURL: decoded.BaseURL, Protocol: decoded.Protocol, Enabled: enabled}
 	return nil
 }
 

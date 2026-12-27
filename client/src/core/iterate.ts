@@ -7,7 +7,7 @@ import { COLUMN_GAP, placeNear, PROMPT_NODE_SIZE, ROW_GAP, TASK_NODE_SIZE } from
 import { availableSourceModels, defaultEditModel, defaultSourceTaskModel, type Discovery, type SourceState } from "./settings";
 import { effectiveRegionRender, regionEditModel } from "./region";
 import { defaultSizeSpec, type SizeSpec } from "./size";
-import { canonicalSourceModel } from "./modelSources";
+import { canonicalSourceModel, isSourceEnabled, ownRecordValue, sourcePrefixOf } from "./modelSources";
 
 export type Outcome = { ok: true; board: Board } | Extract<Verdict, { ok: false }>;
 
@@ -70,6 +70,27 @@ export interface EditChoice {
   retired: boolean;
 }
 
+function sourceStateOf(
+  sources: readonly SourceState[] | Readonly<Record<string, SourceState>>,
+  prefix: string,
+): SourceState | undefined {
+  if (Array.isArray(sources)) return sources.find((state) => state.source.prefix === prefix);
+  return ownRecordValue(sources as Readonly<Record<string, SourceState>>, prefix);
+}
+
+function canInheritAvailableEdit(model: ModelCapability | undefined, requireRegion: boolean): model is ModelCapability {
+  if (!canInheritEditModel(model)) return false;
+  return !requireRegion || effectiveRegionRender(model) !== null;
+}
+
+function retiredSourceEditChoice(modelId: string, requireRegion: boolean): EditChoice | null {
+  return requireRegion ? null : { model: null, modelId, retired: true };
+}
+
+function sourceEditChoiceFromAvailable(available: ReturnType<typeof availableSourceModels>[number] | undefined): EditChoice {
+  return { model: available?.model ?? null, modelId: available?.id ?? "", retired: false };
+}
+
 function inheritedSourceEditChoice(
   table: CapabilityTable,
   inherited: { model: string; size_spec: SizeSpec } | null,
@@ -77,16 +98,22 @@ function inheritedSourceEditChoice(
   requireRegion: boolean,
 ): EditChoice | null {
   if (inherited === null) return null;
-  if (isRetiredModel(inherited.model)) {
-    return requireRegion ? null : { model: null, modelId: inherited.model, retired: true };
+  let canonical: string;
+  try {
+    canonical = canonicalSourceModel(inherited.model);
+  } catch {
+    return null;
   }
+  const prefix = sourcePrefixOf(canonical);
+  const inheritedState = sourceStateOf(sources, prefix);
+  // 已知来源已停用时，即使原模型已退役/不在能力表内也不能沿用它的草稿；新任务只按当前可用来源重新选模。
+  if (inheritedState && !isSourceEnabled(inheritedState.source)) return null;
+  if (isRetiredModel(inherited.model)) return retiredSourceEditChoice(inherited.model, requireRegion);
   const inheritedModel = findModel(table, inherited.model);
-  if (!canInheritEditModel(inheritedModel)) return null;
-  if (requireRegion && effectiveRegionRender(inheritedModel) === null) return null;
+  if (!canInheritAvailableEdit(inheritedModel, requireRegion)) return null;
   // 继承被点击任务自己的来源：该来源当前不可用时明确失败，不把编辑任务改投到别的来源。
-  const canonical = canonicalSourceModel(inherited.model);
   const available = availableSourceModels(table, sources).find((item) => item.id === canonical);
-  return { model: available?.model ?? null, modelId: available?.id ?? "", retired: false };
+  return sourceEditChoiceFromAvailable(available);
 }
 
 /** 多来源模型选择：只在当前已配置、已发现且协议兼容的来源模型里选，候选 ID 始终保留完整来源前缀。 */

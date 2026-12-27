@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { BUILTIN_TABLE } from "../core/capabilities";
 import type { FetchLike } from "../core/gateway";
 import { DEFAULT_SOURCE_PREFIX } from "../core/modelSources";
+import { createFakePort } from "../shell/testing/fakePort";
 import {
   DEFAULT_SETTINGS,
   availableSourceModels,
@@ -396,5 +397,39 @@ describe("多来源设置与模型缓存", () => {
     }
     expect(serverLogs.at(-1)).toMatchObject({ ok: false, source: "openai", category: "server", status_code: 503 });
     expect(String(serverLogs.at(-1)?.message)).not.toContain("secret-relay.example");
+  });
+});
+
+describe("fakePort 的启用态校验与 Go 原子设置同形", () => {
+  it("只认精确小写 enabled 且必须是布尔；非法输入在任何设置或密钥提交前拒绝", async () => {
+    const port = createFakePort({ configuredSources: ["lzxsvn"] });
+    const writes: string[] = [];
+    port.core.settingsPorts.writeSettings = async (text) => { writes.push(text); };
+    const legacy = '{"format_version":1,"base_url":"http://lzxsvn:3001","model_sources":[{"prefix":"lzxsvn","base_url":"http://lzxsvn:3001","protocol":"openai-compatible","ENABLED":"legacy","Enabled":false}]}';
+    const committed = await port.core.settingsPorts.applySourceSettings!({
+      writeSettings: true,
+      settingsText: legacy,
+      changes: [{ prefix: "openai", action: "replace", key: "sk-openai-1" }],
+      prefixes: ["lzxsvn", "openai"],
+    });
+    expect(committed).toMatchObject({ settingsWritten: true, configured: { lzxsvn: true, openai: true } });
+    expect(writes).toEqual([legacy]);
+    const keyWrites = port.calls.writeApiKeyForSource.length;
+
+    for (const raw of ["null", '"false"', "0", "{}", "[]"]) {
+      const invalid = `{"format_version":1,"base_url":"http://lzxsvn:3001","model_sources":[{"prefix":"lzxsvn","base_url":"http://lzxsvn:3001","protocol":"openai-compatible","enabled":${raw}}]}`;
+      await expect(port.core.settingsPorts.applySourceSettings!({
+        writeSettings: true,
+        settingsText: invalid,
+        changes: [
+          { prefix: "lzxsvn", action: "replace", key: "sk-team-should-not-commit" },
+          { prefix: "openai", action: "delete" },
+        ],
+        prefixes: ["lzxsvn", "openai"],
+      })).rejects.toMatchObject({ kind: "failed", message: "设置内容无法解析" });
+    }
+    expect(writes).toEqual([legacy]);
+    expect(port.calls.writeApiKeyForSource).toHaveLength(keyWrites);
+    expect(await port.core.settingsPorts.hasApiKey!("openai")).toBe(true);
   });
 });

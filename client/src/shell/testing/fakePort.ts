@@ -179,6 +179,10 @@ function settingsSourcePrefixes(text: string): string[] {
       if (typeof value !== "string") throw sourceFailure("设置内容无法解析");
       return value;
     };
+    // 与 Go sourceSetting.UnmarshalJSON / TS parseSourceItem 一致：只认精确小写键，存在即必须是布尔。
+    if (Object.prototype.hasOwnProperty.call(object, "enabled") && typeof object.enabled !== "boolean") {
+      throw sourceFailure("设置内容无法解析");
+    }
     parsed.push({ prefix: stringField("prefix"), baseUrl: stringField("base_url"), protocol: stringField("protocol") });
   }
   if (parsed.length === 0 || parsed[0]!.prefix !== "lzxsvn") {

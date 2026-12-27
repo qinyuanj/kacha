@@ -207,7 +207,8 @@ describe("按来源查询密钥是否已配置（只读布尔值）", () => {
   it("尚未配置任何来源密钥或离线无发现时，新建任务节点仍回落离线默认来源模型而不误报无上架模型", () => {
     const unconfigured: SourceState[] = [{ source: BUILTIN, keyConfigured: false, discovery: { source: "none" } }];
     expect(defaultSourceTaskModel(BUILTIN_TABLE, unconfigured, null)).toBe(`lzxsvn/${PREFERRED_TASK_MODEL}`);
-    expect(defaultSourceTaskModel(BUILTIN_TABLE, unconfigured, "openai/gpt-image-2.6-flare")).toBe("openai/gpt-image-2.6-flare");
+    // BYOK 来源已不在当前设置里时无法核对协议/实现资格，不能把它的旧选择当作离线草稿保留。
+    expect(defaultSourceTaskModel(BUILTIN_TABLE, unconfigured, "openai/gpt-image-2.6-flare")).toBe(`lzxsvn/${PREFERRED_TASK_MODEL}`);
     expect(defaultSourceTaskModel(BUILTIN_TABLE, unconfigured, "Bad_Prefix/x")).toBe(`lzxsvn/${PREFERRED_TASK_MODEL}`);
     expect(defaultSourceTaskModel({ format_version: 1, models: [] }, unconfigured, null)).toBeNull();
     const withoutPreferred = { ...BUILTIN_TABLE, models: BUILTIN_TABLE.models.filter((m) => m.model_id !== PREFERRED_TASK_MODEL) };

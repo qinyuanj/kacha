@@ -462,21 +462,51 @@ function safeCanonicalModel(modelId: string | null | undefined): string | null {
   }
 }
 
+/** 离线起草只证明“能选一个本地可运行的模型”，不代表来源已可用；调用方保证来源已启用。 */
+function draftEligibleForState(state: SourceState, model: ModelCapability): boolean {
+  // 内置网关沿用旧回退；BYOK 必须同时满足本地实现该请求形态与来源协议兼容。
+  if (state.source.prefix === DEFAULT_SOURCE_PREFIX) return true;
+  return sourceSupportsModel(model) && supportsRequestShape(state.source, model.request_shape);
+}
+
+function draftModelForState(state: SourceState, shelvedImages: readonly ModelCapability[], preferred: ModelCapability): string | null {
+  const candidates = [preferred, ...shelvedImages.filter((item) => item !== preferred)];
+  for (const model of candidates) {
+    if (draftEligibleForState(state, model)) return qualifySourceModel(state.source.prefix, model.model_id);
+  }
+  return null;
+}
+
+function draftLastModelForStates(
+  canonicalLast: string | null,
+  lastCap: ModelCapability | undefined,
+  shelvedImages: readonly ModelCapability[],
+  enabledStates: readonly SourceState[],
+): string | null {
+  if (!canonicalLast || !lastCap || !shelvedImages.includes(lastCap)) return null;
+  // 最近选择仍须来自当前启用且具备本地实现/协议资格的来源；停用或未知来源不再沿用。
+  const lastState = enabledStates.find((state) => state.source.prefix === sourcePrefixOf(canonicalLast));
+  return lastState && draftEligibleForState(lastState, lastCap) ? canonicalLast : null;
+}
+
 function offlineFallbackTaskModel(
   table: CapabilityTable,
   canonicalLast: string | null,
   states: readonly SourceState[],
 ): string | null {
-  const enabledPrefixes = states.filter((state) => isSourceEnabled(state.source)).map((state) => state.source.prefix);
-  if (enabledPrefixes.length === 0) return null;
-  const disabledPrefixes = new Set(states.filter((state) => !isSourceEnabled(state.source)).map((state) => state.source.prefix));
+  const enabledStates = states.filter((state) => isSourceEnabled(state.source));
+  if (enabledStates.length === 0) return null;
   const shelvedImages = shelved(table).filter((m) => !isVideoModel(m));
   if (shelvedImages.length === 0) return null;
   const lastCap = canonicalLast ? findModel(table, canonicalLast) : undefined;
-  // 旧单来源/未知来源的最近选择保持原回退；已知停用的来源绝不再被选中。
-  if (lastCap && shelvedImages.includes(lastCap) && !disabledPrefixes.has(sourcePrefixOf(canonicalLast!))) return canonicalLast;
+  const lastDraft = draftLastModelForStates(canonicalLast, lastCap, shelvedImages, enabledStates);
+  if (lastDraft !== null) return lastDraft;
   const preferred = shelvedImages.find((m) => m.model_id === PREFERRED_TASK_MODEL) ?? shelvedImages[0];
-  return qualifySourceModel(enabledPrefixes.includes(DEFAULT_SOURCE_PREFIX) ? DEFAULT_SOURCE_PREFIX : enabledPrefixes[0], preferred.model_id);
+  for (const state of enabledStates) {
+    const fallback = draftModelForState(state, shelvedImages, preferred);
+    if (fallback !== null) return fallback;
+  }
+  return null;
 }
 
 /** 多来源默认模型：优先可用且有效的最近选择，其次内置 lzxsvn 的首选模型，最后首个可用项；尚未配置/发现任何可用来源模型时回落离线默认。 */

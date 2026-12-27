@@ -274,6 +274,11 @@ export type SourceRouteErrorCode = "redacted_base_url" | "invalid_model" | "sour
 
 export type SourceRouteResult = { ok: true; route: SourceRoute } | { ok: false; reason: string; code?: SourceRouteErrorCode };
 
+/** 停用来源的唯一用户可见原因；路由阻断、任务标红与历史模型标签共用。 */
+export function sourceDisabledReason(prefix: string): string {
+  return `模型来源 ${prefix} 已停用，不可选`;
+}
+
 /** 来源索引只读自有键：`constructor` 等合法前缀不能命中原型链。 */
 export function ownRecordValue<T>(record: Readonly<Record<string, T>> | undefined, key: string): T | undefined {
   return record !== undefined && Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
@@ -288,7 +293,7 @@ function configuredSourceBlocker(
   continuingRemote: boolean,
 ): Extract<SourceRouteResult, { ok: false }> | null {
   if (!isSourceEnabled(source) && !continuingRemote) {
-    return { ok: false, reason: `模型来源 ${prefix} 已停用，不可选`, code: "source_disabled" };
+    return { ok: false, reason: sourceDisabledReason(prefix), code: "source_disabled" };
   }
   if (expectedBase !== null && expectedBase !== normalizeSourceBaseUrl(source.base_url)) {
     return { ok: false, reason: `模型来源 ${prefix} 的地址已变更，不再匹配原任务固化的来源地址`, code: "address_changed" };

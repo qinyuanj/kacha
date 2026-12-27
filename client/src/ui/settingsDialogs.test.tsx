@@ -358,8 +358,10 @@ describe("设置、诊断、数据根与用量界面", () => {
     port.core.settingsPorts.writeSettings = async (text) => { settingsWrites.push(text); };
     port.core.settingsPorts.writeModelsCache = async (text) => { cacheWrites.push(text); };
     const onClose = vi.fn();
+    const latestRef: { current: ReturnType<typeof useSettings> | null } = { current: null };
     function SettingsHarness() {
       const settings = useSettings();
+      latestRef.current = settings;
       if (!settings.loaded) return null;
       return createElement(SettingsPanel, { settings, onClose });
     }
@@ -402,8 +404,13 @@ describe("设置、诊断、数据根与用量界面", () => {
     await act(async () => { [...card.querySelectorAll("button")].find((b) => b.textContent?.includes("测试连接并刷新模型"))!.click(); });
     await vi.waitFor(() => expect(container.textContent).toContain("连接成功，上游返回 2 个模型"));
     // 上游 2 个不等于可用 2 个：官方标准协议只承载 GPT Image 2.6，Qwen 的请求形态被排除。
+    // 但草稿测连只展示匹配，不得进入“当前可选”，更不能让任务候选提前出现。
     expect(container.textContent).toContain("本次测试匹配（仅本次会话）");
-    expect(container.querySelector(".source-model-summary")?.textContent).toContain("上游返回 2 个 · 命中能力表 1 个 · 当前可选 1 个");
+    const previewSummary = container.querySelector(".source-model-details .source-model-summary")?.textContent ?? "";
+    expect(previewSummary).toContain("上游返回 2 个 · 命中能力表 1 个");
+    expect(previewSummary).not.toContain("当前可选");
+    expect(container.querySelector(".source-model-list")?.textContent).toContain("仅匹配，不代表可选");
+    expect(availableSourceModels(BUILTIN_TABLE, latestRef.current!.sources).map((item) => item.id)).not.toContain("openai/gpt-image-2.6-sunburst");
     const previewIds = [...container.querySelectorAll(".source-model-list code")].map((node) => node.textContent);
     expect(previewIds).toEqual(["gpt-image-2.6-sunburst"]);
     expect(sourceInits.at(-1)).toEqual({ prefix: "openai", baseUrl: "https://api.openai.com/v1", draftApiKey: "sk-draft-secret" });
@@ -427,6 +434,8 @@ describe("设置、诊断、数据根与用量界面", () => {
     expect(sourceInits.at(-1)).toEqual({ prefix: "openai", baseUrl: "https://api.openai.com/v1" });
     await vi.waitFor(() => expect(cacheWrites.join("\n")).toContain("gpt-image-2.6-sunburst"));
     expect(cacheWrites.join("\n")).not.toContain("sk-draft-secret");
+    await vi.waitFor(() => expect(availableSourceModels(BUILTIN_TABLE, latestRef.current!.sources).map((item) => item.model.model_id)).toEqual(previewIds));
+    expect(availableSourceModels(BUILTIN_TABLE, latestRef.current!.sources).every((item) => item.sourcePrefix === "openai")).toBe(true);
   });
 
   it("草稿密钥测连进行中关闭面板不保存，结果不写缓存也不改变正式模型准入", async () => {
@@ -532,8 +541,10 @@ describe("设置、诊断、数据根与用量界面", () => {
     const row = container.querySelector('.source-overview-row[data-source-prefix="relay"]') as HTMLElement;
     await act(async () => buttonIn(row, "停用").click());
     const disabledRow = container.querySelector('.source-overview-row[data-source-prefix="relay"]') as HTMLElement;
-    expect(disabledRow.textContent).toContain("已停用");
-    expect(disabledRow.textContent).toContain("匹配 2 个 · 当前可选 0 个");
+    expect(disabledRow.textContent).toContain("已停用（待保存）");
+    // 保存前仍以已保存的启用态为准：当前可选与真实任务候选保持 2 个/包含 relay。
+    expect(disabledRow.textContent).toContain("匹配 2 个 · 当前可选 2 个");
+    expect(availableSourceModels(BUILTIN_TABLE, latest!.sources).map((item) => item.id)).toEqual(expect.arrayContaining(RELAY_MODELS.map((id) => `relay/${id}`)));
     expect(settingsText).toContain('"enabled": true');
     await act(async () => (container.querySelector(".modal-foot button.primary") as HTMLButtonElement).click());
     await vi.waitFor(() => expect(sourceOf("relay").source.enabled).toBe(false));
@@ -543,6 +554,7 @@ describe("设置、诊断、数据根与用量界面", () => {
       discovery: { source: "live", ids: RELAY_MODELS },
     });
     expect(JSON.parse(cacheText).sources.relay).toMatchObject({ base_url: RELAY.base_url, model_ids: RELAY_MODELS });
+    expect(container.querySelector('.source-overview-row[data-source-prefix="relay"]')?.textContent).toContain("匹配 2 个 · 当前可选 0 个");
     expect(availableSourceModels(BUILTIN_TABLE, latest!.sources).some((item) => item.sourcePrefix === "relay")).toBe(false);
     expect(fetched).not.toContain("relay");
     expect(port.calls.writeApiKeyForSource).toEqual([]);
@@ -576,17 +588,59 @@ describe("设置、诊断、数据根与用量界面", () => {
     const liveDisabledRow = container.querySelector('.source-overview-row[data-source-prefix="relay"]') as HTMLElement;
     await act(async () => buttonIn(liveDisabledRow, "启用").click());
     const enablingRow = container.querySelector('.source-overview-row[data-source-prefix="relay"]') as HTMLElement;
-    expect(enablingRow.textContent).toContain("已启用");
-    expect(enablingRow.textContent).toContain("当前可选 2 个");
+    expect(enablingRow.textContent).toContain("已启用（待保存）");
+    // 重新启用也要等保存与正式刷新生效，保存前任务候选仍必须排除 relay。
+    expect(enablingRow.textContent).toContain("匹配 2 个 · 当前可选 0 个");
+    expect(JSON.parse(settingsText).model_sources.find((source: { prefix: string }) => source.prefix === "relay").enabled).toBe(false);
+    expect(availableSourceModels(BUILTIN_TABLE, latest!.sources).some((item) => item.sourcePrefix === "relay")).toBe(false);
     await act(async () => (container.querySelector(".modal-foot button.primary") as HTMLButtonElement).click());
     await vi.waitFor(() => expect(sourceOf("relay").source.enabled).toBe(true));
     expect(JSON.parse(settingsText).model_sources.find((source: { prefix: string }) => source.prefix === "relay").enabled).toBe(true);
     expect(sourceOf("relay")).toMatchObject({ keyConfigured: true, credentialRevision: originalRevision });
     await vi.waitFor(() => expect(fetched).toContain("relay"));
     await vi.waitFor(() => expect(sourceOf("relay").discovery.source).toBe("live"));
+    await vi.waitFor(() => expect(container.querySelector('.source-overview-row[data-source-prefix="relay"]')?.textContent).toContain("匹配 2 个 · 当前可选 2 个"));
     expect(availableSourceModels(BUILTIN_TABLE, latest!.sources).map((item) => item.id)).toEqual(expect.arrayContaining(RELAY_MODELS.map((id) => `relay/${id}`)));
     expect(port.calls.writeApiKeyForSource).toEqual([]);
     expect(port.calls.deleteApiKeyForSource).toEqual([]);
+  });
+
+  it("保存停用被拒时不会吞掉启动中的发现：来源仍启用，随后返回的发现与缓存照常发布", async () => {
+    const MODEL = "gpt-image-2.6-sunburst";
+    const port = createFakePort({ configuredSources: ["lzxsvn"] });
+    port.core.settingsPorts.readSettings = async () => serializeSettings(DEFAULT_SETTINGS);
+    port.core.settingsPorts.readModelsCache = async () => null;
+    let signalFetch!: () => void;
+    let releaseFetch!: () => void;
+    const started = new Promise<void>((resolve) => { signalFetch = resolve; });
+    const gate = new Promise<void>((resolve) => { releaseFetch = resolve; });
+    port.core.settingsPorts.fetch = async () => {
+      signalFetch();
+      await gate;
+      return {
+        status: 200, headers: { get: () => "application/json" },
+        text: async () => JSON.stringify({ data: [{ id: MODEL }] }),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    };
+    port.core.settingsPorts.applySourceSettings = async () => { throw new Error("disk full"); };
+    const latestRef: { current: ReturnType<typeof useSettings> | null } = { current: null };
+    function Harness() { const settings = useSettings(); latestRef.current = settings; return null; }
+    await renderIn(port, createElement(Harness));
+    await act(async () => { await started; });
+    const next = {
+      ...latestRef.current!.settings,
+      model_sources: latestRef.current!.settings.model_sources.map((source) => ({ ...source, enabled: false })),
+    };
+    let saveResult: string | null = null;
+    await act(async () => { saveResult = await latestRef.current!.save(next, []); });
+    expect(saveResult).toContain("disk full");
+    expect(latestRef.current!.sources[0].source.enabled).toBe(true);
+    // 停用没有保存成功，启动刷新仍是当前版本；放行后不能因一次被拒的保存而丢掉发现。
+    await act(async () => { releaseFetch(); });
+    await vi.waitFor(() => expect(latestRef.current?.sources[0].discovery).toMatchObject({ source: "live", ids: [MODEL] }));
+    expect(latestRef.current?.sources[0].source.enabled).toBe(true);
+    expect(latestRef.current?.cache.sources.lzxsvn.model_ids).toEqual([MODEL]);
   });
 
   it("并发：保存 A 提交中 B 刷新完成，保存合并最新状态后保留 B 的发现与缓存", async () => {
