@@ -4,6 +4,7 @@
 
 import contributorThanksPolicy from "../../../contracts/contributor-thanks.json" with { type: "json" };
 import unicodeCaseFolding from "../../../contracts/unicode-case-folding.json" with { type: "json" };
+import unicodeContributorProps from "../../../contracts/unicode-contributor-props.json" with { type: "json" };
 
 export type ChangelogGroupTitle = "新增" | "改进" | "修复";
 
@@ -41,20 +42,22 @@ export function shouldShowUpdateNotice(currentVersion: string, lastSeenVersion?:
 
 const THANKS_SEPARATOR = "、";
 // 展示层呈现约定：名单分隔继续用「、」；实时昵称内部原标点与完整姓名一律保留，不拆分、不替换字符。
-// 仅当实时昵称含内部「、」（会与名单分隔符混淆）或含 ASCII 双引号（需保护同款引号语义）时，
-// 才在展示时用 JSON 字符串字面量加引号（同时转义内部引号与反斜杠）；静态分段仍按原文展示。
-const THANKS_LIVE_NEEDS_QUOTING = /[、"]/u;
-// 实时单名上限、边缘分隔符与保留连字控制符（ZWNJ/ZWJ）由 contracts/contributor-thanks.json 唯一声明，Go 经 //go:embed 消费，避免前后端配置漂移。
+// 仅当实时昵称含内部「、」（会与名单分隔符混淆）时，才在展示时用 JSON 字符串字面量加引号；
+// 不含「、」的昵称（包括含 ASCII 双引号或反斜杠的普通昵称）原样展示，不额外引入转义符号；静态分段仍按原文展示。
+const THANKS_LIVE_NEEDS_QUOTING = /、/u;
+// 实时单名上限与边缘分隔符由 contracts/contributor-thanks.json 唯一声明，Go 经 //go:embed 消费，避免前后端配置漂移。
 const MAX_THANKS_NAME_RUNES = contributorThanksPolicy.max_runes;
-const escapeCharClass = (chars: string): string => chars.replace(/[\\\]^-]/g, "\\$&");
-const THANKS_EDGE_CLASS = escapeCharClass(contributorThanksPolicy.edge_separators);
-const THANKS_JOIN_CONTROLS_CLASS = escapeCharClass(contributorThanksPolicy.preserved_join_controls);
-const THANKS_EDGE_SEPARATORS = new RegExp(`^[${THANKS_EDGE_CLASS}]+|[${THANKS_EDGE_CLASS}]+$`, "gu");
-// 与 Go 保持一致的 Unicode White_Space / Cc / Cf 次序：先移除非 White_Space 且非保留连字（ZWNJ/ZWJ）的 Cc/Cf（含 U+FEFF、双向控制），
-// 再把 Unicode White_Space（含 U+0085、不含 U+FEFF）折叠为单空格；仅剩边缘分隔符与连字控制符时判空。
-const THANKS_INVISIBLE = new RegExp(`(?![\\p{White_Space}${THANKS_JOIN_CONTROLS_CLASS}])[\\p{Cc}\\p{Cf}]`, "gu");
-const THANKS_EMPTY_OR_JOIN_ONLY = new RegExp(`^[${THANKS_EDGE_CLASS}${THANKS_JOIN_CONTROLS_CLASS}]*$`, "u");
-const THANKS_WHITESPACE = /\p{White_Space}+/gu;
+const THANKS_EDGE_SET = new Set(Array.from(contributorThanksPolicy.edge_separators, (ch) => ch.codePointAt(0)!));
+// 不可见码点与非成形连字的上下文判定共用 contracts/unicode-contributor-props.json（Unicode 17.0.0 固定表），
+// 与 Go contracts.CleanContributorName 逐条对齐，不依赖 Node/Go 运行时 Unicode 版本。
+const THANKS_FLAGS = unicodeContributorProps.flags;
+const THANKS_PROP_INTERVALS = unicodeContributorProps.intervals;
+const THANKS_EMOJI_TRAILER_MASK = THANKS_FLAGS.emoji_modifier | THANKS_FLAGS.combining_mark | THANKS_FLAGS.vs16;
+const THANKS_JOIN_ZWNJ = 0x200c;
+const THANKS_JOIN_ZWJ = 0x200d;
+const THANKS_VS16 = 0xfe0f;
+const THANKS_ENCLOSING_KEYCAP = 0x20e3;
+const THANKS_ASCII_SPACE = 0x20;
 
 function buildCaseFoldMap(table: {
   ranges: readonly (readonly number[])[];
@@ -81,20 +84,130 @@ function foldCase(value: string): string {
   return out;
 }
 
-/** 未限长的致谢文本清理：供静态比较/判空与实时清洗共用，不裁切长度、不重写静态展示原文。 */
-function sanitizeThanksText(value: string): string {
-  const compact = value
-    .replace(THANKS_INVISIBLE, "")
-    .replace(THANKS_WHITESPACE, " ")
-    .replace(THANKS_EDGE_SEPARATORS, "");
-  return THANKS_EMPTY_OR_JOIN_ONLY.test(compact) ? "" : compact;
+/** 固定版本 Unicode 17.0.0 码点属性查询（二分查找紧凑区间表），与 Go contributorProp 共用同一份数据。 */
+function thanksProp(cp: number): number {
+  let lo = 0;
+  let hi = THANKS_PROP_INTERVALS.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const [start, end, mask] = THANKS_PROP_INTERVALS[mid];
+    if (cp < start) hi = mid - 1;
+    else if (cp > end) lo = mid + 1;
+    else return mask;
+  }
+  return 0;
 }
 
-/** 实时贡献者清洗（与 Go cleanContributorName 共用限长、边缘分隔符与连字保留契约，保留昵称内部标点）。 */
+// 首遍扫描时处理 Cc/Cf/Default_Ignorable：只有紧跟可附着基字的 ZWJ/ZWNJ 或 VS16 才暂存给第二遍做上下文判定。
+function appendThanksIgnorable(cps: number[], cp: number, attachable: boolean): boolean {
+  if (!attachable) return false;
+  if (cp === THANKS_VS16) {
+    cps.push(cp);
+    return true;
+  }
+  if (cp === THANKS_JOIN_ZWNJ || cp === THANKS_JOIN_ZWJ) {
+    cps.push(cp);
+    return false;
+  }
+  return true;
+}
+
+// 首遍扫描：White_Space 折叠为单空格；移除 Cc/Cf/Cs/Co/Cn 与 Default_Ignorable；丢弃无基字可附着的组合标记。
+function collectThanksCodePoints(value: string): number[] {
+  const cps: number[] = [];
+  let pendingSpace = false;
+  let attachable = false;
+  for (const ch of value) {
+    const cp = ch.codePointAt(0)!;
+    const props = thanksProp(cp);
+    if ((props & THANKS_FLAGS.white_space) !== 0) {
+      if (cps.length > 0) pendingSpace = true;
+      attachable = false;
+    } else if ((props & THANKS_FLAGS.ignorable) !== 0) {
+      attachable = appendThanksIgnorable(cps, cp, attachable);
+    } else if ((props & THANKS_FLAGS.combining_mark) === 0 || attachable) {
+      if (pendingSpace) {
+        cps.push(THANKS_ASCII_SPACE);
+        pendingSpace = false;
+      }
+      cps.push(cp);
+      attachable = !THANKS_EDGE_SET.has(cp);
+    }
+  }
+  return cps;
+}
+
+// 只有非默认 Emoji 呈现的 VS16 基字，或后接 U+20E3 的 ASCII keycap 基字，才保留 U+FE0F。
+function isThanksVs16Attached(cps: number[], i: number): boolean {
+  const prevProps = thanksProp(cps[i - 1]);
+  if ((prevProps & THANKS_FLAGS.vs16_base) !== 0) return true;
+  return (prevProps & THANKS_FLAGS.keycap_base) !== 0 && cps[i + 1] === THANKS_ENCLOSING_KEYCAP;
+}
+
+// 向左跳过 skipMask 指定的透明码点，判断第一个剩余基字是否带有 baseMask 中的属性。
+function hasThanksBaseLeft(cps: number[], i: number, skipMask: number, baseMask: number): boolean {
+  for (let j = i - 1; j >= 0; j--) {
+    const props = thanksProp(cps[j]);
+    if ((props & skipMask) === 0) return (props & baseMask) !== 0;
+  }
+  return false;
+}
+
+function isThanksIndicJoin(cps: number[], i: number): boolean {
+  return (thanksProp(cps[i - 1]) & THANKS_FLAGS.virama) !== 0
+    && (thanksProp(cps[i + 1]) & THANKS_FLAGS.indic_follow) !== 0;
+}
+
+function isThanksEmojiJoin(cps: number[], i: number): boolean {
+  return (thanksProp(cps[i + 1]) & THANKS_FLAGS.extended_pictographic) !== 0
+    && hasThanksBaseLeft(cps, i, THANKS_EMOJI_TRAILER_MASK, THANKS_FLAGS.extended_pictographic);
+}
+
+function isThanksCursiveJoin(cps: number[], i: number): boolean {
+  return (thanksProp(cps[i + 1]) & THANKS_FLAGS.joining_right) !== 0
+    && hasThanksBaseLeft(cps, i, THANKS_FLAGS.nonspacing_mark, THANKS_FLAGS.joining_left);
+}
+
+// 连字控制符只有在以下成形语境才保留：Indic virama 后接辅音/元音；Emoji ZWJ 序列；左右连写字母之间的 ZWNJ。
+// 前导、尾随、孤立、空白相邻或夹在无成形作用的普通字符之间时一律移除。
+function isThanksShapingJoin(cps: number[], i: number, joiner: number): boolean {
+  if (i === 0 || i + 1 >= cps.length) return false;
+  if (isThanksIndicJoin(cps, i)) return true;
+  return joiner === THANKS_JOIN_ZWJ ? isThanksEmojiJoin(cps, i) : isThanksCursiveJoin(cps, i);
+}
+
+function keepThanksControl(cps: number[], i: number): boolean {
+  const cp = cps[i];
+  if (cp === THANKS_VS16) return i > 0 && isThanksVs16Attached(cps, i);
+  if (cp === THANKS_JOIN_ZWNJ || cp === THANKS_JOIN_ZWJ) return isThanksShapingJoin(cps, i, cp);
+  return true;
+}
+
+/** 第二遍：按上下文剔除不成形的 VS16 与连字控制符，在截断前后各执行一次以清除切口处的悬挂控制符。 */
+function pruneThanksControls(cps: number[]): number[] {
+  return cps.filter((_, i) => keepThanksControl(cps, i));
+}
+
+function trimThanksEdges(cps: number[]): number[] {
+  let lo = 0;
+  let hi = cps.length;
+  while (lo < hi && THANKS_EDGE_SET.has(cps[lo])) lo++;
+  while (hi > lo && THANKS_EDGE_SET.has(cps[hi - 1])) hi--;
+  return cps.slice(lo, hi);
+}
+
+/** 未限长的致谢文本清理：供静态比较/判空与实时清洗共用，不裁切长度、不重写静态展示原文。 */
+function sanitizeThanksText(value: string, maxRunes: number | null): string {
+  let cps = trimThanksEdges(pruneThanksControls(collectThanksCodePoints(value)));
+  if (maxRunes !== null && cps.length > maxRunes) {
+    cps = trimThanksEdges(pruneThanksControls(cps.slice(0, maxRunes)));
+  }
+  return cps.map((cp) => String.fromCodePoint(cp)).join("");
+}
+
+/** 实时贡献者清洗（与 Go contracts.CleanContributorName 共用限长、边缘分隔符、不可见码点清理与成形连字契约，保留昵称内部标点）。 */
 export function cleanThanksName(value: string): string {
-  const compact = sanitizeThanksText(value);
-  const trimmed = Array.from(compact).slice(0, MAX_THANKS_NAME_RUNES).join("").replace(THANKS_EDGE_SEPARATORS, "");
-  return THANKS_EMPTY_OR_JOIN_ONLY.test(trimmed) ? "" : trimmed;
+  return sanitizeThanksText(value, MAX_THANKS_NAME_RUNES);
 }
 
 function formatLiveThanksDisplay(cleaned: string): string {
@@ -109,7 +222,7 @@ function thanksKey(normalized: string): string {
 function parseStaticThanksEntries(staticThanks: string | null): { display: string; key: string }[] {
   const entries: { display: string; key: string }[] = [];
   for (const part of (staticThanks ?? "").split(THANKS_SEPARATOR)) {
-    const normalized = sanitizeThanksText(part);
+    const normalized = sanitizeThanksText(part, null);
     if (normalized === "") continue;
     entries.push({
       display: part,
@@ -119,12 +232,11 @@ function parseStaticThanksEntries(staticThanks: string | null): { display: strin
   return entries;
 }
 
-/** 更新弹窗的致谢合并：静态基线保留原名与静态优先，联网贡献者清洗、展示转义与去重后按序追加；无可用实时条目时保留合法静态原文。 */
+/** 更新弹窗的致谢合并：静态基线保留原名与静态优先，联网贡献者清洗、展示转义与去重后按序追加；纯函数无论实时列表是否为空都按同一规则清理并去重静态项。 */
 export function mergeThanks(staticThanks: string | null, liveContributors: readonly string[]): string | null {
   const baseline = parseStaticThanksEntries(staticThanks);
   const liveEntries = liveContributors.map(cleanThanksName).filter((name) => name !== "");
-  // 实时端口离线、超时、异常或无可用实时条目时，原样保留合法静态基线；仅空白/控制/格式符的静态名单判空。
-  if (liveEntries.length === 0) return baseline.length > 0 ? staticThanks : null;
+  if (baseline.length === 0 && liveEntries.length === 0) return null;
 
   const merged: string[] = [];
   const seen = new Set<string>();

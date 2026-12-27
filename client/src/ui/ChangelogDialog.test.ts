@@ -129,8 +129,8 @@ describe("mergeThanks 致谢合并", () => {
     expect(changelog.mergeThanks("；", ["新画师"])).toBe("新画师");
   });
 
-  it("实时昵称保留内部顿号与全角逗号原名：含内顿号者仅加引号区分条目，两种真实昵称各留一项", () => {
-    // 名单以「、」连接；实时昵称内部原标点不替换、不拆分，仅在含内部「、」或需保护同款 ASCII 引号时用 JSON 字符串字面量加引号。
+  it("实时昵称保留内部顿号与全角逗号原名：仅含内顿号者加引号区分条目，不含顿号的双引号与反斜杠原样展示", () => {
+    // 名单以「、」连接；实时昵称内部原标点不替换、不拆分，仅在含内部「、」时用 JSON 字符串字面量加引号。
     expect(changelog.mergeThanks("静态画师", ["甲、乙", "丙"])).toBe('静态画师、"甲、乙"、丙');
     expect(changelog.mergeThanks(null, ["甲、乙", "甲，乙"])).toBe('"甲、乙"、甲，乙');
     expect(changelog.mergeThanks(null, ["甲，乙", "甲、乙"])).toBe('甲，乙、"甲、乙"');
@@ -139,10 +139,59 @@ describe("mergeThanks 致谢合并", () => {
     // 同一含内顿号昵称重复只保留一次；静态分段原样展示，同样拼写（含大小写折叠）仍保持静态优先。
     expect(changelog.mergeThanks(null, ["甲、乙", "甲、乙"])).toBe('"甲、乙"');
     expect(changelog.mergeThanks("甲，乙", ["甲，乙", "甲、乙"])).toBe('甲，乙、"甲、乙"');
-    // 含真实 ASCII 引号或引号内反斜杠时经 JSON 转义保护，避免与加引号条目撞名；不含顿号与引号的普通反斜杠保持原样。
+    // 含内部「、」的昵称仍经 JSON 转义保护，避免与加引号条目撞名；不含「、」的普通昵称（含 ASCII 双引号或反斜杠）原样展示，不额外引入转义符。
     expect(changelog.mergeThanks(null, ["甲、乙", '"甲、乙"', "甲\\、乙", '甲"乙', "甲\\乙"])).toBe(
-      '"甲、乙"、"\\"甲、乙\\""、"甲\\\\、乙"、"甲\\"乙"、甲\\乙',
+      '"甲、乙"、"\\"甲、乙\\""、"甲\\\\、乙"、甲"乙、甲\\乙',
     );
+    expect(changelog.mergeThanks(null, ['Sam "Ace"', "A\\B", "甲、乙"])).toBe('Sam "Ace"、A\\B、"甲、乙"');
+  });
+
+  it("无可见字形码点与非成形连字不产生致谢条目、不绕过静态排除或去重，同时保留成形 Emoji 与波斯语连字", () => {
+    // Spec r16 Major 1：独立变体选择符、连续 VS16、孤立组合标记与不可见填充符清洗后为空或仅剩可见基字。
+    expect(changelog.mergeThanks(null, ["\uFE0F"])).toBeNull();
+    expect(changelog.mergeThanks(null, ["\uFE0F".repeat(32) + "A"])).toBe("A");
+    expect(changelog.mergeThanks(null, ["A\uFE0F", "A\u200D", "A\u200C", "A"])).toBe("A");
+    expect(changelog.mergeThanks(null, ["A\u0301", "A"])).toBe("A\u0301、A");
+    expect(changelog.mergeThanks(null, ["\u3164\u115F\u1160\uFFA0\u034F", "\u200D".repeat(32) + "A"])).toBe("A");
+    // Spec r16 Major 2：尾随/前导/孤立/空白相邻或夹在无成形作用字符之间的连字控制符被移除，候选比较与去重同键。
+    expect(changelog.mergeThanks("Alice", ["Alice\u200D"])).toBe("Alice");
+    expect(changelog.mergeThanks(null, ["Alice\u200D", "ALICE\u200C", "Ali\u200Dce"])).toBe("Alice");
+    expect(changelog.mergeThanks(null, ["Anonymous\u200D", "Anonymous\uFE0F", "Anonymous"])).toBe("Anonymous");
+    expect(changelog.mergeThanks(null, ["می\u200C"])).toBe("می");
+    expect(changelog.mergeThanks(null, ["ا\u200Cب"])).toBe("اب");
+    // 真正成形语境保留：Emoji ZWJ / VS16 / keycap、Indic virama 与波斯语左右连写 ZWNJ 均与无连字写法区分。
+    expect(changelog.mergeThanks(null, ["👩\u200D💻", "👩💻"])).toBe("👩\u200D💻、👩💻");
+    expect(changelog.mergeThanks(null, ["می\u200Cروم", "میروم"])).toBe("می\u200Cروم、میروم");
+    expect(changelog.mergeThanks(null, ["❤", "❤\uFE0F", "❤\uFE0F"])).toBe("❤、❤\uFE0F");
+    expect(changelog.mergeThanks(null, ["0\uFE0F\u20E3", "0\uFE0F", "0"])).toBe("0\uFE0F\u20E3、0");
+    expect(changelog.mergeThanks(null, ["क्\u200Cष", "क्\u200Dष", "क्\u200Cष"])).toBe("क्\u200Cष、क्\u200Dष");
+  });
+
+  it("Spec r16 Minor 3：纯 mergeThanks 对静态重名的去重不依赖实时列表是否为空", () => {
+    expect(changelog.mergeThanks("Alice、Alice", [])).toBe("Alice");
+    expect(changelog.mergeThanks("Alice、Alice", ["alice"])).toBe("Alice");
+    expect(changelog.mergeThanks("Alice、alice、Bob、ALICE", [])).toBe("Alice、Bob");
+    expect(changelog.mergeThanks("Alice、Alice", ["  ", "\u200b"])).toBe("Alice");
+    expect(changelog.mergeThanks("Alice\u200D、Alice、Bob\uFE0F", [])).toBe("Alice\u200D、Bob\uFE0F");
+    expect(changelog.mergeThanks("Alice、Bob", [])).toBe("Alice、Bob");
+  });
+
+  it("截断在复合连字或 keycap 序列中间时清除切口悬挂控制符，不留下不可见尾缀", () => {
+    const prefix = "A".repeat(30);
+    expect(changelog.cleanThanksName(prefix + "👩\u200D💻")).toBe(prefix + "👩");
+    expect(changelog.cleanThanksName(prefix + "0\uFE0F\u20E3")).toBe(prefix + "0");
+    expect(changelog.cleanThanksName("A".repeat(29) + "👨\u200D👩\u200D👧")).toBe("A".repeat(29) + "👨\u200D👩");
+    expect(changelog.cleanThanksName("A".repeat(31) + "\u200D" + "B")).toBe("A".repeat(31) + "B");
+  });
+
+  it("固定版本 Unicode 17.0.0 属性表：非成形变体选择符、Hangul 填充符与私用/未分配码点被清理，合法基字与组合字符保留", () => {
+    expect(changelog.cleanThanksName("A\u180B\u180D\u{E0100}")).toBe("A");
+    expect(changelog.cleanThanksName("A\uE000\u0378B")).toBe("AB");
+    expect(changelog.cleanThanksName("e\u0301")).toBe("e\u0301");
+    expect(changelog.cleanThanksName("A \u0301 B")).toBe("A B");
+    expect(changelog.cleanThanksName("👩🏽\u200D💻")).toBe("👩🏽\u200D💻");
+    expect(changelog.cleanThanksName("❤️\u200D🔥")).toBe("❤️\u200D🔥");
+    expect(changelog.cleanThanksName("क्\u200C")).toBe("क्");
   });
 });
 
@@ -327,6 +376,28 @@ describe("可选桌面壳与实时致谢", () => {
     await flushPromises();
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + punctuationOnly);
     expect(container.querySelector(".notice-warn")).toBeNull();
+  });
+
+  it("首帧与实时空数组保留含重名的静态原文，实时同名到达后由纯 mergeThanks 统一去重", async () => {
+    const staticWithDuplicate = "Alice、Alice；";
+    const markdown = changelog.THANKS_PREFIX + staticWithDuplicate;
+    const pending = deferred<string[]>();
+    const port = createFakePort({ feedbackContributors: vi.fn(() => pending.promise) });
+    await showWithPort(port, markdown);
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + staticWithDuplicate);
+
+    pending.resolve([]);
+    await flushPromises();
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + staticWithDuplicate);
+
+    // 纯函数独立成立：静态重名在无实时条目时同样去重；组件仅在首帧/空实时数组时回退原文。
+    expect(changelog.mergeThanks(staticWithDuplicate, [])).toBe("Alice");
+    const live = deferred<string[]>();
+    const livePort = createFakePort({ feedbackContributors: vi.fn(() => live.promise) });
+    await showWithPort(livePort, markdown);
+    live.resolve(["alice"]);
+    await flushPromises();
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "Alice");
   });
 
   it("StrictMode 清理后的过期响应不能更新致谢 DOM", async () => {

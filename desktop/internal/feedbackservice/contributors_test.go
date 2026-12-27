@@ -688,14 +688,27 @@ func streamIssuesJSON(count int, suffix string) io.Reader {
 	return io.MultiReader(readers...)
 }
 
-func TestCleanContributorNameMatchesSharedContract(t *testing.T) {
-	if len(contracts.ContributorThanks.Cases) == 0 {
-		t.Fatal("shared contributor-thanks contract has no parity cases")
-	}
-	for _, tc := range contracts.ContributorThanks.Cases {
-		t.Run(tc.Name, func(t *testing.T) {
-			if got := cleanContributorName(tc.Raw); got != tc.Want {
-				t.Fatalf("cleanContributorName(%q) = %q, want %q", tc.Raw, got, tc.Want)
+func TestContributorNameExcludesReservedNamesAfterCleaning(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		user giteaUser
+	}{
+		{name: "anonymous-with-trailing-zwj", user: giteaUser{Login: "regular-1", FullName: "匿名\u200D"}},
+		{name: "anonymous-with-trailing-vs16", user: giteaUser{Login: "regular-2", FullName: "匿名\uFE0F"}},
+		{name: "anonymous-with-internal-zwj", user: giteaUser{Login: "regular-3", FullName: "匿\u200D名"}},
+		{name: "author-with-trailing-zwj", user: giteaUser{Login: "regular-4", FullName: "覃远杰\u200D"}},
+		{name: "author-login-with-trailing-zwj", user: giteaUser{Login: "qinyuanj\u200D", FullName: "作者别名"}},
+		{name: "root-login-with-trailing-zwj", user: giteaUser{Login: "root\u200D", FullName: "超级管理员"}},
+		{name: "admin-login-with-trailing-vs16", user: giteaUser{Login: "admin\uFE0F", FullName: "管理员"}},
+		{name: "standalone-vs16", user: giteaUser{Login: "regular-5", FullName: "\uFE0F"}},
+		{name: "braille-blank-only", user: giteaUser{Login: "regular-5b", FullName: "\u2800"}},
+		{name: "anonymous-with-trailing-braille-blank", user: giteaUser{Login: "regular-5c", FullName: "匿名\u2800"}},
+		{name: "only-non-shaping-join-controls", user: giteaUser{Login: "\u200D\u200C", FullName: " \u200D\u200C "}},
+		{name: "author-hyphen-suffix-with-trailing-zwj", user: giteaUser{Login: "regular-6", FullName: "覃远杰\u200D-美术"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, ok := contributorName(tc.user); ok {
+				t.Fatalf("contributorName(%+v) = (%q, true), want excluded", tc.user, got)
 			}
 		})
 	}

@@ -1,7 +1,6 @@
 {
   "max_runes": 32,
   "edge_separators": " \t\r\n、,，;；",
-  "preserved_join_controls": "\u200c\u200d",
   "cases": [
     {
       "name": "whitespace-and-edge-separators",
@@ -60,70 +59,392 @@
     },
     {
       "name": "zwj-emoji-preserved",
-      "raw": "👩\u200d💻",
-      "want": "👩\u200d💻"
+      "raw": "👩‍💻",
+      "want": "👩‍💻"
     },
     {
       "name": "zwnj-script-preserved",
-      "raw": "می\u200cروم",
-      "want": "می\u200cروم"
+      "raw": "می‌روم",
+      "want": "می‌روم"
     },
     {
-      "name": "trailing-zwnj-preserved",
-      "raw": "می\u200c",
-      "want": "می\u200c"
+      "name": "trailing-zwnj-dropped",
+      "raw": "می‌",
+      "want": "می"
     },
     {
       "name": "bidi-cf-still-removed",
-      "raw": "A\u202eB",
+      "raw": "A‮B",
       "want": "AB"
     },
     {
       "name": "only-join-controls-empty",
-      "raw": " \u200c\u200d、 ",
+      "raw": " ‌‍、 ",
       "want": ""
     },
     {
-      "name": "truncated-to-only-join-controls-empty",
-      "raw": "\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200d\u200dA",
+      "name": "leading-join-controls-dropped-before-truncation",
+      "raw": "‍‍‍‍‍‍‍‍‍‍‍‍‍‍‍‍‍‍‍‍‍‍‍‍‍‍‍‍‍‍‍‍A",
+      "want": "A"
+    },
+    {
+      "name": "standalone-vs16-empty",
+      "raw": "️",
       "want": ""
+    },
+    {
+      "name": "vs16-run-before-ascii-dropped-before-truncation",
+      "raw": "️️️️️️️️️️️️️️️️️️️️️️️️️️️️️️️️A",
+      "want": "A"
+    },
+    {
+      "name": "vs16-after-regular-text-dropped",
+      "raw": "Alice️",
+      "want": "Alice"
+    },
+    {
+      "name": "vs16-after-han-dropped",
+      "raw": "匿️名",
+      "want": "匿名"
+    },
+    {
+      "name": "valid-emoji-vs16-preserved",
+      "raw": "❤️",
+      "want": "❤️"
+    },
+    {
+      "name": "valid-keycap-vs16-preserved",
+      "raw": "0️⃣",
+      "want": "0️⃣"
+    },
+    {
+      "name": "keycap-vs16-without-enclosing-dropped",
+      "raw": "0️",
+      "want": "0"
+    },
+    {
+      "name": "trailing-zwj-dropped",
+      "raw": "Alice‍",
+      "want": "Alice"
+    },
+    {
+      "name": "medial-zwj-in-latin-dropped",
+      "raw": "Ali‍ce",
+      "want": "Alice"
+    },
+    {
+      "name": "anonymous-with-trailing-zwj-cleaned",
+      "raw": "匿名‍",
+      "want": "匿名"
+    },
+    {
+      "name": "anonymous-with-trailing-vs16-cleaned",
+      "raw": "匿名️",
+      "want": "匿名"
+    },
+    {
+      "name": "medial-zwj-between-han-dropped",
+      "raw": "匿‍名",
+      "want": "匿名"
+    },
+    {
+      "name": "medial-zwnj-between-han-dropped",
+      "raw": "匿‌名",
+      "want": "匿名"
+    },
+    {
+      "name": "leading-join-controls-dropped",
+      "raw": "‌‍Alice",
+      "want": "Alice"
+    },
+    {
+      "name": "trailing-zwnj-after-non-joiner-dropped",
+      "raw": "ا‌",
+      "want": "ا"
+    },
+    {
+      "name": "medial-zwnj-after-right-joining-only-dropped",
+      "raw": "ا‌ب",
+      "want": "اب"
+    },
+    {
+      "name": "zwnj-before-space-dropped",
+      "raw": "می‌ روم",
+      "want": "می روم"
+    },
+    {
+      "name": "emoji-zwj-skin-tone-preserved",
+      "raw": "👩🏽‍💻",
+      "want": "👩🏽‍💻"
+    },
+    {
+      "name": "emoji-family-zwj-preserved",
+      "raw": "👨‍👩‍👧‍👦",
+      "want": "👨‍👩‍👧‍👦"
+    },
+    {
+      "name": "emoji-heart-on-fire-vs16-zwj-preserved",
+      "raw": "❤️‍🔥",
+      "want": "❤️‍🔥"
+    },
+    {
+      "name": "indic-virama-zwnj-preserved",
+      "raw": "क्‌ष",
+      "want": "क्‌ष"
+    },
+    {
+      "name": "indic-virama-zwj-preserved",
+      "raw": "ක්‍ෂ",
+      "want": "ක්‍ෂ"
+    },
+    {
+      "name": "indic-virama-trailing-zwnj-dropped",
+      "raw": "क्‌",
+      "want": "क्"
+    },
+    {
+      "name": "standalone-combining-mark-dropped",
+      "raw": "́",
+      "want": ""
+    },
+    {
+      "name": "leading-combining-mark-dropped-before-base",
+      "raw": "́A",
+      "want": "A"
+    },
+    {
+      "name": "decomposed-e-acute-preserved",
+      "raw": "é",
+      "want": "é"
+    },
+    {
+      "name": "combining-marks-after-whitespace-dropped",
+      "raw": "A ́ B",
+      "want": "A B"
+    },
+    {
+      "name": "default-ignorable-fillers-dropped",
+      "raw": "ㅤᅟᅠﾠ͏",
+      "want": ""
+    },
+    {
+      "name": "variation-selectors-u180b-u180d-dropped",
+      "raw": "A᠋᠍",
+      "want": "A"
+    },
+    {
+      "name": "astral-variation-selector-dropped",
+      "raw": "A󠄀",
+      "want": "A"
+    },
+    {
+      "name": "private-use-and-unassigned-dropped",
+      "raw": "A͸B",
+      "want": "AB"
+    },
+    {
+      "name": "truncated-mid-emoji-zwj-prunes-dangling",
+      "raw": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA👩‍💻",
+      "want": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA👩"
+    },
+    {
+      "name": "truncated-mid-keycap-prunes-dangling",
+      "raw": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA0️⃣",
+      "want": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA0"
+    },
+    {
+      "name": "truncated-mid-emoji-zwj-keeps-leading-family",
+      "raw": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAA👨‍👩‍👧",
+      "want": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAA👨‍👩"
+    },
+    {
+      "name": "braille-pattern-blank-only-empty",
+      "raw": "⠀⠀",
+      "want": ""
+    },
+    {
+      "name": "braille-pattern-blank-collapses-like-whitespace",
+      "raw": "⠀Alice⠀Art⠀",
+      "want": "Alice Art"
+    },
+    {
+      "name": "orphan-emoji-modifier-before-zwj-dropped",
+      "raw": "🏽‍💻",
+      "want": "🏽💻"
     }
   ],
   "dedup_cases": [
     {
       "name": "greek-sigma-final-and-medial",
-      "inputs": ["ΟΣ", "ος", "οσ", "Σ", "σ", "ς"],
-      "want": ["ΟΣ", "Σ"]
+      "inputs": [
+        "ΟΣ",
+        "ος",
+        "οσ",
+        "Σ",
+        "σ",
+        "ς"
+      ],
+      "want": [
+        "ΟΣ",
+        "Σ"
+      ]
     },
     {
       "name": "greek-word-final-sigma-order",
-      "inputs": ["οδυσσευς", "ΟΔΥΣΣΕΥΣ", "οδυσσευσ"],
-      "want": ["οδυσσευς"]
+      "inputs": [
+        "οδυσσευς",
+        "ΟΔΥΣΣΕΥΣ",
+        "οδυσσευσ"
+      ],
+      "want": [
+        "οδυσσευς"
+      ]
     },
     {
       "name": "turkish-dotted-i-u0130",
-      "inputs": ["\u0130STANBUL", "istanbul", "ISTANBUL"],
-      "want": ["\u0130STANBUL"]
+      "inputs": [
+        "İSTANBUL",
+        "istanbul",
+        "ISTANBUL"
+      ],
+      "want": [
+        "İSTANBUL"
+      ]
     },
     {
       "name": "unicode-17-latin-a7ce",
-      "inputs": ["\uA7CE", "\uA7CF", "\uA7CEArt", "\uA7CFart"],
-      "want": ["\uA7CE", "\uA7CEArt"]
+      "inputs": [
+        "꟎",
+        "꟏",
+        "꟎Art",
+        "꟏art"
+      ],
+      "want": [
+        "꟎",
+        "꟎Art"
+      ]
     },
     {
       "name": "whitespace-and-ascii-case-folding",
-      "inputs": ["Alice  Art", "alice art", "ALICE\u0085ART", "Bob"],
-      "want": ["Alice Art", "Bob"]
+      "inputs": [
+        "Alice  Art",
+        "alice art",
+        "ALICEART",
+        "Bob"
+      ],
+      "want": [
+        "Alice Art",
+        "Bob"
+      ]
     },
     {
       "name": "zwj-emoji-distinct-from-unjoined",
-      "inputs": ["👩\u200d💻", "👩💻", "👩\u200d💻"],
-      "want": ["👩\u200d💻", "👩💻"]
+      "inputs": [
+        "👩‍💻",
+        "👩💻",
+        "👩‍💻"
+      ],
+      "want": [
+        "👩‍💻",
+        "👩💻"
+      ]
     },
     {
       "name": "zwnj-script-distinct-from-unjoined",
-      "inputs": ["می\u200cروم", "میروم", "می\u200cروم"],
-      "want": ["می\u200cروم", "میروم"]
+      "inputs": [
+        "می‌روم",
+        "میروم",
+        "می‌روم"
+      ],
+      "want": [
+        "می‌روم",
+        "میروم"
+      ]
+    },
+    {
+      "name": "trailing-zwj-and-zwnj-dedup-with-base",
+      "inputs": [
+        "Alice",
+        "Alice‍",
+        "ALICE‌",
+        "Ali‍ce"
+      ],
+      "want": [
+        "Alice"
+      ]
+    },
+    {
+      "name": "variation-selector-dedups-with-base",
+      "inputs": [
+        "Alice",
+        "Alice️",
+        "ALICE‍",
+        "Alice️"
+      ],
+      "want": [
+        "Alice"
+      ]
+    },
+    {
+      "name": "emoji-vs16-and-text-presentation-distinct",
+      "inputs": [
+        "❤",
+        "❤️",
+        "❤️",
+        "❤"
+      ],
+      "want": [
+        "❤",
+        "❤️"
+      ]
+    },
+    {
+      "name": "keycap-vs16-sequence-preserved",
+      "inputs": [
+        "0️⃣",
+        "0⃣",
+        "0️⃣"
+      ],
+      "want": [
+        "0️⃣",
+        "0⃣"
+      ]
+    },
+    {
+      "name": "indic-virama-zwnj-zwj-distinct",
+      "inputs": [
+        "क्‌ष",
+        "क्‍ष",
+        "क्‌ष",
+        "क्‍ष"
+      ],
+      "want": [
+        "क्‌ष",
+        "क्‍ष"
+      ]
+    },
+    {
+      "name": "non-shaping-join-controls-dedup",
+      "inputs": [
+        "匿名画师",
+        "匿名‍画师",
+        "匿名‌画师",
+        "匿名画师‍"
+      ],
+      "want": [
+        "匿名画师"
+      ]
+    },
+    {
+      "name": "standalone-vs16-dropped-not-a-contributor",
+      "inputs": [
+        "️",
+        "画师",
+        "️"
+      ],
+      "want": [
+        "画师"
+      ]
     }
   ]
 }
