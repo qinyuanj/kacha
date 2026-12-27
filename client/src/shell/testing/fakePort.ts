@@ -201,6 +201,45 @@ function settingsSourcePrefixes(text: string): string[] {
   return parsed.map((source) => source.prefix);
 }
 
+/** 镜像 Go gateway.validateExistingSettingsPayload：覆盖前先确认现有 settings.json 仍合法。 */
+function validateExistingSettingsForFake(text: string): void {
+  if (typeof text !== "string" || text.trim() === "") throw sourceFailure("现有设置文件无法解析，已保留原文件");
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw sourceFailure("现有设置文件无法解析，已保留原文件");
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw sourceFailure("现有设置文件无法解析，已保留原文件");
+  const top = raw as Record<string, unknown>;
+  const version = top.format_version;
+  if (typeof version !== "number" || !Number.isInteger(version) || version < 1) throw sourceFailure("现有设置文件无法解析，已保留原文件");
+  if (version > 1) throw sourceFailure(`现有设置由更新版本 ${version} 创建，当前版本不能覆盖`);
+  if (top.concurrency !== undefined && top.concurrency !== null) {
+    const concurrency = top.concurrency;
+    if (typeof concurrency !== "number" || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 10) {
+      throw sourceFailure("现有设置文件无效，已保留原文件");
+    }
+  }
+  const rawSources = top.model_sources;
+  if (rawSources !== undefined && rawSources !== null) {
+    try {
+      settingsSourcePrefixes(text);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw sourceFailure(`现有设置文件无效，已保留原文件：${message}`);
+    }
+    return;
+  }
+  if (top.base_url !== undefined && top.base_url !== null) {
+    if (typeof top.base_url !== "string") throw sourceFailure("现有设置文件无效，已保留原文件");
+    const urlError = settingsSourceBaseUrlError(top.base_url);
+    if (urlError && !urlError.startsWith("公网来源必须使用 HTTPS")) {
+      throw sourceFailure(`现有设置文件的团队网关基础地址无效，已保留原文件：${urlError}`);
+    }
+  }
+}
+
 interface NormalizedSourceKeyChange {
   prefix: string;
   action: "replace" | "delete";
@@ -536,6 +575,10 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
         const snapshotWriteCount = calls.writeApiKeyForSource.length;
         const snapshotDeleteCount = calls.deleteApiKeyForSource.length;
         try {
+          if (writeSettings) {
+            const existing = await core.settingsPorts.readSettings();
+            if (existing !== null) validateExistingSettingsForFake(existing);
+          }
           for (const change of changes) {
             if (change.action === "replace") {
               await core.settingsPorts.writeApiKeyForSource!(change.prefix, change.key);

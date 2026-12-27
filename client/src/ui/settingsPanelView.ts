@@ -1,5 +1,6 @@
 import { isPlainHttp, parseConcurrency, validateSourceBaseUrlForPrefix } from "../core/settings";
 import {
+  DEFAULT_SOURCE_PREFIX,
   isModelSourceProtocol,
   normalizeSourceBaseUrl,
   ownRecordValue,
@@ -21,6 +22,8 @@ export function settingsFileProblem(kind: "ok" | "newer" | "corrupt" | "unreadab
 }
 
 export const concurrencyOnBlur = (draft: string, savedConcurrency: number): string => String(parseConcurrency(draft, savedConcurrency));
+export const sourceEnabledText = (enabled: boolean, pending = false): string =>
+  `${enabled ? "已启用" : "已停用"}${pending ? "（待保存）" : ""}`;
 export const connectionText = (result: { ok: true; count: number } | { ok: false; message: string }): string =>
   result.ok ? `连接成功，上游返回 ${result.count} 个模型` : result.message;
 export const discoveryText = (discovery: { source: "live" | "cached" | "none"; fetchedAt?: string }): string => {
@@ -131,7 +134,7 @@ function testHintOf(
 }
 
 function canDeleteSource(existing: ModelSource | undefined): boolean {
-  return existing ? existing.prefix !== "lzxsvn" : true;
+  return existing ? existing.prefix !== DEFAULT_SOURCE_PREFIX : true;
 }
 
 function draftProtocolError(protocol: unknown): string | null {
@@ -153,7 +156,7 @@ export function sourceDraftView(input: DraftCheckInput): SourceDraftView {
     protocolError,
     plainHttp: !urlError && isPlainHttp(draft.base_url),
     prefixLocked: existing !== undefined,
-    protocolLocked: existing?.prefix === "lzxsvn",
+    protocolLocked: existing?.prefix === DEFAULT_SOURCE_PREFIX,
     canDelete: canDeleteSource(existing),
     canTest,
     canClearKey: input.keyConfigured && !input.saving,

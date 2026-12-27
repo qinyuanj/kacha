@@ -18,17 +18,18 @@ import {
   type SourceModelsProjection,
   type SourceState,
 } from "../core/settings";
-import { ownRecordValue } from "../core/modelSources";
+import { DEFAULT_SOURCE_PREFIX, ownRecordValue } from "../core/modelSources";
 import { DataRootSection } from "./DataRootSection";
 import type { DataRootActions } from "./dataRootMove";
 import { DiagnosticsSection } from "./DiagnosticsSection";
 import { CloseIcon } from "./icons";
-import { filterSourcePresets, sourcePresetAdded, type SourcePreset } from "./modelSourcePresets";
+import { OPENAI_OFFICIAL_BASE_URL, filterSourcePresets, sourceDisplayName, sourcePresetAdded, type SourcePreset } from "./modelSourcePresets";
 import {
   SOURCE_PROTOCOL_OPTIONS,
   concurrencyOnBlur,
   connectionText,
   discoveryText,
+  sourceEnabledText,
   sourceDraftView,
   sourcesDraftValid,
   type SourceDraft,
@@ -264,9 +265,7 @@ function useSourceSaving(
 // ---- 纯展示组件：紧凑总览、单来源详情、静态预设与模型资格明细 ----
 
 function sourceTitle(draft: SourceDraft): string {
-  if (draft.originalPrefix === "lzxsvn") return "团队网关（内置）";
-  if (draft.originalPrefix) return `自带来源 · ${draft.originalPrefix}`;
-  return "新的自带来源";
+  return draft.originalPrefix === null ? "新的自带来源" : sourceDisplayName(sourceFromDraft(draft));
 }
 
 function keyStatusView(keyConfigured: boolean): { className: string; label: string } {
@@ -296,7 +295,7 @@ function SourcePresetPicker(input: { sources: readonly ModelSource[]; disabled: 
       <div className="muted small form-hint">预设只是本地静态元数据，选择只预填当前草稿，可继续修改；不会保存、联网或写入密钥。</div>
       <label className="form-row">
         <span className="form-row-label">搜索预设</span>
-        <input aria-label="搜索预设" value={query} disabled={disabled} placeholder="如 OpenAI、官方、兼容、自定义" onChange={(event) => setQuery(event.target.value)} spellCheck={false} />
+        <input aria-label="搜索预设" data-source-focus="preset-search" value={query} disabled={disabled} placeholder="如 OpenAI、官方、兼容、自定义" onChange={(event) => setQuery(event.target.value)} spellCheck={false} />
       </label>
       <div className="source-preset-list">
         {presets.map((preset) => {
@@ -338,7 +337,7 @@ function SourcePrefixField(input: { draft: SourceDraft; view: ReturnType<typeof 
 function SourceAddressFields(input: { draft: SourceDraft; builtin: boolean; view: ReturnType<typeof sourceDraftView>; disabled: boolean; onPatch(patch: Partial<SourceDraft>): void }) {
   const { draft, builtin, view, disabled, onPatch } = input;
   const label = builtin ? "网关基础地址" : "基础地址";
-  const placeholder = builtin ? DEFAULT_SETTINGS.base_url : "https://api.openai.com/v1";
+  const placeholder = builtin ? DEFAULT_SETTINGS.base_url : OPENAI_OFFICIAL_BASE_URL;
   return (
     <>
       <label className="form-row">
@@ -510,23 +509,23 @@ function SourceOverviewRow(input: {
   const savedEnabled = isSourceEnabled(saved.source);
   const pending = enabled !== savedEnabled;
   const prefix = saved.source.prefix;
-  const builtin = prefix === "lzxsvn";
+  const builtin = prefix === DEFAULT_SOURCE_PREFIX;
   // 当前可选数始终取自已保存状态；启停草稿只表示保存后将生效的意图，不能提前改变任务候选。
   const projection = projectSourceModels(table, saved);
   return (
     <div className="source-overview-row" data-source-prefix={prefix}>
       <div className="source-overview-main">
         <div className="source-overview-title">
-          <strong>{builtin ? "团队网关（内置）" : "自带来源"}</strong>
+          <strong>{sourceDisplayName(saved.source)}</strong>
           <span className="badge">{prefix}</span>
           {builtin && <span className="badge">内置</span>}
-          <span className={enabled ? "ok-text small" : "muted small"}>{enabled ? "已启用" : "已停用"}{pending ? "（待保存）" : ""}</span>
+          <span className={enabled ? "ok-text small" : "muted small"}>{sourceEnabledText(enabled, pending)}</span>
         </div>
         <div className="muted small source-overview-status">{overviewDiscoveryText(saved.discovery)}</div>
         <div className="small source-overview-count">{overviewCountText(projection)}</div>
       </div>
       <div className="source-overview-actions">
-        <button type="button" onClick={onEdit} disabled={saving}>编辑</button>
+        <button type="button" data-source-action="edit" onClick={onEdit} disabled={saving}>编辑</button>
         <button type="button" onClick={onToggle} disabled={saving || readOnly}>{enabled ? "停用" : "启用"}</button>
         {!builtin && <button type="button" onClick={onRemove} disabled={saving || readOnly}>删除来源</button>}
       </div>
@@ -597,9 +596,9 @@ function SourceDetailHeader(input: {
     <div className="settings-section-head source-detail-head">
       <span className="muted small">模型来源</span>
       <strong>{sourceTitle(draft)}</strong>
-      {builtin && <span className="badge">lzxsvn · 内置</span>}
-      <span className={enabled ? "ok-text small" : "muted small"}>{enabled ? "已启用" : "已停用"}{pending ? "（待保存）" : ""}</span>
-      <button type="button" onClick={onBack} disabled={saving}>返回列表</button>
+      {builtin && <span className="badge">{DEFAULT_SOURCE_PREFIX} · 内置</span>}
+      <span className={enabled ? "ok-text small" : "muted small"}>{sourceEnabledText(enabled, pending)}</span>
+      <button type="button" data-source-action="back" onClick={onBack} disabled={saving}>返回列表</button>
       {!builtin && <button type="button" onClick={onRemove} disabled={disabled || !canDelete}>删除来源</button>}
     </div>
   );
@@ -611,7 +610,7 @@ function SourceEnableToggle(input: { enabled: boolean; pending: boolean; disable
     <div className="form-row">
       <span className="form-row-label">来源状态</span>
       <div className="source-enable-row">
-        <span className={enabled ? "ok-text" : "muted"}>{enabled ? "已启用" : "已停用"}{pending ? "（待保存）" : ""}</span>
+        <span className={enabled ? "ok-text" : "muted"}>{sourceEnabledText(enabled, pending)}</span>
         <button type="button" onClick={onToggle} disabled={disabled}>{enabled ? "停用" : "启用"}</button>
       </div>
       <span className="muted small form-hint">停用只停止模型可选、自动选模与自动刷新；保留前缀、地址、协议、密钥、凭据修订和同址缓存，重新启用无需重输密钥。</span>
@@ -639,7 +638,7 @@ function SourceDetail(input: {
   const { draft, state, sources, table, keyConfigured, testing, saving, readOnly, testResult, otherNewPrefixes, onPatch, onTest, onClear, onRemove, onBack } = input;
   const disabled = saving || readOnly;
   const view = sourceDraftView({ draft, sources, keyConfigured, testing, saving: disabled, otherNewPrefixes });
-  const builtin = draft.originalPrefix === "lzxsvn";
+  const builtin = draft.originalPrefix === DEFAULT_SOURCE_PREFIX;
   const enabled = draftEnabledOf(draft);
   const pending = state ? enabled !== isSourceEnabled(state.source) : false;
   // 已保存资格与测试/草稿预览分开：前者与任务候选共用保存态，后者永不计入当前可选。
@@ -685,7 +684,7 @@ function ModelSourcesHeading(input: { readOnly: boolean; saving: boolean; onAdd(
     <div className="settings-section">
       <div className="settings-section-head">
         <strong>模型来源</strong>
-        {!readOnly && <button type="button" onClick={onAdd} disabled={saving}>＋ 添加模型来源</button>}
+        {!readOnly && <button type="button" data-source-action="add-source" onClick={onAdd} disabled={saving}>＋ 添加模型来源</button>}
       </div>
       <div className="muted small form-hint">紧凑总览按来源显示连接/缓存状态、匹配数和当前可选数；进入编辑后才展开字段。团队网关固定为内置 lzxsvn，自带来源公网地址必须 HTTPS。</div>
     </div>
@@ -728,22 +727,24 @@ function SettingsPanelFooter(input: { error: string | null; saving: boolean; all
   );
 }
 
-function restoreDraftsOnBack(drafts: readonly SourceDraft[], draft: SourceDraft, states: readonly SourceState[]): SourceDraft[] {
-  const saved = draft.originalPrefix ? findSourceState(states, draft.originalPrefix) : undefined;
-  if (!saved) return dropDraft(drafts, draft.key);
-  const fresh = DraftFromState(saved);
-  return drafts.map((item) => item.key === draft.key ? { ...fresh, key: draft.key } : item);
+function restoreDraftsOnBack(
+  drafts: readonly SourceDraft[],
+  draft: SourceDraft,
+  entry: SourceDraft,
+): SourceDraft[] {
+  if (draft.originalPrefix === null) return dropDraft(drafts, draft.key);
+  return drafts.map((item) => item.key === draft.key ? { ...entry, key: draft.key } : item);
 }
 
 function focusDetailTarget(dialog: HTMLElement | null, originalPrefix: string | null): void {
-  const selector = originalPrefix === null ? 'input[aria-label="搜索预设"]' : ".source-detail-head button";
+  const selector = originalPrefix === null ? '[data-source-focus="preset-search"]' : '[data-source-action="back"]';
   (dialog?.querySelector(selector) as HTMLElement | null)?.focus();
 }
 
 function focusOverviewTarget(dialog: HTMLElement | null, prefix: string | null): void {
   const row = prefix ? dialog?.querySelector(`.source-overview-row[data-source-prefix="${prefix}"]`) : null;
-  const fallback = [...(dialog?.querySelectorAll("button") ?? [])].find((button) => button.textContent?.includes("添加模型来源"));
-  ((row?.querySelector("button") ?? fallback) as HTMLElement | null | undefined)?.focus();
+  const target = row?.querySelector('[data-source-action="edit"]') ?? dialog?.querySelector('[data-source-action="add-source"]');
+  (target as HTMLElement | null | undefined)?.focus();
 }
 
 /** 总览与详情互斥：进入时把焦点交给搜索框（新增）或返回键（编辑）；返回后回到刚编辑的行或添加入口。 */
@@ -763,7 +764,6 @@ function useDetailFocus(dialogRef: React.RefObject<HTMLDivElement | null>, activ
 }
 
 function useSourcePanelActions(input: {
-  settings: ReturnType<typeof useSettings>;
   draftStore: DraftStore;
   testingStore: TestingStore;
   saveStore: SavingStore;
@@ -771,17 +771,27 @@ function useSourcePanelActions(input: {
   setActiveKey: Dispatch<SetStateAction<string | null>>;
   readOnly: boolean;
 }) {
-  const { settings, draftStore, testingStore, saveStore, activeDraft, setActiveKey, readOnly } = input;
+  const { draftStore, testingStore, saveStore, activeDraft, setActiveKey, readOnly } = input;
+  const detailEntryDraftRef = useRef<SourceDraft | null>(null);
   const patch = (key: string, p: Partial<SourceDraft>) => {
     testingStore.forget(key);
     draftStore.patch(key, p);
   };
   const add = () => {
-    if (!readOnly && !saveStore.saving) setActiveKey(draftStore.add());
+    if (!readOnly && !saveStore.saving) {
+      detailEntryDraftRef.current = null;
+      setActiveKey(draftStore.add());
+    }
+  };
+  const edit = (key: string) => {
+    const draft = draftStore.drafts.find((item) => item.key === key);
+    detailEntryDraftRef.current = draft ? { ...draft } : null;
+    setActiveKey(key);
   };
   const remove = (key: string) => {
     testingStore.forget(key);
     draftStore.remove(key);
+    if (activeDraft?.key === key) detailEntryDraftRef.current = null;
     setActiveKey((current) => current === key ? null : current);
   };
   const toggle = (key: string) => {
@@ -791,15 +801,17 @@ function useSourcePanelActions(input: {
   const backToList = () => {
     if (activeDraft) {
       testingStore.forget(activeDraft.key);
-      draftStore.setDrafts((all) => restoreDraftsOnBack(all, activeDraft, settings.sources));
+      const entry = detailEntryDraftRef.current ?? activeDraft;
+      draftStore.setDrafts((all) => restoreDraftsOnBack(all, activeDraft, entry));
     }
+    detailEntryDraftRef.current = null;
     setActiveKey(null);
   };
   const clear = async (prefix: string, key: string) => {
     await saveStore.clear(prefix);
     testingStore.forget(key);
   };
-  return { patch, add, remove, toggle, backToList, clear };
+  return { patch, add, edit, remove, toggle, backToList, clear };
 }
 
 export function SettingsPanel({ settings, onClose, dataRoot, table = BUILTIN_TABLE }: Props) {
@@ -822,7 +834,7 @@ export function SettingsPanel({ settings, onClose, dataRoot, table = BUILTIN_TAB
   const backdropClose = saveStore.saving ? undefined : onClose;
   const activeDraft = activeKey ? drafts.find((draft) => draft.key === activeKey) : undefined;
   useDetailFocus(modalProps.ref, activeKey, activeDraft);
-  const actions = useSourcePanelActions({ settings, draftStore, testingStore, saveStore, activeDraft, setActiveKey, readOnly });
+  const actions = useSourcePanelActions({ draftStore, testingStore, saveStore, activeDraft, setActiveKey, readOnly });
 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => closeOnBackdrop(e, backdropClose)}>
@@ -849,7 +861,7 @@ export function SettingsPanel({ settings, onClose, dataRoot, table = BUILTIN_TAB
         ) : (
           <>
             <ModelSourcesHeading readOnly={readOnly} saving={saveStore.saving} onAdd={actions.add} />
-            <SourceOverview drafts={drafts} states={settings.sources} table={table} readOnly={readOnly} saving={saveStore.saving} onEdit={setActiveKey} onToggle={actions.toggle} onRemove={actions.remove} />
+            <SourceOverview drafts={drafts} states={settings.sources} table={table} readOnly={readOnly} saving={saveStore.saving} onEdit={actions.edit} onToggle={actions.toggle} onRemove={actions.remove} />
           </>
         )}
         <GeneralSettingsSections dataRoot={dataRoot} concurrencyDraft={concurrencyDraft} savedConcurrency={settings.settings.concurrency} setConcurrencyDraft={setConcurrencyDraft} />

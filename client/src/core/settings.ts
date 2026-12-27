@@ -481,12 +481,14 @@ function draftLastModelForStates(
   canonicalLast: string | null,
   lastCap: ModelCapability | undefined,
   shelvedImages: readonly ModelCapability[],
-  enabledStates: readonly SourceState[],
+  states: readonly SourceState[],
 ): string | null {
   if (!canonicalLast || !lastCap || !shelvedImages.includes(lastCap)) return null;
-  // 最近选择仍须来自当前启用且具备本地实现/协议资格的来源；停用或未知来源不再沿用。
-  const lastState = enabledStates.find((state) => state.source.prefix === sourcePrefixOf(canonicalLast));
-  return lastState && draftEligibleForState(lastState, lastCap) ? canonicalLast : null;
+  const lastState = states.find((state) => state.source.prefix === sourcePrefixOf(canonicalLast));
+  // 删除来源的既有离线行为保持不变：来源已不在设置里时仍保留画板最近所选已上架模型。
+  // 现存来源则必须启用且具备本地实现/协议资格，停用或不兼容时不再沿用。
+  if (!lastState) return canonicalLast;
+  return isSourceEnabled(lastState.source) && draftEligibleForState(lastState, lastCap) ? canonicalLast : null;
 }
 
 function offlineFallbackTaskModel(
@@ -499,7 +501,7 @@ function offlineFallbackTaskModel(
   const shelvedImages = shelved(table).filter((m) => !isVideoModel(m));
   if (shelvedImages.length === 0) return null;
   const lastCap = canonicalLast ? findModel(table, canonicalLast) : undefined;
-  const lastDraft = draftLastModelForStates(canonicalLast, lastCap, shelvedImages, enabledStates);
+  const lastDraft = draftLastModelForStates(canonicalLast, lastCap, shelvedImages, states);
   if (lastDraft !== null) return lastDraft;
   const preferred = shelvedImages.find((m) => m.model_id === PREFERRED_TASK_MODEL) ?? shelvedImages[0];
   for (const state of enabledStates) {

@@ -14,6 +14,7 @@ import { ShellProvider } from "./shell";
 import { TaskRequestParams } from "./TaskSendDetails";
 import { SettingsPanel } from "./SettingsPanel";
 import { sourceDraftView, sourcesDraftValid, type SourceDraft } from "./settingsPanelView";
+import { SOURCE_PRESETS, sourcePresetAdded } from "./modelSourcePresets";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.mock("@xyflow/react", async () => {
@@ -175,9 +176,11 @@ describe("#344 紧凑总览、静态预设目录与单来源详情", () => {
     expect(container.querySelector('input[aria-label="基础地址"]')).toBeNull();
     expect(container.querySelector('input[aria-label="API 密钥"]')).toBeNull();
     const teamRow = container.querySelector('[data-source-prefix="lzxsvn"]') as HTMLElement;
+    expect(teamRow.textContent).toContain("团队网关（内置）");
     expect(teamRow.textContent).toContain("实时已连接");
     expect(teamRow.textContent).toContain("匹配 1 个 · 当前可选 1 个");
     const officialRow = container.querySelector('[data-source-prefix="openai"]') as HTMLElement;
+    expect(officialRow.textContent).toContain("OpenAI 官方");
     expect(officialRow.textContent).toContain("尚未获取模型列表");
     expect(officialRow.textContent).toContain("匹配 0 个 · 当前可选 0 个");
 
@@ -207,6 +210,8 @@ describe("#344 紧凑总览、静态预设目录与单来源详情", () => {
     expect(keyInput.value).toBe("");
     // 预填仍可修改，且改地址不会偷偷把用户选的兼容协议族改成别的协议。
     await setInputValue(prefixInput, "relay");
+    await setInputValue(addressInput, "https://api.openai.com/v1/");
+    expect(protocolSelect.value).toBe("openai-compatible");
     await setInputValue(addressInput, "https://relay.example/v1");
     expect(protocolSelect.value).toBe("openai-compatible");
     expect(detail.textContent).not.toContain("来源前缀已存在");
@@ -262,6 +267,19 @@ describe("#344 紧凑总览、静态预设目录与单来源详情", () => {
     expect(pendingRow.textContent).not.toContain("当前可选 0 个");
     expect(availableSourceModels(BUILTIN_TABLE, settings.sources).map((item) => item.id)).toEqual(["lzxsvn/qwen-image-3.0-pro"]);
     expect(save).not.toHaveBeenCalled();
+
+    // 总览的待保存启停不能被“进入详情直接返回”静默重置；详情内新改动才随返回撤销。
+    await act(async () => buttonIn(pendingRow, "编辑").click());
+    const pendingDetail = container.querySelector('.source-detail[data-source-prefix="lzxsvn"]') as HTMLElement;
+    expect(pendingDetail.querySelector(".source-detail-head")?.textContent).toContain("已停用（待保存）");
+    await act(async () => buttonIn(pendingDetail, "启用").click());
+    expect(pendingDetail.querySelector(".source-detail-head")?.textContent).toContain("已启用");
+    expect(pendingDetail.querySelector(".source-detail-head")?.textContent).not.toContain("待保存");
+    await act(async () => buttonIn(pendingDetail, "返回列表").click());
+    const restoredRow = container.querySelector('.source-overview-row[data-source-prefix="lzxsvn"]') as HTMLElement;
+    expect(restoredRow.textContent).toContain("已停用（待保存）");
+    expect(restoredRow.textContent).toContain("匹配 1 个 · 当前可选 1 个");
+    expect(save).not.toHaveBeenCalled();
   });
 
   it("单来源详情按统一投影展示停用与缺钥的不可选状态；编辑已有来源后返回列表丢弃未保存修改并归还焦点", async () => {
@@ -281,6 +299,7 @@ describe("#344 紧凑总览、静态预设目录与单来源详情", () => {
     await show(createElement(SettingsPanel, { settings: settings as never, onClose: vi.fn() }));
 
     const offRow = container.querySelector('.source-overview-row[data-source-prefix="off"]') as HTMLElement;
+    expect(offRow.textContent).toContain("自带来源 · off");
     await act(async () => buttonIn(offRow, "编辑").click());
     const offDetail = container.querySelector('.source-detail[data-source-prefix="off"]') as HTMLElement;
     expect(offDetail.textContent).toContain("上游返回 2 个 · 命中能力表 1 个 · 当前可选 0 个");
@@ -326,10 +345,19 @@ describe("#344 紧凑总览、静态预设目录与单来源详情", () => {
       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(protocol, "openai-standard");
       protocol.dispatchEvent(new Event("change", { bubbles: true }));
     });
+    expect(protocol.value).toBe("openai-standard");
     // 草稿切到严格协议后 Qwen 在该协议下不匹配，但保存态仍是兼容协议：当前可选和任务候选都不能提前变化。
     expect(detail.textContent).toContain("上游返回 1 个 · 命中能力表 1 个 · 当前可选 1 个");
     expect(detail.querySelector(".source-model-list")?.textContent).toContain("可选");
     expect(availableSourceModels(BUILTIN_TABLE, settings.sources).map((item) => item.id)).toEqual(["openai/qwen-image-3.0-pro"]);
     expect(settings.save).not.toHaveBeenCalled();
+  });
+});
+
+describe("#344 静态来源预设判定", () => {
+  it("只有前缀、地址和协议族均匹配预设才标为已添加；前缀占用不算已添加", () => {
+    const official = SOURCE_PRESETS.find((preset) => preset.id === "openai")!;
+    expect(sourcePresetAdded(official, [{ ...OPENAI, prefix: "openai", base_url: "https://relay.example/v1", protocol: "openai-compatible" }])).toBe(false);
+    expect(sourcePresetAdded(official, [{ ...OPENAI, prefix: "openai", base_url: official.baseUrl, protocol: "openai-standard" }])).toBe(true);
   });
 });

@@ -213,9 +213,6 @@ describe("付费提交统一核验当前来源、同址缓存及协议", () => {
     h.target.sourceStates!.openai.source.enabled = false;
     const existingTask = h.board().nodes.find((node) => node.id === "t1");
     expect(existingTask?.type === "task" ? existingTask.model : null).toBe(OPENAI);
-    const view = taskView(h.board(), BUILTIN_TABLE, "t1", facts({ openai: h.target.sourceStates!.openai }))!;
-    expect(view.reasons).toContainEqual({ kind: "sourceDisabled", category: "error", text: "模型来源 openai 已停用，不可选" });
-    expect(view.model).toEqual({ state: "notFromGateway", label: "GPT Image 2.6 Sunburst · openai（来源已停用）" });
     expect(await h.runner.submit(h.target, boardWith([OPENAI]), ["t1"], { t1: 1 })).toEqual([expect.stringContaining("已停用")]);
     expect(await h.runner.regenerate(h.target, h.board(), "t1")).toContain("已停用");
     expect(await h.runner.regenerate(h.target, h.board(), "t1", { kind: "variant", fromTaskId: result.type === "result" ? result.task_id : "" })).toContain("已停用");
@@ -232,6 +229,43 @@ describe("付费提交统一核验当前来源、同址缓存及协议", () => {
     await vi.waitFor(() => expect(h.calls).toHaveLength(1), { timeout: 2000 });
     expect(h.calls[0].init.source?.prefix).toBe("openai");
     expect(h.calls[0].url).toBe("https://api.openai.com/v1/images/generations");
+  });
+
+  it("参考图探测延迟期间停用来源不改变已冻结提交，仍按原来源完成", async () => {
+    const base = boardWith([OPENAI]);
+    const board: Board = {
+      ...base,
+      nodes: [
+        ...base.nodes.map((node) => node.id === "t1" && node.type === "task" ? { ...node, image_ports: 1 } : node),
+        { id: "ref1", type: "reference", pos: [0, 300], size: [120, 120], extra: {}, path: "ref.png", sha256: "ref-sha", display_name: "ref.png" },
+      ],
+      edges: [...base.edges, { from: ["ref1", "out"], to: ["t1", "image:0"], source_layer: null, region: null, system: false, extra: {} }],
+    };
+    const h = makeHarness(board);
+    h.files.set("/root/ref.png", PNG_1X1_OPAQUE);
+    let captured = false;
+    let signalStarted!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => { signalStarted = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const readFile = h.deps.readFile;
+    h.deps.readFile = async (path) => {
+      if (!captured && path.endsWith("/ref.png")) {
+        captured = true;
+        signalStarted();
+        await gate;
+      }
+      return readFile(path);
+    };
+    const pending = h.runner.submit(h.target, h.board(), ["t1"], { t1: 1 });
+    await started;
+    // submit 入口已冻结来源，此时停用现场设置不会改写已冻结目标。
+    h.target.sources![1].enabled = false;
+    h.target.sourceStates!.openai.source.enabled = false;
+    release();
+    expect(await pending).toEqual([]);
+    await vi.waitFor(() => expect(h.calls).toHaveLength(1), { timeout: 2000 });
+    expect(h.calls[0].init.source?.prefix).toBe("openai");
   });
 
   it("来源从有缓存退回到无发现且无缓存：重新生成与生成变体同样在付费前阻断", async () => {

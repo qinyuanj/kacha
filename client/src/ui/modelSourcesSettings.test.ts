@@ -400,36 +400,42 @@ describe("多来源设置与模型缓存", () => {
   });
 });
 
-describe("fakePort 的启用态校验与 Go 原子设置同形", () => {
-  it("只认精确小写 enabled 且必须是布尔；非法输入在任何设置或密钥提交前拒绝", async () => {
-    const port = createFakePort({ configuredSources: ["lzxsvn"] });
+describe("fakePort 的现有设置事务校验与 Go 同形", () => {
+  it("现有 settings.json 的 enabled 非法时拒绝覆盖并保留原文件与密钥", async () => {
+    const port = createFakePort({ configuredSources: ["lzxsvn", "openai"] });
+    const existing = '{"format_version":1,"base_url":"http://lzxsvn:3001","model_sources":[{"prefix":"lzxsvn","base_url":"http://lzxsvn:3001","protocol":"openai-compatible"},{"prefix":"openai","base_url":"https://api.openai.com/v1","protocol":"openai-standard","enabled":null}]}';
+    let current = existing;
     const writes: string[] = [];
-    port.core.settingsPorts.writeSettings = async (text) => { writes.push(text); };
-    const legacy = '{"format_version":1,"base_url":"http://lzxsvn:3001","model_sources":[{"prefix":"lzxsvn","base_url":"http://lzxsvn:3001","protocol":"openai-compatible","ENABLED":"legacy","Enabled":false}]}';
-    const committed = await port.core.settingsPorts.applySourceSettings!({
-      writeSettings: true,
-      settingsText: legacy,
-      changes: [{ prefix: "openai", action: "replace", key: "sk-openai-1" }],
-      prefixes: ["lzxsvn", "openai"],
+    port.core.settingsPorts.readSettings = async () => current;
+    port.core.settingsPorts.writeSettings = async (text) => { current = text; writes.push(text); };
+    const next = serializeSettings({
+      ...DEFAULT_SETTINGS,
+      model_sources: [...DEFAULT_SETTINGS.model_sources, { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-standard", enabled: true }],
     });
-    expect(committed).toMatchObject({ settingsWritten: true, configured: { lzxsvn: true, openai: true } });
-    expect(writes).toEqual([legacy]);
-    const keyWrites = port.calls.writeApiKeyForSource.length;
-
-    for (const raw of ["null", '"false"', "0", "{}", "[]"]) {
-      const invalid = `{"format_version":1,"base_url":"http://lzxsvn:3001","model_sources":[{"prefix":"lzxsvn","base_url":"http://lzxsvn:3001","protocol":"openai-compatible","enabled":${raw}}]}`;
-      await expect(port.core.settingsPorts.applySourceSettings!({
-        writeSettings: true,
-        settingsText: invalid,
-        changes: [
-          { prefix: "lzxsvn", action: "replace", key: "sk-team-should-not-commit" },
-          { prefix: "openai", action: "delete" },
-        ],
-        prefixes: ["lzxsvn", "openai"],
-      })).rejects.toMatchObject({ kind: "failed", message: "设置内容无法解析" });
-    }
-    expect(writes).toEqual([legacy]);
-    expect(port.calls.writeApiKeyForSource).toHaveLength(keyWrites);
+    await expect(port.core.settingsPorts.applySourceSettings!({
+      writeSettings: true,
+      settingsText: next,
+      changes: [
+        { prefix: "lzxsvn", action: "replace", key: "sk-team-should-not-commit" },
+        { prefix: "openai", action: "replace", key: "sk-openai-should-not-commit" },
+      ],
+      prefixes: ["lzxsvn", "openai"],
+    })).rejects.toMatchObject({ kind: "failed", message: expect.stringContaining("现有设置文件无效，已保留原文件") });
+    expect(current).toBe(existing);
+    expect(writes).toEqual([]);
+    expect(port.calls.writeApiKeyForSource).toEqual([]);
+    expect(port.calls.deleteApiKeyForSource).toEqual([]);
+    expect(await port.core.settingsPorts.hasApiKey!("lzxsvn")).toBe(true);
     expect(await port.core.settingsPorts.hasApiKey!("openai")).toBe(true);
+
+    // 合法的现有设置（含 enabled:false）才允许替换，证明上面的拒绝来自现有文件校验本身。
+    current = serializeSettings({ ...DEFAULT_SETTINGS, model_sources: [...DEFAULT_SETTINGS.model_sources, { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-standard", enabled: false }] });
+    await expect(port.core.settingsPorts.applySourceSettings!({
+      writeSettings: true,
+      settingsText: next,
+      changes: [{ prefix: "openai", action: "replace", key: "sk-openai-new" }],
+      prefixes: ["lzxsvn", "openai"],
+    })).resolves.toMatchObject({ settingsWritten: true, configured: { lzxsvn: true, openai: true } });
+    expect(writes).toEqual([next]);
   });
 });

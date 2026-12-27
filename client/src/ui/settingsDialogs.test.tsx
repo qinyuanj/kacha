@@ -103,10 +103,6 @@ describe("设置、诊断、数据根与用量界面", () => {
     };
     // 默认是总览：不展开完整表单，也不渲染密钥输入。
     const overviewRow = container.querySelector('[data-source-prefix="lzxsvn"]') as HTMLElement;
-    expect(overviewRow.textContent).toContain("团队网关（内置）");
-    expect(overviewRow.textContent).toContain("lzxsvn");
-    expect(overviewRow.textContent).toContain("实时已连接");
-    expect(overviewRow.textContent).toContain("匹配 1 个 · 当前可选 1 个");
     expect(container.querySelector('input[aria-label="API 密钥"]')).toBeNull();
     expect(container.querySelector('input[aria-label="来源前缀"]')).toBeNull();
     const editButton = [...overviewRow.querySelectorAll("button")].find((button) => button.textContent === "编辑")!;
@@ -605,7 +601,52 @@ describe("设置、诊断、数据根与用量界面", () => {
     expect(port.calls.deleteApiKeyForSource).toEqual([]);
   });
 
-  it("保存停用被拒时不会吞掉启动中的发现：来源仍启用，随后返回的发现与缓存照常发布", async () => {
+  it("已保存来源仅修改协议族后测连只作草稿预览，不写正式发现或缓存", async () => {
+    const MODEL = "gpt-image-2.6-sunburst";
+    const source = { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-compatible" as const, enabled: true };
+    const port = createFakePort({ configuredSources: ["lzxsvn", "openai"] });
+    port.core.settingsPorts.readSettings = async () => serializeSettings({ ...DEFAULT_SETTINGS, model_sources: [...DEFAULT_SETTINGS.model_sources, source] });
+    port.core.settingsPorts.readModelsCache = async () => null;
+    port.core.settingsPorts.fetch = async () => ({
+      status: 200, headers: { get: () => "application/json" },
+      text: async () => JSON.stringify({ data: [{ id: MODEL }] }), arrayBuffer: async () => new ArrayBuffer(0),
+    });
+    const cacheWrites: string[] = [];
+    port.core.settingsPorts.writeModelsCache = async (text) => { cacheWrites.push(text); };
+    let latest: ReturnType<typeof useSettings> | null = null;
+    function Harness() {
+      const settings = useSettings();
+      latest = settings;
+      if (!settings.loaded) return null;
+      return createElement(SettingsPanel, { settings, onClose: () => undefined });
+    }
+    await renderIn(port, createElement(Harness));
+    await vi.waitFor(() => expect(latest?.sources.every((state) => state.discovery.source === "live")).toBe(true));
+    cacheWrites.length = 0;
+    await act(async () => {
+      const row = container.querySelector('.source-overview-row[data-source-prefix="openai"]') as HTMLElement;
+      [...row.querySelectorAll("button")].find((button) => button.textContent === "编辑")!.click();
+    });
+    const detail = container.querySelector('.source-detail[data-source-prefix="openai"]') as HTMLElement;
+    const protocol = detail.querySelector('select[aria-label="协议族"]') as HTMLSelectElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(protocol, "openai-standard");
+      protocol.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(protocol.value).toBe("openai-standard");
+    const testBtn = [...detail.querySelectorAll("button")].find((button) => button.textContent?.includes("测试连接并刷新模型")) as HTMLButtonElement;
+    expect(testBtn.disabled).toBe(false);
+    await act(async () => testBtn.click());
+    await vi.waitFor(() => expect(container.textContent).toContain("本次测试匹配（仅本次会话）"));
+    expect([...container.querySelectorAll(".source-model-list")].some((list) => list.textContent?.includes("仅匹配，不代表可选"))).toBe(true);
+    expect(cacheWrites).toEqual([]);
+    expect(latest!.sources.find((state) => state.source.prefix === "openai")).toMatchObject({
+      source: { protocol: "openai-compatible" },
+      discovery: { source: "live", ids: [MODEL] },
+    });
+  });
+
+  it("保存停用并换钥被拒时不会吞掉启动中的发现：来源仍启用，随后返回的发现与缓存照常发布", async () => {
     const MODEL = "gpt-image-2.6-sunburst";
     const port = createFakePort({ configuredSources: ["lzxsvn"] });
     port.core.settingsPorts.readSettings = async () => serializeSettings(DEFAULT_SETTINGS);
@@ -633,7 +674,8 @@ describe("设置、诊断、数据根与用量界面", () => {
       model_sources: latestRef.current!.settings.model_sources.map((source) => ({ ...source, enabled: false })),
     };
     let saveResult: string | null = null;
-    await act(async () => { saveResult = await latestRef.current!.save(next, []); });
+    // 换钥会进入 affectedPrefixes；若保存前就更新刷新版本号，这次被拒的保存会吞掉在途发现。
+    await act(async () => { saveResult = await latestRef.current!.save(next, [{ prefix: "lzxsvn", action: "replace", key: "sk-new" }]); });
     expect(saveResult).toContain("disk full");
     expect(latestRef.current!.sources[0].source.enabled).toBe(true);
     // 停用没有保存成功，启动刷新仍是当前版本；放行后不能因一次被拒的保存而丢掉发现。

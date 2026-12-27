@@ -7,7 +7,7 @@ import { COLUMN_GAP, placeNear, PROMPT_NODE_SIZE, ROW_GAP, TASK_NODE_SIZE } from
 import { availableSourceModels, defaultEditModel, defaultSourceTaskModel, type Discovery, type SourceState } from "./settings";
 import { effectiveRegionRender, regionEditModel } from "./region";
 import { defaultSizeSpec, type SizeSpec } from "./size";
-import { canonicalSourceModel, isSourceEnabled, ownRecordValue, sourcePrefixOf } from "./modelSources";
+import { canonicalSourceModel, isSourceEnabled, ownRecordValue, sourceDisabledReason, sourcePrefixOf } from "./modelSources";
 
 export type Outcome = { ok: true; board: Board } | Extract<Verdict, { ok: false }>;
 
@@ -104,16 +104,28 @@ function inheritedSourceEditChoice(
   } catch {
     return null;
   }
-  const prefix = sourcePrefixOf(canonical);
-  const inheritedState = sourceStateOf(sources, prefix);
-  // 已知来源已停用时，即使原模型已退役/不在能力表内也不能沿用它的草稿；新任务只按当前可用来源重新选模。
-  if (inheritedState && !isSourceEnabled(inheritedState.source)) return null;
+  // 已知来源的停用由 resolveSourceEditConfig 优先拒绝，不在这里回落其他来源。
   if (isRetiredModel(inherited.model)) return retiredSourceEditChoice(inherited.model, requireRegion);
   const inheritedModel = findModel(table, inherited.model);
   if (!canInheritAvailableEdit(inheritedModel, requireRegion)) return null;
   // 继承被点击任务自己的来源：该来源当前不可用时明确失败，不把编辑任务改投到别的来源。
   const available = availableSourceModels(table, sources).find((item) => item.id === canonical);
   return sourceEditChoiceFromAvailable(available);
+}
+
+/** 继续编辑必须守住原来源；已知来源已停用时返回其前缀，由调用方明确拒绝，绝不自动改投。 */
+function disabledInheritedSourcePrefix(
+  inherited: { model: string; size_spec: SizeSpec } | null,
+  sources: readonly SourceState[] | Readonly<Record<string, SourceState>>,
+): string | null {
+  if (inherited === null) return null;
+  try {
+    const prefix = sourcePrefixOf(canonicalSourceModel(inherited.model));
+    const inheritedState = sourceStateOf(sources, prefix);
+    return inheritedState && !isSourceEnabled(inheritedState.source) ? prefix : null;
+  } catch {
+    return null;
+  }
 }
 
 /** 多来源模型选择：只在当前已配置、已发现且协议兼容的来源模型里选，候选 ID 始终保留完整来源前缀。 */
@@ -206,6 +218,8 @@ function resolveSourceEditConfig(
   requireRegion: boolean,
 ): ResolvedEditConfig | Extract<Verdict, { ok: false }> {
   const inherited = inheritedEditSpec(trigger, producer);
+  const disabledPrefix = disabledInheritedSourcePrefix(inherited, sources);
+  if (disabledPrefix !== null) return { ok: false, reason: sourceDisabledReason(disabledPrefix) };
   const inheritedChoice = inheritedSourceEditChoice(table, inherited, sources, requireRegion);
   const choice = inheritedChoice ?? availableSourceEditChoice(table, sources, board.last_model, requireRegion);
   const rejection = editConfigRejection(choice.model, choice.retired, requireRegion, sourceCount);

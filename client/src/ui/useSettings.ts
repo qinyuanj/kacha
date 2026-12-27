@@ -69,7 +69,9 @@ function enqueueCacheWrite(runtime: SettingsRuntime, ports: SettingsPorts): Prom
 }
 
 function sameSourceState(state: SourceState, source: ModelSource): boolean {
-  return state.source.prefix === source.prefix && normalizeSourceBaseUrl(state.source.base_url) === normalizeSourceBaseUrl(source.base_url);
+  return state.source.prefix === source.prefix
+    && normalizeSourceBaseUrl(state.source.base_url) === normalizeSourceBaseUrl(source.base_url)
+    && state.source.protocol === source.protocol;
 }
 
 function mergeRefreshedState(prev: SettingsState, source: ModelSource, discovery: SettingsState["sources"][number]["discovery"], cache: ModelsCacheBook): SettingsState {
@@ -254,10 +256,13 @@ export function useSettings() {
     [refreshOne, settingsPorts],
   );
 
+  /** 同步读取最新已发布状态；异步提交/探测回来时据此取设置，不等待下一次 React 渲染。 */
+  const currentState = useCallback(() => stateRef.current, []);
+
   /**
    * 单源测试连接/刷新：
-   * - 传入草稿密钥、或测试未保存的新来源/已改地址草稿时，只做纯探测并把结果留给面板，绝不写正式缓存或修改当前发现态；
-   * - 测试已保存来源（无草稿密钥且地址未变）时，按正式凭据刷新其发现态与缓存。
+   * - 传入草稿密钥、或测试未保存的新来源/已改地址/已改协议草稿时，只做纯探测并把结果留给面板，绝不写正式缓存或修改当前发现态；
+   * - 测试已保存来源（无草稿密钥且地址、协议均未变）时，按正式凭据刷新其发现态与缓存。
    */
   const testSource = useCallback(async (source: ModelSource, draftApiKey?: string): Promise<ConnectionResult> => {
     const normalized: ModelSource = { ...source, base_url: normalizeSourceBaseUrl(source.base_url) };
@@ -285,5 +290,5 @@ export function useSettings() {
     setState(next);
   }, [settingsPorts]);
 
-  return { ...state, anyApiKeyConfigured: anyKeyConfigured(state.sources), save, testSource, clearApiKey, setTheme };
+  return { ...state, anyApiKeyConfigured: anyKeyConfigured(state.sources), currentState, save, testSource, clearApiKey, setTheme };
 }
