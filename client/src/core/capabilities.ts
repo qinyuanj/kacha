@@ -216,6 +216,11 @@ export function maxReferencesOf(model: ModelCapability, workflow: WorkflowName, 
   return declared.max_references;
 }
 
+/** 模型说明与选择浮层共用的参考图上限：视频取视频能力上限，图片取图片编辑工作流上限。 */
+export function modelReferenceLimit(model: ModelCapability): number {
+  return isVideoModel(model) ? model.video.max_references : model.workflows.image_edit.max_references;
+}
+
 
 /** 该工作流下拆分图层的张数约束；未声明返回 null（请求里不发 max_images）。 */
 export function layerMaxImagesRuleOf(model: ModelCapability, workflow: WorkflowName): LayerMaxImagesRule | null {

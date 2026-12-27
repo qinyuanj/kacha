@@ -17,7 +17,7 @@ import { createFakePort } from "../shell/testing/fakePort";
 import { canvasBoardActions } from "./canvasBoardActions";
 import { canvasNodes } from "./canvasNodes";
 import { BoardContext } from "./context";
-import { ModelInfo, ModelOptions, TaskNodeView, type TaskFlowNode } from "./nodes";
+import { ModelInfo, TaskNodeView, type TaskFlowNode } from "./nodes";
 import { RunConfirmDialog } from "./RunConfirmDialog";
 import { ShellProvider } from "./shell";
 
@@ -71,19 +71,6 @@ function makeVideoBoardState() {
 }
 
 describe("分区模型选择器与视频任务节点控件（#281 AC2 / AC4 / AC5）", () => {
-  it("ModelOptions 先按图片 / 视频分区：图片按旗舰 / 经济分组，视频直接渲染单一「视频」分组", async () => {
-    const table = tableWithTestVideoModels();
-    const discovery = {
-      source: "live" as const,
-      ids: [PREFERRED_TASK_MODEL, "qwen-image-3.0-pro", TEST_VIDEO_MODEL_ID, TEST_VIDEO_ECONOMY_ID],
-      fetchedAt: "2026-01-01T00:00:00Z",
-    };
-    const available = availableModels(table, discovery);
-    await show(createElement("select", { "aria-label": "模型" }, createElement(ModelOptions, { table, available })));
-    const groups = [...container.querySelectorAll("optgroup")].map((g) => g.getAttribute("label"));
-    expect(groups).toEqual(["图片 · 旗舰", "图片 · 经济", "视频"]);
-  });
-
   it("ModelInfo 正确展示视频模型媒体类型、分辨率档与时长范围，且不显示旗舰 / 经济档位标签", async () => {
     const table = tableWithTestVideoModels();
     const actions = { table } as never;
@@ -364,7 +351,6 @@ describe("视频输入模式端口、切换冲突确认与二次确认弹窗（#
     const multiRefBtn = [...container.querySelectorAll('div[aria-label="视频输入模式"] button')].find(
       (b) => b.textContent === "多参考",
     ) as HTMLButtonElement;
-    const modelSelect = container.querySelector('select[aria-label="模型"]') as HTMLSelectElement;
 
     // 切模式取消：不触发 apply
     ask.mockResolvedValueOnce(false);
@@ -389,22 +375,23 @@ describe("视频输入模式端口、切换冲突确认与二次确认弹窗（#
       disconnectConflicts: true,
     });
 
-    // 切回不兼容图片模型：先取消再确认
+    // 切回不兼容图片模型：自定义选择浮层的鼠标选择也走 switchModel；先取消再确认。
+    const chooseModel = async (modelId: string) => {
+      const trigger = container.querySelector('button[aria-label="模型"]') as HTMLButtonElement;
+      await act(async () => trigger.click());
+      const pick = container.querySelector(`[role="option"][data-model-id="${modelId}"]`) as HTMLElement;
+      await act(async () => {
+        pick.click();
+        await Promise.resolve();
+      });
+    };
     applySpy.mockClear();
     ask.mockResolvedValueOnce(false);
-    await act(async () => {
-      modelSelect.value = PREFERRED_TASK_MODEL;
-      modelSelect.dispatchEvent(new Event("change", { bubbles: true }));
-      await Promise.resolve();
-    });
+    await chooseModel(PREFERRED_TASK_MODEL);
     expect(applySpy).not.toHaveBeenCalled();
 
     ask.mockResolvedValueOnce(true);
-    await act(async () => {
-      modelSelect.value = PREFERRED_TASK_MODEL;
-      modelSelect.dispatchEvent(new Event("change", { bubbles: true }));
-      await Promise.resolve();
-    });
+    await chooseModel(PREFERRED_TASK_MODEL);
     expect(applySpy).toHaveBeenCalledWith({
       kind: "setModel",
       taskId,
@@ -463,7 +450,7 @@ describe("视频输入模式端口、切换冲突确认与二次确认弹窗（#
     expect(sendText?.textContent).toBe("夕阳海浪");
   });
 
-  it("HappyWan 极速变体不与标准版在下拉并列，改为节点内「标准 / 极速」分段切换，未发现 Prime 时置灰提示", async () => {
+  it("HappyWan 极速变体不与标准版在候选列表并列，改为节点内「标准 / 极速」分段切换，未发现 Prime 时置灰提示", async () => {
     const bothDiscovery = {
       source: "live" as const,
       ids: [PREFERRED_TASK_MODEL, "happywan", "happywan-prime"],
@@ -474,34 +461,7 @@ describe("视频输入模式端口、切换冲突确认与二次确认弹窗（#
       ids: [PREFERRED_TASK_MODEL, "happywan"],
       fetchedAt: "2026-12-12T00:00:00Z",
     };
-    const primeOnlyDiscovery = {
-      source: "live" as const,
-      ids: [PREFERRED_TASK_MODEL, "happywan-prime"],
-      fetchedAt: "2026-12-12T00:00:00Z",
-    };
-
-    // 1. 网关同时提供标准与 Prime：下拉只列一个 HappyWan，不出现并列 Prime
-    await show(
-      createElement(
-        "select",
-        { "aria-label": "模型" },
-        createElement(ModelOptions, { table: BUILTIN_TABLE, available: availableModels(BUILTIN_TABLE, bothDiscovery) }),
-      ),
-    );
-    expect(container.querySelector('option[value="happywan"]')).not.toBeNull();
-    expect(container.querySelector('option[value="happywan-prime"]')).toBeNull();
-
-    // 2. 网关仅提供 Prime 时兜底露出，避免不可选
-    await show(
-      createElement(
-        "select",
-        { "aria-label": "模型" },
-        createElement(ModelOptions, { table: BUILTIN_TABLE, available: availableModels(BUILTIN_TABLE, primeOnlyDiscovery) }),
-      ),
-    );
-    expect(container.querySelector('option[value="happywan-prime"]')).not.toBeNull();
-
-    // 3. 节点内「标准 / 极速」切换与未开放 Prime 时置灰
+    // 节点内「标准 / 极速」切换与未开放 Prime 时置灰
     const renderHappywanTask = async (modelId: "happywan" | "happywan-prime", discovery: typeof bothDiscovery) => {
       let seq = 0;
       const env = { table: BUILTIN_TABLE, discovery, locked: new Set<string>(), imageSize: () => undefined, newId: () => `hw${++seq}` };
@@ -571,10 +531,21 @@ describe("视频输入模式端口、切换冲突确认与二次确认弹窗（#
     });
     expect(std.switchModel).toHaveBeenCalledWith(std.tId, "happywan-prime");
 
-    // 切到 Prime 后，下拉仍展示 HappyWan，极速高亮，点击标准切回 happywan
+    // 切到 Prime 后：触发器显示当前名称与来源，选择浮层只列同来源标准版（不并列 Prime），极速高亮。
     const fast = await renderHappywanTask("happywan-prime", bothDiscovery);
-    const select = container.querySelector('select[aria-label="模型"]') as HTMLSelectElement;
-    expect(select.value).toBe("happywan");
+    const fastTrigger = container.querySelector('button[aria-label="模型"]') as HTMLButtonElement;
+    expect(fastTrigger.textContent).toContain("HappyWan Prime");
+    expect(fastTrigger.textContent).toContain("lzxsvn");
+    await act(async () => fastTrigger.click());
+    expect([...container.querySelectorAll<HTMLElement>('[role="option"]')].map((node) => node.dataset.modelId)).toEqual(
+      expect.arrayContaining(["happywan", PREFERRED_TASK_MODEL]),
+    );
+    expect(container.querySelector('[role="option"][data-model-id="happywan-prime"]')).toBeNull();
+    // 选择已折叠的「HappyWan」当前项只收起浮层，不把节点从 Prime 偷偷降回标准版。
+    await act(async () => (container.querySelector('[role="option"][data-model-id="happywan"]') as HTMLElement).click());
+    expect(fast.switchModel).not.toHaveBeenCalled();
+    expect(fastTrigger.textContent).toContain("HappyWan Prime");
+    expect(container.querySelector('.model-picker-popover')).toBeNull();
     const [stdBtn2, fastBtn2] = [...container.querySelectorAll('[role="group"][aria-label="生成速度"] button')] as HTMLButtonElement[];
     expect(fastBtn2.getAttribute("aria-pressed")).toBe("true");
     await act(async () => {

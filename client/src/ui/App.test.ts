@@ -147,6 +147,65 @@ describe("App 工作台集成", () => {
     }
   });
 
+  it("模型收藏只写入本机 ui-state 并在重启后恢复，同时保留未知偏好字段", async () => {
+    const bPath = "/~/画板/收藏持久化.ugcboard.json";
+    const gpt = "openai/gpt-image-2.6-sunburst";
+    const qwen = "lzxsvn/qwen-image-3.0-pro";
+    const initial = JSON.stringify({
+      open_boards: [bPath],
+      active_board: bPath,
+      last_seen_version: "1.9.13",
+      favorite_models: [qwen, gpt],
+      future_toggle: true,
+      nested_pref: { density: "compact", columns: [1, 2] },
+    });
+    const port = createFakePort({
+      boards: [{ path: bPath, main: serializeBoard(newBoard("收藏持久化")), version: "v1" }],
+    });
+    port.meta.readUiState = async () => initial;
+    port.board.list = async () => listing([{ name: "收藏持久化.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
+
+    await renderApp(port);
+    expect(canvas.props?.favoriteModels).toEqual([qwen, gpt]);
+    const toggle = canvas.props?.onToggleFavoriteModel as (id: string) => void;
+    expect(typeof toggle).toBe("function");
+    await act(async () => {
+      toggle(gpt);
+      await Promise.resolve();
+    });
+    const persisted = port.calls.uiStateWrites.at(-1);
+    expect(persisted).toBeTruthy();
+    expect(JSON.parse(persisted!)).toMatchObject({
+      open_boards: [bPath],
+      active_board: bPath,
+      last_seen_version: "1.9.13",
+      favorite_models: [qwen],
+      future_toggle: true,
+      nested_pref: { density: "compact", columns: [1, 2] },
+    });
+
+    // 模拟退出后重启：新实例只从本机 ui-state 恢复收藏，再收藏另一个完整来源标识。
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    const relaunched = createFakePort({
+      boards: [{ path: bPath, main: serializeBoard(newBoard("收藏持久化")), version: "v1" }],
+    });
+    relaunched.meta.readUiState = async () => persisted!;
+    relaunched.board.list = async () => listing([{ name: "收藏持久化.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
+    await renderApp(relaunched);
+    expect(canvas.props?.favoriteModels).toEqual([qwen]);
+    const toggleAgain = canvas.props?.onToggleFavoriteModel as (id: string) => void;
+    await act(async () => {
+      toggleAgain(gpt);
+      await Promise.resolve();
+    });
+    expect(JSON.parse(relaunched.calls.uiStateWrites.at(-1)!)).toMatchObject({
+      favorite_models: [qwen, gpt],
+      future_toggle: true,
+      nested_pref: { density: "compact", columns: [1, 2] },
+    });
+  });
+
   it("冷启动自动续查未完成异步视频任务（不重复 POST）并打通工作台视频结果生成变体入口", async () => {
     const userRoot = "/~";
     const bPath = "/~/画板/视频续查.ugcboard.json";

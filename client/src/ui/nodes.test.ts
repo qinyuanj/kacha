@@ -12,7 +12,7 @@ const TABLE_WITH_VIDEO = tableWithTestVideoModels();
 import { createFakePort } from "../shell/testing/fakePort";
 import { BoardContext } from "./context";
 import { canvasNodes } from "./canvasNodes";
-import { ImageNode, LayerCountInput, ModelInfo, ModelOptions, PromptNodeView, RatioCombo, ResultNodeView, StatusBadge, TaskNodeView, type TaskFlowNode } from "./nodes";
+import { ImageNode, LayerCountInput, ModelInfo, PromptNodeView, RatioCombo, ResultNodeView, StatusBadge, TaskNodeView, type TaskFlowNode } from "./nodes";
 import { ShellProvider } from "./shell";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -264,27 +264,11 @@ describe("nodes 节点组件契约", () => {
     expect(port.calls.inspectImage).toEqual([]);
   });
 
-  it("MOSS 文生图选择器按网关发现交集上架双档，节点隐藏参考图与未支持控件并显示参考成本（#300）", async () => {
+  it("MOSS 文生图任务隐藏参考图与未支持控件并显示参考成本；模型入口只列当前发现交集（#300）", async () => {
     const mossBaseId = "moss-image-base-1.0";
     const mossSftId = "moss-image-sft-1.0";
     const mossIds = [mossBaseId, mossSftId];
-
-    // 1. 选择器交集：网关同时提供时进入图片双档分组；网关未提供时不进选择器
-    const fullDiscovery = { source: "live" as const, ids: [...mossIds, "doubao-seedream-5-0-flash-260915", "happywan"], fetchedAt: "2026-12-23T00:00:00Z" };
-    await show(createElement(ModelOptions, { table: BUILTIN_TABLE, available: availableModels(BUILTIN_TABLE, fullDiscovery) }));
-    expect(container.querySelector('optgroup[label="图片 · 经济"] option[value="moss-image-base-1.0"]')).not.toBeNull();
-    expect(container.querySelector('optgroup[label="图片 · 旗舰"] option[value="moss-image-sft-1.0"]')).not.toBeNull();
-    expect(container.querySelector('optgroup[label="图片 · 旗舰"] option[value="moss-image-base-1.0"]')).toBeNull();
-    expect(container.querySelector('optgroup[label="图片 · 经济"] option[value="moss-image-sft-1.0"]')).toBeNull();
-    expect(container.querySelector('optgroup[label="视频"] option[value="moss-image-base-1.0"]')).toBeNull();
-    expect(container.querySelector('optgroup[label="视频"] option[value="happywan"]')).not.toBeNull();
-
-    const partialDiscovery = { source: "live" as const, ids: ["doubao-seedream-5-0-flash-260915", "happywan"], fetchedAt: "2026-12-23T00:00:00Z" };
-    await show(createElement(ModelOptions, { table: BUILTIN_TABLE, available: availableModels(BUILTIN_TABLE, partialDiscovery) }));
-    expect(container.querySelector('option[value="moss-image-base-1.0"]')).toBeNull();
-    expect(container.querySelector('option[value="moss-image-sft-1.0"]')).toBeNull();
-
-    // 2. 展开态任务节点：不露出参考图端口/拖图空位、负向端口、图层/透明/文字识别/水印/润色/框选控件
+    // 展开态任务节点：不露出原生模型 select、参考图端口/拖图空位、负向端口、图层/透明/文字识别/水印/润色/框选控件
     const makeBoard = (modelId: string, tier: string, ratio: string): Board => ({
       ...newBoard("MOSS 画板"),
       nodes: [
@@ -331,9 +315,13 @@ describe("nodes 节点组件契约", () => {
     expect(container.textContent).not.toContain("提示词润色");
     expect(container.querySelector('select[aria-label="保存格式"]')).toBeNull();
     expect(container.querySelector('button[aria-label="框选修改区域"]')).toBeNull();
-    // 模型下拉同样只列发现交集内的 MOSS 条目
-    expect(container.querySelector('select[aria-label="模型"] option[value="moss-image-base-1.0"]')).not.toBeNull();
-    expect(container.querySelector('select[aria-label="模型"] option[value="moss-image-sft-1.0"]')).not.toBeNull();
+    // 自定义模型选择器只露出发现交集内的 MOSS 条目。
+    expect(container.querySelector('select[aria-label="模型"]')).toBeNull();
+    await act(async () => (container.querySelector('button[aria-label="模型"]') as HTMLButtonElement).click());
+    expect([...container.querySelectorAll<HTMLElement>('[role="option"]')].map((node) => node.dataset.modelId)).toEqual(
+      expect.arrayContaining([mossBaseId, mossSftId]),
+    );
+    expect(container.textContent).not.toContain("Seedream");
     // 默认 1K 1:1 → 1024×1024 → 低档参考价 ¥0.03
     expect(container.querySelector('[aria-label="发送像素"]')?.textContent).toBe("1024×1024");
     expect(container.textContent).toContain("¥0.03");

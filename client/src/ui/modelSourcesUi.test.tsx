@@ -1,15 +1,16 @@
 // @vitest-environment jsdom
-// #309 多来源界面契约：来源限定模型选项、GPT Image 2.6 参数、来源/计费说明与草稿可测性。
+// #309 多来源界面契约：GPT Image 2.6 参数、来源/计费说明与草稿可测性。
+// 来源模型候选、搜索/分组与收藏契约的唯一主 owner 是 modelPickerUi.test.tsx / core/modelPicker.test.ts。
 import { act, createElement, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskNode } from "../core/board";
 import { BUILTIN_TABLE, findModel } from "../core/capabilities";
 import { effectiveOutputOptions, GPT_IMAGE_COMPLEXITIES, GPT_IMAGE_QUALITIES } from "../core/gateway";
-import { availableSourceModels, DEFAULT_SETTINGS, type ModelSource, type SourceState } from "../core/settings";
+import { DEFAULT_SETTINGS, type ModelSource } from "../core/settings";
 import { createFakePort } from "../shell/testing/fakePort";
 import { BoardContext } from "./context";
-import { ModelInfo, ModelOptions } from "./nodes";
+import { ModelInfo } from "./nodes";
 import { ShellProvider } from "./shell";
 import { TaskRequestParams } from "./TaskSendDetails";
 import { sourceDraftView, sourcesDraftValid, type SourceDraft } from "./settingsPanelView";
@@ -33,24 +34,7 @@ let root: Root;
 beforeEach(() => { container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container); });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
 const show = (el: ReactElement) => act(async () => root.render(createElement(ShellProvider, { port: createFakePort(), children: el })));
-const optionTexts = (sel: HTMLSelectElement) => [...sel.options].map((o) => ({ value: o.value, text: o.textContent }));
-
-describe("#309 多来源模型选择与 GPT Image 2.6 参数", () => {
-  it("同一上游模型可在团队与自带来源下并存，选项值为完整来源标识并显示来源", async () => {
-    const states: SourceState[] = [TEAM, OPENAI].map((source) => ({ source, keyConfigured: true, discovery: { source: "live", ids: [UPSTREAM], fetchedAt: "2026-12-26T00:00:00Z" } }));
-    const sourceModels = availableSourceModels(BUILTIN_TABLE, states);
-    expect(sourceModels.map((entry) => entry.id)).toEqual([`lzxsvn/${UPSTREAM}`, `openai/${UPSTREAM}`]);
-    await show(createElement("select", { "aria-label": "模型" }, createElement(ModelOptions, { table: BUILTIN_TABLE, available: [], sourceModels })));
-    const options = optionTexts(container.querySelector("select")!);
-    expect(options.map((o) => o.value)).toEqual([`lzxsvn/${UPSTREAM}`, `openai/${UPSTREAM}`]);
-    const gpt = findModel(BUILTIN_TABLE, UPSTREAM)!;
-    expect(options[0].text).toContain(`${gpt.display_name} · lzxsvn`);
-    expect(options[1].text).toContain(`${gpt.display_name} · openai`);
-    // 未配置密钥或未发现的来源不出现选项。
-    const hidden = availableSourceModels(BUILTIN_TABLE, [{ ...states[0], keyConfigured: false }, { ...states[1], discovery: { source: "none", failed: true } }]);
-    expect(hidden).toEqual([]);
-  });
-
+describe("#309 多来源模型参数、说明与草稿校验", () => {
   it("GPT Image 2.6 显示 PNG/JPEG/WebP、质量与复杂度，不显示水印；修改写回 setOutputOptions", async () => {
     const model = findModel(BUILTIN_TABLE, UPSTREAM)!;
     const node = { id: "t1", type: "task", model: `openai/${UPSTREAM}` } as TaskNode;

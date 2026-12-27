@@ -2,6 +2,7 @@ import type { Board } from "../core/board";
 import type { SizeTier } from "../core/boardSize";
 import { effectiveTable, type CapabilityTable } from "../core/capabilities";
 import { errorText } from "../core/errors";
+import { normalizeFavoriteModels } from "../core/modelFavorites";
 import { regenerateDispatch, runDispatch, type ConfirmItem } from "../core/submission";
 import { parseUiState, serializeUiState, type UiState } from "../core/uiState";
 import { MISSING_BOARD_RECOVERY_TEXT } from "./boardText";
@@ -50,9 +51,19 @@ export const boardMissingText = "画板不存在，可能已在别处改名或�
 export const boardRenamedText = "画板不存在，可能已在别处改名；请刷新列表";
 export const errorMessage = (e: unknown) => errorText(e);
 
-export function uiStateOf(snapshot: SessionSnapshot, lastSeenVersion: string | undefined): UiState {
+export function uiStateOf(
+  snapshot: SessionSnapshot,
+  lastSeenVersion: string | undefined,
+  favoriteModels: readonly string[] = [],
+  extra?: UiState["extra"],
+): UiState {
   const active = snapshot.sessions.find((s) => s.key === snapshot.activeKey);
-  return { open_boards: snapshot.sessions.map((s) => s.path), active_board: active?.path ?? null, last_seen_version: lastSeenVersion };
+  const state: UiState = { open_boards: snapshot.sessions.map((s) => s.path), active_board: active?.path ?? null };
+  if (lastSeenVersion !== undefined) state.last_seen_version = lastSeenVersion;
+  const favorites = normalizeFavoriteModels(favoriteModels);
+  if (favorites.length > 0) state.favorite_models = favorites;
+  if (extra && Object.keys(extra).length > 0) state.extra = { ...extra };
+  return state;
 }
 export const uiStateText = (state: UiState) => serializeUiState(state);
 export const usageNoticeVisible = (level: SizeTier | null, dismissed: SizeTier | null): boolean =>

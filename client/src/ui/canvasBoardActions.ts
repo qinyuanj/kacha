@@ -39,6 +39,8 @@ export interface CanvasBoardActionsDeps {
   discovery: Discovery;
   /** 多来源状态（每源是否已配密钥、发现与协议）；提供时节点模型选项用来源限定标识。 */
   sources?: readonly SourceState[];
+  favoriteModels?: readonly string[];
+  onToggleFavoriteModel?: (favoriteId: string) => void;
   concurrency: number;
   /** 画板写入：被拒或需告知时提示原因，并在有建议选中时切换选区。 */
   apply: (change: BoardChange) => EditResult | null;
@@ -446,6 +448,8 @@ export function canvasBoardActions(deps: CanvasBoardActionsDeps): BoardActions {
     userRoot: deps.userRoot,
     availableModels: availableModels(deps.table, deps.discovery),
     ...(deps.sources ? { availableSourceModels: availableSourceModels(deps.table, deps.sources) } : {}),
+    favoriteModels: deps.favoriteModels,
+    onToggleFavoriteModel: deps.onToggleFavoriteModel,
     concurrency: deps.concurrency,
     apply: (change) => deps.apply(change),
     switchModel: switchModelAction(deps),

@@ -4,6 +4,7 @@ import { BUILTIN_TABLE, type CapabilityTable } from "./core/capabilities";
 import type { BoardChange } from "./core/edit";
 import type { Runner, RunTarget } from "./core/runner";
 import type { Discovery, SourceState } from "./core/settings";
+import { toggleFavoriteModel } from "./core/modelFavorites";
 import { resumeNeedsSourceKey } from "./core/modelSources";
 import type { AwaitingResumePredicate } from "./core/submission";
 import type { UpdatePreparationPorts } from "./core/updatePreparation";
@@ -372,11 +373,18 @@ export function App({ version }: AppProps) {
     store.setChangelogOpen(true);
   }, [version, store]);
 
+  const toggleFavorite = useCallback(
+    (favoriteId: string) => store.setFavoriteModels((previous) => toggleFavoriteModel(previous, favoriteId)),
+    [store.setFavoriteModels],
+  );
+
+  // 从已解析的 ui-state 读取未知顶层字段；实际写回时把它们和本次收藏一起保留。
+  const preservedUi = state.metadataReady ? store.initialUi.current?.extra : undefined;
   const writeUi = useCallback(() => {
-    const uiState = uiStateOf(boards.snapshot(), state.lastSeenVersion);
+    const uiState = uiStateOf(boards.snapshot(), state.lastSeenVersion, state.favoriteModels, preservedUi);
     const text = uiStateText(uiState);
     return port.meta.writeUiState(text);
-  }, [boards, state.lastSeenVersion, port]);
+  }, [boards, state.lastSeenVersion, state.favoriteModels, preservedUi, port]);
   const persistUi = useUiStateWriter(writeUi);
 
   const updateDeps = useMemo<UpdatePreparationPorts>(
@@ -406,7 +414,7 @@ export function App({ version }: AppProps) {
   const autoInstall = useUpdateAutoInstall({ snapshot: update.snapshot, loaded: update.loaded, idle: updateIdle, install: update.install });
   const updateStatus = updateStatusView({ snapshot: update.snapshot, auto: autoInstall.view });
 
-  const uiSignature = JSON.stringify([sessions.map((s) => s.path), activePathOf(sessions, activeKey), state.lastSeenVersion]);
+  const uiSignature = JSON.stringify([sessions.map((s) => s.path), activePathOf(sessions, activeKey), state.lastSeenVersion, state.favoriteModels]);
   const persistRef = useRef(persistUi);
   persistRef.current = persistUi;
   const ready = state.ready;
@@ -458,6 +466,8 @@ export function App({ version }: AppProps) {
           apply: onCanvasApply, check: onCanvasCheck, locked: lockedOf(activeRun.locked),
           onUndo: onCanvasUndo, onRedo: onCanvasRedo, undoLabel: view.undoLabel, redoLabel: view.redoLabel, toast,
           discovery: builtinDiscovery, sources: settings.sources, concurrency: settings.settings.concurrency,
+          favoriteModels: state.favoriteModels,
+          onToggleFavoriteModel: toggleFavorite,
           runNodes: activeRun.nodes, handled: handledOf(activeRun.handled),
           apiKeyConfigured: !settings.loaded || settings.anyApiKeyConfigured,
           awaitingResume,
