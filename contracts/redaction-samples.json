@@ -204,6 +204,37 @@
       "go": "参考 yetone/magpie/internal/gui/assets/app.js，本机 [REDACTED] 与 [REDACTED]，token=[REDACTED]"
     },
     {
+      "name": "标点后的 Unix 绝对路径继续隐藏",
+      "text": "本机路径：/home/alice/work/board.kacha，带引号 \"/home/alice/work/board.kacha\" 与其它 /opt/private/board.kacha 结束",
+      "hidden": [
+        "/home/alice/work/board.kacha",
+        "/opt/private/board.kacha"
+      ],
+      "ts": "本机路径：<本地路径>，带引号 \"<本地路径>\" 与其它 <本地路径> 结束",
+      "go": "本机路径：[REDACTED]，带引号 \"[REDACTED]\" 与其它 [REDACTED] 结束"
+    },
+    {
+      "name": "NBSP 后的绝对路径与边界脱敏",
+      "text": "本机\u00a0/home/alice/work/board.kacha 与 /opt/private/board.kacha\u00a0说明",
+      "hidden": [
+        "/home/alice/work/board.kacha",
+        "/opt/private/board.kacha"
+      ],
+      "ts": "本机\u00a0<本地路径> 与 <本地路径>\u00a0说明",
+      "go": "本机\u00a0[REDACTED] 与 [REDACTED]\u00a0说明"
+    },
+    {
+      "name": "无协议头引用、标点后绝对路径与凭据共存",
+      "text": "参考 yetone/magpie/internal/gui/assets/app.js，本机路径：/home/alice/work/board.kacha 与 \"/opt/private/board.kacha\"，token=LocalSecret88",
+      "hidden": [
+        "/home/alice/work/board.kacha",
+        "/opt/private/board.kacha",
+        "LocalSecret88"
+      ],
+      "ts": "参考 yetone/magpie/internal/gui/assets/app.js，本机路径：<本地路径> 与 \"<本地路径>\"，<已隐藏>",
+      "go": "参考 yetone/magpie/internal/gui/assets/app.js，本机路径：[REDACTED] 与 \"[REDACTED]\"，token=[REDACTED]"
+    },
+    {
       "name": "URL api-key 与 gatewaykey 变体参数隐藏",
       "text": "链接 https://example.com/a?api-key=ApiKeySecret123&gatewaykey=GwSecret456&x=1 结束",
       "hidden": [
