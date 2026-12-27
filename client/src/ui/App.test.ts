@@ -9,6 +9,7 @@ import { DEFAULT_SETTINGS, serializeSettings, type SourceState } from "../core/s
 import { REMOTE_TASK_FILE } from "../core/remoteTask";
 import type { ResumeRequest } from "../core/runner";
 import { readOutcome, TASK_RECORD_FILE, taskFilePath } from "../core/taskDir";
+import { PNG_1X1_OPAQUE } from "../core/testing/imageFixtures";
 import { makeTestVideoModelRaw, TEST_VIDEO_MODEL_ID, TEST_VIDEO_REQUEST_SHAPE } from "../core/testing/videoCapabilities";
 import { registerTestVideoProtocol, TEST_VIDEO_TASKS_PREFIX } from "../core/testing/videoProtocol";
 import { THEME_MIRROR_KEY } from "../core/theme";
@@ -506,7 +507,7 @@ describe("App 工作台集成", () => {
     const port = createFakePort({
       configuredSources: ["lzxsvn", "openai"],
       boards: [{ path: boardPath, main: serializeBoard(rawBoard), version: "v1" }],
-      files: { "/~/references/ref.png": new Uint8Array([1]) },
+      files: { "/~/references/ref.png": PNG_1X1_OPAQUE },
     });
     port.meta.readUiState = async () => JSON.stringify({ open_boards: [boardPath], active_board: boardPath });
     port.board.list = async () => listing([{ name: "停用返工.ugcboard.json", path: boardPath, archived: false, bytes: 10 }]);
@@ -554,15 +555,31 @@ describe("App 工作台集成", () => {
     const openaiRow = container.querySelector('.source-overview-row[data-source-prefix="openai"]') as HTMLElement;
     const disable = [...openaiRow.querySelectorAll("button")].find((button) => button.textContent === "停用") as HTMLButtonElement;
     await act(async () => disable.click());
-    await act(async () => (container.querySelector(".settings-dialog .modal-foot button.primary") as HTMLButtonElement).click());
+    // 保存成功发布同步状态后会写模型缓存；在写缓存时放行探测，并在同一个 act 作用域内等提交路径跑完，
+    // 此时画布尚未收到下一次渲染的停用态，精确覆盖“保存已发布、下一次渲染前”的窗口。
+    let signalSaved!: () => void;
+    const savedPublished = new Promise<void>((resolve) => { signalSaved = resolve; });
+    port.core.settingsPorts.writeModelsCache = async () => {
+      signalSaved();
+      releaseProbe();
+    };
+    await act(async () => {
+      (container.querySelector(".settings-dialog .modal-foot button.primary") as HTMLButtonElement).click();
+      await savedPublished;
+      // 同步状态已发布，但画布仍停留在旧渲染（enabled:true）：
+      // 若提交时读取渲染闭包而不是最新已发布设置，就会继续付费提交。
+      expect((canvas.props?.sources as SourceState[]).find((state) => state.source.prefix === "openai")?.source.enabled).toBe(true);
+      for (let i = 0; i < 20 && paidRequests.length === 0; i += 1) {
+        await new Promise<void>((resolve) => { setTimeout(resolve, 1); });
+      }
+      expect(paidRequests).toEqual([]);
+      expect(port.calls.writeNewFile ?? []).toEqual([]);
+    });
+    expect(settingsWrites.some((text) => JSON.parse(text).model_sources.some((item: { prefix: string; enabled: boolean }) => item.prefix === "openai" && item.enabled === false))).toBe(true);
     await vi.waitFor(() => {
       const sources = canvas.props?.sources as SourceState[] | undefined;
       expect(sources?.find((state) => state.source.prefix === "openai")?.source.enabled).toBe(false);
     });
-    expect(settingsWrites.some((text) => JSON.parse(text).model_sources.some((item: { prefix: string; enabled: boolean }) => item.prefix === "openai" && item.enabled === false))).toBe(true);
-
-    // 放行探测：真正提交时读取的是保存后的最新设置，而非 openRun 时的旧闭包。
-    await act(async () => { releaseProbe(); });
     await vi.waitFor(() => expect(container.querySelector(".toast")?.textContent).toContain("已停用"));
     expect(paidRequests).toEqual([]);
     expect(port.calls.writeNewFile ?? []).toEqual([]);

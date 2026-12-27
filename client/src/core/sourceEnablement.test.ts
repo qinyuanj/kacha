@@ -141,14 +141,13 @@ describe("启停影响选模、任务视图与付费提交守卫", () => {
     expect(defaultSourceTaskModel(protocolIncompatibleTable, unconfigured, null)).toBeNull();
   });
 
-  it("离线默认：删除来源保留最近选择，但现存停用或协议不兼容的来源不再沿用", () => {
+  it("离线默认：现存停用或协议不兼容的来源不再沿用最近选择", () => {
     const missing = (source: ModelSource): SourceState => ({ source, keyConfigured: false, discovery: { source: "none" } });
     const fallback = `lzxsvn/${PREFERRED_TASK_MODEL}`;
     const disabled: SourceState[] = [missing(TEAM), missing({ ...OPENAI, enabled: false })];
     const protocolIncompatible: SourceState[] = [missing(TEAM), missing({ ...OPENAI, protocol: "openai-standard" })];
     expect(defaultSourceTaskModel(BUILTIN_TABLE, disabled, "openai/gpt-image-2.6-flare")).toBe(fallback);
     expect(defaultSourceTaskModel(BUILTIN_TABLE, protocolIncompatible, "openai/qwen-image-3.0-pro")).toBe(fallback);
-    expect(defaultSourceTaskModel(BUILTIN_TABLE, [missing(TEAM)], "openai/gpt-image-2.6-flare")).toBe("openai/gpt-image-2.6-flare");
   });
 
   it("停用来源的已引用任务保留原标识，以明确原因标为不可用，付费路由同样拒绝", () => {

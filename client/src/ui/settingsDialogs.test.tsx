@@ -646,6 +646,62 @@ describe("设置、诊断、数据根与用量界面", () => {
     });
   });
 
+  it("待保存的启停变更测连只更新面板预览，不写正式发现缓存，任务候选仍基于已保存状态", async () => {
+    const MODEL = "gpt-image-2.6-sunburst";
+    const source = { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-compatible" as const, enabled: true };
+    const port = createFakePort({ configuredSources: ["lzxsvn", "openai"] });
+    port.core.settingsPorts.readSettings = async () => serializeSettings({ ...DEFAULT_SETTINGS, model_sources: [...DEFAULT_SETTINGS.model_sources, source] });
+    port.core.settingsPorts.readModelsCache = async () => null;
+    const fetched: string[] = [];
+    port.core.settingsPorts.fetch = async (_url, init) => {
+      fetched.push((init as unknown as { source?: { prefix?: string } }).source?.prefix ?? "");
+      return {
+        status: 200, headers: { get: () => "application/json" },
+        text: async () => JSON.stringify({ data: [{ id: MODEL }] }), arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    };
+    const cacheWrites: string[] = [];
+    port.core.settingsPorts.writeModelsCache = async (text) => { cacheWrites.push(text); };
+    let latest: ReturnType<typeof useSettings> | null = null;
+    function Harness() {
+      const settings = useSettings();
+      latest = settings;
+      if (!settings.loaded) return null;
+      return createElement(SettingsPanel, { settings, onClose: () => undefined });
+    }
+    await renderIn(port, createElement(Harness));
+    await vi.waitFor(() => expect(latest?.sources.every((state) => state.discovery.source === "live")).toBe(true));
+    cacheWrites.length = 0;
+    fetched.length = 0;
+
+    await act(async () => {
+      const row = container.querySelector('.source-overview-row[data-source-prefix="openai"]') as HTMLElement;
+      [...row.querySelectorAll("button")].find((button) => button.textContent === "编辑")!.click();
+    });
+    const detail = container.querySelector('.source-detail[data-source-prefix="openai"]') as HTMLElement;
+    await act(async () => {
+      [...detail.querySelectorAll("button")].find((button) => button.textContent === "停用")!.click();
+    });
+    expect(detail.textContent).toContain("已停用（待保存）");
+    const testBtn = [...detail.querySelectorAll("button")].find((button) => button.textContent?.includes("测试连接并刷新模型")) as HTMLButtonElement;
+    expect(testBtn.disabled).toBe(false);
+    await act(async () => testBtn.click());
+    await vi.waitFor(() => expect(container.textContent).toContain("本次测试匹配（仅本次会话）"));
+    // 探测确实发起，但只是草稿预览：正式缓存、发现态与任务候选都保持已保存的启用态。
+    expect(fetched).toEqual(["openai"]);
+    expect(cacheWrites).toEqual([]);
+    expect(latest!.sources.find((state) => state.source.prefix === "openai")).toMatchObject({
+      source: { enabled: true },
+      discovery: { source: "live", ids: [MODEL] },
+    });
+    expect(availableSourceModels(BUILTIN_TABLE, latest!.sources).map((item) => item.id)).toContain(`openai/${MODEL}`);
+    // 已保存（启用）的明细仍显示可选；只有本次会话的草稿预览按停用展示。
+    expect(detail.querySelector(".source-model-details .source-model-list")?.textContent).toContain("可选");
+    const previewDetails = [...detail.querySelectorAll(".source-model-details")].at(-1)!;
+    expect(previewDetails.textContent).toContain("本次测试匹配（仅本次会话）");
+    expect(previewDetails.querySelector(".source-model-list")?.textContent).toContain("已停用，不可选");
+  });
+
   it("保存停用并换钥被拒时不会吞掉启动中的发现：来源仍启用，随后返回的发现与缓存照常发布", async () => {
     const MODEL = "gpt-image-2.6-sunburst";
     const port = createFakePort({ configuredSources: ["lzxsvn"] });

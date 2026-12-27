@@ -27,9 +27,11 @@ import { OPENAI_OFFICIAL_BASE_URL, filterSourcePresets, sourceDisplayName, sourc
 import {
   SOURCE_PROTOCOL_OPTIONS,
   concurrencyOnBlur,
+  SOURCE_DISABLED_UNAVAILABLE_TEXT,
   connectionText,
   discoveryText,
   sourceEnabledText,
+  sourceToggleActionText,
   sourceDraftView,
   sourcesDraftValid,
   type SourceDraft,
@@ -159,6 +161,17 @@ function nonEmptyDraftKey(draft: SourceDraft): string | undefined {
 function presetPatch(preset?: SourcePreset): Partial<SourceDraft> {
   if (!preset) return { prefix: "", base_url: "", protocol: "openai-compatible", protocolTouched: false, apiKeyDraft: "" };
   return { prefix: preset.prefix, base_url: preset.baseUrl, protocol: preset.protocol, protocolTouched: true };
+}
+
+/** 选择不同来源标识（前缀/地址/协议）的预设时清除旧草稿密钥，避免带到新来源的测连与保存。 */
+function clearStaleDraftKey(draft: SourceDraft, patch: Partial<SourceDraft>): Partial<SourceDraft> {
+  const nextPrefix = patch.prefix ?? draft.prefix;
+  const nextBaseUrl = patch.base_url ?? draft.base_url;
+  const nextProtocol = patch.protocol ?? draft.protocol;
+  const identityChanged = nextPrefix !== draft.prefix
+    || normalizeSourceBaseUrl(nextBaseUrl) !== normalizeSourceBaseUrl(draft.base_url)
+    || nextProtocol !== draft.protocol;
+  return identityChanged ? { ...patch, apiKeyDraft: "" } : patch;
 }
 
 // ---- 状态接线 hooks（每个只负责一类副作用） ----
@@ -428,9 +441,9 @@ function SourceTestActions(input: {
 }
 
 function modelStatusText(item: SourceModelsProjection["models"][number], projection: SourceModelsProjection, preview: boolean): string {
-  if (preview) return projection.enabled ? "仅匹配，不代表可选" : "已停用，不可选";
+  if (preview) return projection.enabled ? "仅匹配，不代表可选" : SOURCE_DISABLED_UNAVAILABLE_TEXT;
   if (item.available) return "可选";
-  return !projection.enabled ? "已停用，不可选" : "未配置密钥，不可选";
+  return !projection.enabled ? SOURCE_DISABLED_UNAVAILABLE_TEXT : "未配置密钥，不可选";
 }
 
 function sourceModelSummaryText(projection: SourceModelsProjection, preview: boolean): string {
@@ -476,7 +489,7 @@ function SourceModelDetails({ projection, preview }: { projection: SourceModelsP
       <div className="source-model-summary">
         {sourceModelSummaryText(projection, preview)}
       </div>
-      {!preview && !projection.enabled && <div className="notice notice-warn">已停用，不可选。匹配情况仅展示，不计入当前可选数。</div>}
+      {!preview && !projection.enabled && <div className="notice notice-warn">{`${SOURCE_DISABLED_UNAVAILABLE_TEXT}。匹配情况仅展示，不计入当前可选数。`}</div>}
       {preview && (
         <>
           {!projection.enabled && <div className="notice notice-warn">草稿来源已停用，不可选；以下仅展示匹配情况。</div>}
@@ -491,7 +504,7 @@ function SourceModelDetails({ projection, preview }: { projection: SourceModelsP
 
 function overviewCountText(projection: SourceModelsProjection): string {
   const base = `匹配 ${projection.matchedCount} 个 · 当前可选 ${projection.availableCount} 个`;
-  return projection.enabled ? base : `${base} · 已停用，不可选`;
+  return projection.enabled ? base : `${base} · ${SOURCE_DISABLED_UNAVAILABLE_TEXT}`;
 }
 
 function SourceOverviewRow(input: {
@@ -526,7 +539,7 @@ function SourceOverviewRow(input: {
       </div>
       <div className="source-overview-actions">
         <button type="button" data-source-action="edit" onClick={onEdit} disabled={saving}>编辑</button>
-        <button type="button" onClick={onToggle} disabled={saving || readOnly}>{enabled ? "停用" : "启用"}</button>
+        <button type="button" onClick={onToggle} disabled={saving || readOnly}>{sourceToggleActionText(enabled)}</button>
         {!builtin && <button type="button" onClick={onRemove} disabled={saving || readOnly}>删除来源</button>}
       </div>
     </div>
@@ -611,7 +624,7 @@ function SourceEnableToggle(input: { enabled: boolean; pending: boolean; disable
       <span className="form-row-label">来源状态</span>
       <div className="source-enable-row">
         <span className={enabled ? "ok-text" : "muted"}>{sourceEnabledText(enabled, pending)}</span>
-        <button type="button" onClick={onToggle} disabled={disabled}>{enabled ? "停用" : "启用"}</button>
+        <button type="button" onClick={onToggle} disabled={disabled}>{sourceToggleActionText(enabled)}</button>
       </div>
       <span className="muted small form-hint">停用只停止模型可选、自动选模与自动刷新；保留前缀、地址、协议、密钥、凭据修订和同址缓存，重新启用无需重输密钥。</span>
     </div>
@@ -647,7 +660,7 @@ function SourceDetail(input: {
   return (
     <div className="settings-section source-detail" data-source-prefix={draft.originalPrefix ?? "new"}>
       <SourceDetailHeader draft={draft} builtin={builtin} enabled={enabled} pending={pending} canDelete={view.canDelete} saving={saving} disabled={disabled} onBack={onBack} onRemove={onRemove} />
-      {draft.originalPrefix === null && <SourcePresetPicker sources={sources} disabled={disabled} onPick={onPatch} />}
+      {draft.originalPrefix === null && <SourcePresetPicker sources={sources} disabled={disabled} onPick={(patch) => onPatch(clearStaleDraftKey(draft, patch))} />}
       <SourceEnableToggle enabled={enabled} pending={pending} disabled={disabled} onToggle={() => onPatch({ enabled: !enabled })} />
       <SourcePrefixField draft={draft} view={view} disabled={disabled} onPatch={onPatch} />
       <SourceAddressFields draft={draft} builtin={builtin} view={view} disabled={disabled} onPatch={onPatch} />

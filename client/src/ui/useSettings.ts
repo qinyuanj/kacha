@@ -71,7 +71,8 @@ function enqueueCacheWrite(runtime: SettingsRuntime, ports: SettingsPorts): Prom
 function sameSourceState(state: SourceState, source: ModelSource): boolean {
   return state.source.prefix === source.prefix
     && normalizeSourceBaseUrl(state.source.base_url) === normalizeSourceBaseUrl(source.base_url)
-    && state.source.protocol === source.protocol;
+    && state.source.protocol === source.protocol
+    && isSourceEnabled(state.source) === isSourceEnabled(source);
 }
 
 function mergeRefreshedState(prev: SettingsState, source: ModelSource, discovery: SettingsState["sources"][number]["discovery"], cache: ModelsCacheBook): SettingsState {

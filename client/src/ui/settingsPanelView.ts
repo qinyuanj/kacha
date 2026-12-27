@@ -24,6 +24,10 @@ export function settingsFileProblem(kind: "ok" | "newer" | "corrupt" | "unreadab
 export const concurrencyOnBlur = (draft: string, savedConcurrency: number): string => String(parseConcurrency(draft, savedConcurrency));
 export const sourceEnabledText = (enabled: boolean, pending = false): string =>
   `${enabled ? "已启用" : "已停用"}${pending ? "（待保存）" : ""}`;
+/** 总览与详情共用的启停动作文案。 */
+export const sourceToggleActionText = (enabled: boolean): string => (enabled ? "停用" : "启用");
+/** 总览与详情共用的停用不可选状态文案。 */
+export const SOURCE_DISABLED_UNAVAILABLE_TEXT = "已停用，不可选";
 export const connectionText = (result: { ok: true; count: number } | { ok: false; message: string }): string =>
   result.ok ? `连接成功，上游返回 ${result.count} 个模型` : result.message;
 export const discoveryText = (discovery: { source: "live" | "cached" | "none"; fetchedAt?: string }): string => {

@@ -5,7 +5,7 @@ import type { VideoPosterExtractor } from "../../core/videoPoster";
 import { sha256Hex } from "../../core/sha256";
 import type { ThemeChoice } from "../../core/theme";
 import { emptySnapshot, type UpdateSnapshot } from "../../core/update";
-import { isModelSourceProtocol, validateSourceBaseUrl, validateSourcePrefix } from "../../core/modelSources";
+import { DEFAULT_SOURCE_PREFIX, isModelSourceProtocol, validateSourceBaseUrl, validateSourcePrefix } from "../../core/modelSources";
 import {
   PortError, type BoardListing, type BoardStore, type BoardTexts, type BoardWriteOptions,
   type BrowserOptions, type ClipboardContent, type CorePorts, type DataRootMoveResult,
@@ -123,8 +123,8 @@ function assertSourcePrefix(prefix: string): void {
   if (typeof prefix !== "string" || validateSourcePrefix(prefix) !== null) throw sourceFailure(INVALID_SOURCE_PREFIX);
 }
 
-/** 与 Go gateway.parseSourceBaseURL 同判据，并复用客户端共享的 LAN/HTTPS 主机规则。 */
-function settingsSourceBaseUrlError(raw: string): string | null {
+/** 与 Go gateway.parseSourceBaseURL 同判据，并复用客户端共享的 LAN/HTTPS 主机规则；内置 lzxsvn 保留旧 HTTP 例外。 */
+function settingsSourceBaseUrlError(raw: string, allowLegacyHttp = false): string | null {
   const text = raw.trim();
   if (!text) return "来源基础地址为空";
   const schemeMatch = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(text);
@@ -144,7 +144,54 @@ function settingsSourceBaseUrlError(raw: string): string | null {
     const rawPath = afterScheme.slice(slash);
     if (rawPath.split("/").some((segment) => segment === "." || segment === "..")) return "来源基础地址路径无效";
   }
-  return validateSourceBaseUrl(text);
+  const error = validateSourceBaseUrl(text);
+  if (error && allowLegacyHttp && error.startsWith("公网来源必须使用 HTTPS")) return null;
+  return error;
+}
+
+interface FakeSourceEntry { prefix: string; baseUrl: string; protocol: string }
+
+/** 镜像 Go sourceSetting.UnmarshalJSON：逐项解析来源条目，enabled 只认精确小写布尔键。 */
+function parseSettingsSourceEntries(rawSources: unknown): FakeSourceEntry[] {
+  if (!Array.isArray(rawSources)) throw sourceFailure("设置内容无法解析");
+  const parsed: FakeSourceEntry[] = [];
+  for (const item of rawSources) {
+    if (item === null) {
+      parsed.push({ prefix: "", baseUrl: "", protocol: "" });
+      continue;
+    }
+    if (typeof item !== "object" || Array.isArray(item)) throw sourceFailure("设置内容无法解析");
+    const object = item as Record<string, unknown>;
+    const stringField = (name: string): string => {
+      const value = object[name];
+      if (value === undefined || value === null) return "";
+      if (typeof value !== "string") throw sourceFailure("设置内容无法解析");
+      return value;
+    };
+    if (Object.prototype.hasOwnProperty.call(object, "enabled") && typeof object.enabled !== "boolean") {
+      throw sourceFailure("设置内容无法解析");
+    }
+    parsed.push({ prefix: stringField("prefix"), baseUrl: stringField("base_url"), protocol: stringField("protocol") });
+  }
+  return parsed;
+}
+
+/** 镜像 Go gateway.validateSettingsSourceList。 */
+function validateSettingsSourceEntries(entries: readonly FakeSourceEntry[]): string[] {
+  if (entries.length === 0 || entries[0]!.prefix !== DEFAULT_SOURCE_PREFIX) {
+    throw sourceFailure("内置 lzxsvn 来源必须存在且排在首位，不能删除或改名");
+  }
+  const seen = new Set<string>();
+  for (const source of entries) {
+    assertSourcePrefix(source.prefix);
+    const key = source.prefix.toLowerCase();
+    if (seen.has(key)) throw sourceFailure(`模型来源前缀重复：${source.prefix}`);
+    seen.add(key);
+    if (!isModelSourceProtocol(source.protocol)) throw sourceFailure(`来源 ${source.prefix} 的协议族不受支持`);
+    const urlError = settingsSourceBaseUrlError(source.baseUrl, source.prefix === DEFAULT_SOURCE_PREFIX);
+    if (urlError) throw sourceFailure(`来源 ${source.prefix}：${urlError}`);
+  }
+  return entries.map((source) => source.prefix);
 }
 
 /** 镜像 Go gateway.validateSettingsTextPayload，校验通过时返回 settings 中声明的来源前缀。 */
@@ -161,44 +208,13 @@ function settingsSourcePrefixes(text: string): string[] {
   const version = top.format_version;
   if (typeof version !== "number" || !Number.isInteger(version) || version !== 1) throw sourceFailure("设置格式版本不受支持");
   if (top.base_url !== undefined && top.base_url !== null && typeof top.base_url !== "string") throw sourceFailure("设置内容无法解析");
+  if (typeof top.base_url === "string" && top.base_url.trim() !== "") {
+    const urlError = settingsSourceBaseUrlError(top.base_url, true);
+    if (urlError) throw sourceFailure(`旧团队网关基础地址无效：${urlError}`);
+  }
   const rawSources = top.model_sources;
   if (rawSources === undefined || rawSources === null) throw sourceFailure("内置 lzxsvn 来源必须存在且排在首位，不能删除或改名");
-  if (!Array.isArray(rawSources)) throw sourceFailure("设置内容无法解析");
-
-  const parsed: { prefix: string; baseUrl: string; protocol: string }[] = [];
-  for (const item of rawSources) {
-    if (item === null) {
-      parsed.push({ prefix: "", baseUrl: "", protocol: "" });
-      continue;
-    }
-    if (typeof item !== "object" || Array.isArray(item)) throw sourceFailure("设置内容无法解析");
-    const object = item as Record<string, unknown>;
-    const stringField = (name: string): string => {
-      const value = object[name];
-      if (value === undefined || value === null) return "";
-      if (typeof value !== "string") throw sourceFailure("设置内容无法解析");
-      return value;
-    };
-    // 与 Go sourceSetting.UnmarshalJSON / TS parseSourceItem 一致：只认精确小写键，存在即必须是布尔。
-    if (Object.prototype.hasOwnProperty.call(object, "enabled") && typeof object.enabled !== "boolean") {
-      throw sourceFailure("设置内容无法解析");
-    }
-    parsed.push({ prefix: stringField("prefix"), baseUrl: stringField("base_url"), protocol: stringField("protocol") });
-  }
-  if (parsed.length === 0 || parsed[0]!.prefix !== "lzxsvn") {
-    throw sourceFailure("内置 lzxsvn 来源必须存在且排在首位，不能删除或改名");
-  }
-  const seen = new Set<string>();
-  for (const source of parsed) {
-    assertSourcePrefix(source.prefix);
-    const key = source.prefix.toLowerCase();
-    if (seen.has(key)) throw sourceFailure(`模型来源前缀重复：${source.prefix}`);
-    seen.add(key);
-    if (!isModelSourceProtocol(source.protocol)) throw sourceFailure(`来源 ${source.prefix} 的协议族不受支持`);
-    const urlError = settingsSourceBaseUrlError(source.baseUrl);
-    if (urlError) throw sourceFailure(`来源 ${source.prefix}：${urlError}`);
-  }
-  return parsed.map((source) => source.prefix);
+  return validateSettingsSourceEntries(parseSettingsSourceEntries(rawSources));
 }
 
 /** 镜像 Go gateway.validateExistingSettingsPayload：覆盖前先确认现有 settings.json 仍合法。 */
@@ -217,14 +233,23 @@ function validateExistingSettingsForFake(text: string): void {
   if (version > 1) throw sourceFailure(`现有设置由更新版本 ${version} 创建，当前版本不能覆盖`);
   if (top.concurrency !== undefined && top.concurrency !== null) {
     const concurrency = top.concurrency;
-    if (typeof concurrency !== "number" || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 10) {
+    if (typeof concurrency !== "number" || !Number.isInteger(concurrency)) throw sourceFailure("现有设置文件无法解析，已保留原文件");
+    if (concurrency < 1 || concurrency > 10) throw sourceFailure("现有设置文件无效，已保留原文件");
+  }
+  if (top.base_url !== undefined && top.base_url !== null && typeof top.base_url !== "string") {
+    throw sourceFailure("现有设置文件无法解析，已保留原文件");
+  }
+  // 与 Go json.RawMessage 一致：键存在即走来源列表校验（显式 null 是无效来源列表，不回退旧顶层地址）。
+  if (Object.prototype.hasOwnProperty.call(top, "model_sources")) {
+    let entries: FakeSourceEntry[];
+    try {
+      entries = parseSettingsSourceEntries(top.model_sources);
+    } catch {
       throw sourceFailure("现有设置文件无效，已保留原文件");
     }
-  }
-  const rawSources = top.model_sources;
-  if (rawSources !== undefined && rawSources !== null) {
+    if (entries.length === 0) throw sourceFailure("现有设置文件无效，已保留原文件");
     try {
-      settingsSourcePrefixes(text);
+      validateSettingsSourceEntries(entries);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw sourceFailure(`现有设置文件无效，已保留原文件：${message}`);
@@ -232,11 +257,8 @@ function validateExistingSettingsForFake(text: string): void {
     return;
   }
   if (top.base_url !== undefined && top.base_url !== null) {
-    if (typeof top.base_url !== "string") throw sourceFailure("现有设置文件无效，已保留原文件");
-    const urlError = settingsSourceBaseUrlError(top.base_url);
-    if (urlError && !urlError.startsWith("公网来源必须使用 HTTPS")) {
-      throw sourceFailure(`现有设置文件的团队网关基础地址无效，已保留原文件：${urlError}`);
-    }
+    const urlError = settingsSourceBaseUrlError(top.base_url!, true);
+    if (urlError) throw sourceFailure(`现有设置文件的团队网关基础地址无效，已保留原文件：${urlError}`);
   }
 }
 

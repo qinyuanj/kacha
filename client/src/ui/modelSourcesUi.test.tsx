@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskNode } from "../core/board";
 import { BUILTIN_TABLE, findModel } from "../core/capabilities";
 import { effectiveOutputOptions, GPT_IMAGE_COMPLEXITIES, GPT_IMAGE_QUALITIES } from "../core/gateway";
-import { availableSourceModels, DEFAULT_SETTINGS, type ModelSource, type SourceState } from "../core/settings";
+import { availableSourceModels, DEFAULT_SETTINGS, type ModelSource, type Settings, type SourceState } from "../core/settings";
 import { createFakePort } from "../shell/testing/fakePort";
 import { BoardContext } from "./context";
 import { ModelInfo, ModelOptions } from "./nodes";
@@ -325,6 +325,40 @@ describe("#344 紧凑总览、静态预设目录与单来源详情", () => {
     expect(settings.save).not.toHaveBeenCalled();
   });
 
+  it("切换不同来源标识的预设会清除旧草稿密钥，新来源的测连与保存都不会使用旧值", async () => {
+    const save = vi.fn(async (_next: Settings, _changes: unknown[]) => null as string | null);
+    const testSource = vi.fn(async () => ({ ok: true as const, count: 0 }));
+    const settings = {
+      loaded: true, file: "ok" as const, fileProblem: null,
+      settings: { ...DEFAULT_SETTINGS, model_sources: [TEAM_READY] },
+      sources: [{ source: TEAM_READY, keyConfigured: true, discovery: { source: "live" as const, ids: ["qwen-image-3.0-pro"], fetchedAt: "2026-12-27T00:00:00Z" } }],
+      cache: { version: 2 as const, sources: {} }, anyApiKeyConfigured: true,
+      save, testSource, clearApiKey: vi.fn(async () => null), setTheme: vi.fn(),
+    };
+    await show(createElement(SettingsPanel, { settings: settings as never, onClose: vi.fn() }));
+    await act(async () => buttonIn(container, "添加模型来源").click());
+    const detail = () => container.querySelector('.source-detail[data-source-prefix="new"]') as HTMLElement;
+    const keyInput = () => detail().querySelector('input[aria-label="API 密钥"]') as HTMLInputElement;
+    await setInputValue(keyInput(), "sk-stale-draft");
+    // 选择来源标识（前缀/地址/协议）不同的预设：旧草稿密钥立即清空。
+    await act(async () => buttonIn(detail(), "OpenAI 兼容").click());
+    expect(keyInput().value).toBe("");
+    await setInputValue(keyInput(), "sk-new-source-only");
+    const testBtn = buttonIn(detail(), "测试连接并刷新模型");
+    await act(async () => testBtn.click());
+    expect(testSource).toHaveBeenCalledTimes(1);
+    expect(testSource).toHaveBeenCalledWith(
+      { prefix: "custom", base_url: "https://api.openai.com/v1", protocol: "openai-compatible", enabled: true },
+      "sk-new-source-only",
+    );
+    expect(JSON.stringify(testSource.mock.calls)).not.toContain("sk-stale-draft");
+    // 保存时同样只提交新密钥，不提交换预设前的旧草稿密钥。
+    await act(async () => (container.querySelector(".modal-foot button.primary") as HTMLButtonElement).click());
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save.mock.calls[0]![1]).toEqual([{ prefix: "custom", action: "replace", key: "sk-new-source-only" }]);
+    expect(JSON.stringify(save.mock.calls)).not.toContain("sk-stale-draft");
+  });
+
   it("未保存的协议族草稿不改变已保存的当前可选数，任务候选仍与保存态一致", async () => {
     const source: ModelSource = { ...OPENAI, protocol: "openai-compatible", enabled: true };
     const settings = {
@@ -355,9 +389,15 @@ describe("#344 紧凑总览、静态预设目录与单来源详情", () => {
 });
 
 describe("#344 静态来源预设判定", () => {
-  it("只有前缀、地址和协议族均匹配预设才标为已添加；前缀占用不算已添加", () => {
+  it("只有前缀、地址和协议族均匹配预设才标为已添加；仅改地址或仅改协议、或前缀占用都不算已添加", () => {
     const official = SOURCE_PRESETS.find((preset) => preset.id === "openai")!;
-    expect(sourcePresetAdded(official, [{ ...OPENAI, prefix: "openai", base_url: "https://relay.example/v1", protocol: "openai-compatible" }])).toBe(false);
-    expect(sourcePresetAdded(official, [{ ...OPENAI, prefix: "openai", base_url: official.baseUrl, protocol: "openai-standard" }])).toBe(true);
+    const matching = { ...OPENAI, prefix: "openai", base_url: official.baseUrl, protocol: "openai-standard" as const };
+    expect(sourcePresetAdded(official, [matching])).toBe(true);
+    // 只改地址，协议仍匹配。
+    expect(sourcePresetAdded(official, [{ ...matching, base_url: "https://relay.example/v1" }])).toBe(false);
+    // 只改协议，地址仍匹配。
+    expect(sourcePresetAdded(official, [{ ...matching, protocol: "openai-compatible" }])).toBe(false);
+    // 前缀相同但地址和协议都不同：前缀占用不算已添加。
+    expect(sourcePresetAdded(official, [{ ...matching, base_url: "https://relay.example/v1", protocol: "openai-compatible" }])).toBe(false);
   });
 });
