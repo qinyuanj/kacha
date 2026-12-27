@@ -59,10 +59,10 @@ const THANKS_VS15 = 0xfe0e;
 const THANKS_VS16 = 0xfe0f;
 const THANKS_ENCLOSING_KEYCAP = 0x20e3;
 const THANKS_BLACK_FLAG = 0x1f3f4;
-const THANKS_CANCEL_TAG = 0xe007f;
+const THANKS_TAGS = unicodeContributorProps.rgi_tag_sequences.map((sequence) => ({
+  sequence, text: String.fromCodePoint(...sequence),
+}));
 const THANKS_ASCII_SPACE = 0x20;
-const THANKS_MIN_TAG_SPECS = 2;
-const THANKS_MAX_TAG_SPECS = 6;
 
 function buildCaseFoldMap(table: {
   ranges: readonly (readonly number[])[];
@@ -103,78 +103,90 @@ function thanksProp(cp: number): number {
   return 0;
 }
 
-function trailingTagSpecCount(cps: number[]): number {
-  let count = 0;
-  for (let i = cps.length - 1; i >= 0 && (thanksProp(cps[i]) & THANKS_FLAGS.emoji_tag_spec) !== 0; i--) {
-    count++;
-  }
-  return count;
-}
-
-function canAppendThanksTag(cps: number[], cp: number, props: number): boolean {
-  if ((props & THANKS_FLAGS.emoji_tag_spec) !== 0) {
-    const count = trailingTagSpecCount(cps);
-    return cps.length > count && cps[cps.length - 1 - count] === THANKS_BLACK_FLAG && count <= THANKS_MAX_TAG_SPECS;
-  }
-  return cp === THANKS_CANCEL_TAG && (thanksProp(cps[cps.length - 1]) & THANKS_FLAGS.emoji_tag_spec) !== 0;
-}
-
-function canAppendThanksSelector(lastProps: number, cp: number): boolean {
-  if (cp === THANKS_VS15) return (lastProps & THANKS_FLAGS.evs_base) !== 0;
-  if (cp === THANKS_VS16) return (lastProps & (THANKS_FLAGS.evs_base | THANKS_FLAGS.keycap_base)) !== 0;
+function thanksJoiner(cp: number): boolean {
   return cp === THANKS_JOIN_ZWNJ || cp === THANKS_JOIN_ZWJ;
 }
 
-// 首遍扫描时处理 Cc/Cf/Default_Ignorable：只把可能成立的连字控制符、变体选择符与旗帜标签候选暂存给第二遍。
-// 连字控制符不打断「可附着」状态，后续组合标记仍能挂在同一基字上（如 A\u200D\u0301 清 ZWJ 后保留 A\u0301）。
-function appendThanksIgnorable(cps: number[], cp: number, props: number, attachable: boolean): boolean {
-  if (!attachable || cps.length === 0) return false;
-  if (canAppendThanksSelector(thanksProp(cps[cps.length - 1]), cp) || canAppendThanksTag(cps, cp, props)) {
-    cps.push(cp);
-  }
-  return true;
+// 相邻的连字控制符互相阻断。只需留前两个，因为首个 ZWJ 仍可能形成 Indic 半形。
+function thanksControlCandidate(cps: number[], cp: number): boolean {
+  const n = cps.length;
+  if (cp === THANKS_VS15 || cp === THANKS_VS16) return (thanksProp(cps[n - 1]) & THANKS_FLAGS.evs_base) !== 0;
+  return thanksJoiner(cp) && (n < 2 || !thanksJoiner(cps[n - 1]) || !thanksJoiner(cps[n - 2]));
 }
 
-// 首遍扫描：White_Space（含零墨迹空白）折叠为单空格；移除 Cc/Cf/Cs/Co/Cn 与 Default_Ignorable；丢弃无基字可附着的组合标记。
-function collectThanksCodePoints(value: string): number[] {
+// 在原文中精确匹配 RGI，避免删除不可见字符后拼出伪造的旗帜。单独的标签字符一律略过。
+function appendThanksBase(cps: number[], cp: number, value: string, offset: number): void {
+  if (cp === THANKS_BLACK_FLAG) {
+    const tag = THANKS_TAGS.find(({ text }) => value.startsWith(text, offset));
+    if (tag) {
+      cps.push(...tag.sequence);
+      return;
+    }
+  }
+  cps.push(cp);
+}
+
+// 超限后只需补足连写所依赖的最近右邻字。透明标记不能作 EVS 基字，后跟的选择符仍须忽略。
+function thanksLookahead(cps: number[], value: string, start: number): void {
+  let i = cps.length - 1;
+  while (i >= 0 && (thanksProp(cps[i]) & THANKS_FLAGS.join_transparent) !== 0) i--;
+  if (i < 0 || !thanksJoiner(cps[i])) return;
+  for (let offset = start; offset < value.length;) {
+    const cp = value.codePointAt(offset)!;
+    if (thanksJoiner(cp)) return;
+    if ((thanksProp(cp) & (THANKS_FLAGS.join_transparent | THANKS_FLAGS.ignorable)) === 0) {
+      cps.push(cp);
+      return;
+    }
+    offset += cp > 0xffff ? 2 : 1;
+  }
+}
+
+// 实时昵称按不会被剔除的码点计数。静态致谢仅清理判空和比较键，不限长。
+function collectThanksCodePoints(value: string, limit: number): number[] {
   const cps: number[] = [];
+  let count = 0;
+  let offset = 0;
   let pendingSpace = false;
   let attachable = false;
   for (const ch of value) {
+    if (count > limit) {
+      thanksLookahead(cps, value, offset);
+      break;
+    }
     const cp = ch.codePointAt(0)!;
     const props = thanksProp(cp);
     if ((props & THANKS_FLAGS.white_space) !== 0) {
-      if (cps.length > 0) pendingSpace = true;
+      pendingSpace = cps.length > 0;
       attachable = false;
     } else if ((props & THANKS_FLAGS.ignorable) !== 0) {
-      attachable = appendThanksIgnorable(cps, cp, props, attachable);
-    } else if ((props & THANKS_FLAGS.combining_mark) === 0 || attachable) {
+      if (attachable && thanksControlCandidate(cps, cp)) cps.push(cp);
+    } else if (canAppendThanksBase(cps, cp, props, attachable)) {
       if (pendingSpace) {
         cps.push(THANKS_ASCII_SPACE);
         pendingSpace = false;
+        count++;
       }
-      cps.push(cp);
+      appendThanksBase(cps, cp, value, offset);
+      count++;
       attachable = !THANKS_EDGE_SET.has(cp);
     }
+    offset += ch.length;
   }
   return cps;
 }
 
-// 识别 UTS #51 行政区旗帜标签序列：U+1F3F4 + 2..6 个标签字符 + U+E007F，返回追加的码点数（无效返回 0）。
-function matchThanksEmojiTagSequence(cps: number[], i: number): number {
-  if (cps[i] !== THANKS_BLACK_FLAG) return 0;
-  let n = 0;
-  while (i + 1 + n < cps.length && (thanksProp(cps[i + 1 + n]) & THANKS_FLAGS.emoji_tag_spec) !== 0) n++;
-  if (n < THANKS_MIN_TAG_SPECS || n > THANKS_MAX_TAG_SPECS) return 0;
-  return cps[i + 1 + n] === THANKS_CANCEL_TAG ? n + 1 : 0;
+function canAppendThanksBase(cps: number[], cp: number, props: number, attachable: boolean): boolean {
+  if ((props & THANKS_FLAGS.combining_mark) !== 0 && !attachable) return false;
+  return cps.length > 0 || !THANKS_EDGE_SET.has(cp);
 }
 
-// 只有官方 UTS #51 emoji variation sequences 的基字（含默认 Emoji 呈现的 ⌚ 等），
-// 或后接 U+20E3 的 ASCII keycap 基字，才保留 U+FE0F。
-function isThanksVs16Attached(cps: number[], i: number): boolean {
-  const prevProps = thanksProp(cps[i - 1]);
-  if ((prevProps & THANKS_FLAGS.evs_base) !== 0) return true;
-  return (prevProps & THANKS_FLAGS.keycap_base) !== 0 && cps[i + 1] === THANKS_ENCLOSING_KEYCAP;
+// 截断完整 keycap 时一并去掉被截断的 VS16，独立 ASCII EVS 仍然保留。
+function truncateThanks(cps: number[], limit: number): number[] {
+  if (cps[limit] === THANKS_ENCLOSING_KEYCAP && limit >= 2 && cps[limit - 1] === THANKS_VS16
+      && (thanksProp(cps[limit - 2]) & THANKS_FLAGS.keycap_base) !== 0) limit--;
+  while (limit > 0 && (thanksProp(cps[limit - 1]) & THANKS_FLAGS.emoji_tag_spec) !== 0) limit--;
+  return cps.slice(0, limit);
 }
 
 // 向左跳过 skipMask 指定的透明码点，返回第一个剩余基字的完整属性掩码（没有则 0）。
@@ -195,9 +207,15 @@ function contributorBaseRightProps(cps: number[], i: number, skipMask: number): 
   return 0;
 }
 
+// 同一文字系统内，virama 左侧必须是辅音，可带一个 Nukta。ZWJ 可作词尾半形或 chillu。
 function isThanksIndicJoin(cps: number[], i: number, joiner: number): boolean {
-  if ((thanksProp(cps[i - 1]) & THANKS_FLAGS.virama) === 0) return false;
-  return joiner === THANKS_JOIN_ZWJ || (i + 1 < cps.length && (thanksProp(cps[i + 1]) & THANKS_FLAGS.indic_follow) !== 0);
+  if (i < 2) return false;
+  const ctx = unicodeContributorProps.indic_contexts.find(({ viramas }) => viramas.includes(cps[i - 1]));
+  if (!ctx) return false;
+  const base = ctx.nuktas.includes(cps[i - 2]) ? i - 3 : i - 2;
+  const consonant = (cp: number) => ctx.consonants.some(([lo, hi]) => lo <= cp && cp <= hi);
+  if (base < 0 || !consonant(cps[base])) return false;
+  return joiner === THANKS_JOIN_ZWJ || (i + 1 < cps.length && consonant(cps[i + 1]));
 }
 
 // Emoji ZWJ 序列按 UTS #51：左侧只允许 emoji_modifier/VS16 这类官方 ZWJ 元素尾部，不允许任意组合标记。
@@ -241,28 +259,9 @@ function isThanksShapingJoin(cps: number[], i: number, joiner: number): boolean 
   return isThanksCursiveZwnj(cps, i);
 }
 
-function keepThanksControl(cps: number[], i: number): boolean {
-  const cp = cps[i];
-  if (cp === THANKS_CANCEL_TAG || (thanksProp(cp) & THANKS_FLAGS.emoji_tag_spec) !== 0) return false;
-  if (cp === THANKS_VS15) return i > 0 && (thanksProp(cps[i - 1]) & THANKS_FLAGS.evs_base) !== 0;
-  if (cp === THANKS_VS16) return i > 0 && isThanksVs16Attached(cps, i);
-  if (cp === THANKS_JOIN_ZWNJ || cp === THANKS_JOIN_ZWJ) return isThanksShapingJoin(cps, i, cp);
-  return true;
-}
-
-/** 第二遍：按上下文剔除不成形的变体选择符、标签字符与连字控制符，在截断前后各执行一次以清除切口处的悬挂控制符。 */
+// 只有连字控制符依赖右侧上下文，截断后再次检查以移除悬挂的控制符。
 function pruneThanksControls(cps: number[]): number[] {
-  const out: number[] = [];
-  for (let i = 0; i < cps.length; i++) {
-    const extra = matchThanksEmojiTagSequence(cps, i);
-    if (extra > 0) {
-      out.push(...cps.slice(i, i + 1 + extra));
-      i += extra;
-    } else if (keepThanksControl(cps, i)) {
-      out.push(cps[i]);
-    }
-  }
-  return out;
+  return cps.filter((cp, i) => !thanksJoiner(cp) || isThanksShapingJoin(cps, i, cp));
 }
 
 function trimThanksEdges(cps: number[]): number[] {
@@ -275,9 +274,9 @@ function trimThanksEdges(cps: number[]): number[] {
 
 /** 未限长的致谢文本清理：供静态比较/判空与实时清洗共用，不裁切长度、不重写静态展示原文。 */
 function sanitizeThanksText(value: string, maxRunes: number | null): string {
-  let cps = trimThanksEdges(pruneThanksControls(collectThanksCodePoints(value)));
+  let cps = trimThanksEdges(pruneThanksControls(collectThanksCodePoints(value, maxRunes ?? Infinity)));
   if (maxRunes !== null && cps.length > maxRunes) {
-    cps = trimThanksEdges(pruneThanksControls(cps.slice(0, maxRunes)));
+    cps = trimThanksEdges(pruneThanksControls(truncateThanks(cps, maxRunes)));
   }
   return cps.map((cp) => String.fromCodePoint(cp)).join("");
 }

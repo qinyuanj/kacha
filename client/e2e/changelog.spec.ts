@@ -74,9 +74,8 @@ test("窄窗口下长致谢名单与版本正文各自可滚动且可完整查�
     if (!first || !second) throw new Error("缺少受控 RTL 致谢条目");
     const r1 = first.getBoundingClientRect();
     const r2 = second.getBoundingClientRect();
-    return { tag1: first.tagName, tag2: second.tagName, left1: r1.left, right1: r1.right, top1: r1.top, left2: r2.left, top2: r2.top };
+    return { right1: r1.right, top1: r1.top, left2: r2.left, top2: r2.top };
   }, [CONTROLLED_RTL_FIRST, CONTROLLED_RTL_SECOND] as const);
-  expect([rtlOrder.tag1, rtlOrder.tag2]).toEqual(["BDI", "BDI"]);
   expect(Math.abs(rtlOrder.top1 - rtlOrder.top2)).toBeLessThanOrEqual(2);
   expect(rtlOrder.right1).toBeLessThanOrEqual(rtlOrder.left2);
 

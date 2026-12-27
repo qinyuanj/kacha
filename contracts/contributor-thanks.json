@@ -118,9 +118,9 @@
       "want": "0️⃣"
     },
     {
-      "name": "keycap-vs16-without-enclosing-dropped",
-      "raw": "0️",
-      "want": "0"
+      "name": "official-ascii-evs-vs16-preserved",
+      "raw": "#️*️0️1️2️3️4️5️6️7️8️9️",
+      "want": "#️*️0️1️2️3️4️5️6️7️8️9️"
     },
     {
       "name": "trailing-zwj-dropped",
@@ -498,9 +498,9 @@
       "want": "Alice"
     },
     {
-      "name": "keycap-base-vs15-dropped",
-      "raw": "0︎",
-      "want": "0"
+      "name": "official-ascii-evs-vs15-preserved",
+      "raw": "#︎*︎0︎1︎2︎3︎4︎5︎6︎7︎8︎9︎",
+      "want": "#︎*︎0︎1︎2︎3︎4︎5︎6︎7︎8︎9︎"
     },
     {
       "name": "standalone-vs15-empty",
@@ -546,6 +546,131 @@
       "name": "malayalam-chillu-truncated-at-32-runes",
       "raw": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAന്‍",
       "want": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAന്"
+    },
+    {
+      "name": "non-rgi-flag-zz",
+      "raw": "🏴󠁺󠁺󠁿",
+      "want": "🏴"
+    },
+    {
+      "name": "non-rgi-flag-12345",
+      "raw": "🏴󠀱󠀲󠀳󠀴󠀵󠁿",
+      "want": "🏴"
+    },
+    {
+      "name": "non-rgi-flag-gbxyz",
+      "raw": "🏴󠁧󠁢󠁸󠁹󠁺󠁿",
+      "want": "🏴"
+    },
+    {
+      "name": "non-rgi-flag-gbengx",
+      "raw": "🏴󠁧󠁢󠁥󠁮󠁧󠁸󠁿",
+      "want": "🏴"
+    },
+    {
+      "name": "non-rgi-flag-gbEng",
+      "raw": "🏴󠁧󠁢󠁅󠁮󠁧󠁿",
+      "want": "🏴"
+    },
+    {
+      "name": "non-rgi-flag-gben!g",
+      "raw": "🏴󠁧󠁢󠁥󠁮󠀡󠁧󠁿",
+      "want": "🏴"
+    },
+    {
+      "name": "flag-with-intervening-ignorable",
+      "raw": "🏴​󠁧󠁢󠁥󠁮󠁧󠁿",
+      "want": "🏴"
+    },
+    {
+      "name": "ascii-keycap-symbols",
+      "raw": "#️⃣*️⃣",
+      "want": "#️⃣*️⃣"
+    },
+    {
+      "name": "ascii-evs-exact-32-before-letter",
+      "raw": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA0️Z",
+      "want": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA0️"
+    },
+    {
+      "name": "ascii-keycap-exact-32",
+      "raw": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAA#️⃣",
+      "want": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAA#️⃣"
+    },
+    {
+      "name": "latin-with-virama-zwj",
+      "raw": "A्‍",
+      "want": "A्"
+    },
+    {
+      "name": "latin-with-virama-zwnj-consonant",
+      "raw": "A्‌ष",
+      "want": "A्ष"
+    },
+    {
+      "name": "independent-vowel-virama-zwj",
+      "raw": "अ्‍",
+      "want": "अ्"
+    },
+    {
+      "name": "mixed-script-virama-zwj",
+      "raw": "क്‍",
+      "want": "क്"
+    },
+    {
+      "name": "mixed-script-virama-zwnj",
+      "raw": "क्‌ന",
+      "want": "क्ന"
+    },
+    {
+      "name": "wrong-script-nukta",
+      "raw": "क়्‍",
+      "want": "क়्"
+    },
+    {
+      "name": "devanagari-nukta-half-form",
+      "raw": "क़्‍",
+      "want": "क़्‍"
+    },
+    {
+      "name": "devanagari-nukta-zwnj",
+      "raw": "क़्‌ष",
+      "want": "क़्‌ष"
+    },
+    {
+      "name": "malayalam-virama-zwnj",
+      "raw": "ക്‌ഷ",
+      "want": "ക്‌ഷ"
+    },
+    {
+      "name": "long-joining-lookahead-skips-invalid-vs16",
+      "raw": "د‍ََََََََََََََََََََََََََََََََََََََََ️ب",
+      "want": "دََََََََََََََََََََََََََََََ"
+    },
+    {
+      "name": "long-joining-lookahead-skips-invalid-vs15",
+      "raw": "ب‌ََََََََََََََََََََََََََََََََََََََََ︎ب",
+      "want": "بََََََََََََََََََََََََََََََ"
+    },
+    {
+      "name": "ascii-keycap-digits",
+      "raw": "0️⃣1️⃣2️⃣3️⃣4️⃣5️⃣6️⃣7️⃣8️⃣9️⃣",
+      "want": "0️⃣1️⃣2️⃣3️⃣4️⃣5️⃣6️⃣7️⃣8️⃣9️⃣"
+    },
+    {
+      "name": "tamil-with-shared-grantha-nukta",
+      "raw": "க𑌻்‌க",
+      "want": "க𑌻்‌க"
+    },
+    {
+      "name": "long-joining-lookahead-blocked-by-zwnj",
+      "raw": "د‍ََََََََََََََََََََََََََََََََََََََََ‌ب",
+      "want": "دَََََََََََََََََََََََََََََََ"
+    },
+    {
+      "name": "overlong-join-control-run-retains-suffix",
+      "raw": "A‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌‍‌B",
+      "want": "AB"
     }
   ],
   "dedup_cases": [
@@ -814,6 +939,35 @@
       "want": [
         "ന്‍",
         "ന്"
+      ]
+    },
+    {
+      "name": "invalid-flag-tags-dedup",
+      "inputs": [
+        "🏴󠁺󠁺󠁿",
+        "🏴",
+        "🏴󠁧󠁢󠁸󠁹󠁺󠁿",
+        "🏴󠁧󠁢󠁥󠁮󠁧󠁿"
+      ],
+      "want": [
+        "🏴",
+        "🏴󠁧󠁢󠁥󠁮󠁧󠁿"
+      ]
+    },
+    {
+      "name": "ascii-evs-distinct-from-plain-and-keycap",
+      "inputs": [
+        "0",
+        "0︎",
+        "0️",
+        "0️⃣",
+        "0️"
+      ],
+      "want": [
+        "0",
+        "0︎",
+        "0️",
+        "0️⃣"
       ]
     }
   ]

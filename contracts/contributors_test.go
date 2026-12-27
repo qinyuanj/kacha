@@ -35,7 +35,7 @@ func TestUnicodeCaseFoldingTable(t *testing.T) {
 
 func TestUnicodeContributorPropsTable(t *testing.T) {
 	table := UnicodeContributorProps
-	if table.UnicodeVersion != "17.0.0" || table.License != "Unicode-3.0" || len(table.Sources) != 7 {
+	if table.UnicodeVersion != "17.0.0" || table.License != "Unicode-3.0" || len(table.Sources) != 11 {
 		t.Fatalf("unexpected metadata: version=%q license=%q sources=%d", table.UnicodeVersion, table.License, len(table.Sources))
 	}
 	if table.IntervalCount != len(table.Intervals) || len(table.Intervals) == 0 {
@@ -59,8 +59,8 @@ func TestUnicodeContributorPropsTable(t *testing.T) {
 	if got := contributorProp('\u0301'); got != contributorProps.combiningMark|contributorProps.joinTransparent {
 		t.Fatalf("contributorProp(combining acute) = %d, want combining|join_transparent", got)
 	}
-	if got := contributorProp('0'); got&contributorProps.keycapBase == 0 {
-		t.Fatalf("contributorProp(0) = %d, want keycap_base", got)
+	if got := contributorProp('0'); got != contributorProps.keycapBase|contributorProps.evsBase {
+		t.Fatalf("contributorProp(0) = %d, want keycap_base|evs_base", got)
 	}
 	for _, r := range []rune{'\U00013441', '\U00013442'} {
 		if got := contributorProp(r); got != contributorProps.whiteSpace {
@@ -179,6 +179,7 @@ func TestCleanContributorNameOverlongInputsStayLinearAndBounded(t *testing.T) {
 		{name: "egyptian-blanks-200kb", raw: strings.Repeat("\U00013441\U00013442", 25000) + "A", maxBytes: 4096},
 		{name: "ascii-100kb", raw: strings.Repeat("A", 100000), maxBytes: 4096},
 		{name: "zwj-50k-harakat-beh", raw: "\u062F\u200D" + strings.Repeat("\u064E", 50000) + "\u0628", maxBytes: 4096},
+		{name: "joiner-run", raw: "A" + strings.Repeat("\u200D\u200C", 25000) + "B", maxBytes: 4096},
 		{name: "tag-50k-after-black-flag", raw: "\U0001F3F4" + strings.Repeat("\U000E0067", 50000) + "\U000E007F", maxBytes: 4096},
 	} {
 		t.Run("alloc-bound/"+tc.name, func(t *testing.T) {
