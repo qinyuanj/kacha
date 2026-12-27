@@ -57,6 +57,18 @@ describe("port / bridge / boot", () => {
     b.diagnostics.log("system", {});
   });
 
+  it("mygoBridge 经底层 Feedback.Contributors RPC 回执把实时贡献者交给端口调用者", async () => {
+    const receipt = ["回执画师甲", "回执画师乙"];
+    runtime.call.mockImplementation((method: string) => {
+      if (method === "Shell.Info") return Promise.resolve(INFO);
+      if (method === "Feedback.Contributors") return Promise.resolve(receipt);
+      return Promise.reject(new Error(`unexpected rpc: ${method}`));
+    });
+    const { port } = await createDesktopPort(mygoBridge());
+    await expect(port.feedback.contributors()).resolves.toEqual(receipt);
+    expect(runtime.call.mock.calls.filter(([method]) => method === "Feedback.Contributors")).toEqual([["Feedback.Contributors"]]);
+  });
+
   it("feedback 授权状态与开始回执按真实边界完整透传，authReset 等待底层复位完成", async () => {
     const bridge = makeBridge();
     // 夹具对照 desktop/internal/feedbackservice 与 feedbackauth 的真实可发生回执：已授权且非 pending 才带用户身份，开始成功才带授权地址。
@@ -339,6 +351,47 @@ describe("内存壳端口替身与 Go 来源设置同形", () => {
     });
     expect(retried.revisions?.["lzxsvn"]).toBe("fake-rev:lzxsvn:1");
     expect(retried.revisions?.["openai"]).toBe(before.openai);
+  });
+});
+
+describe("标准内存壳端口替身反馈授权复位", () => {
+  it("无选项时立即兑现，注入待决或失败时原样等待底层 Promise、原样拒绝并保留调用计数", async () => {
+    const defaultPort = createFakePort();
+    await expect(defaultPort.feedback.authReset()).resolves.toBeUndefined();
+    expect(defaultPort.calls.feedbackAuthReset).toBe(1);
+
+    let releaseReset!: () => void;
+    const pendingReset = new Promise<void>((resolve) => { releaseReset = resolve; });
+    let rejectReset!: (reason?: unknown) => void;
+    const failingResetPromise = new Promise<void>((_resolve, reject) => { rejectReset = reject; });
+    const injected = vi.fn()
+      .mockImplementationOnce(() => pendingReset)
+      .mockImplementationOnce(() => failingResetPromise);
+    const port = createFakePort({ feedbackAuthReset: injected });
+
+    let settled = false;
+    const resetPromise = port.feedback.authReset();
+    resetPromise.then(() => { settled = true; }, () => { settled = true; });
+    expect(injected).toHaveBeenCalledTimes(1);
+    expect(port.calls.feedbackAuthReset).toBe(1);
+    // 跨过真实事件循环宏任务，确认底层仍待决时替身不会提前兑现。
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
+    releaseReset();
+    await expect(resetPromise).resolves.toBeUndefined();
+    expect(settled).toBe(true);
+
+    const failure = new Error("reset failed");
+    let failureSettled = false;
+    const failingReset = port.feedback.authReset();
+    failingReset.then(() => { failureSettled = true; }, () => { failureSettled = true; });
+    expect(injected).toHaveBeenCalledTimes(2);
+    expect(port.calls.feedbackAuthReset).toBe(2);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(failureSettled).toBe(false);
+    rejectReset(failure);
+    await expect(failingReset).rejects.toBe(failure);
+    expect(failureSettled).toBe(true);
   });
 });
 

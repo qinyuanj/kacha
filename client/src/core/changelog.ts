@@ -40,9 +40,10 @@ export function shouldShowUpdateNotice(currentVersion: string, lastSeenVersion?:
 }
 
 const THANKS_SEPARATOR = "、";
-// 展示层呈现约定：名单分隔继续用「、」；仅在已清理的实时昵称内部出现「、」时转为显示专用全角逗号「，」，
-// 保持一个昵称对应一个条目、不拆成多个人也不吞字。
-const THANKS_LIVE_INTERNAL_COMMA = "，";
+// 展示层呈现约定：名单分隔继续用「、」；实时昵称内部原标点与完整姓名一律保留，不拆分、不替换字符。
+// 仅当实时昵称含内部「、」（会与名单分隔符混淆）或含 ASCII 双引号（需保护同款引号语义）时，
+// 才在展示时用 JSON 字符串字面量加引号（同时转义内部引号与反斜杠）；静态分段仍按原文展示。
+const THANKS_LIVE_NEEDS_QUOTING = /[、"]/u;
 // 实时单名上限与边缘分隔符由 contracts/contributor-thanks.json 唯一声明，Go 经 //go:embed 消费，避免前后端配置漂移。
 const MAX_THANKS_NAME_RUNES = contributorThanksPolicy.max_runes;
 const THANKS_EDGE_CLASS = contributorThanksPolicy.edge_separators.replace(/[\\\]^-]/g, "\\$&");
@@ -92,12 +93,12 @@ export function cleanThanksName(value: string): string {
 }
 
 function formatLiveThanksDisplay(cleaned: string): string {
-  return cleaned.replaceAll(THANKS_SEPARATOR, THANKS_LIVE_INTERNAL_COMMA);
+  return THANKS_LIVE_NEEDS_QUOTING.test(cleaned) ? JSON.stringify(cleaned) : cleaned;
 }
 
-// 去重键对已清理文本统一展示等价标点（内部「、」与「，」）并按固定版本共享表做大小写折叠。
+// 去重键只对已清理文本做固定版本 Unicode 大小写折叠；不把不同的内部标点（如「、」与「，」）视为等价。
 function thanksKey(normalized: string): string {
-  return foldCase(normalized.replaceAll(THANKS_SEPARATOR, THANKS_LIVE_INTERNAL_COMMA));
+  return foldCase(normalized);
 }
 
 function parseStaticThanksEntries(staticThanks: string | null): { display: string; key: string }[] {

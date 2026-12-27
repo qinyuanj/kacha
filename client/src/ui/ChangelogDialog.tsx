@@ -61,7 +61,9 @@ function useChangelogThanks(doc: ChangelogDocument): string | null {
   }, [source]);
 
   const names = live?.source === source ? live.names : [];
-  return mergeThanks(doc.thanks, names);
+  // 首帧、实时名单为空数组或请求失败（含端口静默回退 []）时直接沿用解析出的 doc.thanks 原文；
+  // 纯 mergeThanks 仍按已清理名单判空，这里兜住它返回 null 但静态原文合法的展示。
+  return mergeThanks(doc.thanks, names) ?? doc.thanks;
 }
 
 export function ChangelogDialog({

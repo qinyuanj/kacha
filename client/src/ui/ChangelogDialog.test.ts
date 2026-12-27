@@ -122,13 +122,20 @@ describe("mergeThanks 致谢合并", () => {
     expect(changelog.mergeThanks("；", ["新画师"])).toBe("新画师");
   });
 
-  it("实时昵称内部顿号在展示层转为全角逗号以区分名单分隔，且与等价全角逗号昵称去重并保留静态优先", () => {
-    // 呈现约定：名单条目间继续用「、」连接，单个实时昵称内部「、」在展示层转为全角逗号「，」，不拆成多个人也不吞字。
-    expect(changelog.mergeThanks("静态画师", ["甲、乙", "丙"])).toBe("静态画师、甲，乙、丙");
-    expect(changelog.mergeThanks(null, ["甲、乙", "甲，乙"])).toBe("甲，乙");
-    expect(changelog.mergeThanks(null, ["甲，乙", "甲、乙"])).toBe("甲，乙");
-    expect(changelog.mergeThanks("甲，乙", ["甲、乙"])).toBe("甲，乙");
-    expect(changelog.mergeThanks("甲，乙", ["甲、乙", "丁"])).toBe("甲，乙、丁");
+  it("实时昵称保留内部顿号与全角逗号原名：含内顿号者仅加引号区分条目，两种真实昵称各留一项", () => {
+    // 名单以「、」连接；实时昵称内部原标点不替换、不拆分，仅在含内部「、」或需保护同款 ASCII 引号时用 JSON 字符串字面量加引号。
+    expect(changelog.mergeThanks("静态画师", ["甲、乙", "丙"])).toBe('静态画师、"甲、乙"、丙');
+    expect(changelog.mergeThanks(null, ["甲、乙", "甲，乙"])).toBe('"甲、乙"、甲，乙');
+    expect(changelog.mergeThanks(null, ["甲，乙", "甲、乙"])).toBe('甲，乙、"甲、乙"');
+    expect(changelog.mergeThanks("甲，乙", ["甲、乙"])).toBe('甲，乙、"甲、乙"');
+    expect(changelog.mergeThanks("甲，乙", ["甲、乙", "丁"])).toBe('甲，乙、"甲、乙"、丁');
+    // 同一含内顿号昵称重复只保留一次；静态分段原样展示，同样拼写（含大小写折叠）仍保持静态优先。
+    expect(changelog.mergeThanks(null, ["甲、乙", "甲、乙"])).toBe('"甲、乙"');
+    expect(changelog.mergeThanks("甲，乙", ["甲，乙", "甲、乙"])).toBe('甲，乙、"甲、乙"');
+    // 含真实 ASCII 引号或引号内反斜杠时经 JSON 转义保护，避免与加引号条目撞名；不含顿号与引号的普通反斜杠保持原样。
+    expect(changelog.mergeThanks(null, ["甲、乙", '"甲、乙"', "甲\\、乙", '甲"乙', "甲\\乙"])).toBe(
+      '"甲、乙"、"\\"甲、乙\\""、"甲\\\\、乙"、"甲\\"乙"、甲\\乙',
+    );
   });
 });
 
@@ -161,10 +168,10 @@ describe("可选桌面壳与实时致谢", () => {
 
     pending.resolve(["新画师", "甲、乙", "甲，乙", "ALICE", "小画师"]);
     await flushPromises();
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME + "、新画师、甲，乙、ALICE、小画师");
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME + "、新画师、\"甲、乙\"、甲，乙、ALICE、小画师");
 
     await showWithPort(port, STATIC_THANKS_MARKDOWN, "dev");
-    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME + "、新画师、甲，乙、ALICE、小画师");
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME + "、新画师、\"甲、乙\"、甲，乙、ALICE、小画师");
     expect(contributors).toHaveBeenCalledTimes(1);
   });
 
@@ -255,6 +262,34 @@ describe("可选桌面壳与实时致谢", () => {
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME);
     expect(container.querySelector(".notice-warn")).toBeNull();
     expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it("静态原文清理后为空时，初始帧、实时空数组与请求失败都直接从 doc.thanks 渲染", async () => {
+    // 纯 mergeThanks 按已清理名单判空（见上）；弹窗展示接线在无实时条目时仍须原样呈现解析出的 doc.thanks。
+    const punctuationOnly = "；";
+    const markdown = changelog.THANKS_PREFIX + punctuationOnly;
+    expect(changelog.mergeThanks(punctuationOnly, [])).toBeNull();
+
+    await show(currentVersion, markdown);
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + punctuationOnly);
+
+    const pending = deferred<string[]>();
+    const pendingPort = createFakePort({ feedbackContributors: () => pending.promise });
+    await showWithPort(pendingPort, markdown);
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + punctuationOnly);
+
+    pending.resolve([]);
+    await flushPromises();
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + punctuationOnly);
+
+    const failing = deferred<string[]>();
+    const failingPort = createFakePort({ feedbackContributors: () => failing.promise });
+    await showWithPort(failingPort, markdown);
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + punctuationOnly);
+    failing.reject(new Error("offline"));
+    await flushPromises();
+    expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + punctuationOnly);
+    expect(container.querySelector(".notice-warn")).toBeNull();
   });
 
   it("StrictMode 清理后的过期响应不能更新致谢 DOM", async () => {

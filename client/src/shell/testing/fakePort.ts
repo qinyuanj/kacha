@@ -51,6 +51,8 @@ export interface FakePortOptions {
   feedbackOutcome?: FeedbackOutcome;
   feedbackAuthStatus?: FeedbackAuthStatus;
   feedbackAuthStart?: FeedbackAuthStart;
+  /** 注入底层复位等待或失败：替身原样等待 Promise、原样透传拒绝，调用计数仍按每次调用递增。 */
+  feedbackAuthReset?: () => Promise<void> | void;
   feedbackSend?: (spec: FeedbackSpec) => Promise<FeedbackOutcome> | FeedbackOutcome;
   feedbackContributors?: string[] | (() => Promise<string[]> | string[]);
   diagnosticsPackOutcome?: DiagnosticsPackOutcome;
@@ -565,7 +567,10 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
       send: async (spec) => { calls.feedback.push(spec); return options.feedbackSend ? options.feedbackSend(spec) : (options.feedbackOutcome ?? DEFAULT_FEEDBACK); },
       authStatus: async () => options.feedbackAuthStatus ?? { authorized: true, pending: false, message: "已授权" },
       authStart: async () => { calls.feedbackAuthStart = (calls.feedbackAuthStart ?? 0) + 1; return options.feedbackAuthStart ?? { ok: true, url: "", message: "已开始授权" }; },
-      authReset: async () => { calls.feedbackAuthReset = (calls.feedbackAuthReset ?? 0) + 1; },
+      authReset: async () => {
+        calls.feedbackAuthReset = (calls.feedbackAuthReset ?? 0) + 1;
+        await options.feedbackAuthReset?.();
+      },
       contributors: async () => {
         try {
           const source = options.feedbackContributors;

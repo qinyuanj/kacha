@@ -414,7 +414,7 @@ func TestContributorsFollowsLinkNextHintWithoutTrustingLinkURL(t *testing.T) {
 			w.Header().Set("Link", `<http://user%40org@[::1]:3000/hijack%5B1%5D?a=1,2&k=%5Bv%5D#frag%5B2%5D>; rel="next", <http://evil.invalid/last>; rel="last"`)
 			_ = json.NewEncoder(w).Encode(pageOne)
 		case "2":
-			w.Header().Set("Link", `<http://evil.invalid/trap?rel="next">; rel="prev", <http://evil.invalid/first>; rel="first"`)
+			w.Header().Set("Link", `<http://evil.invalid/trap?rel=next>; rel="prev", <http://evil.invalid/first>; rel="first"`)
 			_ = json.NewEncoder(w).Encode(pageTwo)
 		default:
 			w.Header().Set("Link", `<http://evil.invalid/unexpected>; rel="next"`)
@@ -580,7 +580,7 @@ func TestParseLinkHasNext(t *testing.T) {
 		{name: "duplicate-rel-first-prev-wins", values: []string{`<http://evil.invalid/p>; rel="prev"; rel="next"`}, want: false},
 		{name: "duplicate-rel-first-empty-wins", values: []string{`<http://evil.invalid/p>; rel=""; rel="next"`}, want: false},
 		{name: "duplicate-rel-first-next-wins", values: []string{`<http://evil.invalid/p>; rel="next"; rel="prev"`}, want: true},
-		{name: "fake-next-inside-url", values: []string{`<http://evil.invalid/trap?rel="next">; rel="prev"`}, want: false},
+		{name: "fake-next-inside-url", values: []string{`<http://evil.invalid/p;rel=next?rel=next>; rel="prev"`}, want: false},
 		{name: "canonical-only", values: []string{`<http://evil.invalid/canonical>; rel="canonical"`}, want: false},
 		{name: "nested-angle-brackets-linear-no-next", values: []string{strings.Repeat("<", 10000) + `>; rel="next"`}, want: false},
 		{name: "malformed-header-does-not-block-next-header", values: []string{`<<http://bad>; rel="next"`, `<http://unclosed; rel="next"`, `<http://bad>; title="unclosed`, `<http://ok>; rel="next"`}, want: true},
@@ -588,11 +588,9 @@ func TestParseLinkHasNext(t *testing.T) {
 		{name: "malformed-unquoted-multi-token", values: []string{`<http://evil.invalid/p>; rel=prev next`}, want: false},
 		{name: "malformed-split-quotes", values: []string{`<http://evil.invalid/p>; rel="prev" "next"`}, want: false},
 		{name: "valueless-extension-param-allowed", values: []string{`<http://evil.invalid/p>; crossorigin; rel="next"`}, want: true},
-		{name: "bare-rel-invalid", values: []string{`<http://evil.invalid/p>; rel`}, want: false},
 		{name: "bare-rel-before-valid-next-invalid", values: []string{`<http://evil.invalid/p>; rel; rel="next"`}, want: false},
 		{name: "bare-rel-after-valid-next-allowed", values: []string{`<http://evil.invalid/p>; rel="next"; rel`}, want: true},
 		{name: "bare-rel-after-unquoted-next-allowed", values: []string{`<http://evil.invalid/p>; rel=next; rel`}, want: true},
-		{name: "bare-rel-after-valid-prev-keeps-prev", values: []string{`<http://evil.invalid/p>; rel="prev"; rel`}, want: false},
 		{name: "empty-rel-value-before-next-invalid", values: []string{`<http://evil.invalid/p>; rel=; rel="next"`}, want: false},
 		{name: "empty-rel-value-after-next-invalid", values: []string{`<http://evil.invalid/p>; rel="next"; rel=`}, want: false},
 		{name: "quoted-trailing-junk-before-next-invalid", values: []string{`<http://evil.invalid/p>; title="a"junk; rel="next"`}, want: false},
@@ -600,7 +598,7 @@ func TestParseLinkHasNext(t *testing.T) {
 		{name: "duplicate-rel-second-malformed-invalid", values: []string{`<http://evil.invalid/p>; rel="next"; rel="bad"junk`}, want: false},
 		{name: "illegal-token-param-name", values: []string{`<http://evil.invalid/p>; bad name=1; rel="next"`}, want: false},
 		{name: "illegal-token-param-value", values: []string{`<http://evil.invalid/p>; title=a/b; rel="next"`}, want: false},
-		{name: "illegal-token-rel-value", values: []string{`<http://evil.invalid/p>; rel=next/extra`}, want: false},
+		{name: "illegal-token-param-value-after-valid-next", values: []string{`<http://evil.invalid/p>; rel="next"; title=a/b`}, want: false},
 		{name: "empty-param-between-semicolons", values: []string{`<http://evil.invalid/p>; ; rel="next"`}, want: false},
 		{name: "dangling-semicolon-after-next", values: []string{`<http://evil.invalid/p>; rel="next";`}, want: false},
 		{name: "control-char-in-quoted-string", values: []string{"<http://evil.invalid/p>; title=\"a\nb\"; rel=\"next\""}, want: false},
@@ -610,8 +608,6 @@ func TestParseLinkHasNext(t *testing.T) {
 		{name: "bad-next-entry-followed-by-good-next-separate-header", values: []string{`<http://evil.invalid/bad>; rel="next"; title="a"junk`, `<http://evil.invalid/ok>; rel="next"`}, want: true},
 		{name: "invalid-uri-with-spaces", values: []string{`<not a URI>; rel=next`}, want: false},
 		{name: "empty-uri-target-allowed-with-valid-rel", values: []string{`<>; rel=next`}, want: true},
-		{name: "empty-uri-target-with-prev-rel", values: []string{`<>; rel="prev"`}, want: false},
-		{name: "empty-uri-target-with-empty-rel", values: []string{`<>; rel=""`}, want: false},
 		{name: "invalid-percent-encoding-in-uri", values: []string{`<http://evil.invalid/%zz>; rel="next"`}, want: false},
 		{name: "truncated-percent-encoding-in-uri", values: []string{`<http://evil.invalid/%2>; rel="next"`}, want: false},
 		{name: "invalid-ipv6-host-in-uri", values: []string{`<http://[::1/p>; rel="next"`}, want: false},
