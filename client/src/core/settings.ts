@@ -6,11 +6,13 @@ import { errorText } from "./errors";
 import {
   DEFAULT_SOURCE_PREFIX,
   canonicalSourceModel,
+  isSourceEnabled,
   isModelSourceProtocol,
   normalizeSourceBaseUrl,
   ownRecordValue,
   qualifySourceModel,
   redactSourceAddress,
+  sourcePrefixOf,
   supportsRequestShape,
   validateSourceBaseUrl,
   validateSourcePrefix,
@@ -19,7 +21,7 @@ import {
 import { DEFAULT_THEME_CHOICE, parseThemeChoice, type ThemeChoice } from "./theme";
 import { videoProtocols } from "./videoGateway";
 
-export { inferSourceProtocol, normalizeSourceBaseUrl } from "./modelSources";
+export { inferSourceProtocol, isSourceEnabled, normalizeSourceBaseUrl } from "./modelSources";
 export type { ModelSource, ModelSourceProtocol } from "./modelSources";
 
 export const SETTINGS_FORMAT_VERSION = 1;
@@ -42,7 +44,7 @@ export interface Settings {
 export const DEFAULT_SOURCE_BASE_URL = "http://lzxsvn:3001";
 
 export const DEFAULT_MODEL_SOURCES: readonly ModelSource[] = Object.freeze([
-  Object.freeze({ prefix: DEFAULT_SOURCE_PREFIX, base_url: DEFAULT_SOURCE_BASE_URL, protocol: "openai-compatible" }),
+  Object.freeze({ prefix: DEFAULT_SOURCE_PREFIX, base_url: DEFAULT_SOURCE_BASE_URL, protocol: "openai-compatible", enabled: true }),
 ]);
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -91,6 +93,7 @@ function validateSourceEntry(source: ModelSource, seen: Set<string>): string | n
   const key = source.prefix.toLowerCase();
   if (seen.has(key)) return `模型来源前缀重复（不区分大小写）：${source.prefix}`;
   seen.add(key);
+  if (source.enabled !== undefined && typeof source.enabled !== "boolean") return `来源 ${source.prefix} 的启停状态必须是布尔值`;
   if (!isModelSourceProtocol(source.protocol)) return `来源 ${source.prefix} 的协议族不受支持`;
   const urlError = validateSourceBaseUrlForPrefix(source.prefix, source.base_url);
   if (urlError) return `来源 ${source.prefix}：${urlError}`;
@@ -124,23 +127,40 @@ function normalizeSources(sources: readonly ModelSource[]): ModelSource[] {
     prefix: source.prefix,
     base_url: normalizeSourceBaseUrl(source.base_url),
     protocol: source.protocol,
+    enabled: isSourceEnabled(source),
   }));
 }
 
-function parseSourceList(raw: unknown, legacyBaseUrl: unknown): ModelSource[] | string {
-  if (raw === undefined) {
-    const baseUrl = legacyBaseUrl ?? DEFAULT_SOURCE_BASE_URL;
-    if (typeof baseUrl !== "string") return "旧版 base_url 无法迁移：base_url 必须是字符串";
-    const legacy: ModelSource = { prefix: DEFAULT_SOURCE_PREFIX, base_url: normalizeSourceBaseUrl(baseUrl), protocol: "openai-compatible" };
-    const migrationError = validateModelSources([legacy]);
-    return migrationError === null ? [legacy] : `旧版 base_url 无法迁移为内置 lzxsvn 来源：${migrationError}`;
+function parseLegacySourceList(legacyBaseUrl: unknown): ModelSource[] | string {
+  const baseUrl = legacyBaseUrl ?? DEFAULT_SOURCE_BASE_URL;
+  if (typeof baseUrl !== "string") return "旧版 base_url 无法迁移：base_url 必须是字符串";
+  const legacy: ModelSource = { prefix: DEFAULT_SOURCE_PREFIX, base_url: normalizeSourceBaseUrl(baseUrl), protocol: "openai-compatible", enabled: true };
+  const migrationError = validateModelSources([legacy]);
+  return migrationError === null ? [legacy] : `旧版 base_url 无法迁移为内置 lzxsvn 来源：${migrationError}`;
+}
+
+function parseSourceItem(item: unknown): ModelSource | string {
+  if (!isObject(item)) return "model_sources 的每一项必须是对象";
+  if (typeof item.prefix !== "string" || typeof item.base_url !== "string" || typeof item.protocol !== "string") {
+    return "model_sources 的每一项必须包含 prefix、base_url、protocol";
   }
+  if (item.enabled !== undefined && typeof item.enabled !== "boolean") return `来源 ${item.prefix} 的启停状态必须是布尔值`;
+  return {
+    prefix: item.prefix,
+    base_url: normalizeSourceBaseUrl(item.base_url),
+    protocol: item.protocol as ModelSource["protocol"],
+    enabled: item.enabled !== false,
+  };
+}
+
+function parseSourceList(raw: unknown, legacyBaseUrl: unknown): ModelSource[] | string {
+  if (raw === undefined) return parseLegacySourceList(legacyBaseUrl);
   if (!Array.isArray(raw)) return "model_sources 必须是数组";
   const sources: ModelSource[] = [];
   for (const item of raw) {
-    if (!isObject(item)) return "model_sources 的每一项必须是对象";
-    if (typeof item.prefix !== "string" || typeof item.base_url !== "string" || typeof item.protocol !== "string") return "model_sources 的每一项必须包含 prefix、base_url、protocol";
-    sources.push({ prefix: item.prefix, base_url: normalizeSourceBaseUrl(item.base_url), protocol: item.protocol as ModelSource["protocol"] });
+    const parsed = parseSourceItem(item);
+    if (typeof parsed === "string") return parsed;
+    sources.push(parsed);
   }
   return validateModelSources(sources) ?? normalizeSources(sources);
 }
@@ -336,6 +356,31 @@ export interface AvailableSourceModel {
   model: ModelCapability;
 }
 
+/** 单个来源某个上架模型的资格事实；可用 = 匹配 ∩ 来源启用 ∩ 已配置密钥。 */
+export interface SourceModelProjection extends AvailableSourceModel {
+  discovered: boolean;
+  implemented: boolean;
+  protocolCompatible: boolean;
+  matched: boolean;
+  available: boolean;
+}
+
+export interface SourceModelsProjection {
+  sourcePrefix: string;
+  enabled: boolean;
+  keyConfigured: boolean;
+  discovery: Discovery;
+  /** 上游返回的原始模型条数，包含未上架或不兼容的项。 */
+  upstreamCount: number;
+  /** 上架 ∩ 发现 ∩ 本地实现请求形态 ∩ 来源协议兼容；不因停用或缺钥抹去匹配事实。 */
+  matchedCount: number;
+  /** 匹配中当前真正可选的模型数；停用或缺钥时为 0。 */
+  availableCount: number;
+  /** 每个上架模型的逐项资格；详情只展示 matched 项，总览与任务选项只计 available。 */
+  models: SourceModelProjection[];
+  availableSourceModels: AvailableSourceModel[];
+}
+
 function shelved(table: CapabilityTable): ModelCapability[] {
   return modelsByTier(table).flatMap((g) => g.models);
 }
@@ -349,25 +394,38 @@ function sourceStateList(states: readonly SourceState[] | Readonly<Record<string
   return Array.isArray(states) ? states : Object.values(states as Readonly<Record<string, SourceState>>);
 }
 
+/** 逐来源资格投影：总览计数、详情匹配列表与任务候选共用同一套规则。 */
+export function projectSourceModels(table: CapabilityTable, state: SourceState): SourceModelsProjection {
+  const enabled = isSourceEnabled(state.source);
+  const discoveredIds = state.discovery.source === "none" ? null : new Set(state.discovery.ids);
+  const models = shelved(table).map((model): SourceModelProjection => {
+    const discovered = discoveredIds?.has(model.model_id) ?? false;
+    const implemented = sourceSupportsModel(model);
+    const protocolCompatible = supportsRequestShape(state.source, model.request_shape);
+    const matched = discovered && implemented && protocolCompatible;
+    return {
+      id: qualifySourceModel(state.source.prefix, model.model_id), sourcePrefix: state.source.prefix, model,
+      discovered, implemented, protocolCompatible, matched, available: matched && enabled && state.keyConfigured,
+    };
+  });
+  const available = models.filter((item) => item.available);
+  return {
+    sourcePrefix: state.source.prefix, enabled, keyConfigured: state.keyConfigured, discovery: state.discovery,
+    upstreamCount: state.discovery.source === "none" ? 0 : state.discovery.ids.length,
+    matchedCount: models.filter((item) => item.matched).length, availableCount: available.length,
+    models, availableSourceModels: available.map(({ id, sourcePrefix, model }) => ({ id, sourcePrefix, model })),
+  };
+}
+
 /**
- * 可选来源模型 = 已配置密钥 ∩ 该来源发现/缓存命中 ∩ 上架清单 ∩ 本地协议实现。
+ * 可选来源模型 = 已配置密钥 ∩ 来源启用 ∩ 该来源发现/缓存命中 ∩ 上架清单 ∩ 本地协议实现。
  * 同一上游模型可在多个来源下各占一个选项，id 始终是完整来源模型标识。
  */
 export function availableSourceModels(
   table: CapabilityTable,
   states: readonly SourceState[] | Readonly<Record<string, SourceState>>,
 ): AvailableSourceModel[] {
-  const result: AvailableSourceModel[] = [];
-  const models = shelved(table);
-  for (const state of sourceStateList(states)) {
-    if (!state.keyConfigured || state.discovery.source === "none") continue;
-    const discovered = new Set(state.discovery.ids);
-    for (const model of models) {
-      if (!discovered.has(model.model_id) || !sourceSupportsModel(model) || !supportsRequestShape(state.source, model.request_shape)) continue;
-      result.push({ id: qualifySourceModel(state.source.prefix, model.model_id), sourcePrefix: state.source.prefix, model });
-    }
-  }
-  return result;
+  return sourceStateList(states).flatMap((state) => projectSourceModels(table, state).availableSourceModels);
 }
 
 /** 旧单来源可用清单（保留给旧调用方）；新界面使用 availableSourceModels。 */
@@ -404,13 +462,21 @@ function safeCanonicalModel(modelId: string | null | undefined): string | null {
   }
 }
 
-function offlineFallbackTaskModel(table: CapabilityTable, canonicalLast: string | null): string | null {
+function offlineFallbackTaskModel(
+  table: CapabilityTable,
+  canonicalLast: string | null,
+  states: readonly SourceState[],
+): string | null {
+  const enabledPrefixes = states.filter((state) => isSourceEnabled(state.source)).map((state) => state.source.prefix);
+  if (enabledPrefixes.length === 0) return null;
+  const disabledPrefixes = new Set(states.filter((state) => !isSourceEnabled(state.source)).map((state) => state.source.prefix));
   const shelvedImages = shelved(table).filter((m) => !isVideoModel(m));
   if (shelvedImages.length === 0) return null;
   const lastCap = canonicalLast ? findModel(table, canonicalLast) : undefined;
-  if (lastCap && shelvedImages.includes(lastCap)) return canonicalLast;
+  // 旧单来源/未知来源的最近选择保持原回退；已知停用的来源绝不再被选中。
+  if (lastCap && shelvedImages.includes(lastCap) && !disabledPrefixes.has(sourcePrefixOf(canonicalLast!))) return canonicalLast;
   const preferred = shelvedImages.find((m) => m.model_id === PREFERRED_TASK_MODEL) ?? shelvedImages[0];
-  return qualifySourceModel(DEFAULT_SOURCE_PREFIX, preferred.model_id);
+  return qualifySourceModel(enabledPrefixes.includes(DEFAULT_SOURCE_PREFIX) ? DEFAULT_SOURCE_PREFIX : enabledPrefixes[0], preferred.model_id);
 }
 
 /** 多来源默认模型：优先可用且有效的最近选择，其次内置 lzxsvn 的首选模型，最后首个可用项；尚未配置/发现任何可用来源模型时回落离线默认。 */
@@ -421,7 +487,7 @@ export function defaultSourceTaskModel(
 ): string | null {
   const images = availableSourceModels(table, states).filter((item) => !isVideoModel(item.model));
   const canonical = safeCanonicalModel(lastModel);
-  if (images.length === 0) return offlineFallbackTaskModel(table, canonical);
+  if (images.length === 0) return offlineFallbackTaskModel(table, canonical, sourceStateList(states));
   if (canonical && images.some((item) => item.id === canonical)) return canonical;
   const preferred = images.find((item) => item.sourcePrefix === DEFAULT_SOURCE_PREFIX && item.model.model_id === PREFERRED_TASK_MODEL);
   return preferred?.id ?? images[0].id;
@@ -490,7 +556,7 @@ async function readSettingsFile(ports: SettingsPorts): Promise<LoadedSettings> {
     settings: {
       ...loaded.settings,
       base_url: baseUrl,
-      model_sources: [{ prefix: DEFAULT_SOURCE_PREFIX, base_url: baseUrl, protocol: "openai-compatible" }],
+      model_sources: [{ prefix: DEFAULT_SOURCE_PREFIX, base_url: baseUrl, protocol: "openai-compatible", enabled: true }],
     },
   };
 }
@@ -533,7 +599,7 @@ export async function loadSettings(ports: SettingsPorts): Promise<InitialSetting
   let file = await readSettingsFile(ports).catch((): LoadedSettings => ({ kind: "unreadable", settings: DEFAULT_SETTINGS }));
   if (file.kind === "ok" && file.settings.model_sources.length === 0) {
     const baseUrl = normalizeSourceBaseUrl(file.settings.base_url || DEFAULT_SOURCE_BASE_URL);
-    file = { ...file, settings: { ...file.settings, model_sources: [{ prefix: DEFAULT_SOURCE_PREFIX, base_url: baseUrl, protocol: "openai-compatible" }], base_url: baseUrl } };
+    file = { ...file, settings: { ...file.settings, model_sources: [{ prefix: DEFAULT_SOURCE_PREFIX, base_url: baseUrl, protocol: "openai-compatible", enabled: true }], base_url: baseUrl } };
   }
   const cache = parseModelsCaches(await ports.readModelsCache().catch(() => null));
   const sources: SourceState[] = [];

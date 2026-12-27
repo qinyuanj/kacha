@@ -11,7 +11,7 @@ import { MAX_REGIONS } from "./overlay";
 import { effectiveRegionRender, expandImageEdges, type PortSlot } from "./region";
 import { planSend, promptLanguage, referenceProblemsOf, resolvePromptOptions, type ReferenceProblems, type SendPlan } from "./sendPlan";
 import { availableModels, modelAvailabilityIssue, type Discovery, type SourceState } from "./settings";
-import { ownRecordValue, sourcePrefixOf, supportsRequestShape } from "./modelSources";
+import { isSourceEnabled, ownRecordValue, sourcePrefixOf, supportsRequestShape } from "./modelSources";
 import { isAutoRatio, resolveSize, sizeTiersOf, unsupportedSizeText, type SizeSpec } from "./size";
 
 /** 不可运行原因的种类（封闭）。 */
@@ -23,6 +23,7 @@ export type ReasonKind =
   | "modelUnshelved"
   | "modelNotFromGateway"
   | "sourceMissing"
+  | "sourceDisabled"
   | "sourceKeyMissing"
   | "sourceDiscoveryPending"
   | "sourceDiscoveryFailed"
@@ -440,6 +441,7 @@ function sourceDiscoveryIssue(prefix: string, model: ModelCapability, state: Sou
 /** 来源密钥、发现/同址缓存与协议的统一事实判断；任务视图与运行器付费提交共用。 */
 export function sourceStateReasons(prefix: string, model: ModelCapability, state: SourceState): UnrunnableReason[] {
   const out: UnrunnableReason[] = [];
+  if (!isSourceEnabled(state.source)) out.push(reason("sourceDisabled", `模型来源 ${prefix} 已停用，不可选`));
   if (!state.keyConfigured) out.push(reason("sourceKeyMissing", `${prefix} 未配置 API 密钥`));
   const discovery = sourceDiscoveryIssue(prefix, model, state);
   if (discovery) out.push(discovery);
@@ -467,6 +469,7 @@ function sourceAvailabilityReasons(task: TaskNode, model: ModelCapability, sourc
 /** 带来源的模型标签：正常时保留能力显示名并标出来源，异常时与原因同样落到非 ok 状态。 */
 function sourceUnavailableLabel(model: ModelCapability, prefix: string, state: SourceState | undefined): string | null {
   if (!state) return `${model.display_name} · ${prefix}（来源不可用）`;
+  if (!isSourceEnabled(state.source)) return `${model.display_name} · ${prefix}（来源已停用）`;
   if (!state.keyConfigured) return `${model.display_name} · ${prefix}（未配置密钥）`;
   if (state.discovery.source === "none") {
     return state.discovery.failed

@@ -30,6 +30,13 @@ export interface ModelSource {
   prefix: string;
   base_url: string;
   protocol: ModelSourceProtocol;
+  /** 是否参与自动选模、刷新与新的付费提交；旧接口省略时按启用读取。 */
+  enabled?: boolean;
+}
+
+/** 缺失启停字段的旧来源按启用处理；只有显式 false 才停用。 */
+export function isSourceEnabled(source: Pick<ModelSource, "enabled">): boolean {
+  return source.enabled !== false;
 }
 
 export interface ParsedSourceModel {
@@ -263,13 +270,36 @@ export interface SourceRoute {
   credentialRevision?: string;
 }
 
-export type SourceRouteErrorCode = "redacted_base_url" | "invalid_model" | "source_missing" | "source_key_missing" | "address_changed" | "legacy_source_missing" | "protocol_incompatible";
+export type SourceRouteErrorCode = "redacted_base_url" | "invalid_model" | "source_missing" | "source_disabled" | "source_key_missing" | "address_changed" | "legacy_source_missing" | "protocol_incompatible";
 
 export type SourceRouteResult = { ok: true; route: SourceRoute } | { ok: false; reason: string; code?: SourceRouteErrorCode };
 
 /** 来源索引只读自有键：`constructor` 等合法前缀不能命中原型链。 */
 export function ownRecordValue<T>(record: Readonly<Record<string, T>> | undefined, key: string): T | undefined {
   return record !== undefined && Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
+
+function configuredSourceBlocker(
+  source: ModelSource,
+  prefix: string,
+  expectedBase: string | null,
+  sourceKeys: Readonly<Record<string, boolean>> | undefined,
+  requestShape: string | undefined,
+  continuingRemote: boolean,
+): Extract<SourceRouteResult, { ok: false }> | null {
+  if (!isSourceEnabled(source) && !continuingRemote) {
+    return { ok: false, reason: `模型来源 ${prefix} 已停用，不可选`, code: "source_disabled" };
+  }
+  if (expectedBase !== null && expectedBase !== normalizeSourceBaseUrl(source.base_url)) {
+    return { ok: false, reason: `模型来源 ${prefix} 的地址已变更，不再匹配原任务固化的来源地址`, code: "address_changed" };
+  }
+  if (sourceKeys && ownRecordValue(sourceKeys, prefix) !== true) {
+    return { ok: false, reason: `模型来源 ${prefix} 未配置 API 密钥`, code: "source_key_missing" };
+  }
+  if (requestShape !== undefined && !supportsRequestShape(source, requestShape)) {
+    return { ok: false, reason: `来源 ${prefix} 的协议不支持该模型请求形态`, code: "protocol_incompatible" };
+  }
+  return null;
 }
 
 function resolveConfiguredSourceRoute(
@@ -280,17 +310,12 @@ function resolveConfiguredSourceRoute(
   requestShape?: string,
   sourceCredentials?: Readonly<Record<string, string>>,
   sourceStates?: SourceRouteTarget["sourceStates"],
+  continuingRemote = false,
 ): SourceRouteResult {
   const source = sources.find((item) => item.prefix === prefix);
   if (!source) return { ok: false, reason: `模型来源 ${prefix} 已不存在`, code: "source_missing" };
-  const currentBase = normalizeSourceBaseUrl(source.base_url);
-  if (expectedBase !== null && expectedBase !== currentBase) {
-    return { ok: false, reason: `模型来源 ${prefix} 的地址已变更，不再匹配原任务固化的来源地址`, code: "address_changed" };
-  }
-  if (sourceKeys && ownRecordValue(sourceKeys, prefix) !== true) return { ok: false, reason: `模型来源 ${prefix} 未配置 API 密钥`, code: "source_key_missing" };
-  if (requestShape !== undefined && !supportsRequestShape(source, requestShape)) {
-    return { ok: false, reason: `来源 ${prefix} 的协议不支持该模型请求形态`, code: "protocol_incompatible" };
-  }
+  const blocked = configuredSourceBlocker(source, prefix, expectedBase, sourceKeys, requestShape, continuingRemote);
+  if (blocked) return blocked;
   const credentialRevision = ownRecordValue(sourceCredentials, prefix) ?? ownRecordValue(sourceStates, prefix)?.credentialRevision ?? "";
   return { ok: true, route: { prefix, baseUrl: source.base_url, apiKey: "", managedCredential: true, ...(credentialRevision ? { credentialRevision } : {}) } };
 }
@@ -333,7 +358,7 @@ export function resolveSourceRoute(
   const prefix = remote?.source_prefix ?? modelPrefix;
   const expectedBase = remote?.base_url ? normalizeSourceBaseUrl(remote.base_url) : null;
   return target.sources
-    ? resolveConfiguredSourceRoute(prefix, expectedBase, target.sources, options.requireKey === false ? undefined : target.sourceKeys, options.requestShape, target.sourceCredentials, target.sourceStates)
+    ? resolveConfiguredSourceRoute(prefix, expectedBase, target.sources, options.requireKey === false ? undefined : target.sourceKeys, options.requestShape, target.sourceCredentials, target.sourceStates, remote !== undefined)
     : resolveLegacySourceRoute(target, prefix, expectedBase);
 }
 

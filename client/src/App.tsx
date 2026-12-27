@@ -505,6 +505,7 @@ export function App({ version }: AppProps) {
         packDialog={pack.dialog}
         toastText={state.toastText}
         dataRoot={dataRootActions}
+        table={table}
       />
     </>
 

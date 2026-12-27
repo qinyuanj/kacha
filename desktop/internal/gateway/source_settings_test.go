@@ -16,7 +16,10 @@ type sourceSettingsTestEntry struct {
 	Prefix   string `json:"prefix"`
 	BaseURL  string `json:"base_url"`
 	Protocol string `json:"protocol"`
+	Enabled  *bool  `json:"enabled,omitempty"`
 }
+
+func sourceEnabledPtr(v bool) *bool { return &v }
 
 func marshalTestSettings(t *testing.T, sources ...sourceSettingsTestEntry) string {
 	t.Helper()
@@ -395,4 +398,171 @@ func TestApplySourceSettingsAtomicCommitAndRollback(t *testing.T) {
 			t.Fatalf("非法旧 base_url 覆写了原设置文件: %q", string(gotAfterBadLegacy))
 		}
 	})
+}
+
+func TestSourceSettingEnabledStateValidation(t *testing.T) {
+	t.Run("validateSettingsTextPayload 接受并保留 true、false 与缺失", func(t *testing.T) {
+		text := marshalTestSettings(t,
+			sourceSettingsTestEntry{Prefix: "lzxsvn", BaseURL: "http://lzxsvn:3001", Protocol: "openai-compatible", Enabled: sourceEnabledPtr(true)},
+			sourceSettingsTestEntry{Prefix: "openai", BaseURL: "https://api.openai.com/v1", Protocol: "openai-standard", Enabled: sourceEnabledPtr(false)},
+			sourceSettingsTestEntry{Prefix: "relay", BaseURL: "https://relay.example/v1", Protocol: "openai-compatible"},
+		)
+		if !strings.Contains(text, `"enabled": false`) {
+			t.Fatalf("测试夹具应显式包含 enabled:false：%s", text)
+		}
+		parsed, err := validateSettingsTextPayload(text)
+		if err != nil {
+			t.Fatalf("validateSettingsTextPayload 不应因 enabled 拒绝：%v", err)
+		}
+		if len(parsed.ModelSources) != 3 {
+			t.Fatalf("model_sources 数量 = %d, want 3", len(parsed.ModelSources))
+		}
+		if got := parsed.ModelSources[0].Enabled; got == nil || !*got {
+			t.Fatalf("lzxsvn enabled = %v, want true", got)
+		}
+		if got := parsed.ModelSources[1].Enabled; got == nil || *got {
+			t.Fatalf("openai enabled = %v, want false", got)
+		}
+		if got := parsed.ModelSources[2].Enabled; got != nil {
+			t.Fatalf("缺失 enabled 应保持 nil，got %v", *got)
+		}
+	})
+
+	t.Run("仅内置来源被停用也仍是合法设置", func(t *testing.T) {
+		text := marshalTestSettings(t,
+			sourceSettingsTestEntry{Prefix: "lzxsvn", BaseURL: "http://lzxsvn:3001", Protocol: "openai-compatible", Enabled: sourceEnabledPtr(false)},
+		)
+		parsed, err := validateSettingsTextPayload(text)
+		if err != nil {
+			t.Fatalf("validateSettingsTextPayload: %v", err)
+		}
+		if got := parsed.ModelSources[0].Enabled; got == nil || *got {
+			t.Fatalf("lzxsvn enabled = %v, want false", got)
+		}
+		if err := validateExistingSettingsPayload([]byte(text)); err != nil {
+			t.Fatalf("validateExistingSettingsPayload: %v", err)
+		}
+	})
+
+	nonBoolean := []struct {
+		name string
+		raw  string
+	}{
+		{name: "字符串", raw: `"false"`},
+		{name: "数字", raw: `0`},
+		{name: "对象", raw: `{}`},
+		{name: "数组", raw: `[]`},
+		{name: "null", raw: `null`},
+	}
+	for _, tc := range nonBoolean {
+		t.Run("非布尔 enabled 被拒绝/"+tc.name, func(t *testing.T) {
+			text := `{"format_version":1,"model_sources":[{"prefix":"lzxsvn","base_url":"http://lzxsvn:3001","protocol":"openai-compatible","enabled":` + tc.raw + `}]}`
+			if _, err := validateSettingsTextPayload(text); err == nil {
+				t.Fatalf("validateSettingsTextPayload 应拒绝 enabled=%s", tc.raw)
+			}
+			existing := `{"format_version":1,"model_sources":[{"prefix":"lzxsvn","base_url":"http://lzxsvn:3001","protocol":"openai-compatible"},{"prefix":"openai","base_url":"https://api.openai.com/v1","protocol":"openai-standard","enabled":` + tc.raw + `}]}`
+			if err := validateExistingSettingsPayload([]byte(existing)); err == nil {
+				t.Fatalf("validateExistingSettingsPayload 应拒绝 enabled=%s", tc.raw)
+			}
+			root := t.TempDir()
+			settingsPath := filepath.Join(root, localstore.MetaDir, "settings.json")
+			if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(settingsPath, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := readSourceSettings(root); err == nil {
+				t.Fatalf("readSourceSettings 应拒绝 enabled=%s", tc.raw)
+			}
+		})
+	}
+}
+
+func TestSourceSettingEnabledStateReadWritePreserved(t *testing.T) {
+	root := t.TempDir()
+	svc := NewFollowing(dataroot.NewRoots(root))
+	if err := svc.WriteApiKeyForSource("lzxsvn", "sk-team-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.WriteApiKeyForSource("openai", "sk-openai-old"); err != nil {
+		t.Fatal(err)
+	}
+	settingsPath := filepath.Join(root, localstore.MetaDir, "settings.json")
+
+	first := marshalTestSettings(t,
+		sourceSettingsTestEntry{Prefix: "lzxsvn", BaseURL: "http://lzxsvn:3001", Protocol: "openai-compatible", Enabled: sourceEnabledPtr(false)},
+		sourceSettingsTestEntry{Prefix: "openai", BaseURL: "https://api.openai.com/v1", Protocol: "openai-standard", Enabled: sourceEnabledPtr(true)},
+		sourceSettingsTestEntry{Prefix: "relay", BaseURL: "https://relay.example/v1", Protocol: "openai-compatible"},
+	)
+	res, err := svc.ApplySourceSettings(SourceSettingsRequest{
+		WriteSettings: true,
+		SettingsText:  first,
+		Prefixes:      []string{"lzxsvn", "openai", "relay"},
+	})
+	if err != nil {
+		t.Fatalf("ApplySourceSettings 首次保存：%v", err)
+	}
+	if !res.SettingsWritten || !res.Configured["lzxsvn"] || !res.Configured["openai"] || res.Configured["relay"] {
+		t.Fatalf("unexpected result = %+v", res)
+	}
+	got, err := os.ReadFile(settingsPath)
+	if err != nil || string(got) != first {
+		t.Fatalf("settings.json 应原样保存 TS 文本（含 enabled 布尔）：err=%v got=%q want=%q", err, string(got), first)
+	}
+	parsed, err := readSourceSettings(root)
+	if err != nil {
+		t.Fatalf("readSourceSettings: %v", err)
+	}
+	if len(parsed.ModelSources) != 3 {
+		t.Fatalf("model_sources 数量 = %d, want 3", len(parsed.ModelSources))
+	}
+	if got := parsed.ModelSources[0].Enabled; got == nil || *got {
+		t.Fatalf("lzxsvn enabled = %v, want false", got)
+	}
+	if got := parsed.ModelSources[1].Enabled; got == nil || !*got {
+		t.Fatalf("openai enabled = %v, want true", got)
+	}
+	if got := parsed.ModelSources[2].Enabled; got != nil {
+		t.Fatalf("relay 缺失 enabled 应保持 nil，got %v", *got)
+	}
+	// 停用只是持久化状态：Go 仍按 prefix 解析来源，不做路由阻断。
+	if base, err := resolveStoredSource(root, "lzxsvn"); err != nil || base.String() != "http://lzxsvn:3001" {
+		t.Fatalf("已停用来源仍应按 prefix 解析：base=%v err=%v", base, err)
+	}
+
+	// 第二次保存会把原文件当作“现有设置”校验；其中 enabled:false 不得阻塞保存。
+	second := marshalTestSettings(t,
+		sourceSettingsTestEntry{Prefix: "lzxsvn", BaseURL: "http://lzxsvn:3001", Protocol: "openai-compatible", Enabled: sourceEnabledPtr(true)},
+		sourceSettingsTestEntry{Prefix: "openai", BaseURL: "https://api.openai.com/v1", Protocol: "openai-standard", Enabled: sourceEnabledPtr(false)},
+		sourceSettingsTestEntry{Prefix: "relay", BaseURL: "https://relay.example/v1", Protocol: "openai-compatible", Enabled: sourceEnabledPtr(false)},
+	)
+	if _, err := svc.ApplySourceSettings(SourceSettingsRequest{
+		WriteSettings: true,
+		SettingsText:  second,
+		Changes:       []SourceKeyChange{{Prefix: "openai", Action: "delete"}},
+		Prefixes:      []string{"lzxsvn", "openai", "relay"},
+	}); err != nil {
+		t.Fatalf("ApplySourceSettings 覆盖含 enabled:false 的现有设置：%v", err)
+	}
+	got, err = os.ReadFile(settingsPath)
+	if err != nil || string(got) != second {
+		t.Fatalf("第二次 settings.json 应原样保存 TS 文本：err=%v got=%q want=%q", err, string(got), second)
+	}
+	parsed, err = readSourceSettings(root)
+	if err != nil {
+		t.Fatalf("readSourceSettings 第二次读取：%v", err)
+	}
+	if got := parsed.ModelSources[0].Enabled; got == nil || !*got {
+		t.Fatalf("lzxsvn enabled = %v, want true", got)
+	}
+	for _, i := range []int{1, 2} {
+		if got := parsed.ModelSources[i].Enabled; got == nil || *got {
+			t.Fatalf("%s enabled = %v, want false", parsed.ModelSources[i].Prefix, got)
+		}
+	}
+	if key, err := svc.loadSourceKey("openai"); err != nil || key != "" {
+		t.Fatalf("停用并删除密钥后 openai key = %q, %v", key, err)
+	}
+	assertNoStagedTempFiles(t, root)
 }

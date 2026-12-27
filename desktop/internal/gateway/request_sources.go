@@ -25,6 +25,31 @@ type sourceSetting struct {
 	Prefix   string `json:"prefix"`
 	BaseURL  string `json:"base_url"`
 	Protocol string `json:"protocol"`
+	// Enabled is persisted by TS; nil means a legacy entry without the field,
+	// which stays valid and is treated as enabled. Go only validates/reads it
+	// and never writes settings.json or blocks disabled sources here.
+	Enabled *bool `json:"enabled,omitempty"`
+}
+
+// UnmarshalJSON keeps unknown fields ignored while ensuring a present
+// "enabled" is strictly a JSON boolean: null is not a boolean (omission is).
+func (s *sourceSetting) UnmarshalJSON(data []byte) error {
+	type plain sourceSetting
+	var decoded plain
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	var fields struct {
+		Enabled json.RawMessage `json:"enabled"`
+	}
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	if len(fields.Enabled) > 0 && strings.TrimSpace(string(fields.Enabled)) == "null" {
+		return errors.New("enabled 必须是布尔值")
+	}
+	*s = sourceSetting(decoded)
+	return nil
 }
 
 type desktopSettings struct {

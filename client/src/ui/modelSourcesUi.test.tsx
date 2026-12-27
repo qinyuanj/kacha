@@ -12,6 +12,7 @@ import { BoardContext } from "./context";
 import { ModelInfo, ModelOptions } from "./nodes";
 import { ShellProvider } from "./shell";
 import { TaskRequestParams } from "./TaskSendDetails";
+import { SettingsPanel } from "./SettingsPanel";
 import { sourceDraftView, sourcesDraftValid, type SourceDraft } from "./settingsPanelView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -132,5 +133,173 @@ describe("#309 来源草稿校验与可测试性", () => {
     expect(sourcesDraftValid({ ...args, drafts: [builtin, { ...baseDraft, base_url: "http://api.openai.com/v1" }] })).toBe(false);
     expect(sourceDraftView({ ...args, keyConfigured: false, draft: { ...baseDraft, protocol: "bogus" as never } })).toMatchObject({ protocolError: "协议族不受支持", canTest: false });
     expect(sourcesDraftValid({ ...args, keyConfigured: {}, drafts: [{ ...baseDraft, protocol: "bogus" as never }] })).toBe(false);
+  });
+});
+
+describe("#344 紧凑总览、静态预设目录与单来源详情", () => {
+  const TEAM_READY: ModelSource = { ...TEAM, enabled: true };
+  const OFFICIAL_READY: ModelSource = { ...OPENAI, protocol: "openai-standard", enabled: true };
+  const buttonIn = (scope: ParentNode, text: string) => [...scope.querySelectorAll("button")].find((button) => button.textContent?.includes(text)) as HTMLButtonElement;
+  const setInputValue = async (el: HTMLInputElement, value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+  it("多来源默认只显示紧凑总览；新增进入单来源详情，搜索预设只预填可修改草稿，不写设置、不联网、不写密钥且标记已添加", async () => {
+    const save = vi.fn(async () => null);
+    const testSource = vi.fn(async () => ({ ok: true as const, count: 0 }));
+    const clearApiKey = vi.fn(async () => null);
+    const settings = {
+      loaded: true, file: "ok" as const, fileProblem: null,
+      settings: { ...DEFAULT_SETTINGS, model_sources: [TEAM_READY, OFFICIAL_READY] },
+      sources: [
+        { source: TEAM_READY, keyConfigured: true, discovery: { source: "live" as const, ids: ["qwen-image-3.0-pro"], fetchedAt: "2026-12-27T00:00:00Z" } },
+        { source: OFFICIAL_READY, keyConfigured: true, discovery: { source: "none" as const } },
+      ],
+      cache: { version: 2 as const, sources: {} }, anyApiKeyConfigured: true, save, testSource, clearApiKey, setTheme: vi.fn(),
+    };
+    const port = createFakePort();
+    const fetchSpy = vi.fn(async () => { throw new Error("预设选择不应联网"); });
+    const writeSettings = vi.fn(async () => undefined);
+    const writeCache = vi.fn(async () => undefined);
+    const writeKey = vi.fn(async () => undefined);
+    port.core.settingsPorts.fetch = fetchSpy as never;
+    port.core.settingsPorts.writeSettings = writeSettings;
+    port.core.settingsPorts.writeModelsCache = writeCache;
+    port.core.settingsPorts.writeApiKeyForSource = writeKey;
+    await show(createElement(SettingsPanel, { settings: settings as never, onClose: vi.fn() }));
+
+    // 总览：两条来源同时存在，只有紧凑行，没有任何完整字段或密钥输入。
+    expect(container.querySelectorAll(".source-overview-row")).toHaveLength(2);
+    expect(container.querySelectorAll(".source-detail")).toHaveLength(0);
+    expect(container.querySelector('input[aria-label="基础地址"]')).toBeNull();
+    expect(container.querySelector('input[aria-label="API 密钥"]')).toBeNull();
+    const teamRow = container.querySelector('[data-source-prefix="lzxsvn"]') as HTMLElement;
+    expect(teamRow.textContent).toContain("实时已连接");
+    expect(teamRow.textContent).toContain("匹配 1 个 · 当前可选 1 个");
+    const officialRow = container.querySelector('[data-source-prefix="openai"]') as HTMLElement;
+    expect(officialRow.textContent).toContain("尚未获取模型列表");
+    expect(officialRow.textContent).toContain("匹配 0 个 · 当前可选 0 个");
+
+    await act(async () => buttonIn(container, "添加模型来源").click());
+    const detail = container.querySelector('.source-detail[data-source-prefix="new"]') as HTMLElement;
+    expect(detail).toBeTruthy();
+    expect(container.querySelectorAll(".source-detail")).toHaveLength(1);
+    expect(container.querySelectorAll(".source-overview-row")).toHaveLength(0);
+    expect(document.activeElement).toBe(detail.querySelector('input[aria-label="搜索预设"]'));
+    expect(detail.querySelectorAll(".source-preset-item")).toHaveLength(2);
+    const officialPreset = [...detail.querySelectorAll(".source-preset-item")].find((item) => item.textContent?.includes("OpenAI 官方")) as HTMLButtonElement;
+    expect(officialPreset.textContent).toContain("已添加");
+    const compatiblePreset = [...detail.querySelectorAll(".source-preset-item")].find((item) => item.textContent?.includes("OpenAI 兼容")) as HTMLButtonElement;
+    expect(compatiblePreset.textContent).not.toContain("已添加");
+
+    const search = detail.querySelector('input[aria-label="搜索预设"]') as HTMLInputElement;
+    await setInputValue(search, "兼容");
+    expect(detail.querySelectorAll(".source-preset-item")).toHaveLength(1);
+    expect(detail.querySelector(".source-preset-item")?.textContent).toContain("OpenAI 兼容");
+    await act(async () => (detail.querySelector(".source-preset-item") as HTMLButtonElement).click());
+    const prefixInput = detail.querySelector('input[aria-label="来源前缀"]') as HTMLInputElement;
+    const addressInput = detail.querySelector('input[aria-label="基础地址"]') as HTMLInputElement;
+    const protocolSelect = detail.querySelector('select[aria-label="协议族"]') as HTMLSelectElement;
+    const keyInput = detail.querySelector('input[aria-label="API 密钥"]') as HTMLInputElement;
+    expect([prefixInput.value, addressInput.value, protocolSelect.value]).toEqual(["custom", "https://api.openai.com/v1", "openai-compatible"]);
+    expect([prefixInput.disabled, addressInput.disabled, protocolSelect.disabled, keyInput.disabled]).toEqual([false, false, false, false]);
+    expect(keyInput.value).toBe("");
+    // 预填仍可修改，且改地址不会偷偷把用户选的兼容协议族改成别的协议。
+    await setInputValue(prefixInput, "relay");
+    await setInputValue(addressInput, "https://relay.example/v1");
+    expect(protocolSelect.value).toBe("openai-compatible");
+    expect(detail.textContent).not.toContain("来源前缀已存在");
+
+    // 自定义入口回到空白表单。
+    await act(async () => buttonIn(detail, "自定义（空白）").click());
+    expect([prefixInput.value, addressInput.value, protocolSelect.value]).toEqual(["", "", "openai-compatible"]);
+    expect(keyInput.value).toBe("");
+    await setInputValue(search, "官方");
+    expect(detail.querySelectorAll(".source-preset-item")).toHaveLength(1);
+    await act(async () => (detail.querySelector(".source-preset-item") as HTMLButtonElement).click());
+    expect([prefixInput.value, addressInput.value, protocolSelect.value]).toEqual(["openai", "https://api.openai.com/v1", "openai-standard"]);
+    // 选择已添加的预设不能绕过前缀唯一性校验，保存按钮随之禁用。
+    expect(detail.textContent).toContain("来源前缀已存在：openai");
+    expect((container.querySelector(".modal-foot button.primary") as HTMLButtonElement).disabled).toBe(true);
+
+    expect(save).not.toHaveBeenCalled();
+    expect(testSource).not.toHaveBeenCalled();
+    expect(clearApiKey).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(writeSettings).not.toHaveBeenCalled();
+    expect(writeCache).not.toHaveBeenCalled();
+    expect(writeKey).not.toHaveBeenCalled();
+  });
+
+  it("返回列表丢弃未保存的预设草稿且不提交；内置 lzxsvn 没有删除入口，停用只改草稿", async () => {
+    const save = vi.fn(async () => null);
+    const settings = {
+      loaded: true, file: "ok" as const, fileProblem: null,
+      settings: { ...DEFAULT_SETTINGS, model_sources: [TEAM_READY] },
+      sources: [{ source: TEAM_READY, keyConfigured: true, discovery: { source: "live" as const, ids: ["qwen-image-3.0-pro"], fetchedAt: "2026-12-27T00:00:00Z" } }],
+      cache: { version: 2 as const, sources: {} }, anyApiKeyConfigured: true,
+      save, testSource: vi.fn(async () => ({ ok: true as const, count: 0 })), clearApiKey: vi.fn(async () => null), setTheme: vi.fn(),
+    };
+    await show(createElement(SettingsPanel, { settings: settings as never, onClose: vi.fn() }));
+    const row = container.querySelector(".source-overview-row") as HTMLElement;
+    expect(buttonIn(row, "删除来源")).toBeUndefined();
+    await act(async () => buttonIn(container, "添加模型来源").click());
+    const detail = container.querySelector('.source-detail[data-source-prefix="new"]') as HTMLElement;
+    await act(async () => buttonIn(detail, "OpenAI 兼容").click());
+    await act(async () => buttonIn(detail, "返回列表").click());
+    expect(container.querySelectorAll(".source-overview-row")).toHaveLength(1);
+    expect(container.querySelector(".source-detail")).toBeNull();
+    expect((document.activeElement as HTMLElement | null)?.textContent).toContain("添加模型来源");
+    expect(save).not.toHaveBeenCalled();
+
+    const overviewRow = container.querySelector(".source-overview-row") as HTMLElement;
+    await act(async () => buttonIn(overviewRow, "停用").click());
+    expect(container.querySelector(".source-overview-row")?.textContent).toContain("已停用");
+    expect(container.querySelector(".source-overview-row")?.textContent).toContain("当前可选 0 个");
+    expect(container.querySelector(".source-overview-row")?.textContent).toContain("已停用，不可选");
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("单来源详情按统一投影展示停用与缺钥的不可选状态；编辑已有来源后返回列表丢弃未保存修改并归还焦点", async () => {
+    const disabledSource: ModelSource = { prefix: "off", base_url: "https://off.example/v1", protocol: "openai-compatible", enabled: false };
+    const noKeySource: ModelSource = { prefix: "nokey", base_url: "https://nokey.example/v1", protocol: "openai-compatible", enabled: true };
+    const settings = {
+      loaded: true, file: "ok" as const, fileProblem: null,
+      settings: { ...DEFAULT_SETTINGS, model_sources: [TEAM_READY, disabledSource, noKeySource] },
+      sources: [
+        { source: TEAM_READY, keyConfigured: true, discovery: { source: "live" as const, ids: ["qwen-image-3.0-pro"], fetchedAt: "2026-12-27T00:00:00Z" } },
+        { source: disabledSource, keyConfigured: true, discovery: { source: "live" as const, ids: ["qwen-image-3.0-pro", "unknown-upstream"], fetchedAt: "2026-12-27T00:00:00Z" } },
+        { source: noKeySource, keyConfigured: false, discovery: { source: "cached" as const, ids: ["qwen-image-3.0-pro"], fetchedAt: "2026-12-27T00:00:00Z" } },
+      ],
+      cache: { version: 2 as const, sources: {} }, anyApiKeyConfigured: true,
+      save: vi.fn(async () => null), testSource: vi.fn(async () => ({ ok: true as const, count: 0 })), clearApiKey: vi.fn(async () => null), setTheme: vi.fn(),
+    };
+    await show(createElement(SettingsPanel, { settings: settings as never, onClose: vi.fn() }));
+
+    const offRow = container.querySelector('.source-overview-row[data-source-prefix="off"]') as HTMLElement;
+    await act(async () => buttonIn(offRow, "编辑").click());
+    const offDetail = container.querySelector('.source-detail[data-source-prefix="off"]') as HTMLElement;
+    expect(offDetail.textContent).toContain("上游返回 2 个 · 命中能力表 1 个 · 当前可选 0 个");
+    expect(offDetail.querySelector(".source-model-list")?.textContent).toContain("已停用，不可选");
+    expect(offDetail.querySelector(".source-model-list")?.textContent).not.toContain("unknown-upstream");
+    // 修改地址后返回列表：不提交且放弃未保存改动，焦点回到该来源行。
+    const addressInput = offDetail.querySelector('input[aria-label="基础地址"]') as HTMLInputElement;
+    await setInputValue(addressInput, "https://changed.example/v1");
+    await act(async () => buttonIn(offDetail, "返回列表").click());
+    const offRowAfter = container.querySelector('.source-overview-row[data-source-prefix="off"]') as HTMLElement;
+    expect(offRowAfter.contains(document.activeElement)).toBe(true);
+    await act(async () => buttonIn(offRowAfter, "编辑").click());
+    expect((container.querySelector('input[aria-label="基础地址"]') as HTMLInputElement).value).toBe("https://off.example/v1");
+    await act(async () => buttonIn(container, "返回列表").click());
+
+    const noKeyRow = container.querySelector('.source-overview-row[data-source-prefix="nokey"]') as HTMLElement;
+    await act(async () => buttonIn(noKeyRow, "编辑").click());
+    const noKeyDetail = container.querySelector('.source-detail[data-source-prefix="nokey"]') as HTMLElement;
+    expect(noKeyDetail.textContent).toContain("上游返回 1 个 · 命中能力表 1 个 · 当前可选 0 个");
+    expect(noKeyDetail.querySelector(".source-model-list")?.textContent).toContain("未配置密钥，不可选");
+    await act(async () => buttonIn(noKeyDetail, "删除来源").click());
+    expect(container.querySelector('.source-overview-row[data-source-prefix="nokey"]')).toBeNull();
+    expect(settings.save).not.toHaveBeenCalled();
   });
 });

@@ -22,7 +22,7 @@ export function settingsFileProblem(kind: "ok" | "newer" | "corrupt" | "unreadab
 
 export const concurrencyOnBlur = (draft: string, savedConcurrency: number): string => String(parseConcurrency(draft, savedConcurrency));
 export const connectionText = (result: { ok: true; count: number } | { ok: false; message: string }): string =>
-  result.ok ? `连接成功，网关提供 ${result.count} 个模型` : result.message;
+  result.ok ? `连接成功，上游返回 ${result.count} 个模型` : result.message;
 export const discoveryText = (discovery: { source: "live" | "cached" | "none"; fetchedAt?: string }): string => {
   const at = discovery.fetchedAt ? new Date(discovery.fetchedAt).toLocaleString() : "";
   if (discovery.source === "live") return `模型列表：已从网关获取（${at}）`;
@@ -41,6 +41,8 @@ export interface SourceDraft {
   protocolTouched?: boolean;
   apiKeyDraft: string;
   originalPrefix: string | null;
+  /** 是否参与自动选模、刷新与新付费提交；缺失按启用处理。 */
+  enabled?: boolean;
 }
 
 export interface SourceDraftView {

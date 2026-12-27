@@ -20,8 +20,8 @@ import {
   type SourceState,
 } from "../core/settings";
 
-const BUILTIN: ModelSource = { prefix: DEFAULT_SOURCE_PREFIX, base_url: "http://lzxsvn:3001", protocol: "openai-compatible" };
-const OPENAI: ModelSource = { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-compatible" };
+const BUILTIN: ModelSource = { prefix: DEFAULT_SOURCE_PREFIX, base_url: "http://lzxsvn:3001", protocol: "openai-compatible", enabled: true };
+const OPENAI: ModelSource = { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-compatible", enabled: true };
 const MODEL = "qwen-image-3.0-pro";
 
 function ports(overrides: Partial<SettingsPorts> = {}): SettingsPorts {
@@ -72,7 +72,7 @@ describe("多来源设置与模型缓存", () => {
     const loaded = parseSettings(JSON.stringify({ format_version: 1, base_url: "http://192.168.1.8:3001/", concurrency: 3, custom: { keep: true } }));
     expect(loaded.kind).toBe("ok");
     if (loaded.kind !== "ok") return;
-    expect(loaded.settings.model_sources).toEqual([{ prefix: "lzxsvn", base_url: "http://192.168.1.8:3001", protocol: "openai-compatible" }]);
+    expect(loaded.settings.model_sources).toEqual([{ prefix: "lzxsvn", base_url: "http://192.168.1.8:3001", protocol: "openai-compatible", enabled: true }]);
     const raw = JSON.parse(serializeSettings(loaded.settings));
     expect(raw.base_url).toBe("http://192.168.1.8:3001");
     expect(raw.model_sources[0].base_url).toBe(raw.base_url);
