@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { NOTICE_PREFIX, THANKS_PREFIX, mergeThanks, parseChangelog, visibleReleases, type ChangelogDocument } from "../core/changelog";
+import { NOTICE_PREFIX, THANKS_PREFIX, THANKS_SEPARATOR, mergeThanks, parseChangelog, visibleReleases, type ChangelogDocument } from "../core/changelog";
 import type { ShellPort } from "../shell/port";
 import changelogText from "../../../docs/release/changelog.md?raw";
 import { CloseIcon } from "./icons";
@@ -45,8 +45,14 @@ interface LiveThanks {
   readonly names: readonly string[];
 }
 
+function rawStaticThanksEntries(staticThanks: string | null): readonly string[] | null {
+  if (staticThanks === null) return null;
+  const parts = staticThanks.split(THANKS_SEPARATOR);
+  return parts.every((part) => part !== "") ? parts : [staticThanks];
+}
+
 /** 每次 shell 或 doc 转换都生成新来源身份；渲染时按身份匹配，避免 A→B→A 切回后复活旧结果。 */
-function useChangelogThanks(doc: ChangelogDocument): string | null {
+function useChangelogThanks(doc: ChangelogDocument): readonly string[] | null {
   const shell = useOptionalShell();
   const source = useMemo<ThanksSource>(() => ({ shell, doc }), [shell, doc]);
   const [live, setLive] = useState<LiveThanks | null>(null);
@@ -63,8 +69,8 @@ function useChangelogThanks(doc: ChangelogDocument): string | null {
   const names = live?.source === source ? live.names : [];
   // 首帧、实时名单为空数组或请求失败（含端口静默回退 []）时直接沿用解析出的 doc.thanks 原文；
   // 纯 mergeThanks 无论实时列表是否为空都按同一规则清理并去重静态项，这里兜住首帧/失败原文展示。
-  if (names.length === 0) return doc.thanks;
-  return mergeThanks(doc.thanks, names) ?? doc.thanks;
+  if (names.length === 0) return rawStaticThanksEntries(doc.thanks);
+  return mergeThanks(doc.thanks, names) ?? rawStaticThanksEntries(doc.thanks);
 }
 
 export function ChangelogDialog({
@@ -100,7 +106,19 @@ export function ChangelogDialog({
           <h2 id="changelog-title">更新内容</h2>
           <button ref={closeRef} className="icon-button" aria-label="关闭" onClick={onClose}><CloseIcon /></button>
         </div>
-        {thanks && <p ref={thanksRef} className="changelog-thanks" tabIndex={0}>{THANKS_PREFIX}{thanks}</p>}
+        {thanks && (
+          <p ref={thanksRef} className="changelog-thanks" tabIndex={0}>
+            <span className="changelog-thanks-prefix">{THANKS_PREFIX}</span>
+            <span className="changelog-thanks-list" role="list">
+              {thanks.map((entry, index) => (
+                <span key={index} className="changelog-thanks-entry" role="listitem">
+                  {index > 0 && <span className="changelog-thanks-sep" aria-hidden="true">{THANKS_SEPARATOR}</span>}
+                  <span className="changelog-thanks-item">{entry}</span>
+                </span>
+              ))}
+            </span>
+          </p>
+        )}
         <div ref={contentRef} className="changelog-releases" tabIndex={0} aria-label="各版本更新说明">
           {error && <div className="notice notice-warn">更新说明暂时显示不了：{error}</div>}
           {!error && doc.versions.length === 0 && <div className="muted">暂无更新说明</div>}

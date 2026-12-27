@@ -54,42 +54,51 @@ SOURCES: dict[str, dict[str, str]] = {
 FLAG_WHITE_SPACE = 1 << 0
 FLAG_IGNORABLE = 1 << 1
 FLAG_COMBINING_MARK = 1 << 2
-FLAG_NONSPACING_MARK = 1 << 3
+FLAG_JOIN_TRANSPARENT = 1 << 3
 FLAG_JOINING_LEFT = 1 << 4
 FLAG_JOINING_RIGHT = 1 << 5
-FLAG_VIRAMA = 1 << 6
-FLAG_INDIC_FOLLOW = 1 << 7
-FLAG_EXTENDED_PICTOGRAPHIC = 1 << 8
-FLAG_EMOJI_MODIFIER = 1 << 9
-FLAG_VS16_BASE = 1 << 10
-FLAG_VS16 = 1 << 11
-FLAG_KEYCAP_BASE = 1 << 12
+FLAG_JOIN_CAUSING = 1 << 6
+FLAG_VIRAMA = 1 << 7
+FLAG_INDIC_FOLLOW = 1 << 8
+FLAG_EXTENDED_PICTOGRAPHIC = 1 << 9
+FLAG_EMOJI_MODIFIER = 1 << 10
+FLAG_EVS_BASE = 1 << 11
+FLAG_VS16 = 1 << 12
+FLAG_KEYCAP_BASE = 1 << 13
 
 FLAGS: dict[str, int] = {
     "white_space": FLAG_WHITE_SPACE,
     "ignorable": FLAG_IGNORABLE,
     "combining_mark": FLAG_COMBINING_MARK,
-    "nonspacing_mark": FLAG_NONSPACING_MARK,
+    "join_transparent": FLAG_JOIN_TRANSPARENT,
     "joining_left": FLAG_JOINING_LEFT,
     "joining_right": FLAG_JOINING_RIGHT,
+    "join_causing": FLAG_JOIN_CAUSING,
     "virama": FLAG_VIRAMA,
     "indic_follow": FLAG_INDIC_FOLLOW,
     "extended_pictographic": FLAG_EXTENDED_PICTOGRAPHIC,
     "emoji_modifier": FLAG_EMOJI_MODIFIER,
-    "vs16_base": FLAG_VS16_BASE,
+    "evs_base": FLAG_EVS_BASE,
     "vs16": FLAG_VS16,
     "keycap_base": FLAG_KEYCAP_BASE,
 }
 
-EXTRA_WHITE_SPACE: set[int] = {0x2800}  # U+2800 BRAILLE PATTERN BLANK (zero-ink blank cell)
+# Zero-ink blank glyphs outside Unicode White_Space that represent blank surface/cells:
+# U+2800 BRAILLE PATTERN BLANK, U+13441 EGYPTIAN HIEROGLYPH FULL BLANK, U+13442 HALF BLANK.
+EXTRA_WHITE_SPACE: set[int] = {0x2800, 0x13441, 0x13442}
+# Zero-ink invisible/null formatting glyphs outside Default_Ignorable_Code_Point:
+# U+16FE4 KHITAN SMALL SCRIPT FILLER, U+1D159 MUSICAL SYMBOL NULL NOTEHEAD.
+EXTRA_IGNORABLE: set[int] = {0x16FE4, 0x1D159}
 
 POLICY = (
     "Pinned Unicode 17.0.0 character classification and contextual shaping table for "
-    "contributor names across Go and TypeScript: collapses White_Space (plus U+2800 "
-    "BRAILLE PATTERN BLANK) to single ASCII space; removes Cc, Cf, Cs, Co, Cn, and "
-    "Default_Ignorable_Code_Point except contextually valid RFC 5892 CONTEXTJ joiners "
-    "(U+200C ZWNJ, U+200D ZWJ) and UTS #51 Emoji ZWJ / VS16 (U+FE0F) sequences; "
-    "drops unattached leading combining marks."
+    "contributor names across Go and TypeScript: collapses White_Space (plus zero-ink "
+    "blanks U+2800/U+13441/U+13442) to single ASCII space; removes Cc, Cf, Cs, Co, Cn, "
+    "Default_Ignorable_Code_Point, and U+16FE4/U+1D159 except contextually valid "
+    "shaping joiners (U+200C ZWNJ, U+200D ZWJ for Unicode Chapter 9 cursive shaping, "
+    "Indic virama conjuncts, and UTS #51 Emoji ZWJ) and official UTS #51 emoji "
+    "variation sequences (U+FE0F on registered bases and keycaps); drops "
+    "unattached leading combining marks."
 )
 
 UNICODE_LICENSE_NOTICE = (
@@ -175,9 +184,11 @@ def parse_unicode_data(text: str) -> tuple[list[str], set[int]]:
     return categories, ccc9
 
 
-def parse_arabic_shaping(text: str) -> tuple[set[int], set[int]]:
+def parse_arabic_shaping(text: str) -> tuple[set[int], set[int], set[int], set[int]]:
     left: set[int] = set()
     right: set[int] = set()
+    causing: set[int] = set()
+    explicit_transparent: set[int] = set()
     for raw_line in text.splitlines():
         body = raw_line.split("#", 1)[0].strip()
         if not body:
@@ -186,11 +197,16 @@ def parse_arabic_shaping(text: str) -> tuple[set[int], set[int]]:
         if len(parts) < 3:
             continue
         rng = _parse_range_token(parts[0])
-        if parts[2] in ("L", "D", "C"):
+        joining_type = parts[2]
+        if joining_type in ("L", "D"):
             left.update(rng)
-        if parts[2] in ("R", "D", "C"):
+        if joining_type in ("R", "D"):
             right.update(rng)
-    return left, right
+        if joining_type == "C":
+            causing.update(rng)
+        elif joining_type == "T":
+            explicit_transparent.update(rng)
+    return left, right, causing, explicit_transparent
 
 
 def parse_indic_categories(text: str) -> tuple[set[int], set[int]]:
@@ -273,20 +289,22 @@ def load_verified_sources(input_dir: Path | None) -> dict[str, str]:
 def build_document(texts: dict[str, str]) -> dict[str, object]:
     categories, ccc9 = parse_unicode_data(texts["UnicodeData.txt"])
     white_space = parse_property_set(texts["PropList.txt"], "White_Space") | EXTRA_WHITE_SPACE
-    default_ignorable = parse_property_set(
-        texts["DerivedCoreProperties.txt"], "Default_Ignorable_Code_Point"
+    default_ignorable = (
+        parse_property_set(texts["DerivedCoreProperties.txt"], "Default_Ignorable_Code_Point")
+        | EXTRA_IGNORABLE
     )
-    joining_left, joining_right = parse_arabic_shaping(texts["ArabicShaping.txt"])
+    joining_left, joining_right, join_causing, explicit_transparent = parse_arabic_shaping(
+        texts["ArabicShaping.txt"]
+    )
     isc_viramas, indic_follow = parse_indic_categories(texts["IndicSyllabicCategory.txt"])
     viramas = ccc9 | isc_viramas
-    emoji_presentation = parse_property_set(texts["emoji/emoji-data.txt"], "Emoji_Presentation")
     extended_pictographic = parse_property_set(
         texts["emoji/emoji-data.txt"], "Extended_Pictographic"
     )
     emoji_modifier = parse_property_set(texts["emoji/emoji-data.txt"], "Emoji_Modifier")
-    evs_fe0f_bases = parse_evs_bases(texts["emoji/emoji-variation-sequences.txt"])
-    keycap_bases = {cp for cp in evs_fe0f_bases if cp < 0x80}
-    vs16_bases = (evs_fe0f_bases - emoji_presentation) - keycap_bases
+    evs_all_bases = parse_evs_bases(texts["emoji/emoji-variation-sequences.txt"])
+    keycap_bases = {cp for cp in evs_all_bases if cp < 0x80}
+    evs_bases = evs_all_bases - keycap_bases
 
     intervals: list[list[int]] = []
     for cp in range(0x110000):
@@ -301,12 +319,14 @@ def build_document(texts: dict[str, str]) -> dict[str, object]:
         else:
             if cat in ("Mn", "Mc", "Me"):
                 mask |= FLAG_COMBINING_MARK
-            if cat in ("Mn", "Me"):
-                mask |= FLAG_NONSPACING_MARK
+            if cat in ("Mn", "Me") or cp in explicit_transparent:
+                mask |= FLAG_JOIN_TRANSPARENT
             if cp in joining_left:
                 mask |= FLAG_JOINING_LEFT
             if cp in joining_right:
                 mask |= FLAG_JOINING_RIGHT
+            if cp in join_causing:
+                mask |= FLAG_JOIN_CAUSING
             if cp in viramas:
                 mask |= FLAG_VIRAMA
             if cp in indic_follow:
@@ -315,8 +335,8 @@ def build_document(texts: dict[str, str]) -> dict[str, object]:
                 mask |= FLAG_EXTENDED_PICTOGRAPHIC
             if cp in emoji_modifier:
                 mask |= FLAG_EMOJI_MODIFIER
-            if cp in vs16_bases:
-                mask |= FLAG_VS16_BASE
+            if cp in evs_bases:
+                mask |= FLAG_EVS_BASE
             if cp in keycap_bases:
                 mask |= FLAG_KEYCAP_BASE
         if mask != 0:

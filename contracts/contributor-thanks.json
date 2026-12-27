@@ -271,6 +271,156 @@
       "name": "orphan-emoji-modifier-before-zwj-dropped",
       "raw": "🏽‍💻",
       "want": "🏽💻"
+    },
+    {
+      "name": "egyptian-hieroglyph-full-blank-only-empty",
+      "raw": "𓑁",
+      "want": ""
+    },
+    {
+      "name": "egyptian-hieroglyph-half-blank-only-empty",
+      "raw": "𓑂",
+      "want": ""
+    },
+    {
+      "name": "egyptian-hieroglyph-full-blank-32-before-ascii",
+      "raw": "𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁𓑁A",
+      "want": "A"
+    },
+    {
+      "name": "egyptian-hieroglyph-half-blank-32-before-ascii",
+      "raw": "𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂𓑂A",
+      "want": "A"
+    },
+    {
+      "name": "egyptian-hieroglyph-blanks-collapse-like-whitespace",
+      "raw": "𓑁Alice𓑂Art𓑁",
+      "want": "Alice Art"
+    },
+    {
+      "name": "default-emoji-presentation-vs16-preserved",
+      "raw": "⌚️",
+      "want": "⌚️"
+    },
+    {
+      "name": "default-emoji-presentation-duplicate-vs16-dropped",
+      "raw": "⌚️️",
+      "want": "⌚️"
+    },
+    {
+      "name": "non-evs-emoji-vs16-dropped",
+      "raw": "🎨️",
+      "want": "🎨"
+    },
+    {
+      "name": "arabic-internal-dal-zwj-beh-preserved",
+      "raw": "د‍ب",
+      "want": "د‍ب"
+    },
+    {
+      "name": "arabic-accented-dal-zwj-beh-preserved",
+      "raw": "دَ‍ب",
+      "want": "دَ‍ب"
+    },
+    {
+      "name": "arabic-redundant-dual-joining-zwj-dropped",
+      "raw": "ب‍ب",
+      "want": "بب"
+    },
+    {
+      "name": "arabic-accented-redundant-dual-joining-zwj-dropped",
+      "raw": "بَ‍ب",
+      "want": "بَب"
+    },
+    {
+      "name": "arabic-trailing-zwj-dropped",
+      "raw": "ب‍",
+      "want": "ب"
+    },
+    {
+      "name": "arabic-dal-trailing-zwj-dropped",
+      "raw": "د‍",
+      "want": "د"
+    },
+    {
+      "name": "persian-accented-zwnj-preserved",
+      "raw": "مِیِ‌رَوم",
+      "want": "مِیِ‌رَوم"
+    },
+    {
+      "name": "latin-accented-zwj-dropped",
+      "raw": "é‍a",
+      "want": "éa"
+    },
+    {
+      "name": "mixed-latin-arabic-zwj-dropped",
+      "raw": "A‍ب",
+      "want": "Aب"
+    },
+    {
+      "name": "truncated-mid-arabic-dal-zwj-beh-prunes-dangling",
+      "raw": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAد‍ب",
+      "want": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAد"
+    },
+    {
+      "name": "combining-mark-after-zwj-survives-zwj-dropped",
+      "raw": "A‍́",
+      "want": "Á"
+    },
+    {
+      "name": "zwnj-with-combining-mark-after-preserved",
+      "raw": "ب‌َب",
+      "want": "ب‌َب"
+    },
+    {
+      "name": "emoji-combining-mark-before-zwj-rejected",
+      "raw": "👩́‍💻",
+      "want": "👩́💻"
+    },
+    {
+      "name": "truncated-mid-arabic-dal-zwj-two-harakat-beh",
+      "raw": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAد‍َُب",
+      "want": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAد"
+    },
+    {
+      "name": "truncated-mid-arabic-beh-zwnj-two-harakat-beh",
+      "raw": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAب‌َُب",
+      "want": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAب"
+    },
+    {
+      "name": "author-with-trailing-zwj-cleaned",
+      "raw": "覃远杰‍",
+      "want": "覃远杰"
+    },
+    {
+      "name": "dal-zwj-dal-preserved",
+      "raw": "د‍د",
+      "want": "د‍د"
+    },
+    {
+      "name": "dal-zwj-tatweel-dropped",
+      "raw": "د‍ـ",
+      "want": "دـ"
+    },
+    {
+      "name": "tatweel-zwnj-beh-preserved",
+      "raw": "ـ‌ب",
+      "want": "ـ‌ب"
+    },
+    {
+      "name": "beh-zwnj-tatweel-preserved",
+      "raw": "ب‌ـ",
+      "want": "ب‌ـ"
+    },
+    {
+      "name": "tatweel-zwnj-tatweel-dropped",
+      "raw": "ـ‌ـ",
+      "want": "ــ"
+    },
+    {
+      "name": "extra-ignorable-null-glyphs-dropped",
+      "raw": "𖿤𝅙",
+      "want": ""
     }
   ],
   "dedup_cases": [
@@ -444,6 +594,61 @@
       ],
       "want": [
         "画师"
+      ]
+    },
+    {
+      "name": "egyptian-hieroglyph-blanks-dedup-and-drop-empty",
+      "inputs": [
+        "𓑁",
+        "𓑂",
+        "𓑁Alice𓑂Art",
+        "Alice Art"
+      ],
+      "want": [
+        "Alice Art"
+      ]
+    },
+    {
+      "name": "default-emoji-vs16-preserved-and-duplicate-dedups",
+      "inputs": [
+        "⌚",
+        "⌚️",
+        "⌚️️",
+        "⌚"
+      ],
+      "want": [
+        "⌚",
+        "⌚️"
+      ]
+    },
+    {
+      "name": "arabic-dal-zwj-beh-distinct-and-redundant-zwj-dedups",
+      "inputs": [
+        "د‍ب",
+        "دب",
+        "د‍ب",
+        "بب",
+        "ب‍ب",
+        "ب‍"
+      ],
+      "want": [
+        "د‍ب",
+        "دب",
+        "بب",
+        "ب"
+      ]
+    },
+    {
+      "name": "zwnj-with-combining-mark-distinct-from-unmarked",
+      "inputs": [
+        "ب‌َب",
+        "ب‌ب",
+        "بَب"
+      ],
+      "want": [
+        "ب‌َب",
+        "ب‌ب",
+        "بَب"
       ]
     }
   ]

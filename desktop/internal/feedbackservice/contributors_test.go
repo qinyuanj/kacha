@@ -703,6 +703,11 @@ func TestContributorNameExcludesReservedNamesAfterCleaning(t *testing.T) {
 		{name: "standalone-vs16", user: giteaUser{Login: "regular-5", FullName: "\uFE0F"}},
 		{name: "braille-blank-only", user: giteaUser{Login: "regular-5b", FullName: "\u2800"}},
 		{name: "anonymous-with-trailing-braille-blank", user: giteaUser{Login: "regular-5c", FullName: "匿名\u2800"}},
+		{name: "egyptian-full-blank-only", user: giteaUser{Login: "regular-5d", FullName: "\U00013441"}},
+		{name: "egyptian-half-blank-only", user: giteaUser{Login: "regular-5e", FullName: "\U00013442"}},
+		{name: "anonymous-with-egyptian-blank", user: giteaUser{Login: "regular-5f", FullName: "匿名\U00013441"}},
+		{name: "anonymous-with-khitan-filler", user: giteaUser{Login: "regular-5g", FullName: "匿名\U00016FE4"}},
+		{name: "musical-null-notehead-only", user: giteaUser{Login: "regular-5h", FullName: "\U0001D159"}},
 		{name: "only-non-shaping-join-controls", user: giteaUser{Login: "\u200D\u200C", FullName: " \u200D\u200C "}},
 		{name: "author-hyphen-suffix-with-trailing-zwj", user: giteaUser{Login: "regular-6", FullName: "覃远杰\u200D-美术"}},
 	} {
