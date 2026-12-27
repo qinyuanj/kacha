@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { NOTICE_PREFIX, THANKS_PREFIX, THANKS_SEPARATOR, mergeThanksEntries, parseChangelog, visibleReleases, type ChangelogDocument } from "../core/changelog";
+import { NOTICE_PREFIX, THANKS_PREFIX, THANKS_SEPARATOR, mergeThanksEntries, parseChangelog, splitStaticThanks, visibleReleases, type ChangelogDocument } from "../core/changelog";
 import type { ShellPort } from "../shell/port";
 import changelogText from "../../../docs/release/changelog.md?raw";
 import { CloseIcon } from "./icons";
@@ -46,9 +46,8 @@ interface LiveThanks {
 }
 
 function rawStaticThanksEntries(staticThanks: string | null): readonly string[] | null {
-  if (staticThanks === null) return null;
-  const parts = staticThanks.split(THANKS_SEPARATOR);
-  return parts.every((part) => part !== "") ? parts : [staticThanks];
+  const parts = splitStaticThanks(staticThanks);
+  return parts.length > 0 ? parts : null;
 }
 
 /** 每次 shell 或 doc 转换都生成新来源身份；渲染时按身份匹配，避免 A→B→A 切回后复活旧结果。 */

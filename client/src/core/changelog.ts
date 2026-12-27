@@ -317,9 +317,14 @@ export function cleanThanksName(value: string): string {
   return sanitizeThanksText(value, MAX_THANKS_NAME_RUNES);
 }
 
+/** 拆分静态名单，跳过空段并保留各条目的展示原文。 */
+export function splitStaticThanks(staticThanks: string | null): string[] {
+  return (staticThanks ?? "").split(THANKS_SEPARATOR).filter((part) => part.trim() !== "");
+}
+
 function parseStaticThanksEntries(staticThanks: string | null): { display: string; key: string }[] {
   const entries: { display: string; key: string }[] = [];
-  for (const part of (staticThanks ?? "").split(THANKS_SEPARATOR)) {
+  for (const part of splitStaticThanks(staticThanks)) {
     const normalized = sanitizeThanksText(part, null);
     if (normalized === "") continue;
     // 去重键只对已清理文本做固定版本 Unicode 大小写折叠；不把不同的内部标点（如「、」与「，」）视为等价。

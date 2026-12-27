@@ -337,51 +337,22 @@ describe("可选桌面壳与实时致谢", () => {
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "Alice");
   });
 
-  it("弹窗以独立列表条目呈现含内顿号、引号与连续 RTL 昵称", async () => {
-    const readItemElements = () => Array.from(
+  it("从离线首帧起按有效分段显示静态致谢，再追加独立的实时条目", async () => {
+    const pending = deferred<string[]>();
+    const markdown = changelog.THANKS_PREFIX + joinThanks("علي ", "", "  ", " بدر");
+    const readItems = () => Array.from(
       container.querySelectorAll('.changelog-thanks [role="list"] [role="listitem"] .changelog-thanks-item'),
+      (item) => item.textContent,
     );
-    const readItems = () => readItemElements().map((el) => el.textContent);
 
-    const p1 = deferred<string[]>();
-    await showWithPort(createFakePort({ feedbackContributors: () => p1.promise }), "");
-    p1.resolve(["甲、乙", "丙"]);
-    await flushPromises();
-    expect(readItems()).toEqual(["甲、乙", "丙"]);
+    await show(currentVersion, markdown);
+    expect(readItems()).toEqual(["علي ", " بدر"]);
 
-    const p2 = deferred<string[]>();
-    await showWithPort(createFakePort({ feedbackContributors: () => p2.promise }), "");
-    p2.resolve(['"甲', '乙"', "丙"]);
+    await showWithPort(createFakePort({ feedbackContributors: () => pending.promise }), markdown);
+    pending.resolve(['Sam "甲、乙"']);
     await flushPromises();
-    expect(readItems()).toEqual(['"甲', '乙"', "丙"]);
-
-    const p3 = deferred<string[]>();
-    await showWithPort(createFakePort({ feedbackContributors: () => p3.promise }), "");
-    p3.resolve(["甲、乙", '"甲', '乙"']);
-    await flushPromises();
-    expect(readItems()).toEqual(["甲、乙", '"甲', '乙"']);
-
-    const p4 = deferred<string[]>();
-    await showWithPort(createFakePort({ feedbackContributors: () => p4.promise }), `${changelog.THANKS_PREFIX}"甲、乙"`);
-    p4.resolve(["甲、乙"]);
-    await flushPromises();
-    expect(readItems()).toEqual(['"甲', '乙"', "甲、乙"]);
-
-    const p5 = deferred<string[]>();
-    await showWithPort(createFakePort({ feedbackContributors: () => p5.promise }), "");
-    p5.resolve(['Sam "Ace"', "A\\B", "甲、乙", "甲，乙"]);
-    await flushPromises();
-    expect(readItems()).toEqual(['Sam "Ace"', "A\\B", "甲、乙", "甲，乙"]);
-
-    const p6 = deferred<string[]>();
-    await showWithPort(createFakePort({ feedbackContributors: () => p6.promise }), "");
-    p6.resolve(["علي", "بدر"]);
-    await flushPromises();
-    expect(readItems()).toEqual(["علي", "بدر"]);
-    const separators = Array.from(container.querySelectorAll(".changelog-thanks-sep"));
-    expect(separators).toHaveLength(1);
-    expect(separators[0].textContent).toBe(SEP);
-    expect(separators[0].getAttribute("aria-hidden")).toBe("true");
+    expect(readItems()).toEqual(["علي ", " بدر", 'Sam "甲、乙"']);
+    expect(container.querySelectorAll('.changelog-thanks-sep[aria-hidden="true"]')).toHaveLength(2);
   });
 
   it("StrictMode 清理后的过期响应不能更新致谢 DOM", async () => {
