@@ -230,11 +230,49 @@ function redactEmbeddedSecrets(text: string): string {
       : HIDDEN_MARK);
 }
 
+function countPathChar(text: string, ch: string): number {
+  let count = 0;
+  for (const current of text) if (current === ch) count += 1;
+  return count;
+}
+
+function trimPathTail(token: string, prefix: string): string {
+  let kept = token;
+  while (kept.length > 0) {
+    const last = kept[kept.length - 1];
+    if (last === ']' && countPathChar(kept, ']') > countPathChar(kept, '[')) {
+      kept = kept.slice(0, -1);
+      continue;
+    }
+    if (last === ')' && countPathChar(kept, ')') > countPathChar(kept, '(')) {
+      kept = kept.slice(0, -1);
+      continue;
+    }
+    if (last === "'" && (countPathChar(kept, "'") % 2 === 1 || prefix.endsWith("'"))) {
+      kept = kept.slice(0, -1);
+      continue;
+    }
+    break;
+  }
+  return kept;
+}
+
+function redactPathToken(prefix: string, token: string): string {
+  const kept = trimPathTail(token, prefix);
+  return `${prefix}<本地路径>${token.slice(kept.length)}`;
+}
+
+function precededByRedactionMarker(text: string, index: number): boolean {
+  const before = text.slice(0, index);
+  return before.endsWith('<已隐藏>') || before.endsWith('<本地路径>');
+}
+
 function redactNonUrlText(segment: string): string {
   return segment
-    .replace(/(^|[^A-Za-z])([A-Za-z]:[\\/][^\s"'<>|*?，。；,;！？、（）【】《》:：\]]+)/g, '$1<本地路径>')
-    .replace(/\\\\[^\s"'<>|*?，。；,;！？、（）【】《》:：\]]+/g, '<本地路径>')
-    .replace(/(^|[^A-Za-z0-9_.~\\/-])\/[^\s"'<>|*?，。；,;！？、（）【】《》:：\]]+/g, '$1<本地路径>')
+    .replace(/(^|[^A-Za-z])([A-Za-z]:[\\/][^\s"<>|*?，。；,;！？、（）【】《》:：]+)/g, (_match, prefix: string, token: string) => redactPathToken(prefix, token))
+    .replace(/(^|[^\\])(\\\\[^\s"<>|*?，。；,;！？、（）【】《》:：]+)/g, (_match, prefix: string, token: string) => redactPathToken(prefix, token))
+    .replace(/(^|[^\p{L}\p{N}\p{M}_.~\\/\-\])}])(\/[^\s"<>|*?，。；,;！？、（）【】《》:：]+)/gu, (match, prefix: string, token: string, offset: number, full: string) =>
+      precededByRedactionMarker(full, offset + prefix.length) ? match : redactPathToken(prefix, token))
     .replace(/\{\{SECRET_[A-Za-z0-9_]+\}\}/gi, HIDDEN_MARK)
     .replace(/(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})/g, HIDDEN_MARK)
     .replace(/\b[0-9a-f]{40}\b/gi, HIDDEN_MARK)

@@ -235,6 +235,58 @@
       "go": "参考 yetone/magpie/internal/gui/assets/app.js，本机路径：[REDACTED] 与 \"[REDACTED]\"，token=[REDACTED]"
     },
     {
+      "name": "Unicode 与方括号相对引用逐字保留（对照）",
+      "text": "模块 client/界面/nodes.tsx 与路由 app/[slug]/page.tsx 及 [v2]/docs/page.md 保持原样",
+      "hidden": [],
+      "ts": "模块 client/界面/nodes.tsx 与路由 app/[slug]/page.tsx 及 [v2]/docs/page.md 保持原样",
+      "go": "模块 client/界面/nodes.tsx 与路由 app/[slug]/page.tsx 及 [v2]/docs/page.md 保持原样"
+    },
+    {
+      "name": "Windows、UNC 与 Unix 路径内的单引号和方括号完整遮蔽",
+      "text": "路径 C:\\Users\\me\\O'Brien\\[draft]\\secret.txt、\\\\nas\\share\\[private]'s\\secret.txt 与 /home/me/[private]/secret.txt 结束",
+      "hidden": [
+        "C:\\Users\\me\\O'Brien",
+        "\\\\nas\\share",
+        "/home/me/[private]/secret.txt"
+      ],
+      "ts": "路径 <本地路径>、<本地路径> 与 <本地路径> 结束",
+      "go": "路径 [REDACTED]、[REDACTED] 与 [REDACTED] 结束"
+    },
+    {
+      "name": "文本外侧引号与方括号保留且路径完整遮蔽",
+      "text": "引用 app/[slug]/page.tsx 与 [C:\\Users\\me\\board.md] 及 'D:\\work\\board.kacha' 以及 (\\\\nas\\share\\board.md) 与 [/home/me/board.kacha] 结束",
+      "hidden": [
+        "C:\\Users\\me",
+        "D:\\work",
+        "\\\\nas\\share",
+        "/home/me/board.kacha"
+      ],
+      "ts": "引用 app/[slug]/page.tsx 与 [<本地路径>] 及 '<本地路径>' 以及 (<本地路径>) 与 [<本地路径>] 结束",
+      "go": "引用 app/[slug]/page.tsx 与 [[REDACTED]] 及 '[REDACTED]' 以及 ([REDACTED]) 与 [[REDACTED]] 结束"
+    },
+    {
+      "name": "密钥旁的斜杠后缀单遍保留",
+      "text": "密钥 sk-abcdef123456/module 与路径 C:\\Users\\me\\module 结束",
+      "hidden": [
+        "sk-abcdef123456",
+        "C:\\Users\\me"
+      ],
+      "ts": "密钥 <已隐藏>/module 与路径 <本地路径> 结束",
+      "go": "密钥 [REDACTED]/module 与路径 [REDACTED] 结束"
+    },
+    {
+      "name": "相对引用、带符号路径与凭据共存",
+      "text": "参考 client/界面/nodes.tsx 与 app/[slug]/page.tsx，本机 [C:\\Users\\me\\O'Brien\\board.md] 与 (\\\\nas\\share\\[draft]\\board.kacha) 及 /home/alice/work/board.kacha，token=LocalSecret88",
+      "hidden": [
+        "C:\\Users\\me",
+        "\\\\nas\\share",
+        "/home/alice/work/board.kacha",
+        "LocalSecret88"
+      ],
+      "ts": "参考 client/界面/nodes.tsx 与 app/[slug]/page.tsx，本机 [<本地路径>] 与 (<本地路径>) 及 <本地路径>，<已隐藏>",
+      "go": "参考 client/界面/nodes.tsx 与 app/[slug]/page.tsx，本机 [[REDACTED]] 与 ([REDACTED]) 及 [REDACTED]，token=[REDACTED]"
+    },
+    {
       "name": "URL api-key 与 gatewaykey 变体参数隐藏",
       "text": "链接 https://example.com/a?api-key=ApiKeySecret123&gatewaykey=GwSecret456&x=1 结束",
       "hidden": [
@@ -863,6 +915,16 @@
       "name": "无协议头引用与客户端标记二次兜底保持",
       "ts_redacted": "参考 yetone/magpie/internal/gui/assets/app.js，本机 <本地路径> 与 <本地路径>，<已隐藏>",
       "go": "参考 yetone/magpie/internal/gui/assets/app.js，本机 <本地路径> 与 <本地路径>，<已隐藏>"
+    },
+    {
+      "name": "路径占位符与斜杠后缀二次脱敏保持",
+      "ts_redacted": "路径 <本地路径>、<本地路径> 与 <本地路径> 结束，密钥 <已隐藏>/module 与 <本地路径>/module",
+      "go": "路径 <本地路径>、<本地路径> 与 <本地路径> 结束，密钥 <已隐藏>/module 与 <本地路径>/module"
+    },
+    {
+      "name": "含引号与方括号路径的占位输出二次脱敏保持",
+      "ts_redacted": "路径 <本地路径>、<本地路径> 与 <本地路径> 结束",
+      "go": "路径 <本地路径>、<本地路径> 与 <本地路径> 结束"
     }
   ]
 }

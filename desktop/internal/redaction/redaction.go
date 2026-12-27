@@ -16,7 +16,9 @@ const (
 	spaceClass         = `[` + unicodeSpaces + `]`
 	nonSpaceClass      = `[^` + unicodeSpaces + `]`
 	nonSpaceTokenClass = `[^` + unicodeSpaces + `,;]`
-	pathTokenClass     = `[^` + unicodeSpaces + `"'<>|*?，。；,;！？、（）【】《》:：\]]+`
+	pathTokenClass     = `[^` + unicodeSpaces + `"<>|*?，。；,;！？、（）【】《》:：]+`
+	// 相对引用可含 Unicode 字母/数字/组合符与方括号、花括号、右括号；紧邻这些字符的斜杠不是新的 Unix 绝对路径。
+	unixPathBoundary   = `[^\p{L}\p{N}\p{M}_.~/\\\]})-]`
 )
 
 const (
@@ -37,14 +39,16 @@ var (
 	SecretPlaceholder    = regexp.MustCompile(`(?i)\{\{SECRET_[A-Za-z0-9_]+\}\}`)
 	WindowsPath          = regexp.MustCompile(`[A-Za-z]:[\\/]` + pathTokenClass)
 	UncPath              = regexp.MustCompile(`\\\\` + pathTokenClass)
-	UnixPath             = regexp.MustCompile(`(^|[^A-Za-z0-9_.~/\\-])/` + pathTokenClass)
+	UnixPath             = regexp.MustCompile(`(^|` + unixPathBoundary + `)/` + pathTokenClass)
 
 	urlSchemePattern    = regexp.MustCompile(`(?i)https?://`)
 	urlCredentialPrefix = regexp.MustCompile(`(?i)\b(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)` + spaceClass + `*[:=]` + spaceClass + `*["']?$|\bbearer` + spaceClass + `+["']?$`)
 	trailingCloseParens = regexp.MustCompile(`\)*$`)
 	urlPlaceholder      = regexp.MustCompile(`(?i)\{\{SECRET_[A-Za-z0-9_]+\}\}`)
 	urlEmbeddedToken    = regexp.MustCompile(`(?i)(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|[0-9a-f]{40})`)
-	windowsPathInText   = regexp.MustCompile(`(^|[^A-Za-z])[A-Za-z]:[\\/]` + pathTokenClass)
+	windowsPathInText   = regexp.MustCompile(`(^|[^A-Za-z])([A-Za-z]:[\\/]` + pathTokenClass + `)`)
+	uncPathInText       = regexp.MustCompile(`(^|[^\\])(\\\\` + pathTokenClass + `)`)
+	unixPathInText      = regexp.MustCompile(`(^|` + unixPathBoundary + `)(/` + pathTokenClass + `)`)
 
 	sensitiveQueryParams = map[string]bool{
 		"api_key": true, "apikey": true, "gateway_key": true, "gatewaykey": true,
@@ -347,10 +351,68 @@ func renderURL(text string, tokens []urlToken) string {
 	return redactEmbeddedSecrets(b.String())
 }
 
+// trimPathTail 只剥掉路径末尾属于文本分隔符的右括号与引号；路径内部成对的方括号/圆括号
+// 和单引号仍是路径的一部分，避免隐藏目录或文件名时被截断。
+func trimPathTail(token, prefix string) string {
+	kept := token
+	for len(kept) > 0 {
+		last := kept[len(kept)-1]
+		switch last {
+		case ']':
+			if strings.Count(kept, "]") > strings.Count(kept, "[") {
+				kept = kept[:len(kept)-1]
+				continue
+			}
+		case ')':
+			if strings.Count(kept, ")") > strings.Count(kept, "(") {
+				kept = kept[:len(kept)-1]
+				continue
+			}
+		case '\'':
+			if strings.Count(kept, "'")%2 == 1 || strings.HasSuffix(prefix, "'") {
+				kept = kept[:len(kept)-1]
+				continue
+			}
+		}
+		break
+	}
+	return kept
+}
+
+func precededByClientMarker(text string) bool {
+	return strings.HasSuffix(text, clientHiddenTag) || strings.HasSuffix(text, "<本地路径>")
+}
+
+func redactPathMatches(text string, re *regexp.Regexp, skipAfterMarker bool) string {
+	matches := re.FindAllStringSubmatchIndex(text, -1)
+	if len(matches) == 0 {
+		return text
+	}
+	var b strings.Builder
+	last := 0
+	for _, m := range matches {
+		prefixStart, prefixEnd := m[2], m[3]
+		pathStart, pathEnd := m[4], m[5]
+		if skipAfterMarker && precededByClientMarker(text[:pathStart]) {
+			continue
+		}
+		prefix := text[prefixStart:prefixEnd]
+		token := text[pathStart:pathEnd]
+		kept := trimPathTail(token, prefix)
+		b.WriteString(text[last:prefixStart])
+		b.WriteString(prefix)
+		b.WriteString(Marker)
+		b.WriteString(token[len(kept):])
+		last = pathEnd
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
 func redactNonURL(text string) string {
-	out := windowsPathInText.ReplaceAllString(text, "${1}"+Marker)
-	out = UncPath.ReplaceAllString(out, Marker)
-	out = UnixPath.ReplaceAllString(out, "${1}"+Marker)
+	out := redactPathMatches(text, windowsPathInText, false)
+	out = redactPathMatches(out, uncPathInText, false)
+	out = redactPathMatches(out, unixPathInText, true)
 	out = BearerToken.ReplaceAllStringFunc(out, func(m string) string {
 		sub := BearerToken.FindStringSubmatch(m)
 		if isRedactedMarker(sub[2]) {
