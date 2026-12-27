@@ -230,49 +230,135 @@ function redactEmbeddedSecrets(text: string): string {
       : HIDDEN_MARK);
 }
 
-function countPathChar(text: string, ch: string): number {
-  let count = 0;
-  for (const current of text) if (current === ch) count += 1;
-  return count;
-}
+const PATH_STOP = /[\s"<>|*?，。；,;！？、（）【】《》:：]/u;
+const PATH_OPEN_BRACKET = /[([{]/;
+const PATH_STOP_OR_CLOSE = /[\s"<>|*?，。；,;！？、（）【】《》:：)\]}]/u;
+const PATH_QUOTE_CONTINUE = /['\\/]/;
+const PATH_BRACKET_OPEN: Record<string, string> = { "]": "[", ")": "(", "}": "{" };
+const PATH_CONTINUATION = /[\p{L}\p{N}\p{M}_.~\\/-]/u;
+const KNOWN_UNIX_ROOT = /^\/(?:Users|home|tmp|var|mnt|opt|etc|usr|root|srv|private|Volumes|media|run|proc|dev|bin|sbin|lib)(?:\/|$)/;
 
-function trimPathTail(token: string, prefix: string): string {
-  let kept = token;
-  while (kept.length > 0) {
-    const last = kept[kept.length - 1];
-    if (last === ']' && countPathChar(kept, ']') > countPathChar(kept, '[')) {
-      kept = kept.slice(0, -1);
-      continue;
-    }
-    if (last === ')' && countPathChar(kept, ')') > countPathChar(kept, '(')) {
-      kept = kept.slice(0, -1);
-      continue;
-    }
-    if (last === "'" && (countPathChar(kept, "'") % 2 === 1 || prefix.endsWith("'"))) {
-      kept = kept.slice(0, -1);
-      continue;
-    }
-    break;
+function isClosingSingleQuote(text: string, quoteIndex: number): boolean {
+  const next = text[quoteIndex + 1];
+  if (!next || next === "'") return true;
+  for (let j = quoteIndex + 1; j < text.length; j += 1) {
+    const ch = text[j];
+    if (PATH_STOP_OR_CLOSE.test(ch)) return true;
+    if (PATH_QUOTE_CONTINUE.test(ch)) return false;
   }
-  return kept;
+  return true;
 }
 
-function redactPathToken(prefix: string, token: string): string {
-  const kept = trimPathTail(token, prefix);
-  return `${prefix}<本地路径>${token.slice(kept.length)}`;
+function stepPathBracket(ch: string, brackets: string[]): boolean {
+  if (PATH_OPEN_BRACKET.test(ch)) {
+    brackets.push(ch);
+    return true;
+  }
+  const expected = PATH_BRACKET_OPEN[ch];
+  if (!expected) return true;
+  if (brackets.length === 0 || brackets[brackets.length - 1] !== expected) return false;
+  brackets.pop();
+  return true;
+}
+
+function scanPathEnd(text: string, start: number, prefix: string): number {
+  const brackets: string[] = [];
+  let i = start;
+  while (i < text.length) {
+    const ch = text[i];
+    if (PATH_STOP.test(ch)) break;
+    if (ch === "'" && prefix === "'" && isClosingSingleQuote(text, i)) break;
+    if (!stepPathBracket(ch, brackets)) break;
+    i += 1;
+  }
+  return i;
+}
+
+function previousChar(text: string, index: number): string {
+  if (index <= 0) return "";
+  const code = text.charCodeAt(index - 1);
+  if (code >= 0xdc00 && code <= 0xdfff && index >= 2) return text.slice(index - 2, index);
+  return text[index - 1];
+}
+
+function findMatchingOpenBracket(text: string, closeIndex: number, open: string, close: string): number {
+  let depth = 0;
+  for (let i = closeIndex; i >= 0; i -= 1) {
+    const ch = text[i];
+    if (PATH_STOP.test(ch)) return -1;
+    if (ch === close) depth += 1;
+    else if (ch === open) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function closingBracketStartsUnixPath(text: string, slashIndex: number, token: string): boolean {
+  const close = text[slashIndex - 1];
+  const open = PATH_BRACKET_OPEN[close];
+  const openIndex = findMatchingOpenBracket(text, slashIndex - 1, open, close);
+  if (openIndex < 0) return true;
+  const inside = text.slice(openIndex + 1, slashIndex - 1);
+  if (inside === "" || inside.includes("[REDACTED]")) return true;
+  if (openIndex > 0 && (text[openIndex - 1] === "/" || text[openIndex - 1] === "\\")) return false;
+  return KNOWN_UNIX_ROOT.test(token);
 }
 
 function precededByRedactionMarker(text: string, index: number): boolean {
   const before = text.slice(0, index);
-  return before.endsWith('<已隐藏>') || before.endsWith('<本地路径>');
+  return before.endsWith('<已隐藏>') || before.endsWith('<本地路径>') || before.endsWith('[REDACTED]');
+}
+
+function redactRegexPaths(text: string, pattern: RegExp, headLength: number): string {
+  let out = "";
+  let last = 0;
+  for (const match of text.matchAll(pattern)) {
+    const prefixStart = match.index!;
+    if (prefixStart < last) continue;
+    const prefix = match[1];
+    const pathStart = prefixStart + prefix.length;
+    const pathEnd = scanPathEnd(text, pathStart + headLength, prefix);
+    if (pathEnd <= pathStart + headLength) continue;
+    out += text.slice(last, prefixStart) + prefix + "<本地路径>";
+    last = pathEnd;
+  }
+  return out + text.slice(last);
+}
+
+function tryUnixPathEnd(text: string, slashIndex: number): number {
+  if (precededByRedactionMarker(text, slashIndex)) return -1;
+  const prev = previousChar(text, slashIndex);
+  if (prev && PATH_CONTINUATION.test(prev)) return -1;
+  const end = scanPathEnd(text, slashIndex, prev);
+  if (end <= slashIndex + 1) return -1;
+  if (prev in PATH_BRACKET_OPEN && !closingBracketStartsUnixPath(text, slashIndex, text.slice(slashIndex, end))) return -1;
+  return end;
+}
+
+function redactUnixPaths(text: string): string {
+  let out = "";
+  let last = 0;
+  let i = 0;
+  while (i < text.length) {
+    const end = text[i] === "/" ? tryUnixPathEnd(text, i) : -1;
+    if (end < 0) { i += 1; continue; }
+    out += text.slice(last, i) + "<本地路径>";
+    last = end;
+    i = end;
+  }
+  return out + text.slice(last);
 }
 
 function redactNonUrlText(segment: string): string {
-  return segment
-    .replace(/(^|[^A-Za-z])([A-Za-z]:[\\/][^\s"<>|*?，。；,;！？、（）【】《》:：]+)/g, (_match, prefix: string, token: string) => redactPathToken(prefix, token))
-    .replace(/(^|[^\\])(\\\\[^\s"<>|*?，。；,;！？、（）【】《》:：]+)/g, (_match, prefix: string, token: string) => redactPathToken(prefix, token))
-    .replace(/(^|[^\p{L}\p{N}\p{M}_.~\\/\-\])}])(\/[^\s"<>|*?，。；,;！？、（）【】《》:：]+)/gu, (match, prefix: string, token: string, offset: number, full: string) =>
-      precededByRedactionMarker(full, offset + prefix.length) ? match : redactPathToken(prefix, token))
+  return redactUnixPaths(
+    redactRegexPaths(
+      redactRegexPaths(segment, /(^|[^A-Za-z])([A-Za-z]:[\\/])/g, 3),
+      /(^|[^\\])(\\\\)/g,
+      2,
+    ),
+  )
     .replace(/\{\{SECRET_[A-Za-z0-9_]+\}\}/gi, HIDDEN_MARK)
     .replace(/(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})/g, HIDDEN_MARK)
     .replace(/\b[0-9a-f]{40}\b/gi, HIDDEN_MARK)

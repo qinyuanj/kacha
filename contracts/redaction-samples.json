@@ -878,6 +878,41 @@
       "hidden": [],
       "ts": "The pallbearer https://example.test/articles/a?capability=image-generation",
       "go": "The pallbearer https://example.test/articles/a?capability=image-generation"
+    },
+    {
+      "name": "Windows 路径外层闭括号紧邻下一字段仍完整遮蔽",
+      "text": "[C:\\demo\\a.kacha][D:\\Users\\alice\\private\\b.kacha]",
+      "hidden": [
+        "C:\\demo\\a.kacha",
+        "D:\\Users\\alice\\private\\b.kacha"
+      ],
+      "ts": "[<本地路径>][<本地路径>]",
+      "go": "[[REDACTED]][[REDACTED]]"
+    },
+    {
+      "name": "Windows 路径外层闭括号紧邻凭据键仍完整遮蔽",
+      "text": "[C:\\Users\\Alice\\board.kacha]token:LocalSecret88 与 [C:\\Users\\me\\[draft]\\board.kacha]token:NestedSecret99 及 'D:\\work\\board.kacha'token:QuoteSecret77",
+      "hidden": [
+        "C:\\Users\\Alice",
+        "LocalSecret88",
+        "C:\\Users\\me\\[draft]",
+        "NestedSecret99",
+        "D:\\work\\board.kacha",
+        "QuoteSecret77"
+      ],
+      "ts": "[<本地路径>]<已隐藏> 与 [<本地路径>]<已隐藏> 及 '<本地路径>'<已隐藏>",
+      "go": "[[REDACTED]]token=[REDACTED] 与 [[REDACTED]]token=[REDACTED] 及 '[REDACTED]'token=[REDACTED]"
+    },
+    {
+      "name": "闭标点后独立 Unix 绝对路径继续遮蔽且相对引用保留",
+      "text": "复制失败 (file missing)/home/alice/private/board.kacha 与复制失败(ENOENT)/home/alice/private/board.kacha，参考 app/[slug]/page.tsx、app/(group)/page.tsx 与 [v2]/docs/page.md，日志 [ERROR]/opt/private/board.kacha、日志 [copy missing]/opt/private/board.kacha 与备注 {draft missing}/var/private/board.kacha",
+      "hidden": [
+        "/home/alice/private/board.kacha",
+        "/opt/private/board.kacha",
+        "/var/private/board.kacha"
+      ],
+      "ts": "复制失败 (file missing)<本地路径> 与复制失败(ENOENT)<本地路径>，参考 app/[slug]/page.tsx、app/(group)/page.tsx 与 [v2]/docs/page.md，日志 [ERROR]<本地路径>、日志 [copy missing]<本地路径> 与备注 {draft missing}<本地路径>",
+      "go": "复制失败 (file missing)[REDACTED] 与复制失败(ENOENT)[REDACTED]，参考 app/[slug]/page.tsx、app/(group)/page.tsx 与 [v2]/docs/page.md，日志 [ERROR][REDACTED]、日志 [copy missing][REDACTED] 与备注 {draft missing}[REDACTED]"
     }
   ],
   "repass_samples": [
@@ -925,6 +960,21 @@
       "name": "含引号与方括号路径的占位输出二次脱敏保持",
       "ts_redacted": "路径 <本地路径>、<本地路径> 与 <本地路径> 结束",
       "go": "路径 <本地路径>、<本地路径> 与 <本地路径> 结束"
+    },
+    {
+      "name": "Windows 相邻路径占位输出二次脱敏保持",
+      "ts_redacted": "[<本地路径>][<本地路径>]",
+      "go": "[<本地路径>][<本地路径>]"
+    },
+    {
+      "name": "Windows 闭括号后凭据占位输出二次脱敏保持",
+      "ts_redacted": "[<本地路径>]<已隐藏> 与 [<本地路径>]<已隐藏> 及 '<本地路径>'<已隐藏>",
+      "go": "[<本地路径>]<已隐藏> 与 [<本地路径>]<已隐藏> 及 '<本地路径>'<已隐藏>"
+    },
+    {
+      "name": "闭标点后路径占位输出二次脱敏保持",
+      "ts_redacted": "复制失败 (file missing)<本地路径> 与复制失败(ENOENT)<本地路径>，参考 app/[slug]/page.tsx、app/(group)/page.tsx 与 [v2]/docs/page.md，日志 [ERROR]<本地路径>、日志 [copy missing]<本地路径> 与备注 {draft missing}<本地路径>",
+      "go": "复制失败 (file missing)<本地路径> 与复制失败(ENOENT)<本地路径>，参考 app/[slug]/page.tsx、app/(group)/page.tsx 与 [v2]/docs/page.md，日志 [ERROR]<本地路径>、日志 [copy missing]<本地路径> 与备注 {draft missing}<本地路径>"
     }
   ]
 }

@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -46,9 +47,9 @@ var (
 	trailingCloseParens = regexp.MustCompile(`\)*$`)
 	urlPlaceholder      = regexp.MustCompile(`(?i)\{\{SECRET_[A-Za-z0-9_]+\}\}`)
 	urlEmbeddedToken    = regexp.MustCompile(`(?i)(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|[0-9a-f]{40})`)
-	windowsPathInText   = regexp.MustCompile(`(^|[^A-Za-z])([A-Za-z]:[\\/]` + pathTokenClass + `)`)
-	uncPathInText       = regexp.MustCompile(`(^|[^\\])(\\\\` + pathTokenClass + `)`)
-	unixPathInText      = regexp.MustCompile(`(^|` + unixPathBoundary + `)(/` + pathTokenClass + `)`)
+	windowsPathHead     = regexp.MustCompile(`(^|[^A-Za-z])([A-Za-z]:[\\/])`)
+	uncPathHead         = regexp.MustCompile(`(^|[^\\])(\\\\)`)
+	knownUnixRoot       = regexp.MustCompile(`^/(?:Users|home|tmp|var|mnt|opt|etc|usr|root|srv|private|Volumes|media|run|proc|dev|bin|sbin|lib)(?:/|$)`)
 
 	sensitiveQueryParams = map[string]bool{
 		"api_key": true, "apikey": true, "gateway_key": true, "gatewaykey": true,
@@ -351,40 +352,134 @@ func renderURL(text string, tokens []urlToken) string {
 	return redactEmbeddedSecrets(b.String())
 }
 
-// trimPathTail 只剥掉路径末尾属于文本分隔符的右括号与引号；路径内部成对的方括号/圆括号
-// 和单引号仍是路径的一部分，避免隐藏目录或文件名时被截断。
-func trimPathTail(token, prefix string) string {
-	kept := token
-	for len(kept) > 0 {
-		last := kept[len(kept)-1]
-		switch last {
-		case ']':
-			if strings.Count(kept, "]") > strings.Count(kept, "[") {
-				kept = kept[:len(kept)-1]
-				continue
+func isUnicodeSpaceRune(r rune) bool {
+	switch r {
+	case '\t', '\n', '\f', '\r', '\v', ' ',
+		'\u00a0', '\u1680', '\u2028', '\u2029', '\u202f', '\u205f', '\u3000', '\ufeff':
+		return true
+	}
+	return r >= '\u2000' && r <= '\u200a'
+}
+
+func isPathStopRune(r rune) bool {
+	if isUnicodeSpaceRune(r) {
+		return true
+	}
+	switch r {
+	case '"', '<', '>', '|', '*', '?', ':', ',', ';',
+		'，', '。', '；', '！', '？', '、', '（', '）', '【', '】', '《', '》', '：':
+		return true
+	}
+	return false
+}
+
+func isPathContinuationRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) ||
+		r == '_' || r == '.' || r == '~' || r == '\\' || r == '/' || r == '-'
+}
+
+func matchingOpenBracket(r rune) (rune, bool) {
+	switch r {
+	case ']':
+		return '[', true
+	case ')':
+		return '(', true
+	case '}':
+		return '{', true
+	}
+	return 0, false
+}
+
+func isClosingSingleQuote(text string, quoteIndex int) bool {
+	if quoteIndex+1 >= len(text) || text[quoteIndex+1] == '\'' {
+		return true
+	}
+	for j := quoteIndex + 1; j < len(text); {
+		r, w := utf8.DecodeRuneInString(text[j:])
+		if isPathStopRune(r) {
+			return true
+		}
+		if _, isClose := matchingOpenBracket(r); isClose {
+			return true
+		}
+		if r == '\'' || r == '\\' || r == '/' {
+			return false
+		}
+		j += w
+	}
+	return true
+}
+
+// scanPathEnd 按括号配对与路径分隔符扫描本地路径末尾，避免外层闭括号或闭合单引号后的字段被吞掉。
+func scanPathEnd(text string, start int, prefix string) int {
+	var brackets []rune
+	i := start
+	for i < len(text) {
+		r, w := utf8.DecodeRuneInString(text[i:])
+		if isPathStopRune(r) {
+			break
+		}
+		if r == '\'' && prefix == "'" && isClosingSingleQuote(text, i) {
+			break
+		}
+		switch r {
+		case '[', '(', '{':
+			brackets = append(brackets, r)
+		case ']', ')', '}':
+			open, _ := matchingOpenBracket(r)
+			if len(brackets) == 0 || brackets[len(brackets)-1] != open {
+				return i
 			}
-		case ')':
-			if strings.Count(kept, ")") > strings.Count(kept, "(") {
-				kept = kept[:len(kept)-1]
-				continue
-			}
-		case '\'':
-			if strings.Count(kept, "'")%2 == 1 || strings.HasSuffix(prefix, "'") {
-				kept = kept[:len(kept)-1]
-				continue
+			brackets = brackets[:len(brackets)-1]
+		}
+		i += w
+	}
+	return i
+}
+
+func findMatchingOpenBracket(text string, closeIndex int, open, closeRune rune) int {
+	depth := 0
+	i := closeIndex + 1
+	for i > 0 {
+		r, w := utf8.DecodeLastRuneInString(text[:i])
+		i -= w
+		if isPathStopRune(r) {
+			return -1
+		}
+		if r == closeRune {
+			depth++
+		} else if r == open {
+			depth--
+			if depth == 0 {
+				return i
 			}
 		}
-		break
 	}
-	return kept
+	return -1
 }
 
-func precededByClientMarker(text string) bool {
-	return strings.HasSuffix(text, clientHiddenTag) || strings.HasSuffix(text, "<本地路径>")
+func closingBracketStartsUnixPath(text string, slashIndex int, closeRune rune, token string) bool {
+	open, _ := matchingOpenBracket(closeRune)
+	openIndex := findMatchingOpenBracket(text, slashIndex-1, open, closeRune)
+	if openIndex < 0 {
+		return true
+	}
+	inside := text[openIndex+1 : slashIndex-1]
+	if inside == "" || strings.Contains(inside, Marker) {
+		return true
+	}
+	if openIndex > 0 && (text[openIndex-1] == '/' || text[openIndex-1] == '\\') {
+		return false
+	}
+	return knownUnixRoot.MatchString(token)
 }
 
-func redactPathMatches(text string, re *regexp.Regexp, skipAfterMarker bool) string {
-	matches := re.FindAllStringSubmatchIndex(text, -1)
+func precededByRedactionMarker(text string) bool {
+	return strings.HasSuffix(text, clientHiddenTag) || strings.HasSuffix(text, "<本地路径>") || strings.HasSuffix(text, Marker)
+}
+
+func redactHeadPaths(text string, headRe *regexp.Regexp, headLen int) string {
+	matches := headRe.FindAllStringSubmatchIndex(text, -1)
 	if len(matches) == 0 {
 		return text
 	}
@@ -392,27 +487,66 @@ func redactPathMatches(text string, re *regexp.Regexp, skipAfterMarker bool) str
 	last := 0
 	for _, m := range matches {
 		prefixStart, prefixEnd := m[2], m[3]
-		pathStart, pathEnd := m[4], m[5]
-		if skipAfterMarker && precededByClientMarker(text[:pathStart]) {
+		if prefixStart < last {
 			continue
 		}
 		prefix := text[prefixStart:prefixEnd]
-		token := text[pathStart:pathEnd]
-		kept := trimPathTail(token, prefix)
+		pathStart := m[4]
+		pathEnd := scanPathEnd(text, pathStart+headLen, prefix)
+		if pathEnd <= pathStart+headLen {
+			continue
+		}
 		b.WriteString(text[last:prefixStart])
 		b.WriteString(prefix)
 		b.WriteString(Marker)
-		b.WriteString(token[len(kept):])
 		last = pathEnd
 	}
 	b.WriteString(text[last:])
 	return b.String()
 }
 
+func redactUnixPaths(text string) string {
+	var b strings.Builder
+	last := 0
+	i := 0
+	for i < len(text) {
+		if text[i] != '/' || precededByRedactionMarker(text[:i]) {
+			i++
+			continue
+		}
+		var prev rune
+		prevStr := ""
+		if i > 0 {
+			var w int
+			prev, w = utf8.DecodeLastRuneInString(text[:i])
+			prevStr = text[i-w : i]
+			if isPathContinuationRune(prev) {
+				i++
+				continue
+			}
+		}
+		end := scanPathEnd(text, i, prevStr)
+		if end <= i+1 {
+			i++
+			continue
+		}
+		if _, isClose := matchingOpenBracket(prev); isClose && !closingBracketStartsUnixPath(text, i, prev, text[i:end]) {
+			i++
+			continue
+		}
+		b.WriteString(text[last:i])
+		b.WriteString(Marker)
+		last = end
+		i = end
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
 func redactNonURL(text string) string {
-	out := redactPathMatches(text, windowsPathInText, false)
-	out = redactPathMatches(out, uncPathInText, false)
-	out = redactPathMatches(out, unixPathInText, true)
+	out := redactHeadPaths(text, windowsPathHead, 3)
+	out = redactHeadPaths(out, uncPathHead, 2)
+	out = redactUnixPaths(out)
 	out = BearerToken.ReplaceAllStringFunc(out, func(m string) string {
 		sub := BearerToken.FindStringSubmatch(m)
 		if isRedactedMarker(sub[2]) {
