@@ -72,6 +72,34 @@
       "go": "生成失败，请重试。"
     },
     {
+      "name": "无协议头仓库引用（对照）",
+      "text": "参考yetone/magpie/internal/gui/assets/app.js",
+      "hidden": [],
+      "ts": "参考yetone/magpie/internal/gui/assets/app.js",
+      "go": "参考yetone/magpie/internal/gui/assets/app.js"
+    },
+    {
+      "name": "无协议头域名路径（对照）",
+      "text": "github.com/yetone/magpie/blob/main/internal/gui/assets/app.js",
+      "hidden": [],
+      "ts": "github.com/yetone/magpie/blob/main/internal/gui/assets/app.js",
+      "go": "github.com/yetone/magpie/blob/main/internal/gui/assets/app.js"
+    },
+    {
+      "name": "无协议头相对模块路径（对照）",
+      "text": "client/src/ui/nodes.tsx",
+      "hidden": [],
+      "ts": "client/src/ui/nodes.tsx",
+      "go": "client/src/ui/nodes.tsx"
+    },
+    {
+      "name": "无协议头模型与组织仓库标识（对照）",
+      "text": "模型 kimi/kimi-k3.1-pro 与来源 lzxsvn/kimi/kimi-k3.1-pro，仓库 yetone/magpie",
+      "hidden": [],
+      "ts": "模型 kimi/kimi-k3.1-pro 与来源 lzxsvn/kimi/kimi-k3.1-pro，仓库 yetone/magpie",
+      "go": "模型 kimi/kimi-k3.1-pro 与来源 lzxsvn/kimi/kimi-k3.1-pro，仓库 yetone/magpie"
+    },
+    {
       "name": "HTTPS 链接带查询参数（对照）",
       "text": "参考 https://example.com/models/foo?capability=image-generation 的说明",
       "hidden": [],
@@ -163,6 +191,100 @@
       ],
       "ts": "本地 <本地路径> 与 <本地路径> 及 https://example.com/D:/ok 对照",
       "go": "本地 [REDACTED] 与 [REDACTED] 及 https://example.com/D:/ok 对照"
+    },
+    {
+      "name": "无协议头引用旁的本地路径与凭据仍隐藏",
+      "text": "参考 yetone/magpie/internal/gui/assets/app.js，本机 C:\\Users\\me\\board.md 与 /home/me/board.kacha，token=LocalSecret88",
+      "hidden": [
+        "C:\\Users\\me",
+        "/home/me/board.kacha",
+        "LocalSecret88"
+      ],
+      "ts": "参考 yetone/magpie/internal/gui/assets/app.js，本机 <本地路径> 与 <本地路径>，<已隐藏>",
+      "go": "参考 yetone/magpie/internal/gui/assets/app.js，本机 [REDACTED] 与 [REDACTED]，token=[REDACTED]"
+    },
+    {
+      "name": "标点后的 Unix 绝对路径继续隐藏",
+      "text": "本机路径：/home/alice/work/board.kacha，带引号 \"/home/alice/work/board.kacha\" 与其它 /opt/private/board.kacha 结束",
+      "hidden": [
+        "/home/alice/work/board.kacha",
+        "/opt/private/board.kacha"
+      ],
+      "ts": "本机路径：<本地路径>，带引号 \"<本地路径>\" 与其它 <本地路径> 结束",
+      "go": "本机路径：[REDACTED]，带引号 \"[REDACTED]\" 与其它 [REDACTED] 结束"
+    },
+    {
+      "name": "NBSP 后的绝对路径与边界脱敏",
+      "text": "本机\u00a0/home/alice/work/board.kacha 与 /opt/private/board.kacha\u00a0说明",
+      "hidden": [
+        "/home/alice/work/board.kacha",
+        "/opt/private/board.kacha"
+      ],
+      "ts": "本机\u00a0<本地路径> 与 <本地路径>\u00a0说明",
+      "go": "本机\u00a0[REDACTED] 与 [REDACTED]\u00a0说明"
+    },
+    {
+      "name": "无协议头引用、标点后绝对路径与凭据共存",
+      "text": "参考 yetone/magpie/internal/gui/assets/app.js，本机路径：/home/alice/work/board.kacha 与 \"/opt/private/board.kacha\"，token=LocalSecret88",
+      "hidden": [
+        "/home/alice/work/board.kacha",
+        "/opt/private/board.kacha",
+        "LocalSecret88"
+      ],
+      "ts": "参考 yetone/magpie/internal/gui/assets/app.js，本机路径：<本地路径> 与 \"<本地路径>\"，<已隐藏>",
+      "go": "参考 yetone/magpie/internal/gui/assets/app.js，本机路径：[REDACTED] 与 \"[REDACTED]\"，token=[REDACTED]"
+    },
+    {
+      "name": "Unicode 与方括号相对引用逐字保留（对照）",
+      "text": "模块 client/界面/nodes.tsx 与路由 app/[slug]/page.tsx 及 [v2]/docs/page.md 保持原样",
+      "hidden": [],
+      "ts": "模块 client/界面/nodes.tsx 与路由 app/[slug]/page.tsx 及 [v2]/docs/page.md 保持原样",
+      "go": "模块 client/界面/nodes.tsx 与路由 app/[slug]/page.tsx 及 [v2]/docs/page.md 保持原样"
+    },
+    {
+      "name": "Windows、UNC 与 Unix 路径内的单引号和方括号完整遮蔽",
+      "text": "路径 C:\\Users\\me\\O'Brien\\[draft]\\secret.txt、\\\\nas\\share\\[private]'s\\secret.txt 与 /home/me/[private]/secret.txt 结束",
+      "hidden": [
+        "C:\\Users\\me\\O'Brien",
+        "\\\\nas\\share",
+        "/home/me/[private]/secret.txt"
+      ],
+      "ts": "路径 <本地路径>、<本地路径> 与 <本地路径> 结束",
+      "go": "路径 [REDACTED]、[REDACTED] 与 [REDACTED] 结束"
+    },
+    {
+      "name": "文本外侧引号与方括号保留且路径完整遮蔽",
+      "text": "引用 app/[slug]/page.tsx 与 [C:\\Users\\me\\board.md] 及 'D:\\work\\board.kacha' 以及 (\\\\nas\\share\\board.md) 与 [/home/me/board.kacha] 结束",
+      "hidden": [
+        "C:\\Users\\me",
+        "D:\\work",
+        "\\\\nas\\share",
+        "/home/me/board.kacha"
+      ],
+      "ts": "引用 app/[slug]/page.tsx 与 [<本地路径>] 及 '<本地路径>' 以及 (<本地路径>) 与 [<本地路径>] 结束",
+      "go": "引用 app/[slug]/page.tsx 与 [[REDACTED]] 及 '[REDACTED]' 以及 ([REDACTED]) 与 [[REDACTED]] 结束"
+    },
+    {
+      "name": "密钥旁的斜杠后缀单遍保留",
+      "text": "密钥 sk-abcdef123456/module 与路径 C:\\Users\\me\\module 结束",
+      "hidden": [
+        "sk-abcdef123456",
+        "C:\\Users\\me"
+      ],
+      "ts": "密钥 <已隐藏>/module 与路径 <本地路径> 结束",
+      "go": "密钥 [REDACTED]/module 与路径 [REDACTED] 结束"
+    },
+    {
+      "name": "相对引用、带符号路径与凭据共存",
+      "text": "参考 client/界面/nodes.tsx 与 app/[slug]/page.tsx，本机 [C:\\Users\\me\\O'Brien\\board.md] 与 (\\\\nas\\share\\[draft]\\board.kacha) 及 /home/alice/work/board.kacha，token=LocalSecret88",
+      "hidden": [
+        "C:\\Users\\me",
+        "\\\\nas\\share",
+        "/home/alice/work/board.kacha",
+        "LocalSecret88"
+      ],
+      "ts": "参考 client/界面/nodes.tsx 与 app/[slug]/page.tsx，本机 [<本地路径>] 与 (<本地路径>) 及 <本地路径>，<已隐藏>",
+      "go": "参考 client/界面/nodes.tsx 与 app/[slug]/page.tsx，本机 [[REDACTED]] 与 ([REDACTED]) 及 [REDACTED]，token=[REDACTED]"
     },
     {
       "name": "URL api-key 与 gatewaykey 变体参数隐藏",
@@ -756,6 +878,81 @@
       "hidden": [],
       "ts": "The pallbearer https://example.test/articles/a?capability=image-generation",
       "go": "The pallbearer https://example.test/articles/a?capability=image-generation"
+    },
+    {
+      "name": "Windows 路径外层闭括号紧邻下一字段仍完整遮蔽",
+      "text": "[C:\\demo\\a.kacha][D:\\Users\\alice\\private\\b.kacha]",
+      "hidden": [
+        "C:\\demo\\a.kacha",
+        "D:\\Users\\alice\\private\\b.kacha"
+      ],
+      "ts": "[<本地路径>][<本地路径>]",
+      "go": "[[REDACTED]][[REDACTED]]"
+    },
+    {
+      "name": "Windows 路径外层闭括号紧邻凭据键仍完整遮蔽",
+      "text": "[C:\\Users\\Alice\\board.kacha]token:LocalSecret88 与 [C:\\Users\\me\\[draft]\\board.kacha]token:NestedSecret99 及 'D:\\work\\board.kacha'token:QuoteSecret77",
+      "hidden": [
+        "C:\\Users\\Alice",
+        "LocalSecret88",
+        "C:\\Users\\me\\[draft]",
+        "NestedSecret99",
+        "D:\\work\\board.kacha",
+        "QuoteSecret77"
+      ],
+      "ts": "[<本地路径>]<已隐藏> 与 [<本地路径>]<已隐藏> 及 '<本地路径>'<已隐藏>",
+      "go": "[[REDACTED]]token=[REDACTED] 与 [[REDACTED]]token=[REDACTED] 及 '[REDACTED]'token=[REDACTED]"
+    },
+    {
+      "name": "闭标点后独立 Unix 绝对路径继续遮蔽且相对引用保留",
+      "text": "复制失败 (file missing)/home/alice/private/board.kacha 与复制失败(ENOENT)/home/alice/private/board.kacha，参考 app/[slug]/page.tsx、app/(group)/page.tsx 与 [v2]/docs/page.md，日志 [ERROR]/opt/private/board.kacha、日志 [copy missing]/opt/private/board.kacha 与备注 {draft missing}/var/private/board.kacha",
+      "hidden": [
+        "/home/alice/private/board.kacha",
+        "/opt/private/board.kacha",
+        "/var/private/board.kacha"
+      ],
+      "ts": "复制失败 (file missing)<本地路径> 与复制失败(ENOENT)<本地路径>，参考 app/[slug]/page.tsx、app/(group)/page.tsx 与 [v2]/docs/page.md，日志 [ERROR]<本地路径>、日志 [copy missing]<本地路径> 与备注 {draft missing}<本地路径>",
+      "go": "复制失败 (file missing)[REDACTED] 与复制失败(ENOENT)[REDACTED]，参考 app/[slug]/page.tsx、app/(group)/page.tsx 与 [v2]/docs/page.md，日志 [ERROR][REDACTED]、日志 [copy missing][REDACTED] 与备注 {draft missing}[REDACTED]"
+    }
+,
+    {
+      "name": "Windows、UNC 与 Unix 路径内部未配对闭括号完整遮蔽",
+      "text": "打开 C:\\Users\\Alice\\1)草稿\\秘密项目.kacha、\\\\nas\\share\\1)backup\\secret.kacha 与 /home/alice/1)work/secret.kacha，以及 C:\\]draft\\private\\board.kacha 结束",
+      "hidden": [
+        "C:\\Users\\Alice\\1)草稿\\秘密项目.kacha",
+        "\\\\nas\\share\\1)backup\\secret.kacha",
+        "/home/alice/1)work/secret.kacha",
+        "C:\\]draft\\private\\board.kacha"
+      ],
+      "ts": "打开 <本地路径>、<本地路径> 与 <本地路径>，以及 <本地路径> 结束",
+      "go": "打开 [REDACTED]、[REDACTED] 与 [REDACTED]，以及 [REDACTED] 结束"
+    },
+    {
+      "name": "路径内未配对左方括号不吞外层闭括号与凭据键",
+      "text": "[C:\\Users\\Alice\\board[draft.kacha]token:LocalSecret88",
+      "hidden": [
+        "C:\\Users\\Alice",
+        "LocalSecret88"
+      ],
+      "ts": "[<本地路径>]<已隐藏>",
+      "go": "[[REDACTED]]token=[REDACTED]"
+    },
+    {
+      "name": "带逗号或空格的括号路由组相对引用逐字保留（对照）",
+      "text": "参考 app/(marketing,docs)/page.tsx 与 app/(internal routes)/home/page.tsx 保持原样",
+      "hidden": [
+      ],
+      "ts": "参考 app/(marketing,docs)/page.tsx 与 app/(internal routes)/home/page.tsx 保持原样",
+      "go": "参考 app/(marketing,docs)/page.tsx 与 app/(internal routes)/home/page.tsx 保持原样"
+    },
+    {
+      "name": "闭标点后非白名单绝对路径与空格说明括号继续遮蔽",
+      "text": "复制失败(ENOENT)/data/alice/private/board.kacha 与 (file missing)/data/alice/private/board.kacha 结束",
+      "hidden": [
+        "/data/alice/private/board.kacha"
+      ],
+      "ts": "复制失败(ENOENT)<本地路径> 与 (file missing)<本地路径> 结束",
+      "go": "复制失败(ENOENT)[REDACTED] 与 (file missing)[REDACTED] 结束"
     }
   ],
   "repass_samples": [
@@ -788,6 +985,41 @@
       "name": "前端 NBSP Bearer 标记二次脱敏保持",
       "ts_redacted": "Bearer <已隐藏>",
       "go": "Bearer <已隐藏>"
+    },
+    {
+      "name": "无协议头引用与客户端标记二次兜底保持",
+      "ts_redacted": "参考 yetone/magpie/internal/gui/assets/app.js，本机 <本地路径> 与 <本地路径>，<已隐藏>",
+      "go": "参考 yetone/magpie/internal/gui/assets/app.js，本机 <本地路径> 与 <本地路径>，<已隐藏>"
+    },
+    {
+      "name": "路径占位符与斜杠后缀二次脱敏保持",
+      "ts_redacted": "路径 <本地路径>、<本地路径> 与 <本地路径> 结束，密钥 <已隐藏>/module 与 <本地路径>/module",
+      "go": "路径 <本地路径>、<本地路径> 与 <本地路径> 结束，密钥 <已隐藏>/module 与 <本地路径>/module"
+    },
+    {
+      "name": "含引号与方括号路径的占位输出二次脱敏保持",
+      "ts_redacted": "路径 <本地路径>、<本地路径> 与 <本地路径> 结束",
+      "go": "路径 <本地路径>、<本地路径> 与 <本地路径> 结束"
+    },
+    {
+      "name": "Windows 相邻路径占位输出二次脱敏保持",
+      "ts_redacted": "[<本地路径>][<本地路径>]",
+      "go": "[<本地路径>][<本地路径>]"
+    },
+    {
+      "name": "Windows 闭括号后凭据占位输出二次脱敏保持",
+      "ts_redacted": "[<本地路径>]<已隐藏> 与 [<本地路径>]<已隐藏> 及 '<本地路径>'<已隐藏>",
+      "go": "[<本地路径>]<已隐藏> 与 [<本地路径>]<已隐藏> 及 '<本地路径>'<已隐藏>"
+    },
+    {
+      "name": "闭标点后路径占位输出二次脱敏保持",
+      "ts_redacted": "复制失败 (file missing)<本地路径> 与复制失败(ENOENT)<本地路径>，参考 app/[slug]/page.tsx、app/(group)/page.tsx 与 [v2]/docs/page.md，日志 [ERROR]<本地路径>、日志 [copy missing]<本地路径> 与备注 {draft missing}<本地路径>",
+      "go": "复制失败 (file missing)<本地路径> 与复制失败(ENOENT)<本地路径>，参考 app/[slug]/page.tsx、app/(group)/page.tsx 与 [v2]/docs/page.md，日志 [ERROR]<本地路径>、日志 [copy missing]<本地路径> 与备注 {draft missing}<本地路径>"
+    },
+    {
+      "name": "路径内部未配对闭括号占位输出二次脱敏保持",
+      "ts_redacted": "打开 <本地路径>、<本地路径> 与 <本地路径>，以及 <本地路径> 结束",
+      "go": "打开 <本地路径>、<本地路径> 与 <本地路径>，以及 <本地路径> 结束"
     }
   ]
 }

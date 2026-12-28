@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import redactionFixture from "../../../contracts/redaction-samples.json" with { type: "json" };
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
 import { FeedbackDialog, feedbackBoardName, formatSystemLabel } from "./FeedbackDialog";
 import { ShellProvider } from "./shell";
@@ -36,6 +37,26 @@ describe("FeedbackDialog 授权、附件、脱敏、预览、发送与重试", (
     expect(formatSystemLabel("Macintosh; Intel Mac OS X")).toBe("macOS");
     expect(formatSystemLabel("X11; Linux x86_64")).toBe("Linux");
     expect(formatSystemLabel("OtherOS")).toBe("桌面系统");
+  });
+
+  it("混合样本在标题、正文预览与最终提交中保留引用并遮蔽敏感内容", async () => {
+    const titleSample = redactionFixture.samples.find((sample) => sample.name === "相对引用、带符号路径与凭据共存");
+    const bodySample = redactionFixture.samples.find((sample) => sample.name === "文本外侧引号与方括号保留且路径完整遮蔽");
+    expect(titleSample).toBeDefined();
+    expect(bodySample).toBeDefined();
+    const port = createFakePort();
+    await show(port);
+    await setField("input", titleSample!.text);
+    await setField("textarea", bodySample!.text);
+    await clickBtn("预览");
+    const summary = container.querySelector<HTMLElement>(".feedback-summary")!;
+    expect(summary).not.toBeNull();
+    expect(summary.textContent).toContain(`标题：${titleSample!.ts}`);
+    expect(summary.textContent).toContain(`正文：${bodySample!.ts}`);
+    await clickBtn("确认发送");
+    expect(port.calls.feedback).toHaveLength(1);
+    expect(port.calls.feedback[0].title).toBe(titleSample!.ts);
+    expect(port.calls.feedback[0].body).toBe(bodySample!.ts);
   });
 
   it("截图、诊断包、预览、发送成功、失败重试与一键复制", async () => {
