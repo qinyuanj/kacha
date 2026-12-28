@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { placeModelPicker, type PickerRect } from "./modelPickerLayout";
+import { pickerLayoutInputOf, placeModelPicker, type PickerRect } from "./modelPickerLayout";
 
 const rect = (left: number, top: number, width: number, height: number): PickerRect => ({
   left, top, width, height, right: left + width, bottom: top + height,
@@ -58,5 +58,24 @@ describe("模型选择浮层边界定位", () => {
     expect(layout.placement).toBe("below");
     expect(layout.listMaxHeight).toBe(300);
     expect(layout.top).toBe(65);
+  });
+
+  it("从宿主元素读取画布边界与缩放，缺失边界时回退到窗口视口", () => {
+    const doc = { defaultView: { innerWidth: 1024, innerHeight: 640 } } as unknown as Document;
+    const root = { getBoundingClientRect: () => rect(100, 80, 150, 30), offsetWidth: 300 } as unknown as HTMLElement;
+    const popover = { offsetHeight: 420 } as unknown as HTMLElement;
+    const list = { offsetHeight: 280, scrollHeight: 360 } as unknown as HTMLElement;
+    const boundary = { getBoundingClientRect: () => canvas } as unknown as Element;
+
+    const withCanvas = pickerLayoutInputOf(doc, root, popover, list, boundary);
+    expect(withCanvas).toMatchObject({ canvasRect: canvas, scale: 0.5, chromeHeight: 140, naturalListHeight: 360 });
+
+    const withViewport = pickerLayoutInputOf(doc, root, popover, list, null);
+    expect(withViewport?.canvasRect).toEqual(rect(0, 0, 1024, 640));
+
+    const zeroRoot = { getBoundingClientRect: () => rect(0, 0, 0, 0), offsetWidth: 0 } as unknown as HTMLElement;
+    expect(pickerLayoutInputOf(doc, zeroRoot, popover, list, boundary)).toBeNull();
+    const emptyDoc = { defaultView: { innerWidth: 0, innerHeight: 0 } } as unknown as Document;
+    expect(pickerLayoutInputOf(emptyDoc, root, popover, list, null)).toBeNull();
   });
 });

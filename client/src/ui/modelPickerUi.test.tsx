@@ -580,6 +580,21 @@ describe("任务节点模型选择浮层（#345）", () => {
     await press(search()!, "Escape");
     expect(search()).toBeNull();
     expect(document.activeElement).toBe(trigger());
+
+    // 无 relatedTarget 的短暂失焦若随后焦点仍留在浮层内保持打开，真正落到外部则收起。
+    await openWithClick();
+    await act(async () => {
+      search()!.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(search()).not.toBeNull();
+
+    await act(async () => {
+      search()!.blur();
+      search()!.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(search()).toBeNull();
   });
 
   it("搜索框 Home/End 与 Shift+Home/End 保留原生选区语义；浮层内按钮聚焦时方向键不穿透也不改活动项", async () => {
