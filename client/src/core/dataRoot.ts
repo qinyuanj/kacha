@@ -35,12 +35,11 @@ export function remapPath(path: string, fromRoot: string, toRoot: string): strin
 
 /** 迁移后界面状态里的路径跟着换位置：打开的画板不指向旧位置。 */
 export function remapUiState(state: UiState, fromRoot: string, toRoot: string): UiState {
-	const next: UiState = {
+	return {
+		...state,
 		open_boards: state.open_boards.map((p) => remapPath(p, fromRoot, toRoot)),
 		active_board: state.active_board ? remapPath(state.active_board, fromRoot, toRoot) : null,
 	};
-	if (state.last_seen_version !== undefined) next.last_seen_version = state.last_seen_version;
-	return next;
 }
 
 /** 迁移结局的说法：成功说清新位置与文件数，取消是中性说明，失败给 Go 的原因。 */

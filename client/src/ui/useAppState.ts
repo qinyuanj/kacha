@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import type { SizeTier } from "../core/boardSize";
-import type { ConfirmItem } from "../core/submission";
 import type { UiState } from "../core/uiState";
+import type { ConfirmItem } from "../core/submission";
 import { readStartup, restorePlan, shouldRecordVersion } from "./appHelpers";
 
 export interface AppState {
   settingsOpen: boolean;
   changelogOpen: boolean;
   lastSeenVersion: string | undefined;
+  favoriteModels: readonly string[];
   boardListOpen: boolean;
   manageBoards: boolean;
   usageDismissed: SizeTier | null;
@@ -27,6 +28,7 @@ export interface AppStore {
   setSettingsOpen(open: boolean): void;
   setChangelogOpen(open: boolean): void;
   setLastSeenVersion(version: SetStateAction<string | undefined>): void;
+  setFavoriteModels(favorites: SetStateAction<readonly string[]>): void;
   setBoardListOpen(open: boolean): void;
   setManageBoards(manage: boolean): void;
   setUsageDismissed(level: SetStateAction<SizeTier | null>): void;
@@ -47,6 +49,7 @@ export function useAppState(): AppStore {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [lastSeenVersion, setLastSeenVersion] = useState<string | undefined>();
+  const [favoriteModels, setFavoriteModels] = useState<readonly string[]>([]);
   const [boardListOpen, setBoardListOpen] = useState(false);
   const [manageBoards, setManageBoards] = useState(false);
   const [usageDismissed, setUsageDismissed] = useState<SizeTier | null>(null);
@@ -66,6 +69,7 @@ export function useAppState(): AppStore {
       settingsOpen,
       changelogOpen,
       lastSeenVersion,
+      favoriteModels,
       boardListOpen,
       manageBoards,
       usageDismissed,
@@ -82,6 +86,7 @@ export function useAppState(): AppStore {
     setSettingsOpen,
     setChangelogOpen,
     setLastSeenVersion,
+    setFavoriteModels,
     setBoardListOpen,
     setManageBoards,
     setUsageDismissed,
@@ -101,7 +106,7 @@ export function useAppState(): AppStore {
 
 export function useStartupReads(
   reads: { capabilityOverride(): Promise<string | null>; uiState(): Promise<string | null> },
-  store: Pick<AppStore, "setTableError" | "setLastSeenVersion" | "setMetadataReady" | "setFatal" | "initialUi" | "uiReadFailedRef">,
+  store: Pick<AppStore, "setTableError" | "setLastSeenVersion" | "setFavoriteModels" | "setMetadataReady" | "setFatal" | "initialUi" | "uiReadFailedRef">,
   setTable: (table: import("../core/capabilities").CapabilityTable) => void,
 ): void {
   useEffect(() => {
@@ -113,6 +118,7 @@ export function useStartupReads(
         store.initialUi.current = startup.ui;
         store.uiReadFailedRef.current = startup.uiReadFailed;
         store.setLastSeenVersion(startup.ui.last_seen_version);
+        store.setFavoriteModels(startup.ui.favorite_models ?? []);
         store.setMetadataReady(true);
       } catch (e) {
         store.setFatal(String(e));

@@ -152,7 +152,11 @@ describe("启停影响选模、任务视图与付费提交守卫", () => {
 
   it("停用来源的已引用任务保留原标识，以明确原因标为不可用，付费路由同样拒绝", () => {
     const off = { ...OPENAI, enabled: false };
-    const state = enabledState(off);
+    const state: SourceState = {
+      source: off,
+      keyConfigured: true,
+      discovery: { source: "cached", ids: [QWEN], fetchedAt: "2026-12-27T00:00:00Z" },
+    };
     const model = BUILTIN_TABLE.models.find((item) => item.model_id === QWEN)!;
     expect(sourceStateReasons("openai", model, state)).toContainEqual({
       kind: "sourceDisabled",

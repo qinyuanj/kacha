@@ -4,6 +4,7 @@ import { BUILTIN_TABLE, type CapabilityTable } from "./core/capabilities";
 import type { BoardChange } from "./core/edit";
 import type { Runner, RunTarget } from "./core/runner";
 import type { Discovery, SourceState } from "./core/settings";
+import { toggleFavoriteModel } from "./core/modelFavorites";
 import { resumeNeedsSourceKey } from "./core/modelSources";
 import type { AwaitingResumePredicate } from "./core/submission";
 import type { UpdatePreparationPorts } from "./core/updatePreparation";
@@ -20,12 +21,13 @@ import { useShell } from "./ui/shell";
 import { useUpdate } from "./ui/useUpdate";
 import { useUpdateAutoInstall } from "./ui/useUpdateAutoInstall";
 import { updateStatusView } from "./ui/updateView";
-import { modalOpenOf, uiStateOf, uiStateText } from "./ui/appHelpers";
+import { applyFavoriteTogglesToUi, modalOpenOf, persistUiState } from "./ui/appHelpers";
+import { parseUiState, type UiState } from "./core/uiState";
 import { AppOverlays } from "./ui/appDialogs";
 import { createDataRootActions } from "./ui/dataRootMove";
 import { AppShell } from "./ui/appShell";
 import { renameBlockedNotice } from "./ui/tabView";
-import { useAppState, useRestoreTabs, useStartupReads, useToastTimer, useUiStateWriter, useVersionNotice } from "./ui/useAppState";
+import { useAppState, useRestoreTabs, useStartupReads, useToastTimer, useUiStateWriter, useVersionNotice, type AppStore } from "./ui/useAppState";
 import {
   appView,
   archivedAction,
@@ -149,6 +151,132 @@ function useF2Rename(
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isEditableTarget, toast]);
   return renameRequest;
+}
+
+interface UiPersistenceSnapshot {
+  metadataReady: boolean;
+  lastSeenVersion: string | undefined;
+  favoriteModels: readonly string[];
+}
+
+async function readUiForRepair(
+  readUiState: () => Promise<string | null>,
+  toast: (message: string) => void,
+): Promise<{ ok: true; raw: string | null } | { ok: false }> {
+  try {
+    return { ok: true, raw: await readUiState() };
+  } catch (e) {
+    toast(`读取界面偏好失败，收藏暂未保存：${errorText(e)}`);
+    return { ok: false };
+  }
+}
+
+async function persistRepairedUi(persistUi: () => Promise<void>, toast: (message: string) => void): Promise<void> {
+  try {
+    await persistUi();
+  } catch (e) {
+    toast(`界面偏好保存失败：${errorText(e)}`);
+  }
+}
+
+interface UiRepairDeps {
+  readUiState: () => Promise<string | null>;
+  persistUi: () => Promise<void>;
+  toast: (message: string) => void;
+  initialUiRef: { current: UiState | null };
+  uiReadFailedRef: { current: boolean };
+  uiRef: { current: UiPersistenceSnapshot };
+  pendingFavoriteToggles: { current: string[] };
+  store: Pick<AppStore, "setFavoriteModels" | "setLastSeenVersion">;
+}
+
+async function repairUiFavorites(deps: UiRepairDeps): Promise<void> {
+  while (deps.uiReadFailedRef.current && deps.pendingFavoriteToggles.current.length > 0) {
+    const loaded = await readUiForRepair(deps.readUiState, deps.toast);
+    if (!loaded.ok) return;
+    const toggles = [...deps.pendingFavoriteToggles.current];
+    const merged = applyFavoriteTogglesToUi(parseUiState(loaded.raw), toggles);
+    deps.pendingFavoriteToggles.current = deps.pendingFavoriteToggles.current.slice(toggles.length);
+    const favorites = merged.favorite_models ?? [];
+    deps.initialUiRef.current = merged;
+    deps.uiReadFailedRef.current = false;
+    deps.uiRef.current = {
+      ...deps.uiRef.current,
+      favoriteModels: favorites,
+      lastSeenVersion: merged.last_seen_version ?? deps.uiRef.current.lastSeenVersion,
+    };
+    deps.store.setFavoriteModels(favorites);
+    deps.store.setLastSeenVersion(merged.last_seen_version);
+    await persistRepairedUi(deps.persistUi, deps.toast);
+  }
+}
+
+interface UiPersistenceDeps {
+  meta: { readUiState(): Promise<string | null>; writeUiState(text: string): Promise<void> };
+  boards: { snapshot(): { sessions: { key: string; path: string }[]; activeKey: string | null } };
+  store: AppStore;
+  toast: (message: string) => void;
+}
+
+function useUiPersistence({ meta, boards, store, toast }: UiPersistenceDeps) {
+  const { state, initialUi: initialUiRef, uiReadFailedRef } = store;
+  const boardsRef = useRef(boards);
+  boardsRef.current = boards;
+  const uiRef = useRef<UiPersistenceSnapshot>({
+    metadataReady: state.metadataReady,
+    lastSeenVersion: state.lastSeenVersion,
+    favoriteModels: state.favoriteModels,
+  });
+  uiRef.current = {
+    metadataReady: state.metadataReady,
+    lastSeenVersion: state.lastSeenVersion,
+    favoriteModels: state.favoriteModels,
+  };
+  const writeUi = useCallback(() => {
+    const ui = uiRef.current;
+    // 从已解析的 ui-state 读取未知顶层字段；实际写回时把它们和本次收藏一起保留。
+    const extra = ui.metadataReady ? initialUiRef.current?.extra : undefined;
+    return persistUiState(
+      (text) => meta.writeUiState(text),
+      boardsRef.current.snapshot(),
+      ui.lastSeenVersion,
+      ui.favoriteModels,
+      extra,
+      uiReadFailedRef.current,
+    );
+  }, [meta, initialUiRef, uiReadFailedRef]);
+  const persistUi = useUiStateWriter(writeUi);
+  const pendingFavoriteToggles = useRef<string[]>([]);
+  const repairingUi = useRef(false);
+  const syncUiAfterReadFailure = useCallback(async () => {
+    if (repairingUi.current) return;
+    repairingUi.current = true;
+    try {
+      await repairUiFavorites({
+        readUiState: () => meta.readUiState(),
+        persistUi,
+        toast,
+        initialUiRef,
+        uiReadFailedRef,
+        uiRef,
+        pendingFavoriteToggles,
+        store,
+      });
+    } finally {
+      repairingUi.current = false;
+    }
+  }, [initialUiRef, meta, persistUi, store, toast, uiReadFailedRef]);
+  const toggleFavorite = useCallback(
+    (favoriteId: string) => {
+      store.setFavoriteModels((previous) => toggleFavoriteModel(previous, favoriteId));
+      if (uiReadFailedRef.current) {
+        pendingFavoriteToggles.current.push(favoriteId);
+        void syncUiAfterReadFailure();
+      }
+    },
+    [store, uiReadFailedRef, syncUiAfterReadFailure],
+  );
+  return { persistUi, toggleFavorite };
 }
 
 export interface AppProps {
@@ -377,12 +505,7 @@ export function App({ version }: AppProps) {
     store.setChangelogOpen(true);
   }, [version, store]);
 
-  const writeUi = useCallback(() => {
-    const uiState = uiStateOf(boards.snapshot(), state.lastSeenVersion);
-    const text = uiStateText(uiState);
-    return port.meta.writeUiState(text);
-  }, [boards, state.lastSeenVersion, port]);
-  const persistUi = useUiStateWriter(writeUi);
+  const { persistUi, toggleFavorite } = useUiPersistence({ meta: port.meta, boards, store, toast });
 
   const updateDeps = useMemo<UpdatePreparationPorts>(
     () => ({
@@ -411,13 +534,14 @@ export function App({ version }: AppProps) {
   const autoInstall = useUpdateAutoInstall({ snapshot: update.snapshot, loaded: update.loaded, idle: updateIdle, install: update.install });
   const updateStatus = updateStatusView({ snapshot: update.snapshot, auto: autoInstall.view });
 
-  const uiSignature = JSON.stringify([sessions.map((s) => s.path), activePathOf(sessions, activeKey), state.lastSeenVersion]);
+  const uiSignature = JSON.stringify([sessions.map((s) => s.path), activePathOf(sessions, activeKey), state.lastSeenVersion, state.favoriteModels]);
   const persistRef = useRef(persistUi);
   persistRef.current = persistUi;
   const ready = state.ready;
   useEffect(() => {
-    if (ready) void persistRef.current();
-  }, [ready, uiSignature]);
+    if (!ready) return;
+    void persistRef.current().catch((e) => toast(`界面偏好保存失败：${errorText(e)}`));
+  }, [ready, uiSignature, toast]);
 
   const view = appView({ sessions, activeKey, userRoot });
   const usageLimit = useUsageLimit(usageEnabled(state.metadataReady, userRoot));
@@ -463,6 +587,8 @@ export function App({ version }: AppProps) {
           apply: onCanvasApply, check: onCanvasCheck, locked: lockedOf(activeRun.locked),
           onUndo: onCanvasUndo, onRedo: onCanvasRedo, undoLabel: view.undoLabel, redoLabel: view.redoLabel, toast,
           discovery: builtinDiscovery, sources: settings.sources, concurrency: settings.settings.concurrency,
+          favoriteModels: state.favoriteModels,
+          onToggleFavoriteModel: toggleFavorite,
           runNodes: activeRun.nodes, handled: handledOf(activeRun.handled),
           apiKeyConfigured: !settings.loaded || settings.anyApiKeyConfigured,
           awaitingResume,

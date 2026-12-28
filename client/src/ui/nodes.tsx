@@ -15,7 +15,7 @@ import {
   layerMaxImagesRuleOf,
   MEDIA_TYPE_LABELS,
   mediaTypeOf,
-  modelsByMediaAndTier,
+  modelReferenceLimit,
   speedVariantPair,
   textRecognitionSupported,
   TIER_LABELS,
@@ -40,8 +40,7 @@ import type { TaskStatus } from "../core/run";
 import type { SummaryTone } from "../core/runner";
 import { inputImageAdviceAll } from "../core/fitImage";
 import { isFlashShape, isGptImageShape, isLayerSize, LAYER_SIZES } from "../core/gateway";
-import type { AvailableSourceModel } from "../core/settings";
-import { DEFAULT_SOURCE_PREFIX, canonicalSourceModel, parseSourceModel } from "../core/modelSources";
+import { canonicalSourceModel, DEFAULT_SOURCE_PREFIX, parseSourceModel } from "../core/modelSources";
 import { FIRST_FRAME_PORT, IMAGE_PORT_PREFIX, LAST_FRAME_PORT, type KeyframePort, type TaskPorts } from "../core/graph";
 import { videoModeLabel } from "../core/video";
 import { imageMinSize } from "../core/nodeSize";
@@ -63,6 +62,7 @@ import { ChevronDownIcon, ChevronRightIcon, GripIcon, InfoIcon, PlayIcon, Region
 import { Port } from "./ports";
 import type { Rect01 } from "./previewLogic";
 import { usePopoverDismiss } from "./useModalFocus";
+import { ModelPicker } from "./ModelPicker";
 
 export interface PromptReferenceGuideItem {
   port: number;
@@ -659,49 +659,6 @@ export const ResultNodeView = memo(function ResultNodeView({ data, selected, wid
   );
 });
 
-export function ModelOptions({ table, available, sourceModels }: { table: CapabilityTable; available: ModelCapability[]; sourceModels?: readonly AvailableSourceModel[] }) {
-  if (sourceModels) {
-    // 多来源：保持按「图片 · 旗舰 / 图片 · 经济 / 视频」分组，同上游模型在不同来源下并存并标出来源前缀；
-    // 极速变体只在同来源的标准版也提供时折叠到速度开关。
-    const visible = sourceModels.filter((entry) => !entry.model.speed_variant_of || !sourceModels.some((base) => base.sourcePrefix === entry.sourcePrefix && base.model.model_id === entry.model.speed_variant_of));
-    return (
-      <>
-        {modelsByMediaAndTier(table).map((g) => {
-          const entries = g.models.flatMap((m) => visible.filter((entry) => entry.model === m));
-          return entries.length > 0 ? (
-            <optgroup key={g.label} label={g.label}>
-              {entries.map((entry) => (
-                <option key={entry.id} value={entry.id}>
-                  {entry.model.display_name} · {entry.sourcePrefix}
-                </option>
-              ))}
-            </optgroup>
-          ) : null;
-        })}
-      </>
-    );
-  }
-  const ids = new Set(available.map((m) => m.model_id));
-  return (
-    <>
-      {modelsByMediaAndTier(table).map((g) => {
-        const models = g.models.filter((m) => ids.has(m.model_id) && (!m.speed_variant_of || !ids.has(m.speed_variant_of)));
-        return (
-          models.length > 0 && (
-            <optgroup key={g.label} label={g.label}>
-              {models.map((m) => (
-                <option key={m.model_id} value={m.model_id}>
-                  {m.display_name}
-                </option>
-              ))}
-            </optgroup>
-          )
-        );
-      })}
-    </>
-  );
-}
-
 function videoSpeedControlFor(
   table: CapabilityTable,
   availableIds: readonly string[],
@@ -710,18 +667,18 @@ function videoSpeedControlFor(
   onSelectModel: (nextModelId: string) => void,
   resolution?: string,
   qualified = false,
-): { control: VideoSpeedControl | null; selectValue: string } {
+): { control: VideoSpeedControl | null; pickerValue: string } {
   const pair = speedVariantPair(table, modelId);
-  if (!pair) return { control: null, selectValue: modelId };
+  if (!pair) return { control: null, pickerValue: modelId };
   const ids = new Set(availableIds);
   const baseId = qualified ? pair.baseId : pair.base.model_id;
   const fastId = qualified ? pair.fastId : pair.fast.model_id;
   const baseAvailable = ids.has(baseId);
   const fastAvailable = ids.has(fastId);
-  const selectValue = listed && pair.isFast && baseAvailable ? baseId : modelId;
+  const pickerValue = listed && pair.isFast && baseAvailable ? baseId : modelId;
   const costCompare = videoSpeedCostCompare(pair.base, pair.fast, resolution);
   return {
-    selectValue,
+    pickerValue,
     control: {
       baseId,
       baseName: pair.base.display_name,
@@ -777,12 +734,8 @@ function videoOf(model: ModelCapability) {
 
 type ModelVideo = ReturnType<typeof videoOf>;
 
-function maxReferencesOf(model: ModelCapability, video: ModelVideo): number {
-  return video ? video.max_references : model.workflows.image_edit.max_references;
-}
-
-function ModelInfoCore(input: { model: ModelCapability; video: ModelVideo; sourceLabel: string; onClose(): void }) {
-  const { model, video, sourceLabel, onClose } = input;
+function ModelInfoCore(input: { model: ModelCapability; sourceLabel: string; onClose(): void }) {
+  const { model, sourceLabel, onClose } = input;
   return (
     <>
       <div className="popover-head">
@@ -795,7 +748,7 @@ function ModelInfoCore(input: { model: ModelCapability; video: ModelVideo; sourc
       <div>模型来源：{sourceLabel}</div>
       <div>媒体类型：{MEDIA_TYPE_LABELS[mediaTypeOf(model)]}</div>
       <ModelTierRow model={model} />
-      <div>参考图上限：{maxReferencesOf(model, video)}</div>
+      <div>参考图上限：{modelReferenceLimit(model)}</div>
     </>
   );
 }
@@ -843,7 +796,7 @@ export function ModelInfo({ modelId, onClose, triggerRef }: { modelId: string; o
   const video = videoOf(model);
   return (
     <div ref={popoverRef} className="popover nodrag">
-      <ModelInfoCore model={model} video={video} sourceLabel={sourceLabelOf(modelId)} onClose={onClose} />
+      <ModelInfoCore model={model} sourceLabel={sourceLabelOf(modelId)} onClose={onClose} />
       {video && <ModelInfoVideoDetails video={video} />}
       <ModelPricingBlock model={model} />
       {untested.length > 0 && <ModelInfoUntested items={untested} />}
@@ -1231,7 +1184,7 @@ function portRegionPillView(unsupported: boolean, locked: boolean, readOnly: boo
 
 export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskFlowNode>) {
   const port = useShell();
-  const { table, apply, switchModel, switchVideoMode, availableModels, availableSourceModels, concurrency, editRegion, previewNode, perform } = useBoardActions();
+  const { table, apply, switchModel, switchVideoMode, availableModels, availableSourceModels, concurrency, editRegion, previewNode, perform, favoriteModels, onToggleFavoriteModel } = useBoardActions();
   const { node, ports, view, locked, readOnly = false, workflow, chained, sendPlan, requestPreview, slots, regionRender, hasPositive, status, summary, expanded, run } = data;
   const keyframeSlots = data.keyframeSlots ?? [];
   const filledImages = slots.filter((s) => s.kind === "image").length;
@@ -1259,7 +1212,7 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
   }
   const availableIds = sourced ? availableSourceModels.map((entry) => entry.id) : availableModels.map((m) => m.model_id);
   const onPickModel = (nextModelId: string) => (switchModel ? switchModel(node.id, nextModelId) : apply({ kind: "setModel", taskId: node.id, model: nextModelId }));
-  const { control: videoSpeed, selectValue: selectModelValue } = videoSpeedControlFor(
+  const { control: videoSpeed, pickerValue: selectedModelValue } = videoSpeedControlFor(
     table,
     availableIds,
     selectedModelId,
@@ -1368,15 +1321,18 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
         <>
           <div className="field nodrag">
             <span className="field-label">模型</span>
-            <select
-              value={selectModelValue}
-              onChange={(e) => onPickModel(e.target.value)}
-              disabled={locked}
-              aria-label="模型"
-            >
-              {!listed && <option disabled value={selectedModelId}>{modelLabel}</option>}
-              <ModelOptions table={table} available={availableModels} sourceModels={availableSourceModels} />
-            </select>
+            <ModelPicker
+              table={table}
+              availableModels={availableModels}
+              availableSourceModels={availableSourceModels}
+              selectedId={selectedModelValue}
+              label={sourced ? modelLabel : listed ? `${modelLabel} · ${DEFAULT_SOURCE_PREFIX}` : modelLabel}
+              currentAvailable={listed}
+              disabled={locked || readOnly}
+              favoriteModels={favoriteModels}
+              onToggleFavorite={onToggleFavoriteModel}
+              onPick={onPickModel}
+            />
             <HoverButton ref={infoButtonRef} className="icon" aria-label="模型说明" info={textHoverInfo("模型说明")} onClick={() => setInfoOpen((v) => !v)} disabled={!model}>
               <InfoIcon />
             </HoverButton>

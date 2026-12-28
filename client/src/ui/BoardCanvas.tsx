@@ -84,6 +84,9 @@ interface Props {
   discovery: Discovery;
   /** 多来源状态；提供时模型选项按 <来源>/<上游> 限定，任务按各自来源判断可运行性。 */
   sources?: readonly SourceState[];
+  /** 本机模型收藏偏好；只供模型选择浮层展示与切换，不进入画板。 */
+  favoriteModels?: readonly string[];
+  onToggleFavoriteModel?: (favoriteId: string) => void;
   concurrency: number;
   runNodes: ReadonlyMap<string, NodeRunState>;
   handled: ReadonlySet<string>;
@@ -116,6 +119,8 @@ export function BoardCanvas({
   toast,
   discovery,
   sources,
+  favoriteModels,
+  onToggleFavoriteModel,
   concurrency,
   runNodes,
   handled,
@@ -223,9 +228,9 @@ export function BoardCanvas({
         table, boardFile, userRoot, discovery, sources, concurrency, apply, boardRef, selectedRef, lockedRef,
         focusPromptRef, requestPromptFocus, setPromptDrafts, setExpandOverrides,
         showPreview: overlays.openPreview, primeImageInfo, onRegenerate, toast, performRef, port,
-        readOnly, missingRef, onRegionSaved,
+        readOnly, missingRef, onRegionSaved, favoriteModels, onToggleFavoriteModel,
       }),
-    [table, boardFile, userRoot, discovery, sources, concurrency, apply, requestPromptFocus, setPromptDrafts, setExpandOverrides, overlays.openPreview, onRegenerate, toast, port, readOnly, onRegionSaved],
+    [table, boardFile, userRoot, discovery, sources, favoriteModels, onToggleFavoriteModel, concurrency, apply, requestPromptFocus, setPromptDrafts, setExpandOverrides, overlays.openPreview, onRegenerate, toast, port, readOnly, onRegionSaved],
   );
   startRegionEditRef.current = actions.startRegionEdit;
 

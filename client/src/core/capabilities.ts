@@ -61,6 +61,20 @@ export type TransparentRule = "native" | "alpha_reference";
 
 export const TIER_LABELS: Record<Tier, string> = { flagship: "旗舰", economy: "经济" };
 
+export type ModelCategory = "image_flagship" | "image_economy" | "video";
+
+/** 分类完整文案的唯一来源：能力表分组与模型选择器的筛选、候选行共用同一份定义。 */
+export const MODEL_CATEGORY_LABELS: Readonly<Record<ModelCategory, string>> = {
+  image_flagship: `${MEDIA_TYPE_LABELS.image} · ${TIER_LABELS.flagship}`,
+  image_economy: `${MEDIA_TYPE_LABELS.image} · ${TIER_LABELS.economy}`,
+  video: MEDIA_TYPE_LABELS.video,
+};
+
+export function modelCategoryOf(mediaType: MediaType, tier: Tier | null): ModelCategory {
+  if (mediaType === "video") return "video";
+  return tier === "flagship" ? "image_flagship" : "image_economy";
+}
+
 export interface InputImageRule {
   formats: string[];
   max_bytes: number | null;
@@ -216,6 +230,11 @@ export function maxReferencesOf(model: ModelCapability, workflow: WorkflowName, 
   return declared.max_references;
 }
 
+/** 模型说明与选择浮层共用的参考图上限：视频取视频能力上限，图片取图片编辑工作流上限。 */
+export function modelReferenceLimit(model: ModelCapability): number {
+  return isVideoModel(model) ? model.video.max_references : model.workflows.image_edit.max_references;
+}
+
 
 /** 该工作流下拆分图层的张数约束；未声明返回 null（请求里不发 max_images）。 */
 export function layerMaxImagesRuleOf(model: ModelCapability, workflow: WorkflowName): LayerMaxImagesRule | null {
@@ -285,12 +304,12 @@ export function modelsByMediaAndTier(
   const out: { mediaType: MediaType; tier: Tier | null; label: string; models: ModelCapability[] }[] = [];
   for (const tier of ["flagship", "economy"] as const) {
     const models = table.models.filter((m) => m.tier === tier && mediaTypeOf(m) === "image");
-    if (models.length > 0) out.push({ mediaType: "image", tier, label: `${MEDIA_TYPE_LABELS.image} · ${TIER_LABELS[tier]}`, models });
+    if (models.length > 0) out.push({ mediaType: "image", tier, label: MODEL_CATEGORY_LABELS[modelCategoryOf("image", tier)], models });
   }
   const videos = (["flagship", "economy"] as const).flatMap((tier) =>
     table.models.filter((m) => m.tier === tier && mediaTypeOf(m) === "video"),
   );
-  if (videos.length > 0) out.push({ mediaType: "video", tier: null, label: MEDIA_TYPE_LABELS.video, models: videos });
+  if (videos.length > 0) out.push({ mediaType: "video", tier: null, label: MODEL_CATEGORY_LABELS.video, models: videos });
   return out;
 }
 

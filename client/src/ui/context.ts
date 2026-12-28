@@ -19,6 +19,9 @@ export interface BoardActions {
   availableModels: ModelCapability[];
   /** 多来源模式下的来源限定选项；旧测试/调用方不提供时按 availableModels 展示。 */
   availableSourceModels?: AvailableSourceModel[];
+  /** 本机收藏的完整来源模型标识；不可用来源的收藏仍保留，由模型选择器按候选隐藏。 */
+  favoriteModels?: readonly string[];
+  onToggleFavoriteModel?: (favoriteId: string) => void;
   concurrency: number;
   apply: (change: BoardChange) => EditResult | null;
   switchModel: (taskId: string, model: string) => void;

@@ -15,7 +15,7 @@ import { registerTestVideoProtocol, TEST_VIDEO_TASKS_PREFIX } from "../core/test
 import { THEME_MIRROR_KEY } from "../core/theme";
 import { emptySnapshot } from "../core/update";
 import { VIDEO_RESULT_FILE } from "../core/videoRun";
-import type { BoardListing } from "../shell/port";
+import { PortError, type BoardListing } from "../shell/port";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
 import { ShellProvider } from "./shell";
 
@@ -147,6 +147,164 @@ describe("App 工作台集成", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("模型收藏只写入本机 ui-state 并在重启后恢复，同时保留未知偏好字段", async () => {
+    const bPath = "/~/画板/收藏持久化.ugcboard.json";
+    const gpt = "openai/gpt-image-2.6-sunburst";
+    const qwen = "lzxsvn/qwen-image-3.0-pro";
+    const initial = JSON.stringify({
+      open_boards: [bPath],
+      active_board: bPath,
+      last_seen_version: "1.9.13",
+      favorite_models: [qwen, gpt],
+      future_toggle: true,
+      nested_pref: { density: "compact", columns: [1, 2] },
+    });
+    const port = createFakePort({
+      boards: [{ path: bPath, main: serializeBoard(newBoard("收藏持久化")), version: "v1" }],
+    });
+    port.meta.readUiState = async () => initial;
+    port.board.list = async () => listing([{ name: "收藏持久化.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
+
+    await renderApp(port);
+    expect(canvas.props?.favoriteModels).toEqual([qwen, gpt]);
+    const toggle = canvas.props?.onToggleFavoriteModel as (id: string) => void;
+    expect(typeof toggle).toBe("function");
+    await act(async () => {
+      toggle(gpt);
+      await Promise.resolve();
+    });
+    const persisted = port.calls.uiStateWrites.at(-1);
+    expect(persisted).toBeTruthy();
+    expect(JSON.parse(persisted!)).toMatchObject({
+      open_boards: [bPath],
+      active_board: bPath,
+      last_seen_version: "1.9.13",
+      favorite_models: [qwen],
+      future_toggle: true,
+      nested_pref: { density: "compact", columns: [1, 2] },
+    });
+    expect(port.calls.write).toEqual([]);
+    expect(port.calls.writeApiKeyForSource).toEqual([]);
+    expect(port.calls.deleteApiKeyForSource).toEqual([]);
+
+    // 模拟退出后重启：新实例只从本机 ui-state 恢复收藏，再收藏另一个完整来源标识。
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    const relaunched = createFakePort({
+      boards: [{ path: bPath, main: serializeBoard(newBoard("收藏持久化")), version: "v1" }],
+    });
+    relaunched.meta.readUiState = async () => persisted!;
+    relaunched.board.list = async () => listing([{ name: "收藏持久化.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
+    await renderApp(relaunched);
+    expect(canvas.props?.favoriteModels).toEqual([qwen]);
+    const toggleAgain = canvas.props?.onToggleFavoriteModel as (id: string) => void;
+    await act(async () => {
+      toggleAgain(gpt);
+      await Promise.resolve();
+    });
+    expect(JSON.parse(relaunched.calls.uiStateWrites.at(-1)!)).toMatchObject({
+      favorite_models: [qwen, gpt],
+      future_toggle: true,
+      nested_pref: { density: "compact", columns: [1, 2] },
+    });
+    expect(relaunched.calls.write).toEqual([]);
+    expect(relaunched.calls.writeApiKeyForSource).toEqual([]);
+    expect(relaunched.calls.deleteApiKeyForSource).toEqual([]);
+  });
+
+  it("启动读取 ui-state 失败时不写回空偏好；显式收藏重读磁盘合并并恢复持久化，文件缺失（null）仍正常持久化", async () => {
+    const bPath = "/~/画板/读取失败.ugcboard.json";
+    const gpt = "openai/gpt-image-2.6-sunburst";
+    const qwen = "lzxsvn/qwen-image-3.0-pro";
+    const flash = "lzxsvn/doubao-seedream-5-0-flash-260915";
+    let diskText = JSON.stringify({
+      open_boards: [bPath],
+      active_board: bPath,
+      last_seen_version: "1.9.13",
+      favorite_models: [qwen],
+      future_toggle: true,
+      nested_pref: { density: "compact", columns: [1, 2] },
+    });
+    let failRead = true;
+    const failed = createFakePort({
+      boards: [{ path: bPath, main: serializeBoard(newBoard("读取失败")), version: "v1" }],
+    });
+    failed.meta.readUiState = async () => {
+      if (failRead) throw new PortError({ kind: "failed", code: "local", message: "拒绝访问", status: 0 });
+      return diskText;
+    };
+    const baseWrite = failed.meta.writeUiState;
+    failed.meta.writeUiState = async (text) => { diskText = text; await baseWrite(text); };
+    failed.board.list = async () => listing([{ name: "读取失败.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
+    await renderApp(failed);
+    await act(async () => { await Promise.resolve(); });
+    expect(failed.calls.uiStateWrites).toEqual([]);
+
+    const toggle = canvas.props?.onToggleFavoriteModel as (id: string) => void;
+    await act(async () => { toggle(gpt); });
+    expect(canvas.props?.favoriteModels).toEqual([gpt]);
+    await vi.waitFor(() => expect(container.querySelector(".toast")?.textContent).toContain("读取界面偏好失败"));
+    expect(failed.calls.uiStateWrites).toEqual([]);
+
+    failRead = false;
+    await act(async () => { toggle(flash); });
+    await vi.waitFor(() => expect(failed.calls.uiStateWrites.length).toBeGreaterThan(0));
+    expect(canvas.props?.favoriteModels).toEqual([qwen, gpt, flash]);
+    const persisted = JSON.parse(failed.calls.uiStateWrites.at(-1)!);
+    expect(persisted).toMatchObject({
+      last_seen_version: "1.9.13",
+      favorite_models: [qwen, gpt, flash],
+      future_toggle: true,
+      nested_pref: { density: "compact", columns: [1, 2] },
+    });
+    expect(failed.calls.writeApiKeyForSource).toEqual([]);
+
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    const missing = createFakePort({
+      boards: [{ path: bPath, main: serializeBoard(newBoard("读取失败")), version: "v1" }],
+    });
+    missing.meta.readUiState = async () => null;
+    missing.board.list = async () => listing([{ name: "读取失败.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
+    await renderApp(missing);
+    await vi.waitFor(() => expect(missing.calls.uiStateWrites.length).toBeGreaterThan(0));
+  });
+
+  it("界面偏好写入失败保留乐观收藏并显示提示，恢复后下次写入持久化", async () => {
+    const bPath = "/~/画板/写入失败.ugcboard.json";
+    const qwen = "lzxsvn/qwen-image-3.0-pro";
+    const gpt = "openai/gpt-image-2.6-sunburst";
+    const flash = "lzxsvn/doubao-seedream-5-0-flash-260915";
+    const port = createFakePort({
+      boards: [{ path: bPath, main: serializeBoard(newBoard("写入失败")), version: "v1" }],
+    });
+    port.meta.readUiState = async () => JSON.stringify({ open_boards: [bPath], active_board: bPath, favorite_models: [qwen] });
+    port.board.list = async () => listing([{ name: "写入失败.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
+    await renderApp(port);
+    await vi.waitFor(() => expect(port.calls.uiStateWrites.length).toBeGreaterThan(0));
+    const writesBefore = port.calls.uiStateWrites.length;
+
+    let failWrites = true;
+    const baseWrite = port.meta.writeUiState;
+    port.meta.writeUiState = async (text) => {
+      if (failWrites) throw new PortError({ kind: "failed", code: "local", message: "磁盘已满", status: 0 });
+      await baseWrite(text);
+    };
+    const toggle = canvas.props?.onToggleFavoriteModel as (id: string) => void;
+    await act(async () => { toggle(gpt); });
+    expect(canvas.props?.favoriteModels).toEqual([qwen, gpt]);
+    await vi.waitFor(() => expect(container.querySelector(".toast")?.textContent).toContain("界面偏好保存失败"));
+    expect(port.calls.uiStateWrites).toHaveLength(writesBefore);
+
+    failWrites = false;
+    await act(async () => { toggle(flash); });
+    await vi.waitFor(() => expect(port.calls.uiStateWrites.length).toBeGreaterThan(writesBefore));
+    expect(canvas.props?.favoriteModels).toEqual([qwen, gpt, flash]);
+    expect(JSON.parse(port.calls.uiStateWrites.at(-1)!)).toMatchObject({
+      favorite_models: [qwen, gpt, flash],
+    });
   });
 
   it("冷启动自动续查未完成异步视频任务（不重复 POST）并打通工作台视频结果生成变体入口", async () => {
