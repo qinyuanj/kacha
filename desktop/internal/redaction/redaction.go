@@ -19,7 +19,7 @@ const (
 	nonSpaceTokenClass = `[^` + unicodeSpaces + `,;]`
 	pathTokenClass     = `[^` + unicodeSpaces + `"<>|*?，。；,;！？、（）【】《》:：]+`
 	// 相对引用可含 Unicode 字母/数字/组合符与方括号、花括号、右括号；紧邻这些字符的斜杠不是新的 Unix 绝对路径。
-	unixPathBoundary   = `[^\p{L}\p{N}\p{M}_.~/\\\]})-]`
+	unixPathBoundary = `[^\p{L}\p{N}\p{M}_.~/\\\]})-]`
 )
 
 const (
@@ -42,14 +42,15 @@ var (
 	UncPath              = regexp.MustCompile(`\\\\` + pathTokenClass)
 	UnixPath             = regexp.MustCompile(`(^|` + unixPathBoundary + `)/` + pathTokenClass)
 
-	urlSchemePattern    = regexp.MustCompile(`(?i)https?://`)
-	urlCredentialPrefix = regexp.MustCompile(`(?i)\b(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)` + spaceClass + `*[:=]` + spaceClass + `*["']?$|\bbearer` + spaceClass + `+["']?$`)
-	trailingCloseParens = regexp.MustCompile(`\)*$`)
-	urlPlaceholder      = regexp.MustCompile(`(?i)\{\{SECRET_[A-Za-z0-9_]+\}\}`)
-	urlEmbeddedToken    = regexp.MustCompile(`(?i)(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|[0-9a-f]{40})`)
-	windowsPathHead     = regexp.MustCompile(`(^|[^A-Za-z])([A-Za-z]:[\\/])`)
-	uncPathHead         = regexp.MustCompile(`(^|[^\\])(\\\\)`)
-	knownUnixRoot       = regexp.MustCompile(`^/(?:Users|home|tmp|var|mnt|opt|etc|usr|root|srv|private|Volumes|media|run|proc|dev|bin|sbin|lib)(?:/|$)`)
+	urlSchemePattern       = regexp.MustCompile(`(?i)https?://`)
+	urlCredentialPrefix    = regexp.MustCompile(`(?i)\b(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)` + spaceClass + `*[:=]` + spaceClass + `*["']?$|\bbearer` + spaceClass + `+["']?$`)
+	trailingCloseParens    = regexp.MustCompile(`\)*$`)
+	urlPlaceholder         = regexp.MustCompile(`(?i)\{\{SECRET_[A-Za-z0-9_]+\}\}`)
+	urlEmbeddedToken       = regexp.MustCompile(`(?i)(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|[0-9a-f]{40})`)
+	windowsPathHead        = regexp.MustCompile(`(^|[^A-Za-z])([A-Za-z]:[\\/])`)
+	uncPathHead            = regexp.MustCompile(`(^|[^\\])(\\\\)`)
+	knownUnixRoot          = regexp.MustCompile(`^/(?:Users|home|tmp|var|mnt|opt|etc|usr|root|srv|private|Volumes|media|run|proc|dev|bin|sbin|lib)(?:/|$)`)
+	pathCredentialBoundary = regexp.MustCompile(`(?i)^(?:(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)` + spaceClass + `*[:=]|bearer` + spaceClass + `+` + nonSpaceClass + `+)`)
 
 	sensitiveQueryParams = map[string]bool{
 		"api_key": true, "apikey": true, "gateway_key": true, "gatewaykey": true,
@@ -410,7 +411,62 @@ func isClosingSingleQuote(text string, quoteIndex int) bool {
 	return true
 }
 
-// scanPathEnd 按括号配对与路径分隔符扫描本地路径末尾，避免外层闭括号或闭合单引号后的字段被吞掉。
+func isPathWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) || r == '_'
+}
+
+func isASCIILetterByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func startsPathHead(text string, index int) bool {
+	if index >= len(text) {
+		return false
+	}
+	r, w := utf8.DecodeRuneInString(text[index:])
+	j := index
+	switch r {
+	case '(', '[', '{', '\'':
+		j += w
+	}
+	if j >= len(text) {
+		return false
+	}
+	rest := text[j:]
+	if len(rest) >= 3 && isASCIILetterByte(rest[0]) && rest[1] == ':' && (rest[2] == '\\' || rest[2] == '/') {
+		return true
+	}
+	return strings.HasPrefix(rest, `\\`)
+}
+
+func isPathHardBoundary(text string, closeIndex int) bool {
+	_, w := utf8.DecodeRuneInString(text[closeIndex:])
+	next := closeIndex + w
+	if next >= len(text) {
+		return false
+	}
+	return pathCredentialBoundary.MatchString(text[next:]) || startsPathHead(text, next)
+}
+
+func isPathFieldBoundary(text string, closeIndex int) bool {
+	_, w := utf8.DecodeRuneInString(text[closeIndex:])
+	next := closeIndex + w
+	if next >= len(text) {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(text[next:])
+	if isPathStopRune(r) {
+		return true
+	}
+	switch r {
+	case ')', ']', '}':
+		return true
+	}
+	return isPathHardBoundary(text, closeIndex)
+}
+
+// scanPathEnd 按括号配对与路径分隔符扫描本地路径末尾：路径内部未配对闭括号继续作为路径内容，
+// 只有明确字段/结束边界或外层闭括号后的边界才终止，避免越界吞掉紧邻字段或提前截断私密路径。
 func scanPathEnd(text string, start int, prefix string) int {
 	var brackets []rune
 	i := start
@@ -427,10 +483,13 @@ func scanPathEnd(text string, start int, prefix string) int {
 			brackets = append(brackets, r)
 		case ']', ')', '}':
 			open, _ := matchingOpenBracket(r)
-			if len(brackets) == 0 || brackets[len(brackets)-1] != open {
+			matched := len(brackets) > 0 && brackets[len(brackets)-1] == open
+			if isPathHardBoundary(text, i) || (!matched && isPathFieldBoundary(text, i)) {
 				return i
 			}
-			brackets = brackets[:len(brackets)-1]
+			if matched {
+				brackets = brackets[:len(brackets)-1]
+			}
 		}
 		i += w
 	}
@@ -443,9 +502,6 @@ func findMatchingOpenBracket(text string, closeIndex int, open, closeRune rune) 
 	for i > 0 {
 		r, w := utf8.DecodeLastRuneInString(text[:i])
 		i -= w
-		if isPathStopRune(r) {
-			return -1
-		}
 		if r == closeRune {
 			depth++
 		} else if r == open {
@@ -468,8 +524,22 @@ func closingBracketStartsUnixPath(text string, slashIndex int, closeRune rune, t
 	if inside == "" || strings.Contains(inside, Marker) {
 		return true
 	}
-	if openIndex > 0 && (text[openIndex-1] == '/' || text[openIndex-1] == '\\') {
+	if strings.Contains(inside, clientHiddenTag) || strings.Contains(inside, "<本地路径>") {
 		return false
+	}
+	if openIndex > 0 {
+		prev, _ := utf8.DecodeLastRuneInString(text[:openIndex])
+		if prev == '/' || prev == '\\' {
+			return false
+		}
+		if isPathWordRune(prev) {
+			return true
+		}
+	}
+	for _, r := range inside {
+		if isPathStopRune(r) {
+			return true
+		}
 	}
 	return knownUnixRoot.MatchString(token)
 }

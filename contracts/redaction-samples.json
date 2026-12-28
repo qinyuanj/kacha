@@ -914,6 +914,46 @@
       "ts": "复制失败 (file missing)<本地路径> 与复制失败(ENOENT)<本地路径>，参考 app/[slug]/page.tsx、app/(group)/page.tsx 与 [v2]/docs/page.md，日志 [ERROR]<本地路径>、日志 [copy missing]<本地路径> 与备注 {draft missing}<本地路径>",
       "go": "复制失败 (file missing)[REDACTED] 与复制失败(ENOENT)[REDACTED]，参考 app/[slug]/page.tsx、app/(group)/page.tsx 与 [v2]/docs/page.md，日志 [ERROR][REDACTED]、日志 [copy missing][REDACTED] 与备注 {draft missing}[REDACTED]"
     }
+,
+    {
+      "name": "Windows、UNC 与 Unix 路径内部未配对闭括号完整遮蔽",
+      "text": "打开 C:\\Users\\Alice\\1)草稿\\秘密项目.kacha、\\\\nas\\share\\1)backup\\secret.kacha 与 /home/alice/1)work/secret.kacha，以及 C:\\]draft\\private\\board.kacha 结束",
+      "hidden": [
+        "C:\\Users\\Alice\\1)草稿\\秘密项目.kacha",
+        "\\\\nas\\share\\1)backup\\secret.kacha",
+        "/home/alice/1)work/secret.kacha",
+        "C:\\]draft\\private\\board.kacha"
+      ],
+      "ts": "打开 <本地路径>、<本地路径> 与 <本地路径>，以及 <本地路径> 结束",
+      "go": "打开 [REDACTED]、[REDACTED] 与 [REDACTED]，以及 [REDACTED] 结束"
+    },
+    {
+      "name": "路径内未配对左方括号不吞外层闭括号与凭据键",
+      "text": "[C:\\Users\\Alice\\board[draft.kacha]token:LocalSecret88",
+      "hidden": [
+        "C:\\Users\\Alice",
+        "LocalSecret88"
+      ],
+      "ts": "[<本地路径>]<已隐藏>",
+      "go": "[[REDACTED]]token=[REDACTED]"
+    },
+    {
+      "name": "带逗号或空格的括号路由组相对引用逐字保留（对照）",
+      "text": "参考 app/(marketing,docs)/page.tsx 与 app/(internal routes)/home/page.tsx 保持原样",
+      "hidden": [
+      ],
+      "ts": "参考 app/(marketing,docs)/page.tsx 与 app/(internal routes)/home/page.tsx 保持原样",
+      "go": "参考 app/(marketing,docs)/page.tsx 与 app/(internal routes)/home/page.tsx 保持原样"
+    },
+    {
+      "name": "闭标点后非白名单绝对路径与空格说明括号继续遮蔽",
+      "text": "复制失败(ENOENT)/data/alice/private/board.kacha 与 (file missing)/data/alice/private/board.kacha 结束",
+      "hidden": [
+        "/data/alice/private/board.kacha"
+      ],
+      "ts": "复制失败(ENOENT)<本地路径> 与 (file missing)<本地路径> 结束",
+      "go": "复制失败(ENOENT)[REDACTED] 与 (file missing)[REDACTED] 结束"
+    }
   ],
   "repass_samples": [
     {
@@ -975,6 +1015,11 @@
       "name": "闭标点后路径占位输出二次脱敏保持",
       "ts_redacted": "复制失败 (file missing)<本地路径> 与复制失败(ENOENT)<本地路径>，参考 app/[slug]/page.tsx、app/(group)/page.tsx 与 [v2]/docs/page.md，日志 [ERROR]<本地路径>、日志 [copy missing]<本地路径> 与备注 {draft missing}<本地路径>",
       "go": "复制失败 (file missing)<本地路径> 与复制失败(ENOENT)<本地路径>，参考 app/[slug]/page.tsx、app/(group)/page.tsx 与 [v2]/docs/page.md，日志 [ERROR]<本地路径>、日志 [copy missing]<本地路径> 与备注 {draft missing}<本地路径>"
+    },
+    {
+      "name": "路径内部未配对闭括号占位输出二次脱敏保持",
+      "ts_redacted": "打开 <本地路径>、<本地路径> 与 <本地路径>，以及 <本地路径> 结束",
+      "go": "打开 <本地路径>、<本地路径> 与 <本地路径>，以及 <本地路径> 结束"
     }
   ]
 }

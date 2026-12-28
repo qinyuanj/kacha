@@ -236,6 +236,9 @@ const PATH_STOP_OR_CLOSE = /[\s"<>|*?，。；,;！？、（）【】《》:：)
 const PATH_QUOTE_CONTINUE = /['\\/]/;
 const PATH_BRACKET_OPEN: Record<string, string> = { "]": "[", ")": "(", "}": "{" };
 const PATH_CONTINUATION = /[\p{L}\p{N}\p{M}_.~\\/-]/u;
+const PATH_WORD_CHAR = /[\p{L}\p{N}\p{M}_]/u;
+const PATH_CREDENTIAL_BOUNDARY = /^(?:(?:api[_-]?key|gateway[_-]?key|token|secret|authorization|bearer)\s*[:=]|bearer\s+\S)/i;
+const PATH_HEAD_DRIVE = /^[A-Za-z]:[\\/]/;
 const KNOWN_UNIX_ROOT = /^\/(?:Users|home|tmp|var|mnt|opt|etc|usr|root|srv|private|Volumes|media|run|proc|dev|bin|sbin|lib)(?:\/|$)/;
 
 function isClosingSingleQuote(text: string, quoteIndex: number): boolean {
@@ -249,16 +252,29 @@ function isClosingSingleQuote(text: string, quoteIndex: number): boolean {
   return true;
 }
 
-function stepPathBracket(ch: string, brackets: string[]): boolean {
-  if (PATH_OPEN_BRACKET.test(ch)) {
-    brackets.push(ch);
-    return true;
-  }
-  const expected = PATH_BRACKET_OPEN[ch];
-  if (!expected) return true;
-  if (brackets.length === 0 || brackets[brackets.length - 1] !== expected) return false;
-  brackets.pop();
-  return true;
+function startsPathHead(text: string, index: number): boolean {
+  if (index >= text.length) return false;
+  let j = index;
+  const ch = text[j];
+  if (ch === "(" || ch === "[" || ch === "{" || ch === "'") j += 1;
+  if (j >= text.length) return false;
+  const rest = text.slice(j);
+  return PATH_HEAD_DRIVE.test(rest) || rest.startsWith("\\\\");
+}
+
+function isPathHardBoundary(text: string, closeIndex: number): boolean {
+  const next = closeIndex + 1;
+  if (next >= text.length) return false;
+  return PATH_CREDENTIAL_BOUNDARY.test(text.slice(next)) || startsPathHead(text, next);
+}
+
+function isPathFieldBoundary(text: string, closeIndex: number): boolean {
+  const next = closeIndex + 1;
+  if (next >= text.length) return true;
+  const ch = text[next];
+  if (PATH_STOP.test(ch)) return true;
+  if (ch === ")" || ch === "]" || ch === "}") return true;
+  return isPathHardBoundary(text, closeIndex);
 }
 
 function scanPathEnd(text: string, start: number, prefix: string): number {
@@ -268,7 +284,16 @@ function scanPathEnd(text: string, start: number, prefix: string): number {
     const ch = text[i];
     if (PATH_STOP.test(ch)) break;
     if (ch === "'" && prefix === "'" && isClosingSingleQuote(text, i)) break;
-    if (!stepPathBracket(ch, brackets)) break;
+    if (PATH_OPEN_BRACKET.test(ch)) {
+      brackets.push(ch);
+    } else {
+      const expected = PATH_BRACKET_OPEN[ch];
+      if (expected) {
+        const matched = brackets.length > 0 && brackets[brackets.length - 1] === expected;
+        if (isPathHardBoundary(text, i) || (!matched && isPathFieldBoundary(text, i))) return i;
+        if (matched) brackets.pop();
+      }
+    }
     i += 1;
   }
   return i;
@@ -285,7 +310,6 @@ function findMatchingOpenBracket(text: string, closeIndex: number, open: string,
   let depth = 0;
   for (let i = closeIndex; i >= 0; i -= 1) {
     const ch = text[i];
-    if (PATH_STOP.test(ch)) return -1;
     if (ch === close) depth += 1;
     else if (ch === open) {
       depth -= 1;
@@ -302,7 +326,13 @@ function closingBracketStartsUnixPath(text: string, slashIndex: number, token: s
   if (openIndex < 0) return true;
   const inside = text.slice(openIndex + 1, slashIndex - 1);
   if (inside === "" || inside.includes("[REDACTED]")) return true;
-  if (openIndex > 0 && (text[openIndex - 1] === "/" || text[openIndex - 1] === "\\")) return false;
+  if (inside.includes(HIDDEN_MARK) || inside.includes("<本地路径>")) return false;
+  if (openIndex > 0) {
+    const prev = previousChar(text, openIndex);
+    if (prev === "/" || prev === "\\") return false;
+    if (PATH_WORD_CHAR.test(prev)) return true;
+  }
+  if (PATH_STOP.test(inside)) return true;
   return KNOWN_UNIX_ROOT.test(token);
 }
 
