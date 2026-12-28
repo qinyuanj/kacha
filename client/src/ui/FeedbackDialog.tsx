@@ -277,6 +277,19 @@ function isPathFieldBoundary(text: string, closeIndex: number): boolean {
   return isPathHardBoundary(text, closeIndex);
 }
 
+function stepPathBracket(text: string, index: number, ch: string, brackets: string[]): boolean {
+  if (PATH_OPEN_BRACKET.test(ch)) {
+    brackets.push(ch);
+    return true;
+  }
+  const expected = PATH_BRACKET_OPEN[ch];
+  if (!expected) return true;
+  const matched = brackets.length > 0 && brackets[brackets.length - 1] === expected;
+  if (isPathHardBoundary(text, index) || (!matched && isPathFieldBoundary(text, index))) return false;
+  if (matched) brackets.pop();
+  return true;
+}
+
 function scanPathEnd(text: string, start: number, prefix: string): number {
   const brackets: string[] = [];
   let i = start;
@@ -284,16 +297,7 @@ function scanPathEnd(text: string, start: number, prefix: string): number {
     const ch = text[i];
     if (PATH_STOP.test(ch)) break;
     if (ch === "'" && prefix === "'" && isClosingSingleQuote(text, i)) break;
-    if (PATH_OPEN_BRACKET.test(ch)) {
-      brackets.push(ch);
-    } else {
-      const expected = PATH_BRACKET_OPEN[ch];
-      if (expected) {
-        const matched = brackets.length > 0 && brackets[brackets.length - 1] === expected;
-        if (isPathHardBoundary(text, i) || (!matched && isPathFieldBoundary(text, i))) return i;
-        if (matched) brackets.pop();
-      }
-    }
+    if (!stepPathBracket(text, i, ch, brackets)) break;
     i += 1;
   }
   return i;
@@ -319,21 +323,22 @@ function findMatchingOpenBracket(text: string, closeIndex: number, open: string,
   return -1;
 }
 
+function openBracketPredecessorKind(text: string, openIndex: number): "slash" | "word" | "other" {
+  const prev = previousChar(text, openIndex);
+  if (prev === "/" || prev === "\\") return "slash";
+  return PATH_WORD_CHAR.test(prev) ? "word" : "other";
+}
+
 function closingBracketStartsUnixPath(text: string, slashIndex: number, token: string): boolean {
   const close = text[slashIndex - 1];
-  const open = PATH_BRACKET_OPEN[close];
-  const openIndex = findMatchingOpenBracket(text, slashIndex - 1, open, close);
+  const openIndex = findMatchingOpenBracket(text, slashIndex - 1, PATH_BRACKET_OPEN[close], close);
   if (openIndex < 0) return true;
   const inside = text.slice(openIndex + 1, slashIndex - 1);
   if (inside === "" || inside.includes("[REDACTED]")) return true;
   if (inside.includes(HIDDEN_MARK) || inside.includes("<本地路径>")) return false;
-  if (openIndex > 0) {
-    const prev = previousChar(text, openIndex);
-    if (prev === "/" || prev === "\\") return false;
-    if (PATH_WORD_CHAR.test(prev)) return true;
-  }
-  if (PATH_STOP.test(inside)) return true;
-  return KNOWN_UNIX_ROOT.test(token);
+  const pred = openBracketPredecessorKind(text, openIndex);
+  if (pred !== "other") return pred === "word";
+  return PATH_STOP.test(inside) || KNOWN_UNIX_ROOT.test(token);
 }
 
 function precededByRedactionMarker(text: string, index: number): boolean {
