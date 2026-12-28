@@ -203,6 +203,32 @@ describe("付费提交统一核验当前来源、同址缓存及协议", () => {
     expect(h.files.size).toBe(originalFiles);
   });
 
+  it("停用来源后已有任务保留模型标识并标红，重新生成、变体与新任务均不写目录不发付费请求也不换源", async () => {
+    const h = makeHarness(boardWith([OPENAI]));
+    expect(await h.runner.submit(h.target, h.board(), ["t1"], { t1: 1 })).toEqual([]);
+    await vi.waitFor(() => expect(h.board().nodes.some((n) => n.type === "result")).toBe(true), { timeout: 2000 });
+    const result = h.board().nodes.find((n) => n.type === "result")!;
+    const originalFiles = h.files.size;
+    h.target.sources![1].enabled = false;
+    h.target.sourceStates!.openai.source.enabled = false;
+    expect(await h.runner.submit(h.target, boardWith([OPENAI]), ["t1"], { t1: 1 })).toEqual([expect.stringContaining("已停用")]);
+    expect(await h.runner.regenerate(h.target, h.board(), "t1")).toContain("已停用");
+    expect(await h.runner.regenerate(h.target, h.board(), "t1", { kind: "variant", fromTaskId: result.type === "result" ? result.task_id : "" })).toContain("已停用");
+    expect(h.calls).toHaveLength(1);
+    expect(h.files.size).toBe(originalFiles);
+    expect(h.board().nodes.filter((n) => n.type === "result")).toHaveLength(1);
+  });
+
+  it("提交后立即停用来源不改变已冻结的排队目标，仍按原提交来源完成", async () => {
+    const h = makeHarness(boardWith([OPENAI]));
+    expect(await h.runner.submit(h.target, h.board(), ["t1"], { t1: 1 })).toEqual([]);
+    h.target.sources![1].enabled = false;
+    h.target.sourceStates!.openai.source.enabled = false;
+    await vi.waitFor(() => expect(h.calls).toHaveLength(1), { timeout: 2000 });
+    expect(h.calls[0].init.source?.prefix).toBe("openai");
+    expect(h.calls[0].url).toBe("https://api.openai.com/v1/images/generations");
+  });
+
   it("来源从有缓存退回到无发现且无缓存：重新生成与生成变体同样在付费前阻断", async () => {
     const h = makeHarness(boardWith([OPENAI]));
     expect(await h.runner.submit(h.target, h.board(), ["t1"], { t1: 1 })).toEqual([]);

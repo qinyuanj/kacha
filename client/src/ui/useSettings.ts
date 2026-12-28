@@ -2,6 +2,7 @@
 // 前端只保存“是否已配置”的布尔态与本次输入草稿；已保存密钥永不回读。
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import {
+  isSourceEnabled,
   normalizeSourceBaseUrl,
   probeSourceModels,
   refreshSourceModels,
@@ -68,7 +69,10 @@ function enqueueCacheWrite(runtime: SettingsRuntime, ports: SettingsPorts): Prom
 }
 
 function sameSourceState(state: SourceState, source: ModelSource): boolean {
-  return state.source.prefix === source.prefix && normalizeSourceBaseUrl(state.source.base_url) === normalizeSourceBaseUrl(source.base_url);
+  return state.source.prefix === source.prefix
+    && normalizeSourceBaseUrl(state.source.base_url) === normalizeSourceBaseUrl(source.base_url)
+    && state.source.protocol === source.protocol
+    && isSourceEnabled(state.source) === isSourceEnabled(source);
 }
 
 function mergeRefreshedState(prev: SettingsState, source: ModelSource, discovery: SettingsState["sources"][number]["discovery"], cache: ModelsCacheBook): SettingsState {
@@ -132,7 +136,7 @@ async function loadInitialSettings(input: {
   input.runtime.stateRef.current = loaded.state;
   input.runtime.setState(loaded.state);
   // 启动时对每个已配置密钥的来源静默刷新；各来源互不阻塞。
-  const configured = loaded.state.sources.filter((source) => source.keyConfigured);
+  const configured = loaded.state.sources.filter((source) => source.keyConfigured && isSourceEnabled(source.source));
   for (const sourceState of configured) input.refreshOne(sourceState.source);
 }
 
@@ -149,6 +153,17 @@ function affectedPrefixes(current: SettingsState, applied: Settings, changes: re
   return [...affected];
 }
 
+/** 仅启停变化：需要使在途刷新失效并在重新启用后刷新，但绝不能清发现、缓存、密钥或凭据修订。 */
+function enabledChangedPrefixes(current: SettingsState, applied: Settings): string[] {
+  const before = new Map(current.sources.map((state) => [state.source.prefix, isSourceEnabled(state.source)]));
+  const changed: string[] = [];
+  for (const source of Array.isArray(applied.model_sources) ? applied.model_sources : []) {
+    if (!source || typeof source.prefix !== "string" || !before.has(source.prefix)) continue;
+    if (before.get(source.prefix) !== isSourceEnabled(source)) changed.push(source.prefix);
+  }
+  return changed;
+}
+
 function invalidateRefreshVersions(versions: Map<string, number>, prefixes: readonly string[]): void {
   for (const prefix of prefixes) nextRefreshVersion(versions, prefix);
 }
@@ -156,7 +171,7 @@ function invalidateRefreshVersions(versions: Map<string, number>, prefixes: read
 function refreshableSources(applied: Settings, sourceStates: readonly SourceState[], affected: ReadonlySet<string>): ModelSource[] {
   const out: ModelSource[] = [];
   for (const source of applied.model_sources) {
-    if (!affected.has(source.prefix)) continue;
+    if (!affected.has(source.prefix) || !isSourceEnabled(source)) continue;
     const configured = sourceStates.find((state) => state.source.prefix === source.prefix)?.keyConfigured;
     if (configured) out.push(source);
   }
@@ -185,19 +200,19 @@ async function performSettingsSave(input: {
   const { ports, next, changes, versions, runtime, refreshOne } = input;
   const before = runtime.stateRef.current;
   if (!before.loaded) return "保存设置失败：设置尚未加载完成，请稍后重试";
-  // 提交前就使受影响来源的在途刷新失效：提交等待期间旧密钥/旧地址的刷新结果不得发布。
-  const invalidatedEarly = affectedPrefixes(before, next, changes);
-  invalidateRefreshVersions(versions, invalidatedEarly);
   const result = await saveSettingsForSources(ports, { fileKind: before.file, configured: sourceStatesConfigured(before.sources) }, next, changes);
   if (!result.ok) return saveProblemOf(result);
+  // 只有提交成功才让旧版本的在途刷新失效；保存被拒时来源仍是旧状态，原发现结果仍可安全发布并落缓存。
+  // 提交等待期间旧刷新若已完成，下一步 mergeSavedSources/cacheAfterSave 会按已生效的变更清理，不会回退。
   // 提交等待期间其它来源可能已完成刷新/保存：基于最新 stateRef/cacheRef 合并，不能拿提交前的快照重建。
   const latest = runtime.stateRef.current;
   const applied = result.settingsWritten ? next : latest.settings;
   const affected = affectedPrefixes(latest, applied, changes);
-  const affectedSet = new Set([...invalidatedEarly, ...affected]);
+  const affectedSet = new Set([...affected, ...enabledChangedPrefixes(latest, applied)]);
   invalidateRefreshVersions(versions, [...affectedSet]);
-  const sourceStates = mergeSavedSources(latest.sources, applied, result.configured, [...affectedSet], result.revisions);
-  const cache = cacheAfterSave(runtime.cacheRef.current, applied, [...affectedSet]);
+  // 启停不是资源变更：mergeSavedSources/cacheAfterSave 只接收密钥、地址或删除影响，保留停用来源的发现与缓存。
+  const sourceStates = mergeSavedSources(latest.sources, applied, result.configured, affected, result.revisions);
+  const cache = cacheAfterSave(runtime.cacheRef.current, applied, affected);
   runtime.cacheRef.current = cache;
   const after = afterSaveState(latest, applied, result.settingsWritten, sourceStates, cache);
   publishState(runtime, after);
@@ -242,17 +257,22 @@ export function useSettings() {
     [refreshOne, settingsPorts],
   );
 
+  /** 同步读取最新已发布状态；异步提交/探测回来时据此取设置，不等待下一次 React 渲染。 */
+  const currentState = useCallback(() => stateRef.current, []);
+
   /**
    * 单源测试连接/刷新：
-   * - 传入草稿密钥、或测试未保存的新来源/已改地址草稿时，只做纯探测并把结果留给面板，绝不写正式缓存或修改当前发现态；
-   * - 测试已保存来源（无草稿密钥且地址未变）时，按正式凭据刷新其发现态与缓存。
+   * - 传入草稿密钥、或测试未保存的新来源/已改地址/已改协议草稿时，只做纯探测并把结果留给面板，绝不写正式缓存或修改当前发现态；
+   * - 测试已保存来源（无草稿密钥且地址、协议均未变）时，按正式凭据刷新其发现态与缓存。
    */
   const testSource = useCallback(async (source: ModelSource, draftApiKey?: string): Promise<ConnectionResult> => {
     const normalized: ModelSource = { ...source, base_url: normalizeSourceBaseUrl(source.base_url) };
     const draft = normalizedDraftKey(draftApiKey);
     const isSavedSource = !draft && stateRef.current.sources.some((state) => sameSourceState(state, normalized));
     if (!isSavedSource) {
-      return connectionResultOf(await probeSourceModels(settingsPorts, normalized, draft));
+      const probed = await probeSourceModels(settingsPorts, normalized, draft);
+      if (probed.ok) return { ok: true, count: probed.ids.length, discoveredIds: probed.ids };
+      return connectionResultOf(probed);
     }
     const result = await refreshOne(normalized);
     return result.result;
@@ -271,5 +291,5 @@ export function useSettings() {
     setState(next);
   }, [settingsPorts]);
 
-  return { ...state, anyApiKeyConfigured: anyKeyConfigured(state.sources), save, testSource, clearApiKey, setTheme };
+  return { ...state, anyApiKeyConfigured: anyKeyConfigured(state.sources), currentState, save, testSource, clearApiKey, setTheme };
 }

@@ -1,5 +1,6 @@
 // 工作台的各个对话框与浮层（#137）：从 src/App.tsx 拆出的子组件，让 App 只留接线。
 import type { ConfirmItem } from "../core/submission";
+import type { CapabilityTable } from "../core/capabilities";
 import { BoardPackDialog, type BoardPackDialogProps } from "./BoardPackDialog";
 import { ChangelogDialog } from "./ChangelogDialog";
 import { FeedbackDialog } from "./FeedbackDialog";
@@ -35,6 +36,7 @@ export function AppOverlays({
   packDialog,
   toastText,
   dataRoot,
+  table,
 }: {
   settings: ReturnType<typeof useSettings>;
   settingsOpen: boolean;
@@ -56,10 +58,12 @@ export function AppOverlays({
   toastText: string | null;
   /** 数据位置迁移的接线（#161）。 */
   dataRoot?: DataRootActions;
+  /** 来源详情按当前能力表计算可用模型；省略时使用内置能力表。 */
+  table?: CapabilityTable;
 }) {
   return (
     <>
-      {settingsOpen && settings.loaded && <SettingsPanel settings={settings} onClose={onSettingsClose} dataRoot={dataRoot} />}
+      {settingsOpen && settings.loaded && <SettingsPanel settings={settings} onClose={onSettingsClose} dataRoot={dataRoot} table={table} />}
       {changelogOpen && <ChangelogDialog currentVersion={version} onClose={onChangelogClose} />}
       {feedbackOpen && <FeedbackDialog version={version} build={build} boardName={feedbackBoardName} onClose={onFeedbackClose} />}
       {confirm && (

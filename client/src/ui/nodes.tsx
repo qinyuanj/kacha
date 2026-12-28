@@ -716,7 +716,7 @@ function ModelTierRow({ model }: { model: ModelCapability }) {
 }
 
 function displaySourcePrefix(prefix: string): string {
-  return prefix === "lzxsvn" ? "lzxsvn（内置团队网关）" : prefix;
+  return prefix === DEFAULT_SOURCE_PREFIX ? `${DEFAULT_SOURCE_PREFIX}（内置团队网关）` : prefix;
 }
 
 function sourceLabelOf(modelId: string): string {
@@ -724,7 +724,7 @@ function sourceLabelOf(modelId: string): string {
     return displaySourcePrefix(parseSourceModel(modelId).prefix);
   } catch {
     // 未知格式回落默认展示；与旧版只读裸 ID 时一致。
-    return displaySourcePrefix("lzxsvn");
+    return displaySourcePrefix(DEFAULT_SOURCE_PREFIX);
   }
 }
 

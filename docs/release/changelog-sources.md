@@ -2,7 +2,9 @@
 
 `docs/release/changelog.md` 是当前与历史更新说明的唯一展示源；产品版本仍只由仓库根 `mygo.config.ts` 声明。本文件只记录恢复来源与核对结果，不参与构建取版本，也不另设产品版本线。
 
-历史条目保留发布当时的语境；旧说明中关于网页版、旧桌面壳、归档、整理、自动更新和生成能力的描述，不构成当前 MyGo / Go 桌面已经交付这些能力的证据。当前能力看 `changelog.md` 的 1.8.0–1.9.13 节和桌面端口测试（2026-12-27 更正）。
+历史条目保留发布当时的语境；旧说明中关于网页版、旧桌面壳、归档、整理、自动更新和生成能力的描述，不构成当前 MyGo / Go 桌面已经交付这些能力的证据。当前能力看 `changelog.md` 的 1.8.0–1.9.14 节和桌面端口测试（2026-12-28 更正）。
+
+2026-12-28：升版至 `1.9.14`；本次将高级设置里的模型来源管理改为紧凑总览与单来源详情，新增可搜索的本地预设目录与逐来源启停；来源详情按统一资格规则列出实际可用模型，停用来源不再参与自动选模并阻止新的付费提交，同时保留其已配置密钥、缓存与原有任务（GitHub #344 / PR #347，Squash 合入 7c54631；来源 Gitea kacha-feedback#22）。
 
 2026-12-27：升版至 `1.9.13`；本次将反馈贡献者接入更新内容窗口的「感谢反馈」名单：保留离线内置基线，联网时匿名读取并去重合并通过 Kacha 提交反馈的非作者用户名，离线或读取失败时静默回退（GitHub #331 / PR #341，来源 Gitea kacha-feedback#21；Squash 合入 3c4a9d6）。
 
@@ -48,6 +50,7 @@
 
 | 版本 | 恢复来源 | 核对结果 |
 | --- | --- | --- |
+| 1.9.14 | GitHub qinyuanj/kacha #344（PR #347，模型来源紧凑总览、预设目录、单来源启停与可用模型明细；Squash 合入 7c54631；来源 Gitea kacha-feedback#22） | PR #347 经两轮返工与冷审修订后由维护者确认 Squash 合入；本次 Release Prep 由 factory_ctl.py 生成四文件版本同步，经 release-prep 路径门禁、release_gate 更新说明审查与云端 PR Verify 核验后发布。 |
 | 1.9.13 | GitHub qinyuanj/kacha #331（PR #341，合并 Kacha 反馈实时贡献者至更新内容致谢名单；Squash 合入 3c4a9d6；来源 Gitea kacha-feedback#21） | PR #341 经人工返工与独立双轴冷审通过后由 owner 批准 Squash 合入；本次 Release Prep 由 factory_ctl.py 生成四文件版本同步，经 release-prep 路径门禁、release_gate 更新说明审查、本地 changelog.test.ts 与云端 PR Verify 核验后发布。 |
 | 1.9.12 | GitHub qinyuanj/kacha #309（PR #339，模型来源抽象 BYOK 与 GPT Image 2.6 Sunburst / Flare 接入；Squash 合入 710b087；负责人 2026-12-26 直接授权随下一正式补丁版发行） | PR #339 最终 head cf16cee 由负责人直接授权合入 main；本次 Release Prep 由 factory_ctl.py 生成四文件版本同步，经 release-prep 路径门禁、release_gate 更新说明审查、本地 changelog.test.ts 与云端 PR Verify 核验后发布。 |
 | 1.9.11 | GitHub qinyuanj/kacha #337（PR #338，画板改名与标签管理、图片区域框选及提示词区域引用体验升级） | PR #338 经 owner 放行后 Squash 合入；本次 Release Prep PR 通过路径门禁、release_gate 审查与云端 PR Verify 后合入并签名发布。 |

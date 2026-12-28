@@ -116,7 +116,7 @@ describe("设置校验与缓存的边界分支", () => {
     const legacy = parseSettings(JSON.stringify({ format_version: 1, base_url: "http://team-gateway.example:3001/", concurrency: 2 }));
     expect(legacy.kind).toBe("ok");
     if (legacy.kind === "ok") {
-      expect(legacy.settings.model_sources).toEqual([{ prefix: "lzxsvn", base_url: "http://team-gateway.example:3001", protocol: "openai-compatible" }]);
+      expect(legacy.settings.model_sources).toEqual([{ prefix: "lzxsvn", base_url: "http://team-gateway.example:3001", protocol: "openai-compatible", enabled: true }]);
     }
     const explicit = parseSettings(JSON.stringify({
       format_version: 1,
@@ -201,12 +201,13 @@ describe("按来源查询密钥是否已配置（只读布尔值）", () => {
     expect((await loadSettings(ports())).sources).toMatchObject([{ keyConfigured: false }]);
     const firstLaunch = await loadSettings(ports({ defaultBaseUrl: async () => "https://custom-team.example/v1/" }));
     expect(firstLaunch.file.settings.base_url).toBe("https://custom-team.example/v1");
-    expect(firstLaunch.file.settings.model_sources[0]).toEqual({ prefix: "lzxsvn", base_url: "https://custom-team.example/v1", protocol: "openai-compatible" });
+    expect(firstLaunch.file.settings.model_sources[0]).toEqual({ prefix: "lzxsvn", base_url: "https://custom-team.example/v1", protocol: "openai-compatible", enabled: true });
   });
 
   it("尚未配置任何来源密钥或离线无发现时，新建任务节点仍回落离线默认来源模型而不误报无上架模型", () => {
     const unconfigured: SourceState[] = [{ source: BUILTIN, keyConfigured: false, discovery: { source: "none" } }];
     expect(defaultSourceTaskModel(BUILTIN_TABLE, unconfigured, null)).toBe(`lzxsvn/${PREFERRED_TASK_MODEL}`);
+    // 删除来源后仍保留画板最近所选模型标识；停用或协议不兼容的现存来源由来源启停测试约束。
     expect(defaultSourceTaskModel(BUILTIN_TABLE, unconfigured, "openai/gpt-image-2.6-flare")).toBe("openai/gpt-image-2.6-flare");
     expect(defaultSourceTaskModel(BUILTIN_TABLE, unconfigured, "Bad_Prefix/x")).toBe(`lzxsvn/${PREFERRED_TASK_MODEL}`);
     expect(defaultSourceTaskModel({ format_version: 1, models: [] }, unconfigured, null)).toBeNull();

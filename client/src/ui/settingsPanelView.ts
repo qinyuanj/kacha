@@ -1,5 +1,6 @@
 import { isPlainHttp, parseConcurrency, validateSourceBaseUrlForPrefix } from "../core/settings";
 import {
+  DEFAULT_SOURCE_PREFIX,
   isModelSourceProtocol,
   normalizeSourceBaseUrl,
   ownRecordValue,
@@ -21,8 +22,14 @@ export function settingsFileProblem(kind: "ok" | "newer" | "corrupt" | "unreadab
 }
 
 export const concurrencyOnBlur = (draft: string, savedConcurrency: number): string => String(parseConcurrency(draft, savedConcurrency));
+export const sourceEnabledText = (enabled: boolean, pending = false): string =>
+  `${enabled ? "已启用" : "已停用"}${pending ? "（待保存）" : ""}`;
+/** 总览与详情共用的启停动作文案。 */
+export const sourceToggleActionText = (enabled: boolean): string => (enabled ? "停用" : "启用");
+/** 总览与详情共用的停用不可选状态文案。 */
+export const SOURCE_DISABLED_UNAVAILABLE_TEXT = "已停用，不可选";
 export const connectionText = (result: { ok: true; count: number } | { ok: false; message: string }): string =>
-  result.ok ? `连接成功，网关提供 ${result.count} 个模型` : result.message;
+  result.ok ? `连接成功，上游返回 ${result.count} 个模型` : result.message;
 export const discoveryText = (discovery: { source: "live" | "cached" | "none"; fetchedAt?: string }): string => {
   const at = discovery.fetchedAt ? new Date(discovery.fetchedAt).toLocaleString() : "";
   if (discovery.source === "live") return `模型列表：已从网关获取（${at}）`;
@@ -41,6 +48,8 @@ export interface SourceDraft {
   protocolTouched?: boolean;
   apiKeyDraft: string;
   originalPrefix: string | null;
+  /** 是否参与自动选模、刷新与新付费提交；缺失按启用处理。 */
+  enabled?: boolean;
 }
 
 export interface SourceDraftView {
@@ -129,7 +138,7 @@ function testHintOf(
 }
 
 function canDeleteSource(existing: ModelSource | undefined): boolean {
-  return existing ? existing.prefix !== "lzxsvn" : true;
+  return existing ? existing.prefix !== DEFAULT_SOURCE_PREFIX : true;
 }
 
 function draftProtocolError(protocol: unknown): string | null {
@@ -151,7 +160,7 @@ export function sourceDraftView(input: DraftCheckInput): SourceDraftView {
     protocolError,
     plainHttp: !urlError && isPlainHttp(draft.base_url),
     prefixLocked: existing !== undefined,
-    protocolLocked: existing?.prefix === "lzxsvn",
+    protocolLocked: existing?.prefix === DEFAULT_SOURCE_PREFIX,
     canDelete: canDeleteSource(existing),
     canTest,
     canClearKey: input.keyConfigured && !input.saving,

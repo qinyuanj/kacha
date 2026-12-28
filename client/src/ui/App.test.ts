@@ -5,9 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { newBoard, serializeBoard, type Board, type ResultNode } from "../core/board";
 import { BUILTIN_TABLE } from "../core/capabilities";
+import { DEFAULT_SETTINGS, serializeSettings, type SourceState } from "../core/settings";
 import { REMOTE_TASK_FILE } from "../core/remoteTask";
 import type { ResumeRequest } from "../core/runner";
 import { readOutcome, TASK_RECORD_FILE, taskFilePath } from "../core/taskDir";
+import { PNG_1X1_OPAQUE } from "../core/testing/imageFixtures";
 import { makeTestVideoModelRaw, TEST_VIDEO_MODEL_ID, TEST_VIDEO_REQUEST_SHAPE } from "../core/testing/videoCapabilities";
 import { registerTestVideoProtocol, TEST_VIDEO_TASKS_PREFIX } from "../core/testing/videoProtocol";
 import { THEME_MIRROR_KEY } from "../core/theme";
@@ -567,5 +569,106 @@ describe("App 工作台集成", () => {
     expect(canvas.props?.modalOpen).toBe(true);
     await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     expect(canvas.props?.modalOpen).toBe(false);
+  });
+
+  it("参考图探测期间保存停用来源：尚未入队的延迟任务被最新设置拦下，不写任务目录也不发付费请求", async () => {
+    const MODEL = "gpt-image-2.6-sunburst";
+    const source = { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-compatible" as const, enabled: true };
+    const rawBoard: Board = {
+      ...newBoard("停用返工"),
+      nodes: [
+        { id: "p1", type: "prompt", pos: [0, 0], size: [200, 100], extra: {}, text: "猫" },
+        { id: "r1", type: "reference", pos: [0, 160], size: [180, 140], extra: {}, path: "references/ref.png", sha256: "ref-sha", display_name: "ref.png" },
+        {
+          id: "t1", type: "task", model: `openai/${MODEL}`, pos: [300, 0], size: [280, 260], extra: {},
+          size_spec: { tier: "1K", ratio: "1:1", width: null, height: null }, image_ports: 1,
+          layer_decomposition: false, transparent_background: false, last_submitted: null,
+        },
+      ],
+      edges: [
+        { from: ["p1", "out"], to: ["t1", "positive"], source_layer: null, region: null, system: false, extra: {} },
+        { from: ["r1", "out"], to: ["t1", "image:0"], source_layer: null, region: null, system: false, extra: {} },
+      ],
+    };
+    const boardPath = "/~/画板/停用返工.ugcboard.json";
+    const port = createFakePort({
+      configuredSources: ["lzxsvn", "openai"],
+      boards: [{ path: boardPath, main: serializeBoard(rawBoard), version: "v1" }],
+      files: { "/~/references/ref.png": PNG_1X1_OPAQUE },
+    });
+    port.meta.readUiState = async () => JSON.stringify({ open_boards: [boardPath], active_board: boardPath });
+    port.board.list = async () => listing([{ name: "停用返工.ugcboard.json", path: boardPath, archived: false, bytes: 10 }]);
+    const configured = { ...DEFAULT_SETTINGS, model_sources: [...DEFAULT_SETTINGS.model_sources, source] };
+    const settingsWrites: string[] = [];
+    port.core.settingsPorts.readSettings = async () => serializeSettings(configured);
+    port.core.settingsPorts.writeSettings = async (text) => { settingsWrites.push(text); };
+    const discoveryResponse = {
+      status: 200, headers: { get: () => "application/json" },
+      text: async () => JSON.stringify({ data: [{ id: MODEL }] }),
+      arrayBuffer: async () => new ArrayBuffer(0),
+    };
+    port.core.settingsPorts.fetch = async () => discoveryResponse;
+    const paidRequests: Array<{ url: string; init: Parameters<typeof port.core.runDeps.fetch>[1] }> = [];
+    port.core.runDeps.fetch = async (url, init) => {
+      paidRequests.push({ url, init });
+      return {
+        status: 500, headers: { get: () => null }, text: async () => "unexpected paid request",
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    };
+    let signalProbe!: () => void;
+    let releaseProbe!: () => void;
+    const probeStarted = new Promise<void>((resolve) => { signalProbe = resolve; });
+    const probeGate = new Promise<void>((resolve) => { releaseProbe = resolve; });
+    port.core.imageProbe.inspectImage = async (absPath: string) => {
+      signalProbe();
+      await probeGate;
+      return { sha256: absPath, bytes: 10, width: 64, height: 48, format: "png", has_alpha: false };
+    };
+
+    await renderApp(port);
+    await vi.waitFor(() => {
+      const sources = canvas.props?.sources as SourceState[] | undefined;
+      expect(sources?.find((state) => state.source.prefix === "openai")?.discovery).toMatchObject({ source: "live", ids: [MODEL] });
+    });
+    // 此时 openai 已保存且启用，任务候选包含它；直接运行的单任务会停在参考图探测。
+    expect(port.calls.hasApiKey).toEqual(expect.arrayContaining(["openai"]));
+    const openRun = canvas.props?.onRun as (ids: string[]) => void;
+    await act(async () => { openRun(["t1"]); });
+    await act(async () => { await probeStarted; });
+
+    await act(async () => (container.querySelector('button[aria-label="高级设置"]') as HTMLButtonElement).click());
+    await vi.waitFor(() => expect(container.querySelector('.source-overview-row[data-source-prefix="openai"]')).not.toBeNull());
+    const openaiRow = container.querySelector('.source-overview-row[data-source-prefix="openai"]') as HTMLElement;
+    const disable = [...openaiRow.querySelectorAll("button")].find((button) => button.textContent === "停用") as HTMLButtonElement;
+    await act(async () => disable.click());
+    // 保存成功发布同步状态后会写模型缓存；在写缓存时放行探测，并在同一个 act 作用域内等提交路径跑完，
+    // 此时画布尚未收到下一次渲染的停用态，精确覆盖“保存已发布、下一次渲染前”的窗口。
+    let signalSaved!: () => void;
+    const savedPublished = new Promise<void>((resolve) => { signalSaved = resolve; });
+    port.core.settingsPorts.writeModelsCache = async () => {
+      signalSaved();
+      releaseProbe();
+    };
+    await act(async () => {
+      (container.querySelector(".settings-dialog .modal-foot button.primary") as HTMLButtonElement).click();
+      await savedPublished;
+      // 同步状态已发布，但画布仍停留在旧渲染（enabled:true）：
+      // 若提交时读取渲染闭包而不是最新已发布设置，就会继续付费提交。
+      expect((canvas.props?.sources as SourceState[]).find((state) => state.source.prefix === "openai")?.source.enabled).toBe(true);
+      for (let i = 0; i < 20 && paidRequests.length === 0; i += 1) {
+        await new Promise<void>((resolve) => { setTimeout(resolve, 1); });
+      }
+      expect(paidRequests).toEqual([]);
+      expect(port.calls.writeNewFile ?? []).toEqual([]);
+    });
+    expect(settingsWrites.some((text) => JSON.parse(text).model_sources.some((item: { prefix: string; enabled: boolean }) => item.prefix === "openai" && item.enabled === false))).toBe(true);
+    await vi.waitFor(() => {
+      const sources = canvas.props?.sources as SourceState[] | undefined;
+      expect(sources?.find((state) => state.source.prefix === "openai")?.source.enabled).toBe(false);
+    });
+    await vi.waitFor(() => expect(container.querySelector(".toast")?.textContent).toContain("已停用"));
+    expect(paidRequests).toEqual([]);
+    expect(port.calls.writeNewFile ?? []).toEqual([]);
   });
 });
