@@ -91,3 +91,64 @@ test("画布主面板只显示白话项与生效开关，调试详情默认折�
 
   expect(errors).toEqual([]);
 });
+
+test("GPT Image 2.6 在默认 260px 节点里参数控件不被挤扁，可切换写回并带白话说明", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+
+  await page.goto("/e2e/edge-repro.html");
+  const task = page.locator('.react-flow__node[data-id="t"]');
+  await task.locator(".node-title").click();
+  await task.getByLabel("模型", { exact: true }).selectOption("gpt-image-2.6-sunburst");
+
+  // 默认任务节点宽度是 260px；三个参数必须在该宽度内完整可读。
+  const nodeBox = await task.locator(".node").boundingBox();
+  expect(nodeBox).not.toBeNull();
+  expect(nodeBox!.width).toBeCloseTo(260, 0);
+
+  for (const label of ["保存格式", "质量", "复杂度"]) {
+    const select = task.getByLabel(label, { exact: true });
+    await expect(select).toBeVisible();
+    const g = await select.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      const node = el.closest(".node")!.getBoundingClientRect();
+      return {
+        width: rect.width, left: rect.left, right: rect.right,
+        nodeLeft: node.left, nodeRight: node.right,
+        scrollWidth: el.scrollWidth, clientWidth: el.clientWidth,
+      };
+    });
+    // 当前挤扁布局里选择框只剩十几像素；完整可读至少要留有容纳选中值的宽度，且不越过节点边界。
+    expect(g.width).toBeGreaterThanOrEqual(120);
+    expect(g.left).toBeGreaterThanOrEqual(g.nodeLeft);
+    expect(g.right).toBeLessThanOrEqual(g.nodeRight);
+    expect(g.scrollWidth).toBeLessThanOrEqual(g.clientWidth + 1);
+  }
+  await expect(task.locator(".send-params-grid .field-label")).toHaveText(["保存格式", "质量", "复杂度"]);
+
+  // 质量与复杂度有面向美术的白话说明，并关联到控件描述。
+  const hints = task.locator(".send-param-hint");
+  await expect(hints).toHaveCount(2);
+  await expect(hints.nth(0)).toContainText("细节");
+  await expect(hints.nth(0)).toContainText("费用");
+  await expect(hints.nth(1)).toContainText("规划");
+  await expect(hints.nth(1)).toContainText("费用");
+  for (const [index, label] of [[0, "质量"], [1, "复杂度"]] as const) {
+    const describedBy = await task.getByLabel(label, { exact: true }).getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+    await expect(task.locator(`[id="${describedBy}"]`)).toHaveText(await hints.nth(index).textContent() ?? "");
+  }
+
+  // 切换三个选项后仍实时写回并保持显示新值。
+  const format = task.getByLabel("保存格式", { exact: true });
+  const quality = task.getByLabel("质量", { exact: true });
+  const complexity = task.getByLabel("复杂度", { exact: true });
+  await format.selectOption("webp");
+  await quality.selectOption("xhigh");
+  await complexity.selectOption("medium");
+  await expect(format).toHaveValue("webp");
+  await expect(quality).toHaveValue("xhigh");
+  await expect(complexity).toHaveValue("medium");
+
+  expect(errors).toEqual([]);
+});

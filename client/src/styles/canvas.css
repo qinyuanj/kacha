@@ -56,6 +56,11 @@
 .toggles { display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; }
 .toggles .disabled { color: var(--text-3); }
 .send-inline-field { display: inline-flex; align-items: center; gap: 4px; flex: 1; min-width: 0; }
+.send-params-grid { display: flex; flex-direction: column; gap: 6px; margin-bottom: 6px; }
+.send-param-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.send-param-field .send-inline-field { display: flex; width: 100%; flex: 0 0 auto; }
+.send-param-field select { flex: 1; min-width: 0; }
+.send-param-hint { color: var(--text-2); font-size: 11px; line-height: 1.4; }
 .send-checkbox-inline { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; white-space: nowrap; }
 .send-assembly,
 .debug-details { margin-top: 6px; margin-bottom: 6px; padding-top: 6px; border-top: 1px solid var(--border); }

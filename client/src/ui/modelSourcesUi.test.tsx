@@ -73,6 +73,23 @@ describe("#309 多来源模型参数、说明与草稿校验", () => {
     expect(apply).toHaveBeenLastCalledWith({ kind: "setImageQuality", taskId: "t1", quality: "xhigh" });
     await change(complexity, "medium");
     expect(apply).toHaveBeenLastCalledWith({ kind: "setImageComplexity", taskId: "t1", complexity: "medium" });
+    expect([...container.querySelectorAll(".field-label")].map((el) => el.textContent)).toEqual(["保存格式", "质量", "复杂度"]);
+    // 质量与复杂度带面向美术的白话说明，且不暴露协议字段名。
+    const hintOf = (label: string) => {
+      const select = container.querySelector(`select[aria-label="${label}"]`) as HTMLSelectElement;
+      const describedBy = select.getAttribute("aria-describedby");
+      expect(describedBy).toBeTruthy();
+      return container.querySelector(`[id="${describedBy}"]`);
+    };
+    const qualityHint = hintOf("质量");
+    const complexityHint = hintOf("复杂度");
+    expect(qualityHint?.textContent).toMatch(/细节/);
+    expect(qualityHint?.textContent).toMatch(/费用/);
+    expect(complexityHint?.textContent).toMatch(/规划/);
+    expect(complexityHint?.textContent).toMatch(/费用/);
+    for (const text of [qualityHint?.textContent ?? "", complexityHint?.textContent ?? ""]) {
+      expect(text).not.toMatch(/quality|complexity/i);
+    }
   });
 
   it("模型说明标出来源，GPT 说明官方美元 token 计费且不冒充人民币估算", async () => {
