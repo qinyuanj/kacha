@@ -99,7 +99,7 @@ test("GPT Image 2.6 在默认 260px 节点里参数控件不被挤扁，可切�
   await page.goto("/e2e/edge-repro.html");
   const task = page.locator('.react-flow__node[data-id="t"]');
   await task.locator(".node-title").click();
-  await task.getByLabel("模型", { exact: true }).selectOption("gpt-image-2.6-sunburst");
+  await pickModel(task, "gpt-image-2.6-sunburst");
 
   // 默认任务节点宽度是 260px；三个参数必须在该宽度内完整可读。
   const nodeBox = await task.locator(".node").boundingBox();
