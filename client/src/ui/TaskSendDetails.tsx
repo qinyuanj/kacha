@@ -1,7 +1,7 @@
 // 生成任务节点的发送设置与调试详情：
 // 主面板只保留美术看得懂的白话项（保存格式、AI 水印、提示词润色，以及仅在实际生效时出现的提示词补充开关与纯文本预览）；
 // 底层协议与工程细节（url/b64_json、background: opaque、英文 Image N 转写、原始请求 JSON 与复制）统一收进默认折叠的「调试详情」。
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { TaskNode } from "../core/board";
 import { isVideoModel, type ModelCapability } from "../core/capabilities";
 import type { BoardChange } from "../core/edit";
@@ -72,44 +72,56 @@ function GptParamsFields(input: {
   updateOutput(patch: Partial<ResolvedOutputOptions>): void;
 }) {
   const { nodeId, output, locked, apply, updateOutput } = input;
+  const qualityHintId = useId();
+  const complexityHintId = useId();
   return (
-    <>
-      <label className="send-inline-field">
-        <span className="field-label wide">保存格式</span>
-        <select
-          aria-label="保存格式"
-          value={output.output_format}
-          disabled={locked}
-          onChange={(e) => updateOutput({ output_format: e.target.value as "png" | "jpeg" | "webp" })}
-        >
-          <option value="png">PNG</option>
-          <option value="jpeg">JPEG</option>
-          <option value="webp">WebP</option>
-        </select>
-      </label>
-      <label className="send-inline-field">
-        <span className="field-label wide">质量</span>
-        <select
-          aria-label="质量"
-          value={output.quality ?? "auto"}
-          disabled={locked}
-          onChange={(e) => apply({ kind: "setImageQuality", taskId: nodeId, quality: e.target.value as (typeof GPT_IMAGE_QUALITIES)[number] })}
-        >
-          {GPT_IMAGE_QUALITIES.map((quality) => <option key={quality} value={quality}>{GPT_IMAGE_QUALITY_LABELS[quality]}</option>)}
-        </select>
-      </label>
-      <label className="send-inline-field">
-        <span className="field-label wide">复杂度</span>
-        <select
-          aria-label="复杂度"
-          value={output.complexity ?? "high"}
-          disabled={locked}
-          onChange={(e) => apply({ kind: "setImageComplexity", taskId: nodeId, complexity: e.target.value as (typeof GPT_IMAGE_COMPLEXITIES)[number] })}
-        >
-          {GPT_IMAGE_COMPLEXITIES.map((complexity) => <option key={complexity} value={complexity}>{GPT_IMAGE_COMPLEXITY_LABELS[complexity]}</option>)}
-        </select>
-      </label>
-    </>
+    <div className="send-params-grid">
+      <div className="send-param-field">
+        <label className="send-inline-field">
+          <span className="field-label wide">保存格式</span>
+          <select
+            aria-label="保存格式"
+            value={output.output_format}
+            disabled={locked}
+            onChange={(e) => updateOutput({ output_format: e.target.value as "png" | "jpeg" | "webp" })}
+          >
+            <option value="png">PNG</option>
+            <option value="jpeg">JPEG</option>
+            <option value="webp">WebP</option>
+          </select>
+        </label>
+      </div>
+      <div className="send-param-field">
+        <label className="send-inline-field">
+          <span className="field-label wide">质量</span>
+          <select
+            aria-label="质量"
+            aria-describedby={qualityHintId}
+            value={output.quality ?? "auto"}
+            disabled={locked}
+            onChange={(e) => apply({ kind: "setImageQuality", taskId: nodeId, quality: e.target.value as (typeof GPT_IMAGE_QUALITIES)[number] })}
+          >
+            {GPT_IMAGE_QUALITIES.map((quality) => <option key={quality} value={quality}>{GPT_IMAGE_QUALITY_LABELS[quality]}</option>)}
+          </select>
+        </label>
+        <span className="send-param-hint" id={qualityHintId}>质量越高，纹理、小字等细节越丰富，费用通常也越高。</span>
+      </div>
+      <div className="send-param-field">
+        <label className="send-inline-field">
+          <span className="field-label wide">复杂度</span>
+          <select
+            aria-label="复杂度"
+            aria-describedby={complexityHintId}
+            value={output.complexity ?? "high"}
+            disabled={locked}
+            onChange={(e) => apply({ kind: "setImageComplexity", taskId: nodeId, complexity: e.target.value as (typeof GPT_IMAGE_COMPLEXITIES)[number] })}
+          >
+            {GPT_IMAGE_COMPLEXITIES.map((complexity) => <option key={complexity} value={complexity}>{GPT_IMAGE_COMPLEXITY_LABELS[complexity]}</option>)}
+          </select>
+        </label>
+        <span className="send-param-hint" id={complexityHintId}>复杂度越高，出图前的规划越充分，画面更周全，费用通常也越高。</span>
+      </div>
+    </div>
   );
 }
 
@@ -187,11 +199,9 @@ export function TaskRequestParams({ node, model, locked, apply }: RequestParamsP
 
   return (
     <div className="send-params nodrag">
-      <div className="field">
-        {gpt
-          ? <GptParamsFields nodeId={node.id} output={output} locked={locked} apply={apply} updateOutput={updateOutput} />
-          : <LegacyImageParams seedream={seedream} output={output} locked={locked} updateOutput={updateOutput} />}
-      </div>
+      {gpt
+        ? <GptParamsFields nodeId={node.id} output={output} locked={locked} apply={apply} updateOutput={updateOutput} />
+        : <div className="field"><LegacyImageParams seedream={seedream} output={output} locked={locked} updateOutput={updateOutput} /></div>}
       {optimizeField && <OptimizePromptField nodeId={node.id} field={optimizeField} locked={locked} apply={apply} />}
     </div>
   );
