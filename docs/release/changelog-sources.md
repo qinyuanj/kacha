@@ -2,7 +2,9 @@
 
 `docs/release/changelog.md` 是当前与历史更新说明的唯一展示源；产品版本仍只由仓库根 `mygo.config.ts` 声明。本文件只记录恢复来源与核对结果，不参与构建取版本，也不另设产品版本线。
 
-历史条目保留发布当时的语境；旧说明中关于网页版、旧桌面壳、归档、整理、自动更新和生成能力的描述，不构成当前 MyGo / Go 桌面已经交付这些能力的证据。当前能力看 `changelog.md` 的 1.8.0–1.9.14 节和桌面端口测试（2026-12-28 更正）。
+历史条目保留发布当时的语境；旧说明中关于网页版、旧桌面壳、归档、整理、自动更新和生成能力的描述，不构成当前 MyGo / Go 桌面已经交付这些能力的证据。当前能力看 `changelog.md` 的 1.8.0–1.9.15 节和桌面端口测试（2026-12-28 更正）。
+
+2026-12-28：升版至 `1.9.15`；本次将 GPT Image 2.6 任务节点的保存格式、质量与复杂度改为逐行排布，避免默认节点宽度下标签与选中值被挤扁截断，并为质量与复杂度补充面向美术的白话说明（GitHub #351 / PR #352，Squash 合入 5ec9843；来源 Gitea kacha-feedback#23）。
 
 2026-12-28：升版至 `1.9.14`；本次将高级设置里的模型来源管理改为紧凑总览与单来源详情，新增可搜索的本地预设目录与逐来源启停；来源详情按统一资格规则列出实际可用模型，停用来源不再参与自动选模并阻止新的付费提交，同时保留其已配置密钥、缓存与原有任务（GitHub #344 / PR #347，Squash 合入 7c54631；来源 Gitea kacha-feedback#22）。
 
@@ -50,6 +52,7 @@
 
 | 版本 | 恢复来源 | 核对结果 |
 | --- | --- | --- |
+| 1.9.15 | GitHub qinyuanj/kacha #351（PR #352，GPT Image 2.6 任务节点参数控件逐行排布与质量/复杂度白话说明；Squash 合入 5ec9843；来源 Gitea kacha-feedback#23） | PR #352 经本地 run-verify 与云端 PR Verify 通过后由维护者 Squash 合入；本次 Release Prep 由 factory_ctl.py 生成四文件版本同步，经 release-prep 路径门禁、release_gate 更新说明审查与云端 PR Verify 核验后发布。 |
 | 1.9.14 | GitHub qinyuanj/kacha #344（PR #347，模型来源紧凑总览、预设目录、单来源启停与可用模型明细；Squash 合入 7c54631；来源 Gitea kacha-feedback#22） | PR #347 经两轮返工与冷审修订后由维护者确认 Squash 合入；本次 Release Prep 由 factory_ctl.py 生成四文件版本同步，经 release-prep 路径门禁、release_gate 更新说明审查与云端 PR Verify 核验后发布。 |
 | 1.9.13 | GitHub qinyuanj/kacha #331（PR #341，合并 Kacha 反馈实时贡献者至更新内容致谢名单；Squash 合入 3c4a9d6；来源 Gitea kacha-feedback#21） | PR #341 经人工返工与独立双轴冷审通过后由 owner 批准 Squash 合入；本次 Release Prep 由 factory_ctl.py 生成四文件版本同步，经 release-prep 路径门禁、release_gate 更新说明审查、本地 changelog.test.ts 与云端 PR Verify 核验后发布。 |
 | 1.9.12 | GitHub qinyuanj/kacha #309（PR #339，模型来源抽象 BYOK 与 GPT Image 2.6 Sunburst / Flare 接入；Squash 合入 710b087；负责人 2026-12-26 直接授权随下一正式补丁版发行） | PR #339 最终 head cf16cee 由负责人直接授权合入 main；本次 Release Prep 由 factory_ctl.py 生成四文件版本同步，经 release-prep 路径门禁、release_gate 更新说明审查、本地 changelog.test.ts 与云端 PR Verify 核验后发布。 |
