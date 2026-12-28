@@ -73,6 +73,32 @@ describe("模型选择候选项：来源隔离、分类顺序与极速折叠", (
     expect(disabled).toEqual([]);
   });
 
+  it("停用来源保留密钥与有效缓存也不进入候选或收藏，恢复启用后重现", () => {
+    const disabled = { ...OPENAI, enabled: false };
+    const cached = (source: ModelSource): SourceState => ({
+      source, keyConfigured: true, discovery: { source: "cached", ids: [FLASH, GPT], fetchedAt: "2026-12-27T00:00:00Z" },
+    });
+    const offStates = [state(TEAM, [FLASH, QWEN]), cached(disabled)];
+    expect(availableSourceModels(BUILTIN_TABLE, offStates).map((item) => item.id)).toEqual([`lzxsvn/${QWEN}`, `lzxsvn/${FLASH}`]);
+    const offItems = choices(BUILTIN_TABLE, offStates);
+    expect(offItems.some((item) => item.sourcePrefix === "openai")).toBe(false);
+    expect(filterModelChoices(offItems, {
+      query: "",
+      scope: { kind: "favorites" },
+      category: "all",
+      favorites: [`openai/${GPT}`, `lzxsvn/${FLASH}`],
+    }).map((item) => item.id)).toEqual([`lzxsvn/${FLASH}`]);
+
+    const restored = choices(BUILTIN_TABLE, [state(TEAM, [FLASH, QWEN]), cached({ ...OPENAI, enabled: true })]);
+    expect(restored.map((item) => item.id)).toContain(`openai/${GPT}`);
+    expect(filterModelChoices(restored, {
+      query: "",
+      scope: { kind: "favorites" },
+      category: "all",
+      favorites: [`openai/${GPT}`, `lzxsvn/${FLASH}`],
+    }).map((item) => item.id)).toEqual([`openai/${GPT}`, `lzxsvn/${FLASH}`]);
+  });
+
   it("已配密钥但模型发现失败时不进入候选，已有收藏也随候选隐藏", () => {
     const states = [state(TEAM, [FLASH, GPT]), failedState(OPENAI)];
     expect(availableSourceModels(BUILTIN_TABLE, [states[1]])).toEqual([]);

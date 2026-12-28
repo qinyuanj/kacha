@@ -10,6 +10,11 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest(EDITABLE) !== null;
 }
 
+/** 浮层边界：画布内的选择器、菜单等用 data-canvas-overlay 标记；其中的按钮/输入不触发画布热键。 */
+export function isCanvasOverlayTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest("[data-canvas-overlay]") !== null;
+}
+
 /**
  * 装上页面级输入接管，返回卸载函数。监听挂在 window 上：登录页、各类弹窗、归档画板一并生效。
  *

@@ -3,6 +3,7 @@
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -23,6 +24,7 @@ import {
 } from "../core/modelPicker";
 import { DEFAULT_SOURCE_PREFIX } from "../core/modelSources";
 import type { AvailableSourceModel } from "../core/settings";
+import { pickerLayoutInputOf, placeModelPicker, type PickerLayout } from "./modelPickerLayout";
 
 export interface ModelPickerProps {
   table: CapabilityTable;
@@ -152,28 +154,27 @@ function chooseModel(
 
 function moveActiveChoice(
   ordered: readonly ModelChoice[],
-  foundActive: number,
+  activeIndex: number,
   controls: PickerControls,
   delta: 1 | -1,
 ): void {
   if (ordered.length === 0) return;
-  if (foundActive < 0) {
+  if (activeIndex < 0) {
     const edge = delta === 1 ? ordered[0] : ordered[ordered.length - 1];
     controls.setActiveId(edge.favoriteId);
     return;
   }
-  const next = Math.min(ordered.length - 1, Math.max(0, foundActive + delta));
+  const next = Math.min(ordered.length - 1, Math.max(0, activeIndex + delta));
   controls.setActiveId(ordered[next].favoriteId);
 }
 
-type SearchKeyAction = "down" | "up" | "first" | "last" | "enter" | "none";
+type SearchKeyAction = "down" | "up" | "enter" | "none";
 
+// 搜索框保留原生 Home/End（含 Shift+Home/End 选区）；列表活动项只用上下键与 Enter。
 function searchKeyAction(key: string, hasChoices: boolean): SearchKeyAction {
   if (key === "ArrowDown") return "down";
   if (key === "ArrowUp") return "up";
   if (!hasChoices) return "none";
-  if (key === "Home") return "first";
-  if (key === "End") return "last";
   if (key === "Enter") return "enter";
   return "none";
 }
@@ -182,7 +183,7 @@ function handleSearchKeyDown(
   event: ReactKeyboardEvent<HTMLInputElement>,
   composing: boolean,
   ordered: readonly ModelChoice[],
-  foundActive: number,
+  activeIndex: number,
   activeChoice: ModelChoice | null,
   controls: PickerControls,
   onChoose: (choice: ModelChoice) => void,
@@ -191,10 +192,8 @@ function handleSearchKeyDown(
   const action = searchKeyAction(event.key, ordered.length > 0);
   if (action === "none") return;
   event.preventDefault();
-  if (action === "down" || action === "up") moveActiveChoice(ordered, foundActive, controls, action === "down" ? 1 : -1);
-  else if (action === "first") controls.setActiveId(ordered[0].favoriteId);
-  else if (action === "last") controls.setActiveId(ordered[ordered.length - 1].favoriteId);
-  else if (activeChoice) onChoose(activeChoice);
+  if (action === "down" || action === "up") moveActiveChoice(ordered, activeIndex, controls, action === "down" ? 1 : -1);
+  else if (action === "enter" && activeChoice) onChoose(activeChoice);
 }
 
 function handleTriggerKey(
@@ -242,17 +241,59 @@ function outsideClickHandler(
 }
 
 function escapeKeyHandler(
+  rootRef: RefObject<HTMLDivElement | null>,
   setOpen: Dispatch<SetStateAction<boolean>>,
   triggerRef: RefObject<HTMLButtonElement | null>,
   composingRef: RefObject<boolean>,
 ): (event: KeyboardEvent) => void {
   return (event) => {
     if (event.key !== "Escape" || event.defaultPrevented || isImeComposing(event, composingRef.current)) return;
+    const root = rootRef.current;
+    const active = root?.ownerDocument.activeElement;
+    // 只有选择器仍拥有焦点时才消费 Escape；焦点已离开时把按键留给当前控件。
+    if (!root || !active || !root.contains(active)) return;
     event.preventDefault();
     event.stopPropagation();
     setOpen(false);
     triggerRef.current?.focus();
   };
+}
+
+interface FocusOutDismiss {
+  handler: (event: FocusEvent) => void;
+  cancel: () => void;
+}
+
+function focusOutHandler(
+  rootRef: RefObject<HTMLDivElement | null>,
+  setOpen: Dispatch<SetStateAction<boolean>>,
+): FocusOutDismiss {
+  let pending: ReturnType<typeof setTimeout> | null = null;
+  const cancel = () => {
+    if (pending !== null) clearTimeout(pending);
+    pending = null;
+  };
+  const handler = (event: FocusEvent) => {
+    const root = rootRef.current;
+    if (!root) return;
+    cancel();
+    const next = event.relatedTarget as Node | null;
+    if (next && root.contains(next)) return;
+    if (next) {
+      // Tab / Shift+Tab 或点击离开浮层即收起；不抢回新焦点的归属。
+      setOpen(false);
+      return;
+    }
+    // 收藏重排会短暂把焦点从被移动的按钮上移走，随后由焦点恢复 effect 还回浮层内。
+    pending = setTimeout(() => {
+      pending = null;
+      if (!root.isConnected) return;
+      const active = root.ownerDocument.activeElement;
+      if (active && root.contains(active)) return;
+      setOpen(false);
+    }, 0);
+  };
+  return { handler, cancel };
 }
 
 function useFocusSearch(open: boolean, searchRef: RefObject<HTMLInputElement | null>): void {
@@ -292,19 +333,58 @@ function useDismissPicker(
 ): void {
   useEffect(() => {
     if (!open) return;
+    const root = rootRef.current;
     const outside = outsideClickHandler(rootRef, triggerRef, setOpen);
-    const escape = escapeKeyHandler(setOpen, triggerRef, composingRef);
+    const escape = escapeKeyHandler(rootRef, setOpen, triggerRef, composingRef);
+    const focusOut = focusOutHandler(rootRef, setOpen);
     document.addEventListener("pointerdown", outside);
     document.addEventListener("mousedown", outside);
     document.addEventListener("click", outside);
     document.addEventListener("keydown", escape);
+    root?.addEventListener("focusout", focusOut.handler);
     return () => {
       document.removeEventListener("pointerdown", outside);
       document.removeEventListener("mousedown", outside);
       document.removeEventListener("click", outside);
       document.removeEventListener("keydown", escape);
+      root?.removeEventListener("focusout", focusOut.handler);
+      focusOut.cancel();
     };
   }, [open, rootRef, triggerRef, setOpen, composingRef]);
+}
+
+function usePopoverLayout(
+  open: boolean,
+  rootRef: RefObject<HTMLDivElement | null>,
+  popoverRef: RefObject<HTMLDivElement | null>,
+  listRef: RefObject<HTMLDivElement | null>,
+  layoutKey: string,
+): PickerLayout | null {
+  const [layout, setLayout] = useState<PickerLayout | null>(null);
+  useLayoutEffect(() => {
+    if (!open) {
+      setLayout(null);
+      return;
+    }
+    const root = rootRef.current;
+    const popover = popoverRef.current;
+    const list = listRef.current;
+    if (!root || !popover || !list) return;
+    const update = () => {
+      const input = pickerLayoutInputOf(root.ownerDocument, root, popover, list, root.closest(".canvas"));
+      setLayout(input ? placeModelPicker(input) : null);
+    };
+    update();
+    const canvas = root.closest(".canvas");
+    window.addEventListener("resize", update);
+    const observer = typeof ResizeObserver === "undefined" || !canvas ? null : new ResizeObserver(update);
+    if (observer && canvas) observer.observe(canvas);
+    return () => {
+      window.removeEventListener("resize", update);
+      observer?.disconnect();
+    };
+  }, [open, layoutKey, rootRef, popoverRef, listRef]);
+  return layout;
 }
 
 interface TriggerProps {
@@ -495,6 +575,8 @@ interface ListProps {
   onToggleFavorite: (favoriteId: string) => void;
   onOptionRef: (favoriteId: string, el: HTMLDivElement | null) => void;
   onFavoriteRef: (favoriteId: string, el: HTMLButtonElement | null) => void;
+  listRef: RefObject<HTMLDivElement | null>;
+  listMaxHeight: number | undefined;
 }
 
 function ModelPickerList({
@@ -512,10 +594,12 @@ function ModelPickerList({
   onToggleFavorite,
   onOptionRef,
   onFavoriteRef,
+  listRef,
+  listMaxHeight,
 }: ListProps) {
   const optionIds = ordered.map((_, index) => optionIdFor(baseId, index)).filter((id): id is string => Boolean(id));
   return (
-    <div className="model-picker-list">
+    <div ref={listRef} className="model-picker-list" style={listMaxHeight === undefined ? undefined : { maxHeight: `${listMaxHeight}px` }}>
       {listboxId && ordered.length > 0 && (
         <div
           id={listboxId}
@@ -560,7 +644,7 @@ function ModelPickerList({
   );
 }
 
-interface PopoverProps extends Omit<ListProps, "baseId" | "listboxId" | "emptyText"> {
+interface PopoverProps extends Omit<ListProps, "baseId" | "listboxId" | "emptyText" | "listMaxHeight"> {
   baseId: string;
   listboxId: string | undefined;
   searchRef: RefObject<HTMLInputElement | null>;
@@ -576,11 +660,28 @@ interface PopoverProps extends Omit<ListProps, "baseId" | "listboxId" | "emptyTe
   onCompositionEnd: () => void;
   onScope: (next: ModelScope) => void;
   onCategory: (next: ModelCategoryFilter) => void;
+  popoverRef: RefObject<HTMLDivElement | null>;
+  listRef: RefObject<HTMLDivElement | null>;
+  layout: PickerLayout | null;
 }
 
 function ModelPickerPopover(props: PopoverProps) {
+  const layout = props.layout;
+  const popoverStyle = layout
+    ? { top: `${layout.top}px`, left: `${layout.left}px`, width: `${layout.width}px`, maxWidth: "none", maxHeight: `${layout.maxHeight}px`, overflowY: layout.overflow ? "auto" as const : undefined }
+    : undefined;
   return (
-    <div className="model-picker-popover nodrag nowheel">
+    <div
+      ref={props.popoverRef}
+      className="model-picker-popover nodrag nowheel"
+      data-canvas-overlay=""
+      style={popoverStyle}
+      onKeyDown={(event) => {
+        // 搜索框自己处理上下键与 Enter；浮层内按钮聚焦时方向键不穿透画布，也不改活动项。
+        if (event.target === props.searchRef.current) return;
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") event.preventDefault();
+      }}
+    >
       <ModelPickerSearch
         searchRef={props.searchRef}
         query={props.query}
@@ -613,6 +714,8 @@ function ModelPickerPopover(props: PopoverProps) {
         onToggleFavorite={props.onToggleFavorite}
         onOptionRef={props.onOptionRef}
         onFavoriteRef={props.onFavoriteRef}
+        listRef={props.listRef}
+        listMaxHeight={layout?.listMaxHeight}
       />
       <div className="model-picker-hint muted small">↑↓ 选择 · Enter 确认 · Esc 取消</div>
     </div>
@@ -724,6 +827,8 @@ export function ModelPicker({
   const [activeId, setActiveId] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const composingRef = useRef(false);
   const optionRefs = useRef(new Map<string, HTMLDivElement>());
@@ -750,6 +855,9 @@ export function ModelPicker({
   const effectiveActive = effectiveActiveIndex(foundActive, ordered.length);
   const activeChoice = activeChoiceAt(ordered, effectiveActive);
   const activeOptionId = listboxId ? optionIdFor(baseId, effectiveActive) : undefined;
+
+  const layoutKey = `${ordered.length}|${sourcePrefixes.length}|${query}|${scope.kind}|${scope.kind === "source" ? scope.prefix : ""}|${category}`;
+  const layout = usePopoverLayout(open, rootRef, popoverRef, listRef, layoutKey);
 
   useFocusSearch(open, searchRef);
   useCloseWhenDisabled(disabled, open, setOpen);
@@ -810,11 +918,14 @@ export function ModelPicker({
           sourcePrefixes={sourcePrefixes}
           activeOptionId={activeOptionId}
           onQueryChange={(next) => changeQuery(controls, next)}
-          onSearchKeyDown={(event) => handleSearchKeyDown(event, composingRef.current, ordered, foundActive, activeChoice, controls, choose)}
+          onSearchKeyDown={(event) => handleSearchKeyDown(event, composingRef.current, ordered, effectiveActive, activeChoice, controls, choose)}
           onCompositionStart={onCompositionStart}
           onCompositionEnd={onCompositionEnd}
           onScope={(next) => pickScope(controls, next)}
           onCategory={(next) => pickCategory(controls, next)}
+          popoverRef={popoverRef}
+          listRef={listRef}
+          layout={layout}
         />
       )}
     </div>

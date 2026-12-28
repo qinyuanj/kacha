@@ -88,4 +88,36 @@ describe("useCanvasInteraction 键盘、双指平移、Shift 框选与 Alt 拖�
     await act(async () => root.render(createElement(Probe, { modalOpen: true })));
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   });
+
+  it("浮层内按钮聚焦时方向键与画板快捷键不触发画板微移或复制", async () => {
+    const p1 = { id: "p1", type: "prompt" as const, pos: [0, 0] as [number, number], size: [100, 100] as [number, number], extra: {}, text: "hi" };
+    const b: Board = { ...newBoard("t"), nodes: [p1] };
+    const apply = vi.fn(() => ({ board: b, step: null }));
+    const setNodes = vi.fn(), setEdges = vi.fn();
+    function Probe() {
+      useCanvasInteraction({
+        wrapper: { current: wrapper } as RefObject<HTMLDivElement | null>,
+        boardRef: { current: b },
+        selection: { nodes: { current: new Set(["p1"]) }, edges: { current: new Set() }, setNodes, setEdges },
+        dialogOpen: { current: false }, modalOpen: false,
+        apply, isEditableTarget: (t) => t instanceof HTMLInputElement,
+      });
+      return null;
+    }
+    await act(async () => root.render(createElement(Probe)));
+    const overlay = document.createElement("div");
+    overlay.dataset.canvasOverlay = "";
+    const button = document.createElement("button");
+    overlay.appendChild(button);
+    wrapper.appendChild(overlay);
+    button.focus();
+    await act(async () => {
+      for (const init of [{ key: "ArrowRight" }, { key: "ArrowDown", shiftKey: true }, { key: "j", ctrlKey: true }]) {
+        button.dispatchEvent(new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true }));
+      }
+    });
+    expect(document.activeElement).toBe(button);
+    expect(apply).not.toHaveBeenCalled();
+    expect(setNodes).not.toHaveBeenCalled();
+  });
 });

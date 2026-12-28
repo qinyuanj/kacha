@@ -21,7 +21,8 @@ import { useShell } from "./ui/shell";
 import { useUpdate } from "./ui/useUpdate";
 import { useUpdateAutoInstall } from "./ui/useUpdateAutoInstall";
 import { updateStatusView } from "./ui/updateView";
-import { modalOpenOf, persistUiState } from "./ui/appHelpers";
+import { applyFavoriteTogglesToUi, modalOpenOf, persistUiState } from "./ui/appHelpers";
+import { parseUiState } from "./core/uiState";
 import { AppOverlays } from "./ui/appDialogs";
 import { createDataRootActions } from "./ui/dataRootMove";
 import { AppShell } from "./ui/appShell";
@@ -378,26 +379,74 @@ export function App({ version }: AppProps) {
     store.setChangelogOpen(true);
   }, [version, store]);
 
-  const toggleFavorite = useCallback(
-    (favoriteId: string) => store.setFavoriteModels((previous) => toggleFavoriteModel(previous, favoriteId)),
-    [store.setFavoriteModels],
-  );
-
-  // 从已解析的 ui-state 读取未知顶层字段；实际写回时把它们和本次收藏一起保留。
-  const preservedUi = state.metadataReady ? store.initialUi.current?.extra : undefined;
+  const boardsRef = useRef(boards);
+  boardsRef.current = boards;
+  const initialUiRef = store.initialUi;
   const uiReadFailedRef = store.uiReadFailedRef;
+  const uiRef = useRef({ metadataReady: state.metadataReady, lastSeenVersion: state.lastSeenVersion, favoriteModels: state.favoriteModels });
+  uiRef.current = { metadataReady: state.metadataReady, lastSeenVersion: state.lastSeenVersion, favoriteModels: state.favoriteModels };
   const writeUi = useCallback(
-    () => persistUiState(
-      (text) => port.meta.writeUiState(text),
-      boards.snapshot(),
-      state.lastSeenVersion,
-      state.favoriteModels,
-      preservedUi,
-      uiReadFailedRef.current,
-    ),
-    [boards, state.lastSeenVersion, state.favoriteModels, preservedUi, port, uiReadFailedRef],
+    () => {
+      const ui = uiRef.current;
+      // 从已解析的 ui-state 读取未知顶层字段；实际写回时把它们和本次收藏一起保留。
+      const extra = ui.metadataReady ? initialUiRef.current?.extra : undefined;
+      return persistUiState(
+        (text) => port.meta.writeUiState(text),
+        boardsRef.current.snapshot(),
+        ui.lastSeenVersion,
+        ui.favoriteModels,
+        extra,
+        uiReadFailedRef.current,
+      );
+    },
+    [port, initialUiRef, uiReadFailedRef],
   );
   const persistUi = useUiStateWriter(writeUi);
+
+  const pendingFavoriteToggles = useRef<string[]>([]);
+  const repairingUi = useRef(false);
+  const syncUiAfterReadFailure = useCallback(async () => {
+    if (repairingUi.current) return;
+    repairingUi.current = true;
+    try {
+      while (uiReadFailedRef.current && pendingFavoriteToggles.current.length > 0) {
+        let raw: string | null;
+        try {
+          raw = await port.meta.readUiState();
+        } catch (e) {
+          toast(`读取界面偏好失败，收藏暂未保存：${errorText(e)}`);
+          return;
+        }
+        const toggles = [...pendingFavoriteToggles.current];
+        const merged = applyFavoriteTogglesToUi(parseUiState(raw), toggles);
+        pendingFavoriteToggles.current = pendingFavoriteToggles.current.slice(toggles.length);
+        const favorites = merged.favorite_models ?? [];
+        initialUiRef.current = merged;
+        uiReadFailedRef.current = false;
+        uiRef.current = { ...uiRef.current, favoriteModels: favorites, lastSeenVersion: merged.last_seen_version ?? uiRef.current.lastSeenVersion };
+        store.setFavoriteModels(favorites);
+        store.setLastSeenVersion(merged.last_seen_version);
+        try {
+          await persistUi();
+        } catch (e) {
+          toast(`界面偏好保存失败：${errorText(e)}`);
+        }
+      }
+    } finally {
+      repairingUi.current = false;
+    }
+  }, [initialUiRef, persistUi, port, store, toast, uiReadFailedRef]);
+
+  const toggleFavorite = useCallback(
+    (favoriteId: string) => {
+      store.setFavoriteModels((previous) => toggleFavoriteModel(previous, favoriteId));
+      if (uiReadFailedRef.current) {
+        pendingFavoriteToggles.current.push(favoriteId);
+        void syncUiAfterReadFailure();
+      }
+    },
+    [store, uiReadFailedRef, syncUiAfterReadFailure],
+  );
 
   const updateDeps = useMemo<UpdatePreparationPorts>(
     () => ({
@@ -431,8 +480,9 @@ export function App({ version }: AppProps) {
   persistRef.current = persistUi;
   const ready = state.ready;
   useEffect(() => {
-    if (ready) void persistRef.current();
-  }, [ready, uiSignature]);
+    if (!ready) return;
+    void persistRef.current().catch((e) => toast(`界面偏好保存失败：${errorText(e)}`));
+  }, [ready, uiSignature, toast]);
 
   const view = appView({ sessions, activeKey, userRoot });
   const usageLimit = useUsageLimit(usageEnabled(state.metadataReady, userRoot));

@@ -9,6 +9,7 @@ import { PASTE_TEXT } from "./boardText";
 import { copyOutcome } from "./copySelection";
 import { imageCopyFailureText } from "./copySelection";
 import { isMenuShortcut, shortcutCommand, writeClipboard, type ShortcutCommand } from "./canvasKeyboard";
+import { isCanvasOverlayTarget } from "../shell/pageInput";
 
 interface Options {
   wrapper: RefObject<HTMLDivElement | null>;
@@ -37,7 +38,7 @@ function keyInputOf(e: KeyboardEvent) {
 function shortcutContextOf(e: KeyboardEvent, opts: Options) {
   const connected = !!opts.wrapper.current?.isConnected;
   return {
-    editable: opts.port.ui.isEditableTarget(e.target),
+    editable: opts.port.ui.isEditableTarget(e.target) || isCanvasOverlayTarget(e.target),
     connected,
     dialogOpen: opts.dialogOpen.current,
     modalOpen: opts.modalOpen ?? false,

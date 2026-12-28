@@ -6,6 +6,7 @@ import { applySelection, type SelectChange } from "../core/selection";
 import { altDragPending, altDragSettle, altDragStart, type AltDrag } from "./altDrag";
 import { canvasFlowProps, ZOOM_DURATION_MS } from "./canvasPoint";
 import { canvasKeyCommand, pointerKeepsSelection, wheelPansCanvas, type CanvasKeyCommand, type KeyContext } from "./canvasKeyboard";
+import { isCanvasOverlayTarget } from "../shell/pageInput";
 
 type Ids = ReadonlySet<string>;
 
@@ -159,6 +160,7 @@ export function useCanvasInteraction({ wrapper, boardRef, selection, dialogOpen,
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (isCanvasOverlayTarget(e.target)) return;
       if (isKeyBlocked(isEditableTarget, e.target, dialogOpen.current || modalOpen, wrapper.current)) return;
       const ctx: KeyContext = { selected: [...selection.nodes.current], connectionInProgress: store.getState().connection.inProgress };
       const cmd = canvasKeyCommand(e, ctx);

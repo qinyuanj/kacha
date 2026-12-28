@@ -242,34 +242,21 @@ describe("任务节点模型选择浮层（#345）", () => {
     expect(input.getAttribute("aria-expanded")).toBe("true");
     expect(input.getAttribute("aria-controls")).toBe(container.querySelector('[role="listbox"]')?.id);
     expect(trigger().getAttribute("aria-expanded")).toBe("true");
-    expect(optionIds()).toEqual([
-      `lzxsvn/${QWEN}`,
-      `lzxsvn/${GPT}`,
-      `openai/${GPT}`,
-      `lzxsvn/${FLASH}`,
-      `openai/${FLASH}`,
-      `lzxsvn/${HAPPYWAN}`,
-    ]);
-
+    // 候选顺序、极速折叠与精确价格/参考图上限由 core/modelPicker.test.ts 独占；这里只守浮层渲染接线。
     const teamGpt = option(`lzxsvn/${GPT}`)!;
     const byokGpt = option(`openai/${GPT}`)!;
-    expect(teamGpt.textContent).toContain("lzxsvn");
-    expect(byokGpt.textContent).toContain("openai");
-    expect(byokGpt.textContent).toContain("图片 · 旗舰");
-    expect(byokGpt.textContent).toContain("参考图上限 16");
-    expect(byokGpt.textContent).toContain("按美元 token 计费");
-    expect(byokGpt.textContent).toContain("无人民币预估");
-    expect(byokGpt.textContent).not.toContain("¥");
-    const flashRow = option(`lzxsvn/${FLASH}`)!;
-    expect(flashRow.textContent).toContain("图片 · 经济");
-    expect(flashRow.textContent).toContain("参考图上限 10");
-    expect(flashRow.textContent).toContain("¥0.12/张");
-    expect(option(`lzxsvn/${HAPPYWAN}`)?.textContent).toContain("¥0.30–¥1.20/秒");
+    expect(teamGpt).not.toBeNull();
+    expect(byokGpt).not.toBeNull();
+    expect(option(`lzxsvn/${FLASH}`)).not.toBeNull();
+    expect(teamGpt.querySelector(".model-picker-source")?.textContent).toBe("lzxsvn");
+    expect(byokGpt.querySelector(".model-picker-source")?.textContent).toBe("openai");
+    expect(byokGpt.querySelectorAll(".model-picker-option-meta .model-picker-tag")).toHaveLength(4);
+    expect(byokGpt.querySelector(".model-picker-price")?.classList.contains("is-note")).toBe(true);
+    expect(option(`lzxsvn/${FLASH}`)!.querySelector(".model-picker-price")?.classList.contains("is-note")).toBe(false);
 
-    // 当前有效选择只有一个明确标记；极速变体未与标准版并列。
+    // 当前有效选择只有一个明确标记。
     expect([...container.querySelectorAll('[role="option"][aria-selected="true"]')].map((node) => (node as HTMLElement).dataset.modelId)).toEqual([`lzxsvn/${FLASH}`]);
     expect(option(`lzxsvn/${FLASH}`)?.textContent).toContain("当前");
-    expect(option(`lzxsvn/${HAPPYWAN_FAST}`)).toBeNull();
 
     await typeSearch("  OPENAI/GPT-IMAGE-2.6  ");
     expect(optionIds()).toEqual([`openai/${GPT}`]);
@@ -393,16 +380,17 @@ describe("任务节点模型选择浮层（#345）", () => {
     await activateByKeyboard(flashStar, " ");
     expect(starFor(`lzxsvn/${FLASH}`)).toBe(flashStar);
     expect(document.activeElement).toBe(flashStar);
-    expect(optionIds()[0]).toBe(`lzxsvn/${FLASH}`);
     expect(flashStar.getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector(".model-picker-group-label")?.textContent).toBe("收藏");
 
     await activateByKeyboard(starFor(`lzxsvn/${QWEN}`), "Enter");
-    expect(optionIds().slice(0, 2)).toEqual([`lzxsvn/${QWEN}`, `lzxsvn/${FLASH}`]);
+    expect(starFor(`lzxsvn/${QWEN}`).getAttribute("aria-pressed")).toBe("true");
     await act(async () => chip("收藏").click());
-    expect(optionIds()).toEqual([`lzxsvn/${QWEN}`, `lzxsvn/${FLASH}`]);
+    expect(optionIds()).toContain(`lzxsvn/${QWEN}`);
+    expect(optionIds()).toContain(`lzxsvn/${FLASH}`);
 
     await activateByKeyboard(starFor(`lzxsvn/${QWEN}`), "Enter");
-    expect(optionIds()).toEqual([`lzxsvn/${FLASH}`]);
+    expect(optionIds()).not.toContain(`lzxsvn/${QWEN}`);
     expect(document.activeElement).toBe(starFor(`lzxsvn/${FLASH}`));
     await activateByKeyboard(starFor(`lzxsvn/${FLASH}`), " ");
     expect(optionIds()).toEqual([]);
@@ -414,7 +402,6 @@ describe("任务节点模型选择浮层（#345）", () => {
   it("实际选中极速变体的任务节点打开选择器时展示标准版为当前项，点击当前项不降级改选", async () => {
     const { switchModel } = await mountTask({ model: `lzxsvn/${HAPPYWAN_FAST}` });
     await openWithClick();
-    expect(option(`lzxsvn/${HAPPYWAN_FAST}`)).toBeNull();
     const base = option(`lzxsvn/${HAPPYWAN}`)!;
     expect(base.getAttribute("aria-selected")).toBe("true");
     expect(base.textContent).toContain("当前");
@@ -490,7 +477,6 @@ describe("任务节点模型选择浮层（#345）", () => {
     expect(trigger().classList.contains("is-unavailable")).toBe(true);
     expect(trigger().textContent).toContain("GPT Image 2.6 Sunburst · openai（未配置密钥）");
     await openWithClick();
-    expect(optionIds().every((id) => id?.startsWith("lzxsvn/"))).toBe(true);
     expect(container.querySelector(`[role="option"][data-model-id="openai/${GPT}"]`)).toBeNull();
     expect([...container.querySelectorAll(".model-picker-chip")].map((node) => node.textContent?.trim())).not.toContain("openai");
     await act(async () => chip("收藏").click());
@@ -505,7 +491,7 @@ describe("任务节点模型选择浮层（#345）", () => {
     const restored = await mountTask({ model: `openai/${GPT}`, favorites: oldFavorite });
     expect(trigger().classList.contains("is-unavailable")).toBe(false);
     await openWithClick();
-    expect(optionIds()[0]).toBe(`openai/${GPT}`);
+    expect(option(`openai/${GPT}`)).not.toBeNull();
     const star = container.querySelector<HTMLButtonElement>(`button[aria-label="取消收藏 GPT Image 2.6 Sunburst（openai）"]`)!;
     expect(star.getAttribute("aria-pressed")).toBe("true");
     expect(restored.switchModel).not.toHaveBeenCalled();
@@ -514,14 +500,7 @@ describe("任务节点模型选择浮层（#345）", () => {
   it("行内收藏切换走完整来源标识；收藏置顶、无重复、当前项高亮", async () => {
     const { toggleFavorite, switchModel, apply, render } = await mountTask({ favorites: [`openai/${GPT}`] });
     await openWithClick();
-    expect(optionIds()).toEqual([
-      `openai/${GPT}`,
-      `lzxsvn/${QWEN}`,
-      `lzxsvn/${GPT}`,
-      `lzxsvn/${FLASH}`,
-      `openai/${FLASH}`,
-      `lzxsvn/${HAPPYWAN}`,
-    ]);
+    expect(container.querySelector(".model-picker-group-label")?.textContent).toBe("收藏");
     const byokStar = container.querySelector<HTMLButtonElement>(`button[aria-label="取消收藏 GPT Image 2.6 Sunburst（openai）"]`)!;
     expect(byokStar.getAttribute("aria-pressed")).toBe("true");
     expect(byokStar.closest(".model-picker-row")?.querySelector('[role="option"]')?.getAttribute("aria-selected")).toBe("false");
@@ -536,17 +515,102 @@ describe("任务节点模型选择浮层（#345）", () => {
 
     // 父级状态更新后只重绘收藏 prop；持久化与重启往返由 App.test.ts 独占覆盖。
     await render({ favoriteModels: [`openai/${GPT}`, `lzxsvn/${FLASH}`] });
-    expect(optionIds()).toEqual([
-      `openai/${GPT}`,
-      `lzxsvn/${FLASH}`,
-      `lzxsvn/${QWEN}`,
-      `lzxsvn/${GPT}`,
-      `openai/${FLASH}`,
-      `lzxsvn/${HAPPYWAN}`,
-    ]);
+    expect(container.querySelectorAll(".model-picker-group-label")[0]?.textContent).toBe("收藏");
+    expect(container.querySelectorAll(".model-picker-row .model-picker-favorite[aria-pressed='true']")).toHaveLength(2);
     expect([...container.querySelectorAll('[role="option"][aria-selected="true"]')].map((node) => (node as HTMLElement).dataset.modelId)).toEqual([`lzxsvn/${FLASH}`]);
     expect(option(`lzxsvn/${FLASH}`)?.textContent).toContain("当前");
     expect(option(`lzxsvn/${FLASH}`)?.parentElement?.classList.contains("is-selected")).toBe(true);
     expect(container.querySelector<HTMLButtonElement>(`button[aria-label="取消收藏 Seedream 5.0 Flash（lzxsvn）"]`)?.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("停用来源保留密钥与有效缓存也不进候选/收藏，旧任务保留标识并标红，恢复启用后收藏重现", async () => {
+    const disabled: ModelSource = { ...OPENAI, enabled: false };
+    const cachedState = (source: ModelSource): SourceState => ({
+      source, keyConfigured: true, discovery: { source: "cached", ids: [FLASH, GPT], fetchedAt: "2026-12-27T00:00:00Z" },
+    });
+    const favorite = [`openai/${GPT}`];
+    const first = await mountTask({ model: `openai/${GPT}`, states: [sourceState(TEAM, ALL_IDS), cachedState(disabled)], favorites: favorite });
+    expect(container.querySelector(".node-task")?.classList.contains("node-error")).toBe(true);
+    expect(trigger().classList.contains("is-unavailable")).toBe(true);
+    expect(trigger().textContent).toContain("GPT Image 2.6 Sunburst · openai（来源已停用）");
+    await openWithClick();
+    expect(option(`openai/${GPT}`)).toBeNull();
+    expect([...container.querySelectorAll(".model-picker-chip")].map((node) => node.textContent?.trim())).not.toContain("openai");
+    await act(async () => chip("收藏").click());
+    expect(optionIds()).toEqual([]);
+    expect(status()?.textContent).toContain("没有可用的已收藏模型");
+    expect(first.switchModel).not.toHaveBeenCalled();
+
+    await first.refreshStates([sourceState(TEAM, ALL_IDS), cachedState({ ...OPENAI, enabled: true })]);
+    expect(container.querySelector(".node-task")?.classList.contains("node-error")).toBe(false);
+    expect(trigger().classList.contains("is-unavailable")).toBe(false);
+    expect(trigger().textContent).toContain("GPT Image 2.6 Sunburst · openai");
+    expect(option(`openai/${GPT}`)).not.toBeNull();
+    const star = container.querySelector<HTMLButtonElement>(`button[aria-label="取消收藏 GPT Image 2.6 Sunburst（openai）"]`)!;
+    expect(star.getAttribute("aria-pressed")).toBe("true");
+    expect(first.switchModel).not.toHaveBeenCalled();
+  });
+
+  it("Tab 离开浮层即收起并保留新焦点；Escape 仅在选择器拥有焦点时消费", async () => {
+    await mountTask();
+    await openWithClick();
+    const outside = document.createElement("button");
+    outside.textContent = "外部控件";
+    container.appendChild(outside);
+    await act(async () => {
+      search()!.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: outside }));
+      outside.focus();
+    });
+    expect(search()).toBeNull();
+    expect(document.activeElement).toBe(outside);
+    expect(trigger().getAttribute("aria-expanded")).toBe("false");
+
+    await openWithClick();
+    const activeSpy = vi.spyOn(document, "activeElement", "get").mockReturnValue(outside);
+    let escape: KeyboardEvent;
+    try {
+      escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      await act(async () => { document.dispatchEvent(escape); });
+    } finally {
+      activeSpy.mockRestore();
+    }
+    expect(escape!.defaultPrevented).toBe(false);
+    expect(search()).not.toBeNull();
+    expect(document.activeElement).toBe(search());
+    await press(search()!, "Escape");
+    expect(search()).toBeNull();
+    expect(document.activeElement).toBe(trigger());
+  });
+
+  it("搜索框 Home/End 与 Shift+Home/End 保留原生选区语义；浮层内按钮聚焦时方向键不穿透也不改活动项", async () => {
+    const { switchModel } = await mountTask();
+    const input = await openWithClick();
+    const activeBefore = input.getAttribute("aria-activedescendant");
+    for (const init of [{ key: "Home" }, { key: "End" }, { key: "Home", shiftKey: true }, { key: "End", shiftKey: true }]) {
+      let event!: KeyboardEvent;
+      await act(async () => {
+        event = new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
+        input.dispatchEvent(event);
+      });
+      expect(event.defaultPrevented).toBe(false);
+      expect(input.getAttribute("aria-activedescendant")).toBe(activeBefore);
+    }
+
+    const chipButton = chip("视频");
+    chipButton.focus();
+    let arrow: KeyboardEvent;
+    await act(async () => {
+      arrow = new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true });
+      chipButton.dispatchEvent(arrow);
+    });
+    expect(arrow!.defaultPrevented).toBe(true);
+    expect(input.getAttribute("aria-activedescendant")).toBe(activeBefore);
+    const star = starFor(`lzxsvn/${FLASH}`);
+    star.focus();
+    await act(async () => {
+      star.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+    });
+    expect(input.getAttribute("aria-activedescendant")).toBe(activeBefore);
+    expect(switchModel).not.toHaveBeenCalled();
   });
 });

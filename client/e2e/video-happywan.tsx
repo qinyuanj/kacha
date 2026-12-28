@@ -42,6 +42,11 @@ initial.edges = [
   { from: ["p1", "out"], to: ["t1", "positive"], source_layer: null, region: null, system: false, extra: {} },
   { from: ["r1", "out"], to: ["t1", "image:0"], source_layer: null, region: null, system: false, extra: {} },
 ];
+if (new URLSearchParams(window.location.search).get("corner") === "1") {
+  // 真实浏览器边缘定位验收：把任务节点放到当前窗口右下边缘附近。
+  const taskNode = initial.nodes.find((node) => node.id === "t1") as { pos: [number, number] } | undefined;
+  if (taskNode) taskNode.pos = [Math.max(40, window.innerWidth - 340), Math.max(40, window.innerHeight - 300)];
+}
 
 interface E2eState {
   submits: unknown[];

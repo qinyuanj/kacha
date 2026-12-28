@@ -27,7 +27,7 @@ vi.mock("@xyflow/react", async () => {
   };
 });
 
-const OPENAI: ModelSource = { prefix: "openai", base_url: "https://relay.example/v1", protocol: "openai-compatible" };
+const OPENAI: ModelSource = { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-compatible" };
 const TEAM: ModelSource = { prefix: "lzxsvn", base_url: DEFAULT_SETTINGS.model_sources[0].base_url, protocol: "openai-compatible" };
 const UPSTREAM = "gpt-image-2.6-sunburst";
 

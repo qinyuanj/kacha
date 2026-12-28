@@ -83,7 +83,8 @@
 .model-picker-trigger.is-unavailable:disabled { color: var(--danger-inline-text); }
 .model-picker-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-picker-caret { flex: none; color: var(--text-2); font-size: 11px; }
-.model-picker-popover { position: absolute; z-index: var(--z-node-popover); top: calc(100% + 5px); left: -32px; display: flex; flex-direction: column; gap: 7px; width: 410px; max-width: calc(100vw - 24px); padding: 9px; background: var(--surface-raised); border: 1px solid var(--border-2); border-radius: var(--radius-lg); box-shadow: var(--shadow-popover); text-align: left; }
+/* top/left/width/max-height 由 ModelPicker 按画布可视边界动态计算（含翻转与平移）；这里只保留外观与默认列表限高。 */
+.model-picker-popover { position: absolute; z-index: var(--z-node-popover); display: flex; flex-direction: column; gap: 7px; width: 410px; max-width: calc(100vw - 24px); padding: 9px; background: var(--surface-raised); border: 1px solid var(--border-2); border-radius: var(--radius-lg); box-shadow: var(--shadow-popover); text-align: left; }
 .model-picker-search input { width: 100%; padding: 6px 9px; }
 .model-picker-filters { display: flex; flex-direction: column; gap: 5px; }
 .model-picker-filter-group { display: flex; align-items: flex-start; gap: 6px; }
