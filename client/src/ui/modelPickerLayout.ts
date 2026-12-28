@@ -86,16 +86,24 @@ export function placeModelPicker(input: PickerLayoutInput): PickerLayout {
   };
 }
 
+function hasArea(rect: PickerRect | undefined): rect is PickerRect {
+  return Boolean(rect && rect.width > 0 && rect.height > 0);
+}
+
+function boundaryRectOf(doc: Document, boundary: Element | null): PickerRect | null {
+  const boundRect = boundary?.getBoundingClientRect();
+  if (hasArea(boundRect)) return boundRect;
+  const width = doc.defaultView?.innerWidth ?? 0;
+  const height = doc.defaultView?.innerHeight ?? 0;
+  const fallback: PickerRect = { left: 0, top: 0, right: width, bottom: height, width, height };
+  return hasArea(fallback) ? fallback : null;
+}
+
 export function pickerLayoutInputOf(doc: Document, root: HTMLElement, popover: HTMLElement, list: HTMLElement, boundary: Element | null): PickerLayoutInput | null {
   const rootRect = root.getBoundingClientRect();
-  if (rootRect.width <= 0 || rootRect.height <= 0) return null;
-  const boundRect = boundary?.getBoundingClientRect();
-  const fallbackWidth = doc.defaultView?.innerWidth ?? 0;
-  const fallbackHeight = doc.defaultView?.innerHeight ?? 0;
-  const canvasRect = boundRect && boundRect.width > 0 && boundRect.height > 0
-    ? boundRect
-    : { left: 0, top: 0, right: fallbackWidth, bottom: fallbackHeight, width: fallbackWidth, height: fallbackHeight };
-  if (canvasRect.width <= 0 || canvasRect.height <= 0) return null;
+  if (!hasArea(rootRect)) return null;
+  const canvasRect = boundaryRectOf(doc, boundary);
+  if (!canvasRect) return null;
   const scale = root.offsetWidth > 0 ? rootRect.width / root.offsetWidth : 1;
   return {
     rootRect,

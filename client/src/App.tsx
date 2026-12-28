@@ -22,12 +22,12 @@ import { useUpdate } from "./ui/useUpdate";
 import { useUpdateAutoInstall } from "./ui/useUpdateAutoInstall";
 import { updateStatusView } from "./ui/updateView";
 import { applyFavoriteTogglesToUi, modalOpenOf, persistUiState } from "./ui/appHelpers";
-import { parseUiState } from "./core/uiState";
+import { parseUiState, type UiState } from "./core/uiState";
 import { AppOverlays } from "./ui/appDialogs";
 import { createDataRootActions } from "./ui/dataRootMove";
 import { AppShell } from "./ui/appShell";
 import { renameBlockedNotice } from "./ui/tabView";
-import { useAppState, useRestoreTabs, useStartupReads, useToastTimer, useUiStateWriter, useVersionNotice } from "./ui/useAppState";
+import { useAppState, useRestoreTabs, useStartupReads, useToastTimer, useUiStateWriter, useVersionNotice, type AppStore } from "./ui/useAppState";
 import {
   appView,
   archivedAction,
@@ -151,6 +151,132 @@ function useF2Rename(
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isEditableTarget, toast]);
   return renameRequest;
+}
+
+interface UiPersistenceSnapshot {
+  metadataReady: boolean;
+  lastSeenVersion: string | undefined;
+  favoriteModels: readonly string[];
+}
+
+async function readUiForRepair(
+  readUiState: () => Promise<string | null>,
+  toast: (message: string) => void,
+): Promise<{ ok: true; raw: string | null } | { ok: false }> {
+  try {
+    return { ok: true, raw: await readUiState() };
+  } catch (e) {
+    toast(`读取界面偏好失败，收藏暂未保存：${errorText(e)}`);
+    return { ok: false };
+  }
+}
+
+async function persistRepairedUi(persistUi: () => Promise<void>, toast: (message: string) => void): Promise<void> {
+  try {
+    await persistUi();
+  } catch (e) {
+    toast(`界面偏好保存失败：${errorText(e)}`);
+  }
+}
+
+interface UiRepairDeps {
+  readUiState: () => Promise<string | null>;
+  persistUi: () => Promise<void>;
+  toast: (message: string) => void;
+  initialUiRef: { current: UiState | null };
+  uiReadFailedRef: { current: boolean };
+  uiRef: { current: UiPersistenceSnapshot };
+  pendingFavoriteToggles: { current: string[] };
+  store: Pick<AppStore, "setFavoriteModels" | "setLastSeenVersion">;
+}
+
+async function repairUiFavorites(deps: UiRepairDeps): Promise<void> {
+  while (deps.uiReadFailedRef.current && deps.pendingFavoriteToggles.current.length > 0) {
+    const loaded = await readUiForRepair(deps.readUiState, deps.toast);
+    if (!loaded.ok) return;
+    const toggles = [...deps.pendingFavoriteToggles.current];
+    const merged = applyFavoriteTogglesToUi(parseUiState(loaded.raw), toggles);
+    deps.pendingFavoriteToggles.current = deps.pendingFavoriteToggles.current.slice(toggles.length);
+    const favorites = merged.favorite_models ?? [];
+    deps.initialUiRef.current = merged;
+    deps.uiReadFailedRef.current = false;
+    deps.uiRef.current = {
+      ...deps.uiRef.current,
+      favoriteModels: favorites,
+      lastSeenVersion: merged.last_seen_version ?? deps.uiRef.current.lastSeenVersion,
+    };
+    deps.store.setFavoriteModels(favorites);
+    deps.store.setLastSeenVersion(merged.last_seen_version);
+    await persistRepairedUi(deps.persistUi, deps.toast);
+  }
+}
+
+interface UiPersistenceDeps {
+  meta: { readUiState(): Promise<string | null>; writeUiState(text: string): Promise<void> };
+  boards: { snapshot(): { sessions: { key: string; path: string }[]; activeKey: string | null } };
+  store: AppStore;
+  toast: (message: string) => void;
+}
+
+function useUiPersistence({ meta, boards, store, toast }: UiPersistenceDeps) {
+  const { state, initialUi: initialUiRef, uiReadFailedRef } = store;
+  const boardsRef = useRef(boards);
+  boardsRef.current = boards;
+  const uiRef = useRef<UiPersistenceSnapshot>({
+    metadataReady: state.metadataReady,
+    lastSeenVersion: state.lastSeenVersion,
+    favoriteModels: state.favoriteModels,
+  });
+  uiRef.current = {
+    metadataReady: state.metadataReady,
+    lastSeenVersion: state.lastSeenVersion,
+    favoriteModels: state.favoriteModels,
+  };
+  const writeUi = useCallback(() => {
+    const ui = uiRef.current;
+    // 从已解析的 ui-state 读取未知顶层字段；实际写回时把它们和本次收藏一起保留。
+    const extra = ui.metadataReady ? initialUiRef.current?.extra : undefined;
+    return persistUiState(
+      (text) => meta.writeUiState(text),
+      boardsRef.current.snapshot(),
+      ui.lastSeenVersion,
+      ui.favoriteModels,
+      extra,
+      uiReadFailedRef.current,
+    );
+  }, [meta, initialUiRef, uiReadFailedRef]);
+  const persistUi = useUiStateWriter(writeUi);
+  const pendingFavoriteToggles = useRef<string[]>([]);
+  const repairingUi = useRef(false);
+  const syncUiAfterReadFailure = useCallback(async () => {
+    if (repairingUi.current) return;
+    repairingUi.current = true;
+    try {
+      await repairUiFavorites({
+        readUiState: () => meta.readUiState(),
+        persistUi,
+        toast,
+        initialUiRef,
+        uiReadFailedRef,
+        uiRef,
+        pendingFavoriteToggles,
+        store,
+      });
+    } finally {
+      repairingUi.current = false;
+    }
+  }, [initialUiRef, meta, persistUi, store, toast, uiReadFailedRef]);
+  const toggleFavorite = useCallback(
+    (favoriteId: string) => {
+      store.setFavoriteModels((previous) => toggleFavoriteModel(previous, favoriteId));
+      if (uiReadFailedRef.current) {
+        pendingFavoriteToggles.current.push(favoriteId);
+        void syncUiAfterReadFailure();
+      }
+    },
+    [store, uiReadFailedRef, syncUiAfterReadFailure],
+  );
+  return { persistUi, toggleFavorite };
 }
 
 export interface AppProps {
@@ -379,74 +505,7 @@ export function App({ version }: AppProps) {
     store.setChangelogOpen(true);
   }, [version, store]);
 
-  const boardsRef = useRef(boards);
-  boardsRef.current = boards;
-  const initialUiRef = store.initialUi;
-  const uiReadFailedRef = store.uiReadFailedRef;
-  const uiRef = useRef({ metadataReady: state.metadataReady, lastSeenVersion: state.lastSeenVersion, favoriteModels: state.favoriteModels });
-  uiRef.current = { metadataReady: state.metadataReady, lastSeenVersion: state.lastSeenVersion, favoriteModels: state.favoriteModels };
-  const writeUi = useCallback(
-    () => {
-      const ui = uiRef.current;
-      // 从已解析的 ui-state 读取未知顶层字段；实际写回时把它们和本次收藏一起保留。
-      const extra = ui.metadataReady ? initialUiRef.current?.extra : undefined;
-      return persistUiState(
-        (text) => port.meta.writeUiState(text),
-        boardsRef.current.snapshot(),
-        ui.lastSeenVersion,
-        ui.favoriteModels,
-        extra,
-        uiReadFailedRef.current,
-      );
-    },
-    [port, initialUiRef, uiReadFailedRef],
-  );
-  const persistUi = useUiStateWriter(writeUi);
-
-  const pendingFavoriteToggles = useRef<string[]>([]);
-  const repairingUi = useRef(false);
-  const syncUiAfterReadFailure = useCallback(async () => {
-    if (repairingUi.current) return;
-    repairingUi.current = true;
-    try {
-      while (uiReadFailedRef.current && pendingFavoriteToggles.current.length > 0) {
-        let raw: string | null;
-        try {
-          raw = await port.meta.readUiState();
-        } catch (e) {
-          toast(`读取界面偏好失败，收藏暂未保存：${errorText(e)}`);
-          return;
-        }
-        const toggles = [...pendingFavoriteToggles.current];
-        const merged = applyFavoriteTogglesToUi(parseUiState(raw), toggles);
-        pendingFavoriteToggles.current = pendingFavoriteToggles.current.slice(toggles.length);
-        const favorites = merged.favorite_models ?? [];
-        initialUiRef.current = merged;
-        uiReadFailedRef.current = false;
-        uiRef.current = { ...uiRef.current, favoriteModels: favorites, lastSeenVersion: merged.last_seen_version ?? uiRef.current.lastSeenVersion };
-        store.setFavoriteModels(favorites);
-        store.setLastSeenVersion(merged.last_seen_version);
-        try {
-          await persistUi();
-        } catch (e) {
-          toast(`界面偏好保存失败：${errorText(e)}`);
-        }
-      }
-    } finally {
-      repairingUi.current = false;
-    }
-  }, [initialUiRef, persistUi, port, store, toast, uiReadFailedRef]);
-
-  const toggleFavorite = useCallback(
-    (favoriteId: string) => {
-      store.setFavoriteModels((previous) => toggleFavoriteModel(previous, favoriteId));
-      if (uiReadFailedRef.current) {
-        pendingFavoriteToggles.current.push(favoriteId);
-        void syncUiAfterReadFailure();
-      }
-    },
-    [store, uiReadFailedRef, syncUiAfterReadFailure],
-  );
+  const { persistUi, toggleFavorite } = useUiPersistence({ meta: port.meta, boards, store, toast });
 
   const updateDeps = useMemo<UpdatePreparationPorts>(
     () => ({

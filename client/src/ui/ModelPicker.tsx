@@ -264,6 +264,15 @@ interface FocusOutDismiss {
   cancel: () => void;
 }
 
+function isFocusInRoot(root: HTMLDivElement): boolean {
+  const active = root.ownerDocument.activeElement;
+  return Boolean(active && root.contains(active));
+}
+
+function dismissIfFocusLeft(root: HTMLDivElement, setOpen: Dispatch<SetStateAction<boolean>>): void {
+  if (root.isConnected && !isFocusInRoot(root)) setOpen(false);
+}
+
 function focusOutHandler(
   rootRef: RefObject<HTMLDivElement | null>,
   setOpen: Dispatch<SetStateAction<boolean>>,
@@ -278,19 +287,15 @@ function focusOutHandler(
     if (!root) return;
     cancel();
     const next = event.relatedTarget as Node | null;
-    if (next && root.contains(next)) return;
     if (next) {
       // Tab / Shift+Tab 或点击离开浮层即收起；不抢回新焦点的归属。
-      setOpen(false);
+      if (!root.contains(next)) setOpen(false);
       return;
     }
     // 收藏重排会短暂把焦点从被移动的按钮上移走，随后由焦点恢复 effect 还回浮层内。
     pending = setTimeout(() => {
       pending = null;
-      if (!root.isConnected) return;
-      const active = root.ownerDocument.activeElement;
-      if (active && root.contains(active)) return;
-      setOpen(false);
+      dismissIfFocusLeft(root, setOpen);
     }, 0);
   };
   return { handler, cancel };
@@ -353,6 +358,16 @@ function useDismissPicker(
   }, [open, rootRef, triggerRef, setOpen, composingRef]);
 }
 
+function observeCanvasResize(canvas: Element | null, onResize: () => void): () => void {
+  window.addEventListener("resize", onResize);
+  const observer = typeof ResizeObserver !== "undefined" && canvas ? new ResizeObserver(onResize) : null;
+  if (observer && canvas) observer.observe(canvas);
+  return () => {
+    window.removeEventListener("resize", onResize);
+    observer?.disconnect();
+  };
+}
+
 function usePopoverLayout(
   open: boolean,
   rootRef: RefObject<HTMLDivElement | null>,
@@ -370,19 +385,13 @@ function usePopoverLayout(
     const popover = popoverRef.current;
     const list = listRef.current;
     if (!root || !popover || !list) return;
+    const canvas = root.closest(".canvas");
     const update = () => {
-      const input = pickerLayoutInputOf(root.ownerDocument, root, popover, list, root.closest(".canvas"));
+      const input = pickerLayoutInputOf(root.ownerDocument, root, popover, list, canvas);
       setLayout(input ? placeModelPicker(input) : null);
     };
     update();
-    const canvas = root.closest(".canvas");
-    window.addEventListener("resize", update);
-    const observer = typeof ResizeObserver === "undefined" || !canvas ? null : new ResizeObserver(update);
-    if (observer && canvas) observer.observe(canvas);
-    return () => {
-      window.removeEventListener("resize", update);
-      observer?.disconnect();
-    };
+    return observeCanvasResize(canvas, update);
   }, [open, layoutKey, rootRef, popoverRef, listRef]);
   return layout;
 }
