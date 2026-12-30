@@ -35,7 +35,7 @@ import {
   type SourceState,
 } from "../../core/settings";
 import type { ThemeChoice } from "../../core/theme";
-import type { DiscoveryProbeInput, DiscoveryProbeResult, FavoritesCommitResult, ModelSourceCredentialFact, ModelSourcesPort } from "./index";
+import type { DiscoveryProbeInput, DiscoveryProbeResult, FavoritesCommitResult, FavoritesSnapshot, ModelSourceCredentialFact, ModelSourcesPort } from "./index";
 
 export type ConnectionResult =
   | { ok: true; count: number; discoveredIds?: string[] }
@@ -240,6 +240,7 @@ export class ModelSourcesController {
   private favoritesLoaded = false;
   private favoritesReadFailed = false;
   private favoriteChain: Promise<unknown> = Promise.resolve();
+  private favoritesReload: Promise<void> | null = null;
   private loadPromise: Promise<void> | null = null;
   private loadedOnce = false;
   private credentialReload: Promise<void> | null = null;
@@ -338,6 +339,42 @@ export class ModelSourcesController {
       this.favoritesLoaded = false;
       this.favoritesReadFailed = true;
     }
+  }
+
+  /**
+   * 共享界面状态协调器被其它面（如工作台恢复）成功装载后，重新读取磁盘收藏并校准已确认快照。
+   * 只同步已确认收藏，不清空未落盘的排队切换；成功且仍有待落盘切换时继续按完整列表落盘。
+   * 初读正常时为空操作，避免重复读取覆盖正在进行的写入。
+   */
+  reloadFavorites = (): Promise<void> => {
+    if (!this.favoritesReadFailed) return Promise.resolve();
+    if (this.favoritesReload) return this.favoritesReload;
+    const run = this.reloadFavoritesOnce().finally(() => {
+      if (this.favoritesReload === run) this.favoritesReload = null;
+    });
+    this.favoritesReload = run;
+    return run;
+  };
+
+  private async reloadFavoritesOnce(): Promise<void> {
+    let snapshot: FavoritesSnapshot;
+    try {
+      snapshot = await this.port.favoritesStore.readFavorites();
+    } catch {
+      this.favoritesReadFailed = true;
+      this.publishFavorites();
+      return;
+    }
+    if (snapshot.readFailed) {
+      this.favoritesReadFailed = true;
+      this.publishFavorites();
+      return;
+    }
+    this.favoritesConfirmed = normalizeFavoriteModels(snapshot.favorites);
+    this.favoritesLoaded = true;
+    this.favoritesReadFailed = false;
+    this.publishFavorites();
+    if (this.pendingFavoriteToggles.length > 0) await this.enqueueFavoriteFlush();
   }
 
   toggleFavorite = (modelId: string): Promise<FavoritesToggleResult> => {

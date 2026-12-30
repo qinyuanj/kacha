@@ -229,6 +229,7 @@ export async function createBoardSession(
   userRoot: string | null,
   flush: (key: string) => Promise<void>,
   setActiveKey: (key: string) => void,
+  onCreated?: (key: string) => void,
 ): Promise<string | null> {
   if (!userRoot) return null;
   // 读不到列表时不拦：本机存储仍会检查。
@@ -250,6 +251,7 @@ export async function createBoardSession(
   }
   const key = newId();
   store.setSessions([...store.sessionsRef.current, { key, path, status: "ok", board, history: emptyHistory(), notice: null, saveError: null, version, conflicted: false, missing: false }]);
+  onCreated?.(key);
   setActiveKey(key);
   if (version === null) await flush(key);
   return null;

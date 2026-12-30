@@ -583,6 +583,36 @@ describe("ModelSourcesController 模型收藏纵切契约", () => {
     });
   });
 
+  it("共享协调器恢复后重读收藏：已确认快照跟随磁盘，排队切换保留并折叠落盘", async () => {
+    const seed = JSON.stringify({
+      open_boards: ["/old/a.ugcboard.json"],
+      active_board: "/old/a.ugcboard.json",
+      favorite_models: [FAV_QWEN],
+      future_toggle: true,
+    });
+    const fake = createFakeModelSourcesPort({ settingsText, uiStateText: seed, now: NOW });
+    fake.failNextUiRead();
+    const controller = new ModelSourcesController(fake.port);
+    await controller.start();
+    expect(controller.getSnapshot().favorites).toEqual([]);
+    expect(controller.getSnapshot().favoritesReadFailed).toBe(true);
+
+    fake.failNextUiRead();
+    await expect(controller.toggleFavorite(FAV_GPT_BYOK)).resolves.toMatchObject({ ok: false, reason: "read" });
+    expect(controller.getSnapshot().favorites).toEqual([FAV_GPT_BYOK]);
+    expect(fake.uiStateText()).toBe(seed);
+
+    await controller.reloadFavorites();
+    expect(controller.getSnapshot().favoritesReadFailed).toBe(false);
+    expect(controller.getSnapshot().favorites).toEqual([FAV_QWEN, FAV_GPT_BYOK]);
+    expect(JSON.parse(fake.uiStateText() ?? "{}")).toMatchObject({
+      open_boards: ["/old/a.ugcboard.json"],
+      active_board: "/old/a.ugcboard.json",
+      favorite_models: [FAV_QWEN, FAV_GPT_BYOK],
+      future_toggle: true,
+    });
+  });
+
   it("普通写盘失败保留乐观收藏，恢复写入完整列表且不重复翻转", async () => {
     const seed = JSON.stringify({
       open_boards: ["/w/a.ugcboard.json"],

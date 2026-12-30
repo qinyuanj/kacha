@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { newBoard, type Board } from "./core/board";
+import type { Board } from "./core/board";
 import { BUILTIN_TABLE, type CapabilityTable } from "./core/capabilities";
 import type { BoardChange } from "./core/edit";
 import type { Runner, RunTarget } from "./core/runner";
@@ -13,7 +13,6 @@ import { useAppTheme } from "./ui/useTheme";
 import { useBoardPack } from "./ui/useBoardPack";
 import { useResumeVideoTasks, useRunCallbacks } from "./ui/appRunHooks";
 import { useBoardSessions, type Session } from "./ui/useBoardSessions";
-import { samePath } from "./ui/boardSessions";
 import { errorText } from "./core/errors";
 import { useShell } from "./ui/shell";
 import { useUpdate } from "./ui/useUpdate";
@@ -28,7 +27,7 @@ import type { UiStateCoordinator } from "./shell/uiStateCoordinator";
 import type { FavoritesToggleResult } from "./slices/modelSources/controller";
 import { AppShell } from "./ui/appShell";
 import { renameBlockedNotice } from "./ui/tabView";
-import { useAppState, useRestoreTabs, useStartupReads, useToastTimer, useVersionNotice, type AppStore } from "./ui/useAppState";
+import { isPristineNewBoard, useAppState, useRestoreTabs, useStartupReads, useToastTimer, useVersionNotice, type AppStore } from "./ui/useAppState";
 import {
   appView,
   archivedAction,
@@ -178,10 +177,6 @@ async function persistRepairedUi(persistUi: () => Promise<void>, toast: (message
   }
 }
 
-function isPristineNewBoard(session: Session): boolean {
-  return session.status === "ok" && JSON.stringify(session.board) === JSON.stringify(newBoard());
-}
-
 type UiPersistenceBoards = {
   snapshot(): { sessions: Session[]; activeKey: string | null };
   openPath(path: string, activate?: boolean): Promise<boolean>;
@@ -195,21 +190,21 @@ interface WorkbenchRecoveryDeps {
   boards: UiPersistenceBoards;
   store: Pick<AppStore, "setLastSeenVersion">;
   toast: (message: string) => void;
-  fallbackPathRef: { current: string | null };
+  fallbackKeyRef: { current: string | null };
   initialUiRef: { current: UiState | null };
   uiRef: { current: UiPersistenceSnapshot };
 }
 
 function dropFallbackAfterRestore(
   boards: UiPersistenceBoards,
-  fallbackPathRef: { current: string | null },
+  fallbackKeyRef: { current: string | null },
   openedAny: boolean,
 ): void {
-  const fallbackPath = fallbackPathRef.current;
-  if (!fallbackPath) return;
-  const fallback = boards.snapshot().sessions.find((s) => samePath(s.path, fallbackPath));
+  const fallbackKey = fallbackKeyRef.current;
+  if (!fallbackKey) return;
+  const fallback = boards.snapshot().sessions.find((s) => s.key === fallbackKey);
   if (fallback && openedAny && isPristineNewBoard(fallback)) boards.dropSession(fallback.key);
-  fallbackPathRef.current = null;
+  fallbackKeyRef.current = null;
 }
 
 function focusRecoveredBoard(boards: UiPersistenceBoards, activeBoard: string | null): void {
@@ -229,7 +224,7 @@ async function restoreRecoveredWorkbench(deps: WorkbenchRecoveryDeps): Promise<b
       deps.toast(errorText(e));
     }
   }
-  dropFallbackAfterRestore(deps.boards, deps.fallbackPathRef, openedAny);
+  dropFallbackAfterRestore(deps.boards, deps.fallbackKeyRef, openedAny);
   focusRecoveredBoard(deps.boards, latest.state.active_board);
   deps.initialUiRef.current = latest.state;
   deps.uiRef.current = { ...deps.uiRef.current, lastSeenVersion: latest.state.last_seen_version };
@@ -242,11 +237,11 @@ interface UiPersistenceDeps {
   boards: UiPersistenceBoards;
   store: AppStore;
   toast: (message: string) => void;
-  fallbackPathRef: { current: string | null };
+  fallbackKeyRef: { current: string | null };
   favoritesReady: boolean;
 }
 
-function useUiPersistence({ coordinator, boards, store, toast, fallbackPathRef, favoritesReady }: UiPersistenceDeps) {
+function useUiPersistence({ coordinator, boards, store, toast, fallbackKeyRef, favoritesReady }: UiPersistenceDeps) {
   const { state, initialUi: initialUiRef, uiReadFailedRef } = store;
   const boardsRef = useRef(boards);
   boardsRef.current = boards;
@@ -282,7 +277,7 @@ function useUiPersistence({ coordinator, boards, store, toast, fallbackPathRef, 
         boards: boardsRef.current,
         store,
         toast,
-        fallbackPathRef,
+        fallbackKeyRef,
         initialUiRef,
         uiRef,
       });
@@ -293,7 +288,7 @@ function useUiPersistence({ coordinator, boards, store, toast, fallbackPathRef, 
       uiReadFailedRef.current = false;
       await persistRepairedUi(persistUi, toast);
     })();
-  }, [favoritesReady, state.metadataReady, coordinator, fallbackPathRef, initialUiRef, persistUi, store, toast, uiReadFailedRef]);
+  }, [favoritesReady, state.metadataReady, coordinator, fallbackKeyRef, initialUiRef, persistUi, store, toast, uiReadFailedRef]);
 
   return { persistUi };
 }
@@ -310,6 +305,8 @@ export function App({ version }: AppProps) {
   const store = useAppState();
   const { state } = store;
   const settings = useSettings();
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
   const theme = useAppTheme({ settings, ui: port.ui });
   const [table, setTable] = useState<CapabilityTable>(BUILTIN_TABLE);
   const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
@@ -326,7 +323,7 @@ export function App({ version }: AppProps) {
     useCallback((key: string) => ({ ...envRef.current, locked: runnerRef.current!.getSnapshot().board(key).locked }), []),
   );
   const { sessions, activeKey, openPath, createBoard } = boards;
-  const startupFallbackPathRef = useRef<string | null>(null);
+  const startupFallbackKeyRef = useRef<string | null>(null);
 
   const { apply, check, undoBoard, redoBoard } = boards;
   const applyOne = useCallback(
@@ -359,7 +356,11 @@ export function App({ version }: AppProps) {
 
   useToastTimer(state.toastText, store.setToastText);
   useStartupReads(
-    { capabilityOverride: () => port.meta.readCapabilityOverride(), uiState: () => uiState.workbench.read() },
+    {
+      capabilityOverride: () => port.meta.readCapabilityOverride(),
+      uiState: () => uiState.workbench.read(),
+      syncFavorites: () => settingsRef.current.reloadFavorites(),
+    },
     store,
     setTable,
   );
@@ -498,7 +499,7 @@ export function App({ version }: AppProps) {
     [runner, boards],
   );
 
-  const createOne = useCallback(() => createBoardOrExplain(createBoard, toast), [createBoard, toast]);
+  const createOne = useCallback((onCreated?: (key: string) => void) => createBoardOrExplain(createBoard, toast, onCreated), [createBoard, toast]);
 
   useRestoreTabs(
     {
@@ -508,9 +509,12 @@ export function App({ version }: AppProps) {
       createBoardOrExplain: createOne,
       toast,
       snapshot: boards.snapshot,
+      dropSession: boards.dropSession,
+      keyOf: boards.keyOf,
+      setActiveKey: boards.setActiveKey,
     },
     store,
-    startupFallbackPathRef,
+    startupFallbackKeyRef,
   );
 
   const openChangelog = useCallback(() => {
@@ -523,7 +527,7 @@ export function App({ version }: AppProps) {
     boards,
     store,
     toast,
-    fallbackPathRef: startupFallbackPathRef,
+    fallbackKeyRef: startupFallbackKeyRef,
     favoritesReady: favoritesReadyOf(settings),
   });
   const sliceToggleFavorite = settings.toggleFavorite;

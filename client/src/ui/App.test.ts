@@ -274,6 +274,100 @@ describe("App 工作台集成", () => {
     await vi.waitFor(() => expect(missing.calls.uiStateWrites.length).toBeGreaterThan(0));
   });
 
+  it("收藏初读遇到一次临时失败后，工作台成功读盘即校准星标，不把空收藏当成可操作状态", async () => {
+    const bPath = "/~/画板/初读校准.ugcboard.json";
+    const gpt = "openai/gpt-image-2.6-sunburst";
+    let uiReads = 0;
+    let releaseOverride!: () => void;
+    const overrideGate = new Promise<void>((resolve) => { releaseOverride = resolve; });
+    const disk = JSON.stringify({ open_boards: [bPath], active_board: bPath, favorite_models: [gpt] });
+    const port = createFakePort({
+      boards: [{ path: bPath, main: serializeBoard(newBoard("初读校准")), version: "v1" }],
+    });
+    port.meta.readCapabilityOverride = async () => { await overrideGate; return null; };
+    port.meta.readUiState = async () => {
+      uiReads += 1;
+      if (uiReads === 1) throw new PortError({ kind: "failed", code: "local", message: "临时读取失败", status: 0 });
+      return disk;
+    };
+    port.board.list = async () => listing([{ name: "初读校准.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
+    await renderApp(port);
+    await vi.waitFor(() => expect(uiReads).toBe(1));
+    await act(async () => { releaseOverride(); await new Promise((resolve) => setTimeout(resolve, 0)); });
+    await vi.waitFor(() => expect(canvas.props?.favoriteModels).toEqual([gpt]));
+    // 首次点击前星标已校准：此时点击是显式取消收藏，而不是把空快照当成磁盘状态去 toggle-merge。
+    const toggle = canvas.props?.onToggleFavoriteModel as (id: string) => void;
+    await act(async () => { toggle(gpt); });
+    await vi.waitFor(() => {
+      const persisted = JSON.parse(port.calls.uiStateWrites.at(-1) ?? "{}") as { favorite_models?: string[] };
+      expect(persisted.favorite_models ?? []).toEqual([]);
+    });
+  });
+
+  it("启动读取失败后，回退空白画板不会覆盖已恢复的原活动画板", async () => {
+    const b1 = "/~/画板/恢复一.ugcboard.json";
+    const blank = "/~/画板/原空白.ugcboard.json";
+    const b2 = "/~/画板/恢复二.ugcboard.json";
+    const diskUi = JSON.stringify({ open_boards: [b1, blank, b2], active_board: b2 });
+    let uiReads = 0;
+    let releaseCredential!: () => void;
+    const credentialGate = new Promise<void>((resolve) => { releaseCredential = resolve; });
+    let releaseCreate!: () => void;
+    const createGate = new Promise<void>((resolve) => { releaseCreate = resolve; });
+    const port = createFakePort({
+      boards: [
+        { path: b1, main: serializeBoard(newBoard("恢复一")), version: "v1" },
+        { path: blank, main: serializeBoard(newBoard()), version: "v1" },
+        { path: b2, main: serializeBoard(newBoard("恢复二")), version: "v1" },
+      ],
+    });
+    port.meta.readUiState = async () => {
+      uiReads += 1;
+      if (uiReads === 1) throw new PortError({ kind: "failed", code: "local", message: "临时读取失败", status: 0 });
+      return diskUi;
+    };
+    const hasApiKey = port.core.settingsPorts.hasApiKey!;
+    port.core.settingsPorts.hasApiKey = async (prefix) => {
+      await credentialGate;
+      return hasApiKey(prefix);
+    };
+    const baseWrite = port.board.write;
+    let createWrites = 0;
+    port.board.write = async (path, text, opts) => {
+      if (opts?.createOnly) {
+        createWrites += 1;
+        await createGate;
+      }
+      await baseWrite(path, text, opts);
+    };
+    port.board.list = async () => listing([
+      { name: "恢复一.ugcboard.json", path: b1, archived: false, bytes: 10 },
+      { name: "原空白.ugcboard.json", path: blank, archived: false, bytes: 10 },
+      { name: "恢复二.ugcboard.json", path: b2, archived: false, bytes: 10 },
+    ]);
+    await renderApp(port);
+    await vi.waitFor(() => expect(uiReads).toBe(1));
+    await act(async () => { releaseCredential(); await new Promise((resolve) => setTimeout(resolve, 0)); });
+    // 切片启动收藏读取成功、共享协调器装载后，恢复流程先于回退 createOnly 写盘完成。
+    await vi.waitFor(() => {
+      const writes = port.calls.uiStateWrites;
+      expect(writes.length).toBeGreaterThan(0);
+      expect(JSON.parse(writes.at(-1)!).active_board).toBe(b2);
+    });
+    await vi.waitFor(() => expect(createWrites).toBeGreaterThan(0));
+    const writesBeforeRelease = port.calls.uiStateWrites.length;
+    await act(async () => { releaseCreate(); await new Promise((resolve) => setTimeout(resolve, 0)); });
+    await vi.waitFor(() => expect(port.calls.uiStateWrites.length).toBeGreaterThan(writesBeforeRelease));
+    const finalState = JSON.parse(port.calls.uiStateWrites.at(-1)!) as { active_board?: string; open_boards?: string[] };
+    expect(finalState).toMatchObject({ active_board: b2, open_boards: [b1, blank, b2] });
+    expect(port.calls.uiStateWrites.every((text) => {
+      const state = JSON.parse(text) as { active_board?: string | null; open_boards?: string[] };
+      return state.active_board === b2 && (state.open_boards ?? []).every((p) => [b1, blank, b2].includes(p));
+    })).toBe(true);
+    expect(container.querySelectorAll(".tabs .tab").length).toBe(3);
+    expect(container.querySelector(".tab.tab-active")?.textContent).toContain("恢复二");
+  });
+
   it("恢复期间连续收藏切换按写盘顺序刷新界面，最终星标与文件一致", async () => {
     const bPath = "/~/画板/恢复并发.ugcboard.json";
     const gpt = "openai/gpt-image-2.6-sunburst";

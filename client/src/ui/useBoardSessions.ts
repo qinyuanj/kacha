@@ -159,7 +159,7 @@ export function useSessionLifecycle(options: {
     [store, setActiveKey],
   );
   /** 新建画板并立即落盘占住文件名。画板位满时返回统一文案（#89）。 */
-  const createBoard = useCallback(async (): Promise<string | null> => createBoardSession(store, ports, userRootRef.current, flush, setActiveKey), [store, flush, setActiveKey]);
+  const createBoard = useCallback(async (onCreated?: (key: string) => void): Promise<string | null> => createBoardSession(store, ports, userRootRef.current, flush, setActiveKey, onCreated), [store, flush, setActiveKey]);
   /** 导入画板由本机存储在锁内写好；本页只打开返回路径。 */
   const openImportedBoard = useCallback(async (path: string): Promise<void> => {
     const root = userRootRef.current;

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type SetStateAction } from "react";
+import { newBoard } from "../core/board";
 import type { SizeTier } from "../core/boardSize";
 import type { UiState } from "../core/uiState";
 import type { ConfirmItem } from "../core/submission";
 import { readStartup, restorePlan, shouldRecordVersion, type StartupReads } from "./appHelpers";
+import type { Session } from "./useBoardSessions";
 
 export interface AppState {
   settingsOpen: boolean;
@@ -113,6 +115,13 @@ export function useStartupReads(
         store.initialUi.current = startup.ui;
         store.uiReadFailedRef.current = startup.uiReadFailed;
         store.setLastSeenVersion(startup.ui.last_seen_version);
+        if (!startup.uiReadFailed) {
+          try {
+            await reads.syncFavorites?.();
+          } catch {
+            // 校准失败不阻断启动；保留失败标记，由工作台恢复路径继续重试。
+          }
+        }
         store.setMetadataReady(true);
       } catch (e) {
         store.setFatal(String(e));
@@ -123,41 +132,47 @@ export function useStartupReads(
 
 async function finishRestore(
   activate: string | null,
-  deps: { openPath(path: string, activate: boolean): Promise<boolean>; createBoardOrExplain(): Promise<void>; toast(message: string): void },
-  setReady: (ready: boolean) => void,
+  deps: {
+    openPath(path: string, activate: boolean): Promise<boolean>;
+    createBoardOrExplain(onCreated?: (key: string) => void): Promise<void>;
+    toast(message: string): void;
+  },
+  onCreated?: (key: string) => void,
 ): Promise<void> {
   try {
     if (activate) await deps.openPath(activate, true);
-    else await deps.createBoardOrExplain();
+    else await deps.createBoardOrExplain(onCreated);
   } catch (e) {
     deps.toast(errorMessage(e));
-  } finally {
-    setReady(true);
   }
+}
+
+/** 启动回退或补建的空画板：未改动、未保存冲突的新画板才允许在恢复后丢弃。 */
+export function isPristineNewBoard(session: Session): boolean {
+  return session.status === "ok" && JSON.stringify(session.board) === JSON.stringify(newBoard());
 }
 
 interface RestoreTabsDeps {
   metadataReady: boolean;
   settingsLoaded: boolean;
   openPath(path: string, activate: boolean): Promise<boolean>;
-  createBoardOrExplain(): Promise<void>;
+  createBoardOrExplain(onCreated?: (key: string) => void): Promise<void>;
   toast(message: string): void;
-  snapshot(): { sessions: { key: string; path: string }[] };
+  snapshot(): { sessions: Session[] };
+  dropSession(key: string): void;
+  keyOf(path: string): string | null;
+  setActiveKey(key: string | null): void;
 }
 
 type RestoreTabsStore = Pick<AppStore, "initialUi" | "setReady" | "uiReadFailedRef">;
 
-async function runRestoreTabs(
-  deps: RestoreTabsDeps,
-  store: RestoreTabsStore,
-  fallbackPathRef?: { current: string | null },
-): Promise<void> {
-  const ui = store.initialUi.current!;
-  const readFailed = store.uiReadFailedRef.current;
-  const before = new Set(deps.snapshot().sessions.map((s) => s.key));
+async function openRestoreBoards(
+  deps: Pick<RestoreTabsDeps, "openPath" | "toast">,
+  paths: readonly string[],
+): Promise<{ opened: string[]; failed: string[] }> {
   const opened: string[] = [];
   const failed: string[] = [];
-  for (const p of ui.open_boards) {
+  for (const p of paths) {
     try {
       if (await deps.openPath(p, false)) opened.push(p);
     } catch (e) {
@@ -165,26 +180,61 @@ async function runRestoreTabs(
       deps.toast(errorMessage(e));
     }
   }
+  return { opened, failed };
+}
+
+function applyRecoveredFallback(deps: RestoreTabsDeps, store: RestoreTabsStore, createdKey: string): void {
+  // 恢复已先完成：回退画板不得抢占恢复出的旧标签与原活动画板，丢弃本次实际创建的空画板。
+  const fallback = deps.snapshot().sessions.find((s) => s.key === createdKey);
+  if (fallback && isPristineNewBoard(fallback)) deps.dropSession(createdKey);
+  const recoveredActive = store.initialUi.current?.active_board ?? null;
+  const activeKey = recoveredActive ? deps.keyOf(recoveredActive) : null;
+  if (activeKey) deps.setActiveKey(activeKey);
+}
+
+function reconcileFallback(
+  deps: RestoreTabsDeps,
+  store: RestoreTabsStore,
+  readFailed: boolean,
+  fallbackKeyRef: { current: string | null } | undefined,
+  createdKey: string | null,
+): void {
+  if (!readFailed || !fallbackKeyRef || !createdKey) return;
+  if (store.uiReadFailedRef.current) {
+    // 只记录本次调用实际创建的会话 key，恢复同时打开旧标签时不会误认原有空画板。
+    fallbackKeyRef.current = createdKey;
+    return;
+  }
+  applyRecoveredFallback(deps, store, createdKey);
+}
+
+async function runRestoreTabs(
+  deps: RestoreTabsDeps,
+  store: RestoreTabsStore,
+  fallbackKeyRef?: { current: string | null },
+): Promise<void> {
+  const ui = store.initialUi.current!;
+  const readFailed = store.uiReadFailedRef.current;
+  const { opened, failed } = await openRestoreBoards(deps, ui.open_boards);
   const plan = restorePlan(ui, opened, failed);
   for (const notice of plan.notices) deps.toast(notice);
-  await finishRestore(plan.activate, deps, store.setReady);
-  if (readFailed && fallbackPathRef) {
-    const created = deps.snapshot().sessions.find((s) => !before.has(s.key));
-    fallbackPathRef.current = created?.path ?? null;
-  }
+  let createdKey: string | null = null;
+  await finishRestore(plan.activate, deps, (key) => { createdKey = key; });
+  reconcileFallback(deps, store, readFailed, fallbackKeyRef, createdKey);
+  store.setReady(true);
 }
 
 export function useRestoreTabs(
   deps: RestoreTabsDeps,
   store: RestoreTabsStore,
-  fallbackPathRef?: { current: string | null },
+  fallbackKeyRef?: { current: string | null },
 ): void {
   const started = useRef(false);
   useEffect(() => {
     if (!deps.metadataReady || !deps.settingsLoaded || started.current) return;
     started.current = true;
-    void runRestoreTabs(deps, store, fallbackPathRef);
-  }, [deps.metadataReady, deps.settingsLoaded, deps.openPath, deps.createBoardOrExplain, deps.toast, deps.snapshot]);
+    void runRestoreTabs(deps, store, fallbackKeyRef);
+  }, [deps.metadataReady, deps.settingsLoaded, deps.openPath, deps.createBoardOrExplain, deps.toast, deps.snapshot, deps.dropSession, deps.keyOf, deps.setActiveKey]);
 }
 
 export function useVersionNotice(

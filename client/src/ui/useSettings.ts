@@ -27,6 +27,7 @@ export function useSettings() {
     setTheme: controller.setTheme,
     refreshSource: controller.refreshSource,
     reloadMissingCredentialRevisions: controller.reloadMissingCredentialRevisions,
+    reloadFavorites: controller.reloadFavorites,
     needsSourceKeyForResume: controller.needsSourceKeyForResume,
     toggleFavorite: controller.toggleFavorite,
   };
