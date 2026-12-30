@@ -142,37 +142,55 @@ async function finishRestore(
   }
 }
 
+interface RestoreTabsDeps {
+  metadataReady: boolean;
+  settingsLoaded: boolean;
+  openPath(path: string, activate: boolean): Promise<boolean>;
+  createBoardOrExplain(): Promise<void>;
+  toast(message: string): void;
+  snapshot(): { sessions: { key: string; path: string }[] };
+}
+
+type RestoreTabsStore = Pick<AppStore, "initialUi" | "setReady" | "uiReadFailedRef">;
+
+async function runRestoreTabs(
+  deps: RestoreTabsDeps,
+  store: RestoreTabsStore,
+  fallbackPathRef?: { current: string | null },
+): Promise<void> {
+  const ui = store.initialUi.current!;
+  const readFailed = store.uiReadFailedRef.current;
+  const before = new Set(deps.snapshot().sessions.map((s) => s.key));
+  const opened: string[] = [];
+  const failed: string[] = [];
+  for (const p of ui.open_boards) {
+    try {
+      if (await deps.openPath(p, false)) opened.push(p);
+    } catch (e) {
+      failed.push(p);
+      deps.toast(errorMessage(e));
+    }
+  }
+  const plan = restorePlan(ui, opened, failed);
+  for (const notice of plan.notices) deps.toast(notice);
+  await finishRestore(plan.activate, deps, store.setReady);
+  if (readFailed && fallbackPathRef) {
+    const created = deps.snapshot().sessions.find((s) => !before.has(s.key));
+    fallbackPathRef.current = created?.path ?? null;
+  }
+}
+
 export function useRestoreTabs(
-  deps: {
-    metadataReady: boolean;
-    settingsLoaded: boolean;
-    openPath(path: string, activate: boolean): Promise<boolean>;
-    createBoardOrExplain(): Promise<void>;
-    toast(message: string): void;
-  },
-  store: Pick<AppStore, "initialUi" | "setReady">,
+  deps: RestoreTabsDeps,
+  store: RestoreTabsStore,
+  fallbackPathRef?: { current: string | null },
 ): void {
   const started = useRef(false);
   useEffect(() => {
     if (!deps.metadataReady || !deps.settingsLoaded || started.current) return;
     started.current = true;
-    void (async () => {
-      const ui = store.initialUi.current!;
-      const opened: string[] = [];
-      const failed: string[] = [];
-      for (const p of ui.open_boards) {
-        try {
-          if (await deps.openPath(p, false)) opened.push(p);
-        } catch (e) {
-          failed.push(p);
-          deps.toast(errorMessage(e));
-        }
-      }
-      const plan = restorePlan(ui, opened, failed);
-      for (const notice of plan.notices) deps.toast(notice);
-      await finishRestore(plan.activate, deps, store.setReady);
-    })();
-  }, [deps.metadataReady, deps.settingsLoaded, deps.openPath, deps.createBoardOrExplain, deps.toast]);
+    void runRestoreTabs(deps, store, fallbackPathRef);
+  }, [deps.metadataReady, deps.settingsLoaded, deps.openPath, deps.createBoardOrExplain, deps.toast, deps.snapshot]);
 }
 
 export function useVersionNotice(

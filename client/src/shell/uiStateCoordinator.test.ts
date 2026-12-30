@@ -143,6 +143,32 @@ describe("界面状态单文件协调器", () => {
     });
   });
 
+  it("重映射先入队后，再提交旧根工作台快照仍沿用新根", async () => {
+    const mem = memoryIo(JSON.stringify({
+      open_boards: ["C:/old/boards/a.json"],
+      active_board: "C:/old/boards/a.json",
+      favorite_models: [QWEN],
+    }));
+    const coordinator = createUiStateCoordinator(mem.io);
+    await coordinator.workbench.read();
+
+    await Promise.all([
+      coordinator.workbench.remapDataRoot("C:/old", "D:/new"),
+      coordinator.workbench.write({
+        openBoards: ["C:/old/boards/a.json", "C:/old/boards/b.json"],
+        activeBoard: "C:/old/boards/b.json",
+        lastSeenVersion: "1.0.1",
+      }),
+    ]);
+
+    expect(JSON.parse(mem.disk()!)).toMatchObject({
+      open_boards: ["D:/new\\boards\\a.json", "D:/new\\boards\\b.json"],
+      active_board: "D:/new\\boards\\b.json",
+      last_seen_version: "1.0.1",
+      favorite_models: [QWEN],
+    });
+  });
+
   it("文件缺失时按既有默认初始化，并可通过收藏面持久化", async () => {
     const mem = memoryIo(null);
     const coordinator = createUiStateCoordinator(mem.io);

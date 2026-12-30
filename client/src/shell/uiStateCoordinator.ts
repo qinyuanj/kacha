@@ -1,6 +1,6 @@
 // 界面状态文件 ui-state.json 的唯一单写者：共享一份内存镜像，按调用顺序串行落盘。
 // 工作台字段、模型收藏与数据根路径重映射都只改自己负责的字段，未知顶层偏好原样保留。
-import { remapUiState } from "../core/dataRoot";
+import { remapPath, remapUiState } from "../core/dataRoot";
 import { normalizeFavoriteModels, toggleFavoriteModel } from "../core/modelFavorites";
 import { parseUiState, serializeUiState, type UiState } from "../core/uiState";
 
@@ -83,6 +83,7 @@ class UiStateCoordinatorImpl implements UiStateCoordinator {
   private loaded = false;
   private lastReadError: Error = new Error("读取界面偏好失败");
   private chain: Promise<unknown> = Promise.resolve();
+  private readonly dataRootRemaps: { fromRoot: string; toRoot: string }[] = [];
 
   constructor(private readonly io: UiStateFileIo) {
     this.workbench = {
@@ -152,13 +153,25 @@ class UiStateCoordinatorImpl implements UiStateCoordinator {
 
   private async writeWorkbench(preferences: WorkbenchPreferences): Promise<WorkbenchWriteResult> {
     if (!(await this.ensureLoaded())) return "read_failed";
-    this.state = withWorkbench(this.state, preferences);
+    this.state = withWorkbench(this.state, this.remapWorkbenchPreferences(preferences));
     await this.writeState();
     return "written";
   }
 
+  // 换根后页面重载前，旧会话仍可能提交旧根快照；按已发生的迁移链把路径换到当前根。
+  private remapWorkbenchPreferences(preferences: WorkbenchPreferences): WorkbenchPreferences {
+    let openBoards = [...preferences.openBoards];
+    let activeBoard = preferences.activeBoard;
+    for (const { fromRoot, toRoot } of this.dataRootRemaps) {
+      openBoards = openBoards.map((path) => remapPath(path, fromRoot, toRoot));
+      activeBoard = activeBoard ? remapPath(activeBoard, fromRoot, toRoot) : null;
+    }
+    return { ...preferences, openBoards, activeBoard };
+  }
+
   private async remapDataRoot(fromRoot: string, toRoot: string): Promise<void> {
     if (!(await this.ensureLoaded())) throw this.lastReadError;
+    this.dataRootRemaps.push({ fromRoot, toRoot });
     this.state = remapUiState(this.state, fromRoot, toRoot);
     await this.writeState();
   }

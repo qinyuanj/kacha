@@ -254,6 +254,8 @@ describe("App 工作台集成", () => {
     expect(canvas.props?.favoriteModels).toEqual([qwen, gpt, flash]);
     const persisted = JSON.parse(failed.calls.uiStateWrites.at(-1)!);
     expect(persisted).toMatchObject({
+      open_boards: [bPath],
+      active_board: bPath,
       last_seen_version: "1.9.13",
       favorite_models: [qwen, gpt, flash],
       future_toggle: true,
@@ -270,6 +272,66 @@ describe("App 工作台集成", () => {
     missing.board.list = async () => listing([{ name: "读取失败.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
     await renderApp(missing);
     await vi.waitFor(() => expect(missing.calls.uiStateWrites.length).toBeGreaterThan(0));
+  });
+
+  it("恢复期间连续收藏切换按写盘顺序刷新界面，最终星标与文件一致", async () => {
+    const bPath = "/~/画板/恢复并发.ugcboard.json";
+    const gpt = "openai/gpt-image-2.6-sunburst";
+    const qwen = "lzxsvn/qwen-image-3.0-pro";
+    const flash = "lzxsvn/doubao-seedream-5-0-flash-260915";
+    let diskText = JSON.stringify({ open_boards: [bPath], active_board: bPath, favorite_models: [qwen] });
+    let failRead = true;
+    const port = createFakePort({
+      boards: [{ path: bPath, main: serializeBoard(newBoard("恢复并发")), version: "v1" }],
+    });
+    port.meta.readUiState = async () => {
+      if (failRead) throw new PortError({ kind: "failed", code: "local", message: "拒绝访问", status: 0 });
+      return diskText;
+    };
+    const baseWrite = port.meta.writeUiState;
+    let holdNext: ((state: Record<string, unknown>) => boolean) | null = null;
+    const gates: (() => void)[] = [];
+    port.meta.writeUiState = async (text) => {
+      if (holdNext?.(JSON.parse(text) as Record<string, unknown>)) {
+        holdNext = null;
+        await new Promise<void>((resolve) => gates.push(resolve));
+      }
+      diskText = text;
+      await baseWrite(text);
+    };
+    port.board.list = async () => listing([{ name: "恢复并发.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
+    await renderApp(port);
+    await act(async () => { await Promise.resolve(); });
+    expect(port.calls.uiStateWrites).toEqual([]);
+    const toggle = canvas.props?.onToggleFavoriteModel as (id: string) => void;
+
+    failRead = false;
+    holdNext = (state) => {
+      const favorites = state.favorite_models as string[] | undefined;
+      return Boolean(favorites?.includes(gpt) && !favorites.includes(flash));
+    };
+    await act(async () => { toggle(gpt); await Promise.resolve(); });
+    await vi.waitFor(() => expect(gates).toHaveLength(1));
+    await act(async () => { toggle(flash); });
+    expect(canvas.props?.favoriteModels).toEqual([gpt, flash]);
+
+    holdNext = (state) => {
+      const favorites = state.favorite_models as string[] | undefined;
+      return Boolean(favorites?.includes(flash) && favorites.includes(qwen));
+    };
+    await act(async () => { gates.shift()!(); await Promise.resolve(); });
+    await vi.waitFor(() => expect(gates).toHaveLength(1));
+    await act(async () => { toggle(qwen); });
+    expect(canvas.props?.favoriteModels).toEqual([gpt, flash]);
+    await act(async () => { gates.shift()!(); await Promise.resolve(); });
+
+    await vi.waitFor(() => expect(JSON.parse(diskText).favorite_models).toEqual([gpt, flash]));
+    expect(canvas.props?.favoriteModels).toEqual([gpt, flash]);
+    expect(JSON.parse(diskText)).toMatchObject({
+      open_boards: [bPath],
+      active_board: bPath,
+      favorite_models: [gpt, flash],
+    });
   });
 
   it("界面偏好写入失败保留乐观收藏并显示提示，恢复后下次写入持久化", async () => {
