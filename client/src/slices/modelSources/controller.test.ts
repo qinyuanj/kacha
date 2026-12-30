@@ -612,6 +612,23 @@ describe("ModelSourcesController 模型收藏纵切契约", () => {
     });
   });
 
+  it("收藏内容未变时重发快照保持数组身份，避免选择器因无关重发重排滚动", async () => {
+    const seed = JSON.stringify({ open_boards: [], active_board: null, favorite_models: [FAV_QWEN] });
+    const fake = createFakeModelSourcesPort({ settingsText, uiStateText: seed, now: NOW });
+    const controller = new ModelSourcesController(fake.port);
+    await controller.start();
+    expect(controller.getSnapshot().favorites).toEqual([FAV_QWEN]);
+
+    const pending = controller.toggleFavorite(FAV_GPT_BYOK);
+    const optimisticFavorites = controller.getSnapshot().favorites;
+    expect(optimisticFavorites).toEqual([FAV_QWEN, FAV_GPT_BYOK]);
+    await expect(pending).resolves.toEqual({ ok: true });
+    expect(controller.getSnapshot().favorites).toBe(optimisticFavorites);
+
+    await controller.setTheme("light");
+    expect(controller.getSnapshot().favorites).toBe(optimisticFavorites);
+  });
+
   it("界面状态文件缺失仍正常初始化并通过切片持久化收藏", async () => {
     const fake = createFakeModelSourcesPort({ settingsText, uiStateText: null, now: NOW });
     const controller = new ModelSourcesController(fake.port);

@@ -188,6 +188,10 @@ export function initialModelSourcesSnapshot(): ModelSourcesSnapshot {
   return buildSnapshot(false, "ok", null, DEFAULT_SETTINGS, sources, emptyModelsCaches(), [], false);
 }
 
+function sameFavoriteModels(a: readonly string[], b: readonly string[]): boolean {
+  return a === b || (a.length === b.length && a.every((id, index) => id === b[index]));
+}
+
 function sameSourceState(stateSource: ModelSource, source: ModelSource): boolean {
   return stateSource.prefix === source.prefix
     && normalizeSourceBaseUrl(stateSource.base_url) === normalizeSourceBaseUrl(source.base_url)
@@ -262,7 +266,10 @@ export class ModelSourcesController {
   };
 
   private publish(next: ModelSourcesSnapshot): void {
-    this.state = next;
+    // 收藏内容未变时复用原数组身份：每次发布都换新数组会让模型选择器误判重排并滚动走已聚焦的星标。
+    this.state = sameFavoriteModels(next.favorites, this.state.favorites)
+      ? { ...next, favorites: this.state.favorites }
+      : next;
     for (const listener of [...this.listeners]) listener();
   }
 
@@ -312,9 +319,11 @@ export class ModelSourcesController {
 
   private publishFavorites(): void {
     const current = this.state;
+    const favorites = this.favoritesDisplay();
+    if (current.favoritesReadFailed === this.favoritesReadFailed && sameFavoriteModels(current.favorites, favorites)) return;
     this.publish(buildSnapshot(
       current.loaded, current.file, current.fileProblem, current.settings, current.sources, current.cache,
-      this.favoritesDisplay(), this.favoritesReadFailed,
+      favorites, this.favoritesReadFailed,
     ));
   }
 
