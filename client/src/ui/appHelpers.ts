@@ -10,6 +10,8 @@ import { MISSING_BOARD_RECOVERY_TEXT } from "./boardText";
 export interface StartupReads {
   capabilityOverride(): Promise<string | null>;
   uiState(): Promise<string | null | UiStateReadResult>;
+  /** 工作台界面状态读取成功后、标记元数据就绪前，校准由共享协调器持有的其它偏好（如模型收藏）。 */
+  syncFavorites?(): Promise<void>;
 }
 export interface StartupResult { table: CapabilityTable; tableError: string | null; ui: UiState; uiReadFailed: boolean }
 export interface RestoreResult { opened: string[]; notices: string[]; activate: string | null }

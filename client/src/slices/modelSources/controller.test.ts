@@ -454,3 +454,220 @@ describe("ModelSourcesController 配置、凭据与刷新纵切契约", () => {
     expect(recovered.runTarget.sourceCredentials.openai).toBeTruthy();
   });
 });
+
+const FAV_GPT_TEAM = "lzxsvn/gpt-image-2.6-sunburst";
+const FAV_GPT_BYOK = "openai/gpt-image-2.6-sunburst";
+const FAV_QWEN = "lzxsvn/qwen-image-3.0-pro";
+const FAV_FLASH = "lzxsvn/doubao-seedream-5-0-flash-260915";
+
+describe("ModelSourcesController 模型收藏纵切契约", () => {
+  const settingsText = serializeSettings(DEFAULT_SETTINGS);
+
+  it("收藏经窄端口持久化、重启恢复并保留界面状态未知字段", async () => {
+    const fake = createFakeModelSourcesPort({
+      settingsText,
+      uiStateText: JSON.stringify({
+        open_boards: ["/boards/a.ugcboard.json"],
+        active_board: "/boards/a.ugcboard.json",
+        last_seen_version: "1.9.13",
+        window: { width: 1280, height: 720 },
+        favorite_models: [FAV_QWEN],
+        future_toggle: true,
+        nested_pref: { density: "compact", columns: [1, 2] },
+      }),
+      now: NOW,
+    });
+    const controller = new ModelSourcesController(fake.port);
+    await controller.start();
+    expect(controller.getSnapshot().favorites).toEqual([FAV_QWEN]);
+    expect(controller.getSnapshot().favoritesReadFailed).toBe(false);
+
+    await expect(controller.toggleFavorite(FAV_GPT_BYOK)).resolves.toEqual({ ok: true });
+    expect(controller.getSnapshot().favorites).toEqual([FAV_QWEN, FAV_GPT_BYOK]);
+    const persisted = JSON.parse(fake.uiStateText() ?? "{}");
+    expect(persisted).not.toHaveProperty("window");
+    expect(persisted).toMatchObject({
+      open_boards: ["/boards/a.ugcboard.json"],
+      active_board: "/boards/a.ugcboard.json",
+      last_seen_version: "1.9.13",
+      favorite_models: [FAV_QWEN, FAV_GPT_BYOK],
+      future_toggle: true,
+      nested_pref: { density: "compact", columns: [1, 2] },
+    });
+
+    const restarted = createFakeModelSourcesPort({ settingsText, uiStateText: fake.uiStateText(), now: NOW });
+    const relaunched = new ModelSourcesController(restarted.port);
+    await relaunched.start();
+    expect(relaunched.getSnapshot().favorites).toEqual([FAV_QWEN, FAV_GPT_BYOK]);
+    await expect(relaunched.toggleFavorite(FAV_QWEN)).resolves.toEqual({ ok: true });
+    expect(relaunched.getSnapshot().favorites).toEqual([FAV_GPT_BYOK]);
+  });
+
+  it("读入收藏时规范化并去重，切换只增删目标项且保留其他项顺序", async () => {
+    const fake = createFakeModelSourcesPort({
+      settingsText,
+      uiStateText: JSON.stringify({
+        open_boards: ["/b.json"],
+        active_board: "/b.json",
+        favorite_models: [FAV_GPT_BYOK, " qwen-image-3.0-pro ", FAV_GPT_BYOK, FAV_GPT_TEAM, "", 42, null, "Bad Prefix/model", "missing-upstream/"],
+        future_flag: "keep",
+      }),
+      now: NOW,
+    });
+    const controller = new ModelSourcesController(fake.port);
+    await controller.start();
+    expect(controller.getSnapshot().favorites).toEqual([FAV_GPT_BYOK, FAV_QWEN, FAV_GPT_TEAM]);
+    await expect(controller.toggleFavorite(FAV_GPT_BYOK)).resolves.toEqual({ ok: true });
+    expect(controller.getSnapshot().favorites).toEqual([FAV_QWEN, FAV_GPT_TEAM]);
+    const persisted = JSON.parse(fake.uiStateText() ?? "{}");
+    expect(persisted.favorite_models).toEqual([FAV_QWEN, FAV_GPT_TEAM]);
+    expect(persisted.future_flag).toBe("keep");
+  });
+
+  it("收藏字段损坏只回退为空收藏且不连累画板恢复，整份损坏回退安全默认", async () => {
+    const brokenField = createFakeModelSourcesPort({
+      settingsText,
+      uiStateText: JSON.stringify({ open_boards: ["/a.json"], active_board: "/a.json", favorite_models: "not-an-array", future_flag: "keep" }),
+      now: NOW,
+    });
+    const controller = new ModelSourcesController(brokenField.port);
+    await controller.start();
+    expect(controller.getSnapshot().favorites).toEqual([]);
+    expect(controller.getSnapshot().favoritesReadFailed).toBe(false);
+    await controller.toggleFavorite(FAV_GPT_TEAM);
+    expect(JSON.parse(brokenField.uiStateText() ?? "{}")).toMatchObject({
+      open_boards: ["/a.json"], active_board: "/a.json", favorite_models: [FAV_GPT_TEAM], future_flag: "keep",
+    });
+
+    const brokenFile = createFakeModelSourcesPort({ settingsText, uiStateText: "{bad", now: NOW });
+    const second = new ModelSourcesController(brokenFile.port);
+    await second.start();
+    expect(second.getSnapshot().favorites).toEqual([]);
+    await second.toggleFavorite(FAV_GPT_TEAM);
+    expect(JSON.parse(brokenFile.uiStateText() ?? "{}")).toMatchObject({
+      open_boards: [], active_board: null, favorite_models: [FAV_GPT_TEAM],
+    });
+  });
+
+  it("初读失败期间不覆写磁盘，排队切换恢复后折叠到磁盘收藏之上并保留既有字段", async () => {
+    const seed = JSON.stringify({
+      open_boards: ["/old/a.ugcboard.json"],
+      active_board: "/old/a.ugcboard.json",
+      last_seen_version: "1.9.13",
+      favorite_models: [FAV_QWEN],
+      future_toggle: true,
+      nested_pref: { density: "compact" },
+    });
+    const fake = createFakeModelSourcesPort({ settingsText, uiStateText: seed, now: NOW });
+    fake.failNextUiRead();
+    const controller = new ModelSourcesController(fake.port);
+    await controller.start();
+    expect(controller.getSnapshot().favorites).toEqual([]);
+    expect(controller.getSnapshot().favoritesReadFailed).toBe(true);
+
+    fake.failNextUiRead();
+    await expect(controller.toggleFavorite(FAV_GPT_BYOK)).resolves.toMatchObject({ ok: false, reason: "read" });
+    expect(controller.getSnapshot().favorites).toEqual([FAV_GPT_BYOK]);
+    expect(fake.uiStateText()).toBe(seed);
+
+    await expect(controller.toggleFavorite(FAV_FLASH)).resolves.toEqual({ ok: true });
+    expect(controller.getSnapshot().favorites).toEqual([FAV_QWEN, FAV_GPT_BYOK, FAV_FLASH]);
+    expect(controller.getSnapshot().favoritesReadFailed).toBe(false);
+    expect(JSON.parse(fake.uiStateText() ?? "{}")).toMatchObject({
+      open_boards: ["/old/a.ugcboard.json"],
+      active_board: "/old/a.ugcboard.json",
+      last_seen_version: "1.9.13",
+      favorite_models: [FAV_QWEN, FAV_GPT_BYOK, FAV_FLASH],
+      future_toggle: true,
+      nested_pref: { density: "compact" },
+    });
+  });
+
+  it("共享协调器恢复后重读收藏：已确认快照跟随磁盘，排队切换保留并折叠落盘", async () => {
+    const seed = JSON.stringify({
+      open_boards: ["/old/a.ugcboard.json"],
+      active_board: "/old/a.ugcboard.json",
+      favorite_models: [FAV_QWEN],
+      future_toggle: true,
+    });
+    const fake = createFakeModelSourcesPort({ settingsText, uiStateText: seed, now: NOW });
+    fake.failNextUiRead();
+    const controller = new ModelSourcesController(fake.port);
+    await controller.start();
+    expect(controller.getSnapshot().favorites).toEqual([]);
+    expect(controller.getSnapshot().favoritesReadFailed).toBe(true);
+
+    fake.failNextUiRead();
+    await expect(controller.toggleFavorite(FAV_GPT_BYOK)).resolves.toMatchObject({ ok: false, reason: "read" });
+    expect(controller.getSnapshot().favorites).toEqual([FAV_GPT_BYOK]);
+    expect(fake.uiStateText()).toBe(seed);
+
+    await controller.reloadFavorites();
+    expect(controller.getSnapshot().favoritesReadFailed).toBe(false);
+    expect(controller.getSnapshot().favorites).toEqual([FAV_QWEN, FAV_GPT_BYOK]);
+    expect(JSON.parse(fake.uiStateText() ?? "{}")).toMatchObject({
+      open_boards: ["/old/a.ugcboard.json"],
+      active_board: "/old/a.ugcboard.json",
+      favorite_models: [FAV_QWEN, FAV_GPT_BYOK],
+      future_toggle: true,
+    });
+  });
+
+  it("普通写盘失败保留乐观收藏，恢复写入完整列表且不重复翻转", async () => {
+    const seed = JSON.stringify({
+      open_boards: ["/w/a.ugcboard.json"],
+      active_board: "/w/a.ugcboard.json",
+      last_seen_version: "1.9.13",
+      favorite_models: [FAV_QWEN],
+      future_toggle: true,
+    });
+    const fake = createFakeModelSourcesPort({ settingsText, uiStateText: seed, now: NOW });
+    const controller = new ModelSourcesController(fake.port);
+    await controller.start();
+    expect(controller.getSnapshot().favorites).toEqual([FAV_QWEN]);
+
+    fake.failNextUiWrite();
+    await expect(controller.toggleFavorite(FAV_GPT_BYOK)).resolves.toMatchObject({ ok: false, reason: "write" });
+    expect(controller.getSnapshot().favorites).toEqual([FAV_QWEN, FAV_GPT_BYOK]);
+    expect(fake.uiStateText()).toBe(seed);
+
+    await expect(controller.toggleFavorite(FAV_FLASH)).resolves.toEqual({ ok: true });
+    expect(controller.getSnapshot().favorites).toEqual([FAV_QWEN, FAV_GPT_BYOK, FAV_FLASH]);
+    expect(JSON.parse(fake.uiStateText() ?? "{}")).toMatchObject({
+      open_boards: ["/w/a.ugcboard.json"],
+      active_board: "/w/a.ugcboard.json",
+      last_seen_version: "1.9.13",
+      favorite_models: [FAV_QWEN, FAV_GPT_BYOK, FAV_FLASH],
+      future_toggle: true,
+    });
+  });
+
+  it("收藏内容未变时重发快照保持数组身份，避免选择器因无关重发重排滚动", async () => {
+    const seed = JSON.stringify({ open_boards: [], active_board: null, favorite_models: [FAV_QWEN] });
+    const fake = createFakeModelSourcesPort({ settingsText, uiStateText: seed, now: NOW });
+    const controller = new ModelSourcesController(fake.port);
+    await controller.start();
+    expect(controller.getSnapshot().favorites).toEqual([FAV_QWEN]);
+
+    const pending = controller.toggleFavorite(FAV_GPT_BYOK);
+    const optimisticFavorites = controller.getSnapshot().favorites;
+    expect(optimisticFavorites).toEqual([FAV_QWEN, FAV_GPT_BYOK]);
+    await expect(pending).resolves.toEqual({ ok: true });
+    expect(controller.getSnapshot().favorites).toBe(optimisticFavorites);
+
+    await controller.setTheme("light");
+    expect(controller.getSnapshot().favorites).toBe(optimisticFavorites);
+  });
+
+  it("界面状态文件缺失仍正常初始化并通过切片持久化收藏", async () => {
+    const fake = createFakeModelSourcesPort({ settingsText, uiStateText: null, now: NOW });
+    const controller = new ModelSourcesController(fake.port);
+    await controller.start();
+    expect(controller.getSnapshot().favorites).toEqual([]);
+    expect(controller.getSnapshot().favoritesReadFailed).toBe(false);
+    await expect(controller.toggleFavorite(FAV_GPT_TEAM)).resolves.toEqual({ ok: true });
+    expect(JSON.parse(fake.uiStateText() ?? "{}")).toEqual({
+      open_boards: [], active_board: null, favorite_models: [FAV_GPT_TEAM],
+    });
+  });
+});

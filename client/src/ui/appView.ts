@@ -50,8 +50,12 @@ export function updateNoticeOf(ready: boolean, version: string | null | undefine
   return shouldShow(version, lastSeenVersion) ? version : null;
 }
 
-export function createBoardOrExplain(create: () => Promise<string | null>, toast: (message: string) => void): Promise<void> {
-  return create().then((refusal) => {
+export function createBoardOrExplain(
+  create: (onCreated?: (key: string) => void) => Promise<string | null>,
+  toast: (message: string) => void,
+  onCreated?: (key: string) => void,
+): Promise<void> {
+  return create(onCreated).then((refusal) => {
     if (refusal) toast(refusal);
   });
 }
