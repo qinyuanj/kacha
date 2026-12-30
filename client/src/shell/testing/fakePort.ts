@@ -16,6 +16,8 @@ import {
   type FileStore, type ImageCopyResult, type ImageInfo, type MediaStore, type MetaStore,
   type PackStore, type PickedVideo, type PortFailureKind, type ShellPort, type UiStore, type UpdatePort, type UsagePort,
 } from "../port";
+import { createUiStateCoordinator } from "../uiStateCoordinator";
+import { modelSourcesPortFromSettings } from "./settingsPortsModelSources";
 
 export interface FakeBoard { path: string; main: string | null; bak?: string | null; version: string | null; archived?: boolean; bytes?: number | null }
 
@@ -465,6 +467,10 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
     readModelsCache: async () => null, writeModelsCache: async () => undefined,
     readCapabilityOverride: async () => null,
   };
+  const uiState = createUiStateCoordinator({
+    readUiState: () => meta.readUiState(),
+    writeUiState: (text) => meta.writeUiState(text),
+  });
 
   const media: MediaStore = {
     imageUrl: (p) => `fake://file${p}`, thumbUrl: (p) => `fake://thumb${p}`,
@@ -554,7 +560,8 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
     return { bytes: FAKE_MP4.length, format: "mp4", status: 200 };
   };
 
-  const core: CorePorts = {
+  let core!: CorePorts;
+  const coreBase: Omit<CorePorts, "modelSources"> = {
     taskFs: { readFile: files.readFile, writeNewFile: files.writeNewFile },
     runDeps: {
       readFile: files.readFile, writeNewFile: files.writeNewFile, fetch: async () => new Response(null, { status: 500 }), downloadToFile,
@@ -636,11 +643,12 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
       fetch: async () => new Response(null, { status: 500 }), now: () => new Date(0), log: () => undefined,
     },
   };
+  core = { ...coreBase, modelSources: modelSourcesPortFromSettings(coreBase.settingsPorts, uiState.favorites) };
 
   return {
     userRoot: options.userRoot ?? "/~",
     features: { update: !options.updateDisabled, feedback: options.feedbackDisabled !== true },
-    board, files, meta, media, pack, ui, usage, update, dataRoot, core, calls,
+    board, files, meta, media, pack, ui, usage, update, dataRoot, core, uiState, calls,
     feedback: {
       send: async (spec) => { calls.feedback.push(spec); return options.feedbackSend ? options.feedbackSend(spec) : (options.feedbackOutcome ?? DEFAULT_FEEDBACK); },
       authStatus: async () => options.feedbackAuthStatus ?? { authorized: true, pending: false, message: "已授权" },

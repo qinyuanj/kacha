@@ -24,6 +24,8 @@ import { imageCodec } from "./imageCodec";
 import { composeOverlay } from "./overlay";
 import { createDesktopVideoPosterExtractor } from "./videoPoster";
 import { createGatewayPorts } from "./desktopGateway";
+import { createDesktopModelSourcesPort } from "./desktopModelSources";
+import { createUiStateCoordinator } from "./uiStateCoordinator";
 import { DEFAULT_SETTINGS } from "../core/settings";
 import { FEEDBACK_FAILURE_MESSAGES, FEEDBACK_READ_FAILED } from "../core/feedback";
 
@@ -389,6 +391,17 @@ export async function createDesktopPort(bridge: DesktopBridge): Promise<DesktopS
   const meta = desktopMetaStore(local);
   const desktopPack = createDesktopPack(bridge);
   const gatewayPorts = createGatewayPorts(bridge);
+  const uiState = createUiStateCoordinator({
+    readUiState: () => meta.readUiState(),
+    writeUiState: (text) => meta.writeUiState(text),
+  });
+  const modelSources = createDesktopModelSourcesPort({
+    local,
+    gateway: bridge.gateway,
+    favorites: uiState.favorites,
+    now: () => new Date(),
+    logConnection: (fields) => bridge.diagnostics.log("connection", logFields(fields)),
+  });
   const update: UpdatePort = features.update && bridge.update ? desktopUpdateStore(bridge.update) : unavailableUpdateStore();
 
   const media: MediaStore = {
@@ -418,6 +431,7 @@ export async function createDesktopPort(bridge: DesktopBridge): Promise<DesktopS
     update,
     dataRoot: desktopDataRootStore(bridge.dataRoot),
     feedback: desktopFeedback(bridge.feedback, features.feedback),
+    uiState,
     core: {
       taskFs: { writeNewFile: files.writeNewFile, readFile: files.readFile },
       runDeps: {
@@ -430,6 +444,7 @@ export async function createDesktopPort(bridge: DesktopBridge): Promise<DesktopS
       relocateFs: { listDir: files.listDir, isFile: files.isFile, sha256: files.sha256 },
       packFs: { isFile: files.isFile, sha256: files.sha256 },
       imageProbe: { inspectImage: files.inspectImage },
+      modelSources,
       settingsPorts: {
         ...gatewayPorts,
         readSettings: meta.readSettings,

@@ -162,7 +162,7 @@ export function BoardCanvas({
     expanded, setExpandOverrides, focusPrompt, focusPromptRef, requestPromptFocus, promptDrafts, setPromptDrafts,
   } = canvasSelection;
   const apply = useCanvasApply({ applyChange, toast, readOnly, setSelectedNodes, setSelectedEdges });
-  const canvasData = useCanvasData({ board, boardFile, userRoot, table, locked, handled, runNodes, apiKeyConfigured, awaitingResume, applyChange });
+  const canvasData = useCanvasData({ board, boardFile, userRoot, table, locked, handled, runNodes, apiKeyConfigured, awaitingResume, sources, applyChange });
   const sourceStates = useMemo(
     () => (sources ? Object.fromEntries(sources.map((state) => [state.source.prefix, state])) : undefined),
     [sources],

@@ -4,7 +4,7 @@ import { isArchivedPath } from "../core/archive";
 import type { Board } from "../core/board";
 import type { CapabilityTable } from "../core/capabilities";
 import type { ResumeRequest, Runner, RunTarget } from "../core/runner";
-import { resumeNeedsSourceKey } from "../core/modelSources";
+import { resumeNeedsCredentialRevision, resumeNeedsSourceKey } from "../core/modelSources";
 import { interruptedCandidates, storedStatuses, type ConfirmItem } from "../core/submission";
 import type { Discovery } from "../core/settings";
 import type { TaskFacts } from "../core/taskView";
@@ -251,24 +251,27 @@ function resumableSessions(sessions: readonly Session[], userRoot: string | null
 
 /**
  * 按每条 remote.json 冻结的来源与地址分流续查：来源删除、地址变更、导出脱敏记录都立即交运行器明确失败并落结局；
- * 只有仍路由到同址来源但缺该来源密钥的记录才等待（旧单来源无 sources 时沿用全局 hasApiKey 判断）。本地成片始终先恢复。
+ * 仍路由到同址来源但缺该来源密钥的记录等待配置（旧单来源无 sources 时沿用全局 hasApiKey 判断）；
+ * 已配置但凭据修订尚未取得时暂缓入队，避免冻结请求被拒后写入终局，待修订可用时重新扫描。本地成片始终先恢复。
  */
 export function planVideoResume(
   target: RunTarget,
   resumable: readonly ResumeRequest[],
   hasApiKey: boolean,
-): { toResume: ResumeRequest[]; waiting: number } {
+): { toResume: ResumeRequest[]; waiting: number; deferred: number } {
   const toResume: ResumeRequest[] = [];
   let waiting = 0;
+  let deferred = 0;
   for (const request of resumable) {
     if (request.hasLocalVideo) {
       toResume.push(request);
       continue;
     }
     if (resumeNeedsSourceKey(target, request.remote.model, request.remote, hasApiKey)) waiting++;
+    else if (resumeNeedsCredentialRevision(target, request.remote.model, request.remote)) deferred++;
     else toResume.push(request);
   }
-  return { toResume, waiting };
+  return { toResume, waiting, deferred };
 }
 
 function scanSessionForResume(input: {
@@ -281,16 +284,18 @@ function scanSessionForResume(input: {
   targetOf(boardKey: string): RunTarget;
   notifiedBoards: Set<string>;
   onNeedsApiKey?: (count: number) => void;
+  onCredentialRevisionMissing?: () => void;
 }): void {
-  const { session, fs, userRoot, hasApiKey, runner, isAlive, targetOf, notifiedBoards, onNeedsApiKey } = input;
+  const { session, fs, userRoot, hasApiKey, runner, isAlive, targetOf, notifiedBoards, onNeedsApiKey, onCredentialRevisionMissing } = input;
   const handled = runner.getSnapshot().board(session.key).handled;
   if (interruptedCandidates(session.board, handled).length === 0) return;
   const boardFile = session.path.slice(session.path.lastIndexOf("/") + 1);
   void storedStatuses(fs, session.board, handled, userRoot, boardFile, { apiKeyConfigured: hasApiKey }).then(({ resumable }) => {
     if (!isAlive() || resumable.length === 0) return;
     const target = targetOf(session.key);
-    const { toResume, waiting } = planVideoResume(target, resumable, hasApiKey);
+    const { toResume, waiting, deferred } = planVideoResume(target, resumable, hasApiKey);
     if (toResume.length > 0) void runner.resume(target, session.board, toResume);
+    if (deferred > 0) onCredentialRevisionMissing?.();
     if (waiting > 0 && !notifiedBoards.has(session.key)) {
       notifiedBoards.add(session.key);
       onNeedsApiKey?.(waiting);
@@ -307,8 +312,10 @@ export function useResumeVideoTasks(options: {
   runner: Runner;
   targetOf(boardKey: string): RunTarget;
   onNeedsApiKey?: (count: number) => void;
+  /** 同址续查因已配置来源缺失凭据修订而暂缓时调用，由控制器重新读取并发布修订，触发下一次重扫。 */
+  onCredentialRevisionMissing?: () => void | Promise<void>;
 }): void {
-  const { sessions, userRoot, enabled, hasApiKey, runner, targetOf, onNeedsApiKey } = options;
+  const { sessions, userRoot, enabled, hasApiKey, runner, targetOf, onNeedsApiKey, onCredentialRevisionMissing } = options;
   const port = useShell();
   const open = resumableSessions(sessions, userRoot);
   const openRef = useRef(open);
@@ -317,11 +324,19 @@ export function useResumeVideoTasks(options: {
   targetRef.current = targetOf;
   const notifyRef = useRef(onNeedsApiKey);
   notifyRef.current = onNeedsApiKey;
+  const credentialRefreshRef = useRef(onCredentialRevisionMissing);
+  credentialRefreshRef.current = onCredentialRevisionMissing;
   const notifiedBoardsRef = useRef(new Set<string>());
   if (hasApiKey && notifiedBoardsRef.current.size > 0) notifiedBoardsRef.current.clear();
   const routing = open.map((s) => {
     const target = targetRef.current(s.key);
-    return [s.key, s.path, interruptedCandidates(s.board, new Set()), target.baseUrl, target.sources ?? null, target.sourceKeys ?? null];
+    return [
+      s.key, s.path, interruptedCandidates(s.board, new Set()), target.baseUrl,
+      target.sources ?? null, target.sourceKeys ?? null, target.sourceCredentials ?? null,
+      target.sourceStates
+        ? Object.entries(target.sourceStates).map(([prefix, state]) => [prefix, state.credentialRevision ?? ""]).sort(([a], [b]) => a.localeCompare(b))
+        : null,
+    ];
   });
   const signature = enabled
     ? JSON.stringify([userRoot, hasApiKey, routing])
@@ -341,6 +356,7 @@ export function useResumeVideoTasks(options: {
         targetOf: (k) => targetRef.current(k),
         notifiedBoards: notifiedBoardsRef.current,
         onNeedsApiKey: (n) => notifyRef.current?.(n),
+        onCredentialRevisionMissing: () => { void credentialRefreshRef.current?.(); },
       });
     }
     return () => {

@@ -172,10 +172,11 @@ export function useStoredStatuses(
   handled: ReadonlySet<string>,
   apiKeyConfigured = true,
   awaitingResume?: AwaitingResumePredicate,
+  resumeConfigSignature = "",
 ): ReadonlyMap<string, NodeRunState> {
   const port = useShell();
   const [statuses, setStatuses] = useState<ReadonlyMap<string, NodeRunState>>(new Map());
-  const signature = JSON.stringify([userRoot, boardFile, apiKeyConfigured, interruptedCandidates(board, handled)]);
+  const signature = JSON.stringify([userRoot, boardFile, apiKeyConfigured, resumeConfigSignature, interruptedCandidates(board, handled)]);
   useEffect(() => {
     let alive = true;
     void storedStatuses(storedStatusFs(port), board, handled, userRoot, boardFile, { apiKeyConfigured, ...(awaitingResume ? { awaitingResume } : {}) }).then(({ statuses, interruptedEvents }) => {

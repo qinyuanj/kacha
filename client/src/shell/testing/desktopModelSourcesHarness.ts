@@ -10,7 +10,12 @@ import type { FakeCommitFault, FakeProbeOutcome, FakeProbeObservation, ModelSour
 
 const OK = (): DesktopOutcome => ({ ok: true, kind: "", message: "", version: "" });
 
-export function createDesktopModelSourcesHarness(): ModelSourcesTestHarness {
+export interface DesktopModelSourcesHarness extends ModelSourcesTestHarness {
+  failCredentialFact(prefix: string, kind: "exists" | "revision"): void;
+  failCredentialFactOnce(prefix: string, kind: "exists" | "revision"): void;
+}
+
+export function createDesktopModelSourcesHarness(): DesktopModelSourcesHarness {
   let settings: string | null = null;
   let cache: string | null = null;
   let uiText: string | null = null;
@@ -22,6 +27,8 @@ export function createDesktopModelSourcesHarness(): ModelSourcesTestHarness {
   let faultCacheWrite = false;
   let faultUiRead = false;
   let faultUiWrite = false;
+  const faultCredentialFacts = new Map<string, "exists" | "revision">();
+  const faultCredentialFactOnce = new Map<string, "exists" | "revision">();
   const probeQueue: FakeProbeOutcome[] = [];
   const observations: FakeProbeObservation[] = [];
   const logs: Record<string, unknown>[] = [];
@@ -165,8 +172,22 @@ export function createDesktopModelSourcesHarness(): ModelSourcesTestHarness {
   const port = createDesktopModelSourcesPort({
     local,
     gateway: {
-      hasApiKey: async (prefix) => Boolean(keys.get(prefix)?.key),
-      sourceCredentialRevision: async (prefix) => keys.get(prefix)?.key ? (keys.get(prefix) as { revision: string }).revision : "",
+      hasApiKey: async (prefix) => {
+        if (faultCredentialFactOnce.get(prefix) === "exists") {
+          faultCredentialFactOnce.delete(prefix);
+          throw new Error("读取来源凭据状态失败（注入）");
+        }
+        if (faultCredentialFacts.get(prefix) === "exists") throw new Error("读取来源凭据状态失败（注入）");
+        return Boolean(keys.get(prefix)?.key);
+      },
+      sourceCredentialRevision: async (prefix) => {
+        if (faultCredentialFactOnce.get(prefix) === "revision") {
+          faultCredentialFactOnce.delete(prefix);
+          throw new Error("读取来源凭据修订失败（注入）");
+        }
+        if (faultCredentialFacts.get(prefix) === "revision") throw new Error("读取来源凭据修订失败（注入）");
+        return keys.get(prefix)?.key ? (keys.get(prefix) as { revision: string }).revision : "";
+      },
       applySourceSettings,
       requestForSource,
     },
@@ -183,6 +204,8 @@ export function createDesktopModelSourcesHarness(): ModelSourcesTestHarness {
     failNextCacheWrite: () => { faultCacheWrite = true; },
     failNextUiRead: () => { faultUiRead = true; },
     failNextUiWrite: () => { faultUiWrite = true; },
+    failCredentialFact: (prefix, kind) => { faultCredentialFacts.set(prefix, kind); },
+    failCredentialFactOnce: (prefix, kind) => { faultCredentialFactOnce.set(prefix, kind); },
     seedSettings: (text) => { settings = text; },
     seedCache: (text) => { cache = text; },
     seedUiState: (text) => { uiText = text; },
