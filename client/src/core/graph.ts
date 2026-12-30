@@ -2,12 +2,14 @@
 // 全部是 Board → 结果的纯函数；换模型绝不自动删线或改设置。不可运行原因见 taskView。
 import { findTask, isVideoResult, type Board, type BoardEdge, type BoardNode, type LayerRecord, type ResultRecord, type TaskNode, type VideoInputMode } from "./board";
 import {
-  acceptsNegativePrompt,
+  acceptsNegativePromptFor,
   findModel,
   inputImageRuleOf,
   isSupported,
   isVideoModel,
+  layerDecompositionSupportedOf,
   maxReferencesOf,
+  transparentRuleOf,
   workflowFor,
   type CapabilityTable,
   type InputImageRule,
@@ -415,19 +417,19 @@ function videoTaskPorts(task: TaskNode, model: ModelCapability & { video: VideoC
 }
 
 function imageTaskPorts(board: Board, table: CapabilityTable, task: TaskNode, model: ModelCapability, count: number, hasKeyframes: boolean, hasNegativeEdge: boolean): TaskPorts {
-  const wf = model.workflows[workflowOf(board, task.id)];
+  const workflow = workflowOf(board, task.id);
   // 名额按场景取（#176）：拆分开关打开就是拆分场景，只给声明里的那一张留空位。
   const maxReferences = referencePolicy(board, table, task.id)?.maxReferences ?? 0;
   const expanded = expandImageEdges(imageEdges(board, task.id), model).length;
   return {
-    negative: acceptsNegativePrompt(wf) || hasNegativeEdge,
+    negative: acceptsNegativePromptFor(model, workflow) || hasNegativeEdge,
     // 空位露出同样按展开后名额：区域叠加图占满后不再给新空位。
     imageSlots: expanded < maxReferences ? count + 1 : count,
     maxReferences,
     videoMode: null,
     keyframePorts: hasKeyframes,
-    layerDecomposition: isSupported(wf.layer_decomposition) || task.layer_decomposition,
-    transparentBackground: isSupported(model.transparent_background) || task.transparent_background,
+    layerDecomposition: layerDecompositionSupportedOf(model, workflow) || task.layer_decomposition,
+    transparentBackground: (isSupported(model.transparent_background) && transparentRuleOf(model, workflow) !== "unsupported") || task.transparent_background,
   };
 }
 

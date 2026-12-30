@@ -1,6 +1,6 @@
 // 高级设置、多模型来源与按来源隔离的模型发现。
 // settings.json 只保存非敏感配置；API 密钥由桌面 Go 服务按来源保护存储，前端只读取“是否已配置”。
-import { findModel, isVideoModel, modelsByTier, type CapabilityTable, type ModelCapability } from "./capabilities";
+import { findModel, isVideoModel, maxReferencesOf, modelsByTier, protocolShapeOf, type CapabilityTable, type ModelCapability } from "./capabilities";
 import { isRequestShapeImplemented, type FetchLike } from "./gateway";
 import {
   DEFAULT_SOURCE_PREFIX,
@@ -400,7 +400,7 @@ function shelved(table: CapabilityTable): ModelCapability[] {
 
 /** 本地是否已实现该模型的请求形态（图片看 gateway，视频看协议注册表）。 */
 export function sourceSupportsModel(model: ModelCapability): boolean {
-  return isVideoModel(model) ? videoProtocols.has(model.request_shape) : isRequestShapeImplemented(model);
+  return isVideoModel(model) ? videoProtocols.has(protocolShapeOf(model)) : isRequestShapeImplemented(model);
 }
 
 function sourceStateList(states: readonly SourceState[] | Readonly<Record<string, SourceState>>): readonly SourceState[] {
@@ -414,7 +414,7 @@ export function projectSourceModels(table: CapabilityTable, state: SourceState):
   const models = shelved(table).map((model): SourceModelProjection => {
     const discovered = discoveredIds?.has(model.model_id) ?? false;
     const implemented = sourceSupportsModel(model);
-    const protocolCompatible = supportsRequestShape(state.source, model.request_shape);
+    const protocolCompatible = supportsRequestShape(state.source, protocolShapeOf(model));
     const matched = discovered && implemented && protocolCompatible;
     return {
       id: qualifySourceModel(state.source.prefix, model.model_id), sourcePrefix: state.source.prefix, model,
@@ -479,7 +479,7 @@ function safeCanonicalModel(modelId: string | null | undefined): string | null {
 function draftEligibleForState(state: SourceState, model: ModelCapability): boolean {
   // 内置网关沿用旧回退；BYOK 必须同时满足本地实现该请求形态与来源协议兼容。
   if (state.source.prefix === DEFAULT_SOURCE_PREFIX) return true;
-  return sourceSupportsModel(model) && supportsRequestShape(state.source, model.request_shape);
+  return sourceSupportsModel(model) && supportsRequestShape(state.source, protocolShapeOf(model));
 }
 
 function draftModelForState(state: SourceState, shelvedImages: readonly ModelCapability[], preferred: ModelCapability): string | null {
@@ -540,7 +540,7 @@ export function defaultSourceTaskModel(
 
 /** 旧默认编辑模型推导；保留给旧 core/UI 调用方。 */
 export function defaultEditModel(table: CapabilityTable, discovery: Discovery, lastModel: string | null | undefined): ModelCapability | null {
-  const canEdit = (m: ModelCapability) => !isVideoModel(m) && m.workflows.image_edit.max_references > 0;
+  const canEdit = (m: ModelCapability) => !isVideoModel(m) && maxReferencesOf(m, "image_edit") > 0;
   const toolbar = table.models.find((m) => m.model_id === defaultTaskModel(table, discovery, lastModel));
   if (toolbar && canEdit(toolbar)) return toolbar;
   return availableModels(table, discovery).find(canEdit) ?? shelved(table).find(canEdit) ?? null;

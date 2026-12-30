@@ -15,7 +15,7 @@ export interface FitPlan {
   width: number;
   height: number;
   format: EncodableFormat;
-  /** 按总像素上限缩小过。 */
+  /** 按总像素 / 单边上限缩小过。 */
   resized: boolean;
 }
 
@@ -34,15 +34,59 @@ function targetFormat(image: FitFacts, rule: InputImageRule, bytesOver: boolean)
   return order.find(allowed) ?? null;
 }
 
-function scaledSize(image: ImageFacts, rule: InputImageRule): { width: number; height: number } | null {
-  const total = image.width * image.height;
-  if (rule.max_total_pixels === null || total <= rule.max_total_pixels) return null;
-  const s = Math.sqrt(rule.max_total_pixels / total);
-  // 向下取整：w'·h' ≤ w·s·h·s = 上限。
-  return { width: Math.max(1, Math.floor(image.width * s)), height: Math.max(1, Math.floor(image.height * s)) };
+function aspectWithin(width: number, height: number, rule: InputImageRule): boolean {
+  const ratio = width / height;
+  const lo = rule.min_aspect_ratio;
+  const hi = rule.max_aspect_ratio;
+  return (lo === null || ratio >= lo) && (hi === null || ratio <= hi);
 }
 
-/** 超总像素上限、格式不受支持、超体积上限时给出处理计划；已合规或无法编码时为 null（原样发送）。 */
+/** 向下取整只会缩小，因此保持上限；原图比例合规时只修正取整把比例推出边界的漂移。 */
+function integerSize(width: number, height: number, rule: InputImageRule, keepRatio: boolean): { width: number; height: number } {
+  let w = Math.max(1, Math.floor(width));
+  let h = Math.max(1, Math.floor(height));
+  if (!keepRatio) return { width: w, height: h };
+  const lo = rule.min_aspect_ratio;
+  const hi = rule.max_aspect_ratio;
+  if (hi !== null && w / h > hi) {
+    w = Math.max(1, Math.floor(hi * h));
+    while (w > 1 && w / h > hi) w--;
+  }
+  if (lo !== null && w / h < lo) {
+    h = Math.max(1, Math.floor(w / lo));
+    while (h > 1 && w / h < lo) h--;
+  }
+  return { width: w, height: h };
+}
+
+function scaledSize(image: ImageFacts, rule: InputImageRule): { width: number; height: number } | null {
+  const total = image.width * image.height;
+  const maxTotal = rule.max_total_pixels;
+  const pixelScale = maxTotal !== null && total > maxTotal ? Math.sqrt(maxTotal / total) : null;
+  const maxEdge = rule.max_edge ?? null;
+  const longest = Math.max(image.width, image.height);
+  const edgeScale = maxEdge !== null && longest > maxEdge ? maxEdge / longest : null;
+  if (pixelScale === null && edgeScale === null) return null;
+  const s = Math.min(pixelScale ?? Infinity, edgeScale ?? Infinity);
+  let width: number;
+  let height: number;
+  if (edgeScale !== null && edgeScale <= (pixelScale ?? Infinity)) {
+    // 单边是限制因素：长边精确钉到上限，避免浮点向下取整把 8000 变成 7999。
+    if (image.width >= image.height) {
+      width = maxEdge!;
+      height = Math.max(1, Math.floor(image.height * (maxEdge! / longest)));
+    } else {
+      height = maxEdge!;
+      width = Math.max(1, Math.floor(image.width * (maxEdge! / longest)));
+    }
+  } else {
+    width = image.width * s;
+    height = image.height * s;
+  }
+  return integerSize(width, height, rule, aspectWithin(image.width, image.height, rule));
+}
+
+/** 超总像素 / 单边上限、格式不受支持、超体积上限时给出处理计划；已合规或无法编码时为 null（原样发送）。 */
 export function planFit(image: FitFacts, rule: InputImageRule): FitPlan | null {
   const scaled = image.width > 0 && image.height > 0 ? scaledSize(image, rule) : null;
   const formatOk = rule.formats.includes(image.format);
@@ -55,6 +99,23 @@ export function planFit(image: FitFacts, rule: InputImageRule): FitPlan | null {
 
 export type Encode = (width: number, height: number, format: EncodableFormat, quality?: number) => Promise<Uint8Array>;
 
+function jpegQuality(format: EncodableFormat, q: number): number | undefined {
+  return format === "jpeg" ? JPEG_QUALITIES[q] : undefined;
+}
+
+function shouldSwitchToJpeg(format: EncodableFormat, hasAlpha: boolean, rule: InputImageRule): boolean {
+  return format === "png" && !hasAlpha && rule.formats.includes("jpeg");
+}
+
+function canStepJpeg(format: EncodableFormat, q: number): boolean {
+  return format === "jpeg" && q < JPEG_QUALITIES.length - 1;
+}
+
+function shrinkSize(width: number, height: number, maxBytes: number, encodedBytes: number, rule: InputImageRule): { width: number; height: number } {
+  const s = Math.min(0.9, Math.sqrt(maxBytes / encodedBytes) * 0.95);
+  return integerSize(width * s, height * s, rule, aspectWithin(width, height, rule));
+}
+
 /** 体积循环：按计划编码；超体积时无透明 PNG 改 JPEG → JPEG 逐级降质量 → 保持最低质量继续等比缩小。 */
 export async function encodeWithin(
   plan: FitPlan,
@@ -64,20 +125,21 @@ export async function encodeWithin(
 ): Promise<{ bytes: Uint8Array; width: number; height: number; format: EncodableFormat }> {
   let { width, height, format } = plan;
   let q = 0;
+  const maxBytes = rule.max_bytes;
   for (let step = 0; step < MAX_ENCODE_STEPS; step++) {
-    const bytes = await encode(width, height, format, format === "jpeg" ? JPEG_QUALITIES[q] : undefined);
-    if (rule.max_bytes === null || bytes.length <= rule.max_bytes) return { bytes, width, height, format };
-    if (format === "png" && !hasAlpha && rule.formats.includes("jpeg")) {
+    const bytes = await encode(width, height, format, jpegQuality(format, q));
+    if (maxBytes === null || bytes.length <= maxBytes) return { bytes, width, height, format };
+    if (shouldSwitchToJpeg(format, hasAlpha, rule)) {
       format = "jpeg";
       q = 0;
-    } else if (format === "jpeg" && q < JPEG_QUALITIES.length - 1) {
-      q++;
-    } else {
-      if (width === 1 && height === 1) break;
-      const s = Math.min(0.9, Math.sqrt(rule.max_bytes / bytes.length) * 0.95);
-      width = Math.max(1, Math.floor(width * s));
-      height = Math.max(1, Math.floor(height * s));
+      continue;
     }
+    if (canStepJpeg(format, q)) {
+      q++;
+      continue;
+    }
+    if (width === 1 && height === 1) break;
+    ({ width, height } = shrinkSize(width, height, maxBytes, bytes.length, rule));
   }
   throw new Error("无法压缩到体积上限内");
 }

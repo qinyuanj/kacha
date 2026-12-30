@@ -55,9 +55,10 @@ export type WorkflowName = "text_to_image" | "image_edit";
  * 透明背景怎么落地（#182）：按**工作流**声明，不再写死在请求构造里。
  * - native：模型原生出 RGBA，不需要参考图（Seedream 5.5 文生图）
  * - alpha_reference：必须恰好一张已确认带透明通道的参考图（Seedream 5.0 Flash 的全部工作流）
+ * - unsupported：该工作流不支持 / 未实测透明背景，界面不开放透明开关
  * 未声明时按 alpha_reference 处理——那是既有行为，也是更严格的一侧。
  */
-export type TransparentRule = "native" | "alpha_reference";
+export type TransparentRule = "native" | "alpha_reference" | "unsupported";
 
 export const TIER_LABELS: Record<Tier, string> = { flagship: "旗舰", economy: "经济" };
 
@@ -83,6 +84,9 @@ export interface InputImageRule {
   min_short_edge: number | null;
   min_aspect_ratio: number | null;
   max_aspect_ratio: number | null;
+  /** 可选单边边长下限 / 上限（正整数）；缺省 / null 表示不限制单边。 */
+  min_edge?: number | null;
+  max_edge?: number | null;
 }
 
 export interface PixelRange {
@@ -135,6 +139,8 @@ export interface WorkflowCapability {
   layer_decomposition: TriState;
   /** 透明背景怎么落地；缺省 alpha_reference（见 TransparentRule）。只在模型支持透明背景时有意义。 */
   transparent_rule?: TransparentRule;
+  /** 可选：该工作流开启透明背景时的单边像素上限（正整数）；缺省不额外限制。 */
+  transparent_max_edge?: number | null;
   /** 拆分图层的输出张数约束；缺省 = 该工作流不发 max_images（见 LayerMaxImagesRule）。 */
   layer_max_images?: LayerMaxImagesRule | null;
   /**
@@ -189,9 +195,19 @@ export function isSupported(value: TriState): boolean {
   return value === "supported";
 }
 
-/** 该工作流是否允许接入负向提示词：原生字段支持，或显式声明支持通过发送计划内联。 */
-export function acceptsNegativePrompt(workflow: WorkflowCapability): boolean {
-  return isSupported(workflow.supports_negative_prompt) || workflow.inline_negative_prompt === true;
+/** 负向提示词实际发送方式；Qwen 3.5 无论覆盖怎么写都不允许原生或内联。 */
+export type NegativePromptMode = "native" | "inline" | "unsupported";
+
+export function negativePromptModeOf(model: ModelCapability, workflow: WorkflowName): NegativePromptMode {
+  if (isQwenImage35Protocol(model)) return "unsupported";
+  return isSupported(model.workflows[workflow].supports_negative_prompt) ? "native" : "inline";
+}
+
+/** 该模型的实际工作流是否允许负向提示词端口；其他模型沿用原判定。 */
+export function acceptsNegativePromptFor(model: ModelCapability, workflow: WorkflowName): boolean {
+  const mode = negativePromptModeOf(model, workflow);
+  if (mode === "native") return true;
+  return mode === "inline" && model.workflows[workflow].inline_negative_prompt === true;
 }
 
 /** 模型的产出媒体类型；旧条目省略时兼容为 image。 */
@@ -218,6 +234,7 @@ export type InputScene = "generate" | "layer_split";
  */
 export function inputImageRuleOf(model: ModelCapability, workflow: WorkflowName, scene: InputScene = "generate"): InputImageRule {
   if (isVideoModel(model)) return model.video.input_image_rule ?? model.input_image_rule;
+  if (isQwenImage35Protocol(model)) return qwen35InputImageRule(model, workflow, scene);
   const declared = model.workflows[workflow];
   if (scene === "layer_split" && declared.layer_split) return declared.layer_split.input_image_rule;
   return declared.input_image_rule ?? model.input_image_rule;
@@ -226,29 +243,134 @@ export function inputImageRuleOf(model: ModelCapability, workflow: WorkflowName,
 /** 与规则同层级的参考图张数上限：拆分场景用拆分声明，缺省回落该工作流的 max_references。 */
 export function maxReferencesOf(model: ModelCapability, workflow: WorkflowName, scene: InputScene = "generate"): number {
   const declared = model.workflows[workflow];
-  if (scene === "layer_split" && declared.layer_split) return declared.layer_split.max_references;
-  return declared.max_references;
+  const limit = scene === "layer_split" && declared.layer_split ? declared.layer_split.max_references : declared.max_references;
+  if (!isQwenImage35Protocol(model)) return limit;
+  return Math.min(trustedQwen35().workflows[workflow].max_references, limit);
 }
 
 /** 模型说明与选择浮层共用的参考图上限：视频取视频能力上限，图片取图片编辑工作流上限。 */
 export function modelReferenceLimit(model: ModelCapability): number {
-  return isVideoModel(model) ? model.video.max_references : model.workflows.image_edit.max_references;
+  return isVideoModel(model) ? model.video.max_references : maxReferencesOf(model, "image_edit");
 }
 
 
 /** 该工作流下拆分图层的张数约束；未声明返回 null（请求里不发 max_images）。 */
 export function layerMaxImagesRuleOf(model: ModelCapability, workflow: WorkflowName): LayerMaxImagesRule | null {
+  if (isQwenImage35Protocol(model)) return trustedQwen35().workflows[workflow].layer_max_images ?? null;
   return model.workflows[workflow].layer_max_images ?? null;
+}
+
+/** 该工作流能否拆分图层；Qwen 3.5 内置 unsupported，覆盖不能启用。 */
+export function layerDecompositionSupportedOf(model: ModelCapability, workflow: WorkflowName): boolean {
+  if (isQwenImage35Protocol(model)) return isSupported(trustedQwen35().workflows[workflow].layer_decomposition);
+  return isSupported(model.workflows[workflow].layer_decomposition);
 }
 
 /** 该工作流拆分图层时能否要回富文本 OCR；没声明 = 不支持（#178）。 */
 export function textRecognitionSupported(model: ModelCapability, workflow: WorkflowName): boolean {
+  if (isQwenImage35Protocol(model)) return isSupported(trustedQwen35().workflows[workflow].text_recognition ?? "unsupported");
   return isSupported(model.workflows[workflow].text_recognition ?? "unsupported");
+}
+
+export const QWEN_IMAGE_35_MODEL_ID = "qwen-image-3.5";
+export const QWEN_IMAGE_35_SHAPE = "qwen_image_35_generations";
+
+/** 模型 ID 或请求形态任一命中 3.5 都按 3.5 约束，覆盖文件不能把它降级成旧形态。 */
+export function isQwenImage35Protocol(model: Pick<ModelCapability, "model_id" | "request_shape"> | null | undefined): boolean {
+  return !!model && (model.model_id === QWEN_IMAGE_35_MODEL_ID || model.request_shape === QWEN_IMAGE_35_SHAPE);
+}
+
+/** 唯一的受信 3.5 约束基线：始终读内置能力表，不读用户覆盖。 */
+function trustedQwen35(): ModelCapability {
+  const trusted = findModel(BUILTIN_TABLE, QWEN_IMAGE_35_MODEL_ID);
+  if (!trusted) throw new Error("内置能力表缺少 Qwen-Image-3.5");
+  return trusted;
+}
+
+/** 区域提示能力：Qwen 3.5 内置均为未实测/未支持，覆盖只能收紧，不能启用；其他模型原样返回。 */
+export function regionHintOf(model: ModelCapability, kind: RegionRender): TriState {
+  if (!isQwenImage35Protocol(model)) return model.region_hint[kind];
+  const trusted = trustedQwen35().region_hint[kind];
+  return model.region_hint[kind] === "unsupported" ? "unsupported" : trusted;
+}
+
+function bound(values: readonly (number | null | undefined)[], pick: (...numbers: number[]) => number): number | null {
+  const present = values.filter((value): value is number => value !== null && value !== undefined);
+  return present.length ? pick(...present) : null;
+}
+
+/** 3.5 的输入图片规则逐字段取受信基线与各层声明的更严一侧，任何覆盖都不能放宽。 */
+function qwen35InputImageRule(model: ModelCapability, workflow: WorkflowName, scene: InputScene): InputImageRule {
+  const trusted = trustedQwen35().input_image_rule;
+  const workflowRule = model.workflows[workflow];
+  const rules = [trusted, model.input_image_rule];
+  if (workflowRule.input_image_rule) rules.push(workflowRule.input_image_rule);
+  if (scene === "layer_split" && workflowRule.layer_split) rules.push(workflowRule.layer_split.input_image_rule);
+  return {
+    formats: trusted.formats.filter((format) => rules.every((rule) => rule.formats.includes(format))),
+    max_bytes: bound(rules.map((rule) => rule.max_bytes), Math.min),
+    min_total_pixels: bound(rules.map((rule) => rule.min_total_pixels), Math.max),
+    max_total_pixels: bound(rules.map((rule) => rule.max_total_pixels), Math.min),
+    min_short_edge: bound(rules.map((rule) => rule.min_short_edge), Math.max),
+    min_aspect_ratio: bound(rules.map((rule) => rule.min_aspect_ratio), Math.max),
+    max_aspect_ratio: bound(rules.map((rule) => rule.max_aspect_ratio), Math.min),
+    min_edge: bound(rules.map((rule) => rule.min_edge), Math.max),
+    max_edge: bound(rules.map((rule) => rule.max_edge), Math.min),
+  };
+}
+
+/** 内置 Qwen 3.5 的协议形态固定，避免覆盖文件改用旧请求形态绕过水印、透明与下载重试边界。 */
+export function protocolShapeOf(model: Pick<ModelCapability, "model_id" | "request_shape">): string {
+  return model.model_id === QWEN_IMAGE_35_MODEL_ID ? QWEN_IMAGE_35_SHAPE : model.request_shape;
+}
+
+/** 当前工作流实际可用的尺寸规则；Qwen 3.5 始终收敛到已批准实测点，其他模型原样返回。 */
+export function sizeRuleOf(model: ModelCapability, workflow: WorkflowName): SizeRule {
+  const declared = model.workflows[workflow].size_rule;
+  if (!isQwenImage35Protocol(model)) return declared;
+  const approved = trustedQwen35().workflows[workflow].size_rule;
+  const tiers: SizeRule["tiers"] = {};
+  for (const [tier, ratios] of Object.entries(approved.tiers)) {
+    const declaredRatios = declared.tiers[tier];
+    if (!declaredRatios) continue;
+    const kept: Record<string, [number, number]> = {};
+    for (const [ratio, [width, height]] of Object.entries(ratios)) {
+      const actual = declaredRatios[ratio];
+      if (actual && actual[0] === width && actual[1] === height) kept[ratio] = [width, height];
+    }
+    if (Object.keys(kept).length > 0) tiers[tier] = kept;
+  }
+  return { tiers, custom: null };
 }
 
 /** 该工作流下透明背景怎么落地；未声明按 alpha_reference（既有行为）。 */
 export function transparentRuleOf(model: ModelCapability, workflow: WorkflowName): TransparentRule {
+  if (isQwenImage35Protocol(model)) {
+    const trusted = trustedQwen35().workflows[workflow].transparent_rule ?? "alpha_reference";
+    const declared = model.workflows[workflow].transparent_rule;
+    return trusted === "unsupported" || declared === "unsupported" ? "unsupported" : trusted;
+  }
   return model.workflows[workflow].transparent_rule ?? "alpha_reference";
+}
+
+/** 透明尺寸遵守工作流上限；Qwen 3.5 精确限定文生图 1024×1024，覆盖只能收紧。 */
+function qwenImage35TransparentSizeError(model: ModelCapability, workflow: WorkflowName, size: { width: number; height: number } | null): string | null {
+  const trusted = trustedQwen35().workflows[workflow];
+  if ((trusted.transparent_rule ?? "alpha_reference") === "unsupported") return "当前工作流不支持透明背景";
+  const declaredMax = model.workflows[workflow].transparent_max_edge;
+  const trustedMax = trusted.transparent_max_edge;
+  const maxEdge = trustedMax == null ? (declaredMax ?? null) : Math.min(declaredMax ?? trustedMax, trustedMax);
+  const approved = size !== null && Object.values(trusted.size_rule.tiers).some((ratios) =>
+    Object.values(ratios).some(([width, height]) => width === size.width && height === size.height));
+  const withinEdge = size !== null && (maxEdge === null || (size.width <= maxEdge && size.height <= maxEdge));
+  return approved && withinEdge ? null : "透明背景仅支持 1024×1024 尺寸";
+}
+
+export function transparentSizeError(model: ModelCapability, workflow: WorkflowName, size: { width: number; height: number } | null): string | null {
+  if (isQwenImage35Protocol(model)) return qwenImage35TransparentSizeError(model, workflow, size);
+  const maxEdge = model.workflows[workflow].transparent_max_edge ?? null;
+  if (maxEdge === null || !size) return null;
+  return size.width > maxEdge || size.height > maxEdge ? `透明背景仅支持单边不超过 ${maxEdge} px 的尺寸` : null;
 }
 
 export function findModel(table: CapabilityTable, modelId: string): ModelCapability | undefined {
@@ -333,7 +455,7 @@ export function untestedCapabilities(model: ModelCapability): string[] {
   const out: string[] = [];
   if (model.reference_phrasing.en_verified === "untested") out.push("英文序号措辞");
   for (const kind of Object.keys(REGION_LABELS) as RegionRender[]) {
-    if (model.region_hint[kind] === "untested") out.push(REGION_LABELS[kind]);
+    if (regionHintOf(model, kind) === "untested") out.push(REGION_LABELS[kind]);
   }
   if (model.native_mask === "untested") out.push("原生蒙版");
   if (model.transparent_background === "untested") out.push("透明背景");
@@ -345,6 +467,7 @@ export function untestedCapabilities(model: ModelCapability): string[] {
 
 /** 覆盖文件按模型合并：同 model_id 整条替换内置（未声明 pricing 时继承同类型内置计费），新模型追加。 */
 export function mergeOverride(builtin: CapabilityTable, override: CapabilityTable): CapabilityTable {
+  // 预条件：override 必须来自 parseCapabilityTable（能力表解析入口已固定内置身份与协议形态）。
   const byId = new Map(override.models.map((m) => [m.model_id, m]));
   const models = builtin.models.map((m) => mergeModelPricing(m, byId.get(m.model_id)));
   const known = new Set(builtin.models.map((m) => m.model_id));
@@ -381,9 +504,15 @@ function checkPixelRange(value: unknown, path: string, errors: string[]): void {
   }
 }
 
-/** 透明背景的落地方式只能取 native / alpha_reference；缺省表示沿用 alpha_reference。 */
+/** 透明背景的落地方式只能取 native / alpha_reference / unsupported；缺省表示沿用 alpha_reference。 */
 function checkTransparentRule(value: unknown, path: string, errors: string[]): void {
-  if (value !== undefined && value !== "native" && value !== "alpha_reference") errors.push(`${path} 必须是 native 或 alpha_reference`);
+  if (value !== undefined && value !== "native" && value !== "alpha_reference" && value !== "unsupported") {
+    errors.push(`${path} 必须是 native / alpha_reference / unsupported`);
+  }
+}
+
+function checkOptionalPositiveInt(value: unknown, path: string, errors: string[]): void {
+  if (value !== undefined && value !== null) checkPositiveInt(value, path, errors);
 }
 
 function checkPositiveInt(value: unknown, path: string, errors: string[]): void {
@@ -451,6 +580,7 @@ function checkWorkflow(value: unknown, path: string, errors: string[]): void {
   }
   checkTri(value.layer_decomposition, `${path}.layer_decomposition`, errors);
   checkTransparentRule(value.transparent_rule, `${path}.transparent_rule`, errors);
+  checkOptionalPositiveInt(value.transparent_max_edge, `${path}.transparent_max_edge`, errors);
   checkLayerMaxImages(value.layer_max_images, `${path}.layer_max_images`, errors);
   if (value.text_recognition !== undefined) checkTri(value.text_recognition, `${path}.text_recognition`, errors);
   if (value.input_image_rule != null) checkInputImageRule(value.input_image_rule, `${path}.input_image_rule`, errors);
@@ -492,6 +622,12 @@ function checkInputImageRule(rule: unknown, path: string, errors: string[]): voi
   if (!isObject(rule) || !Array.isArray(rule.formats)) return void errors.push(`${path}.formats 必须是数组`);
   for (const key of ["max_bytes", "min_total_pixels", "max_total_pixels", "min_short_edge", "min_aspect_ratio", "max_aspect_ratio"]) {
     checkNullableNumber(rule[key] ?? null, `${path}.${key}`, errors);
+  }
+  for (const key of ["min_edge", "max_edge"]) {
+    if (rule[key] !== undefined && rule[key] !== null) checkPositiveInt(rule[key], `${path}.${key}`, errors);
+  }
+  if (isInt(rule.min_edge) && isInt(rule.max_edge) && rule.min_edge > rule.max_edge) {
+    errors.push(`${path}.min_edge 不能大于 max_edge`);
   }
 }
 
@@ -539,6 +675,9 @@ function checkModel(value: unknown, path: string, errors: string[]): void {
   if (!isObject(value)) return void errors.push(`${path} 必须是对象`);
   checkModelIdentity(value, path, errors);
   checkModelShape(value, path, errors);
+  if (value.model_id === QWEN_IMAGE_35_MODEL_ID && value.media_type !== undefined && value.media_type !== "image") {
+    errors.push(`${path}.media_type 固定为 image（Qwen-Image-3.5 内置身份）`);
+  }
   const mediaType = checkMediaType(value.media_type, path, errors);
   if (mediaType === "video") checkVideoModelFields(value, path, errors);
   else if (mediaType === "image") checkImageModelFields(value, path, errors);
@@ -575,9 +714,14 @@ export function parseCapabilityTable(raw: unknown): ParseResult {
   if (errors.length) return { ok: false, errors };
   const models = envelope.models.map((m) => {
     const obj = m as Record<string, unknown>;
-    return obj.media_type === "video" ? normalizeVideoModel(obj) : (m as ModelCapability);
+    return obj.media_type === "video" ? normalizeVideoModel(obj) : pinBuiltinProtocolIdentity(m as ModelCapability);
   });
   return { ok: true, table: { format_version: envelope.version, models } };
+}
+
+/** 内置 Qwen 3.5 的协议身份在解析与合并入口都固定，覆盖文件不能把它降级成旧请求形态。 */
+function pinBuiltinProtocolIdentity(model: ModelCapability): ModelCapability {
+  return model.model_id === QWEN_IMAGE_35_MODEL_ID ? { ...model, request_shape: QWEN_IMAGE_35_SHAPE } : model;
 }
 
 function loadBuiltin(): CapabilityTable {

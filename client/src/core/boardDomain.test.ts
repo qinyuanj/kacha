@@ -4,7 +4,7 @@ import { syncAutoRatios } from "./autoRatio";
 import { base64Of, base64ToBytes } from "./base64";
 import { BOARD_EXTENSION, newBoard, openBoard, parseBoard, runCopies, serializeBoard, uniqueBoardFileName, type Board, type PromptNode } from "./board";
 import { bySizeDescending, sizeTier } from "./boardSize";
-import { BUILTIN_TABLE, effectiveTable, findModel, isRetiredModel, mediaTypeOf, modelsByMediaAndTier, modelsByTier, parseCapabilityTable, RETIRED_LITE_MODEL, type ModelCapability, type PixelRange, type SizeRule } from "./capabilities";
+import { acceptsNegativePromptFor, BUILTIN_TABLE, effectiveTable, findModel, inputImageRuleOf, isRetiredModel, layerDecompositionSupportedOf, layerMaxImagesRuleOf, maxReferencesOf, mediaTypeOf, modelsByMediaAndTier, modelsByTier, negativePromptModeOf, parseCapabilityTable, QWEN_IMAGE_35_SHAPE, RETIRED_LITE_MODEL, sizeRuleOf, textRecognitionSupported, transparentRuleOf, transparentSizeError, type ModelCapability, type PixelRange, type SizeRule } from "./capabilities";
 import { cardDropConnection, dragCreateItems } from "./dragCreate";
 import { changeClass, continueEditingChange, editBoard, type BoardChange } from "./edit";
 import { errorText } from "./errors";
@@ -20,7 +20,7 @@ import { connectablePorts, edgeClassName, portDragClassName } from "./ports";
 import { findReferenceFile, findResultFile } from "./relocate";
 import { applySelection, duplicateNodes, isTrackpadPan, nudgeDelta, nudgeNodes, settleAltDrag } from "./selection";
 import { sha256Hex } from "./sha256";
-import { effectiveRegionRender } from "./region";
+import { coordinateRegionAvailable, effectiveRegionRender } from "./region";
 import { availableModels } from "./settings";
 import { autoRatioLabel, autoSizeSpec, commitRatioInput, defaultSizeSpec, inferRatio, manualSizeSpec, resolveSize, ratioText, withSizeTier, withinPixelRange, type SizeSpec } from "./size";
 import { parseUiState, serializeUiState } from "./uiState";
@@ -672,5 +672,229 @@ describe("自动宽高比回落与单边像素边界契约（#325）", () => {
     expect(ratioText(mossRule, "16:9")).toBe("16:9");
     expect(ratioText(mossRule, "6:5")).toBe("≈1.2:1");
     expect(ratioText(mossRule, "bad")).toBe("bad");
+  });
+});
+
+describe("Qwen-Image-3.5 能力表、尺寸与参考图规则（#375）", () => {
+  const ID = "qwen-image-3.5";
+
+  it("能力表字段与未实测边界；3.0 系列保持原样", () => {
+    const m = findModel(BUILTIN_TABLE, ID)!;
+    expect(m).toBeDefined();
+    expect(m.display_name).toBe("Qwen-Image-3.5");
+    expect(m.request_shape).toBe("qwen_image_35_generations");
+    expect(parseCapabilityTable({ format_version: 1, models: [JSON.parse(JSON.stringify(m))] }).ok).toBe(true);
+    expect(m.transparent_background).toBe("supported");
+    expect(m.native_mask).toBe("untested");
+    expect(m.region_hint).toEqual({ highlight_overlay: "untested", marked_image: "untested", bbox_tag: "unsupported" });
+    expect(m.reference_phrasing.en_verified).toBe("untested");
+    expect(m.workflows.text_to_image).toMatchObject({
+      supports_negative_prompt: "unsupported",
+      min_references: 0,
+      max_references: 0,
+      layer_decomposition: "unsupported",
+      transparent_rule: "native",
+    });
+    expect(m.workflows.image_edit).toMatchObject({
+      supports_negative_prompt: "unsupported",
+      min_references: 1,
+      max_references: 10,
+      layer_decomposition: "unsupported",
+      transparent_rule: "unsupported",
+    });
+    expect(m.workflows.text_to_image.inline_negative_prompt).toBeUndefined();
+    expect(m.workflows.image_edit.inline_negative_prompt).toBeUndefined();
+    expect(m.workflows.text_to_image.transparent_max_edge).toBe(1024);
+    expect(m.workflows.image_edit.transparent_max_edge).toBeUndefined();
+
+    // 3.0 / 3.0 Pro 的请求形态、能力与参考图上限不变
+    for (const id of ["qwen-image-3.0", "qwen-image-3.0-pro"]) {
+      const old = findModel(BUILTIN_TABLE, id)!;
+      expect(old.request_shape).toBe("qwen_images_edits");
+      expect(old.transparent_background).toBe("unsupported");
+      expect(old.workflows.text_to_image.supports_negative_prompt).toBe("supported");
+      expect(old.workflows.image_edit.max_references).toBe(3);
+    }
+  });
+
+  it("只开放实测尺寸与 PNG 参考图规则：custom 关闭，单边 8000 独立约束", () => {
+    const m = findModel(BUILTIN_TABLE, ID)!;
+    expect(m.input_image_rule).toEqual({
+      formats: ["png"],
+      max_bytes: 10485760,
+      min_total_pixels: null,
+      max_total_pixels: 64000000,
+      min_short_edge: null,
+      min_aspect_ratio: 0.1,
+      max_aspect_ratio: 10,
+      min_edge: 1,
+      max_edge: 8000,
+    });
+    expect(m.workflows.text_to_image.size_rule).toEqual({
+      tiers: { "1K": { "1:1": [1024, 1024] }, "2K": { "1:1": [1536, 1536] } },
+      custom: null,
+    });
+    expect(m.workflows.image_edit.size_rule).toEqual({
+      tiers: { "1K": { "1:1": [1024, 1024] } },
+      custom: null,
+    });
+    expect(resolveSize(m.workflows.text_to_image.size_rule, defaultSizeSpec(m.workflows.text_to_image.size_rule))).toEqual({ width: 1024, height: 1024 });
+    expect(resolveSize(m.workflows.text_to_image.size_rule, { tier: "2K", ratio: "1:1", width: null, height: null })).toEqual({ width: 1536, height: 1536 });
+    expect(resolveSize(m.workflows.image_edit.size_rule, defaultSizeSpec(m.workflows.image_edit.size_rule))).toEqual({ width: 1024, height: 1024 });
+    // 非实测档位 / 比例（编辑 2K、文生图 4:3）未开放
+    expect(resolveSize(m.workflows.image_edit.size_rule, { tier: "2K", ratio: "1:1", width: null, height: null })).toBeNull();
+    expect(resolveSize(m.workflows.text_to_image.size_rule, { tier: "1K", ratio: "4:3", width: null, height: null })).toBeNull();
+
+    // InputImageRule 的 min_edge / max_edge schema 校验（正整数且 min ≤ max）
+    const raw = JSON.parse(JSON.stringify(m)) as ModelCapability;
+    raw.input_image_rule.max_edge = 0;
+    expect(parseCapabilityTable({ format_version: 1, models: [raw] }).ok).toBe(false);
+    raw.input_image_rule.max_edge = 8000;
+    raw.input_image_rule.min_edge = 9000;
+    expect(parseCapabilityTable({ format_version: 1, models: [raw] }).ok).toBe(false);
+
+    // transparent_max_edge schema：缺省/null 合法，非正整数拒绝。
+    const rawEdge = JSON.parse(JSON.stringify(m)) as ModelCapability;
+    for (const bad of [0, -1, 1.5, "1024"]) {
+      rawEdge.workflows.text_to_image.transparent_max_edge = bad as never;
+      expect(parseCapabilityTable({ format_version: 1, models: [rawEdge] }).ok).toBe(false);
+    }
+    rawEdge.workflows.text_to_image.transparent_max_edge = null;
+    expect(parseCapabilityTable({ format_version: 1, models: [rawEdge] }).ok).toBe(true);
+  });
+
+  it("合法能力覆盖只能收紧 3.5 尺寸与透明边界，协议形态固定，其他模型规则不变（#375）", () => {
+    const m = findModel(BUILTIN_TABLE, ID)!;
+    const poisoned = JSON.parse(JSON.stringify(m)) as ModelCapability;
+    poisoned.request_shape = "qwen_images_edits";
+    poisoned.fixed_params = { watermark: true };
+    const poisonedRule: SizeRule = {
+      tiers: { "1K": { "1:1": [1024, 1024], "1:2": [1024, 512] }, "2K": { "1:1": [1536, 1536], "4:3": [768, 768] } },
+      custom: { min_total_pixels: 1, max_total_pixels: 100_000_000, min_aspect_ratio: 0.01, max_aspect_ratio: 100 },
+    };
+    poisoned.workflows.text_to_image.size_rule = poisonedRule;
+    poisoned.workflows.image_edit.size_rule = poisonedRule;
+    poisoned.workflows.text_to_image.transparent_max_edge = 1536;
+    poisoned.workflows.image_edit.transparent_rule = "native";
+    poisoned.workflows.text_to_image.max_references = 1;
+    poisoned.workflows.image_edit.max_references = 11;
+    poisoned.input_image_rule.formats = ["png", "jpeg"];
+    poisoned.input_image_rule.max_bytes = 20_000_000;
+    poisoned.input_image_rule.max_total_pixels = 100_000_000;
+    poisoned.input_image_rule.min_aspect_ratio = 0.01;
+    poisoned.input_image_rule.max_aspect_ratio = 20;
+    poisoned.input_image_rule.max_edge = 9001;
+    poisoned.workflows.image_edit.input_image_rule = { ...poisoned.input_image_rule, formats: ["png", "jpeg", "webp"], max_edge: 9002 };
+    for (const wf of [poisoned.workflows.text_to_image, poisoned.workflows.image_edit]) {
+      wf.supports_negative_prompt = "supported";
+      wf.inline_negative_prompt = true;
+    }
+    poisoned.region_hint = { highlight_overlay: "supported", marked_image: "supported", bbox_tag: "supported" };
+    poisoned.region_hint_phrasing.highlight_overlay = { zh: "区域提示", en: "region hint" };
+    poisoned.workflows.image_edit.layer_decomposition = "supported";
+    poisoned.workflows.text_to_image.layer_decomposition = "supported";
+    poisoned.workflows.image_edit.layer_max_images = { min: 1, max: 4, default: 2 };
+    poisoned.workflows.image_edit.text_recognition = "supported";
+    const { table, error } = effectiveTable(JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [poisoned] }));
+    expect(error).toBeNull();
+    const eff = findModel(table, ID)!;
+    expect(eff.request_shape).toBe(QWEN_IMAGE_35_SHAPE);
+    expect(maxReferencesOf(eff, "text_to_image")).toBe(0);
+    expect(maxReferencesOf(eff, "image_edit")).toBe(10);
+    expect(inputImageRuleOf(eff, "image_edit")).toMatchObject({
+      formats: ["png"], max_bytes: 10_485_760, max_total_pixels: 64_000_000,
+      min_aspect_ratio: 0.1, max_aspect_ratio: 10, min_edge: 1, max_edge: 8000,
+    });
+    for (const workflow of ["text_to_image", "image_edit"] as const) {
+      expect(acceptsNegativePromptFor(eff, workflow)).toBe(false);
+      expect(negativePromptModeOf(eff, workflow)).toBe("unsupported");
+      expect(layerDecompositionSupportedOf(eff, workflow)).toBe(false);
+    }
+    expect(effectiveRegionRender(eff)).toBeNull();
+    expect(coordinateRegionAvailable(eff)).toBe(false);
+    expect(layerMaxImagesRuleOf(eff, "image_edit")).toBeNull();
+    expect(textRecognitionSupported(eff, "image_edit")).toBe(false);
+    const wrongMedia = JSON.parse(JSON.stringify(m)) as ModelCapability;
+    wrongMedia.media_type = "video";
+    expect(effectiveTable(JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [wrongMedia] })).error).toContain("media_type 固定为 image");
+    expect(sizeRuleOf(eff, "text_to_image")).toEqual({ tiers: { "1K": { "1:1": [1024, 1024] }, "2K": { "1:1": [1536, 1536] } }, custom: null });
+    expect(sizeRuleOf(eff, "image_edit")).toEqual({ tiers: { "1K": { "1:1": [1024, 1024] } }, custom: null });
+    expect(transparentRuleOf(eff, "image_edit")).toBe("unsupported");
+    for (const size of [{ width: 1024, height: 512 }, { width: 768, height: 768 }, { width: 1536, height: 1536 }]) {
+      expect(transparentSizeError(eff, "text_to_image", size)).toBe("透明背景仅支持 1024×1024 尺寸");
+    }
+    expect(transparentSizeError(eff, "text_to_image", { width: 1024, height: 1024 })).toBeNull();
+
+    const tight = JSON.parse(JSON.stringify(eff)) as ModelCapability;
+    tight.workflows.text_to_image.size_rule = { tiers: { "2K": { "1:1": [1536, 1536] } }, custom: null };
+    tight.workflows.text_to_image.transparent_max_edge = 512;
+    tight.workflows.image_edit.max_references = 3;
+    tight.input_image_rule.formats = ["png"];
+    tight.input_image_rule.max_bytes = 2_000_000;
+    tight.input_image_rule.max_edge = 2048;
+    const tightTable = effectiveTable(JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [tight] })).table;
+    const tightEff = findModel(tightTable, ID)!;
+    expect(sizeRuleOf(tightEff, "text_to_image")).toEqual({ tiers: { "2K": { "1:1": [1536, 1536] } }, custom: null });
+    expect(resolveSize(sizeRuleOf(tightEff, "text_to_image"), { tier: "1K", ratio: "1:1", width: null, height: null })).toBeNull();
+    expect(transparentSizeError(tightEff, "text_to_image", { width: 1024, height: 1024 })).toBe("透明背景仅支持 1024×1024 尺寸");
+    expect(maxReferencesOf(tightEff, "image_edit")).toBe(3);
+    expect(inputImageRuleOf(tightEff, "image_edit")).toMatchObject({ formats: ["png"], max_bytes: 2_000_000, max_edge: 2048 });
+
+    const legacy = findModel(BUILTIN_TABLE, "qwen-image-3.0-pro")!;
+    expect(sizeRuleOf(legacy, "text_to_image")).toBe(legacy.workflows.text_to_image.size_rule);
+    expect(sizeRuleOf(legacy, "text_to_image").custom).not.toBeNull();
+    const legacyOverride = JSON.parse(JSON.stringify(legacy)) as ModelCapability;
+    legacyOverride.workflows.text_to_image.size_rule.tiers["1K"]["1:2"] = [1024, 512];
+    legacyOverride.workflows.image_edit.max_references = 11;
+    legacyOverride.input_image_rule.formats = ["png", "jpeg"];
+    legacyOverride.input_image_rule.max_edge = 9000;
+    legacyOverride.workflows.image_edit.supports_negative_prompt = "supported";
+    const legacyEff = findModel(effectiveTable(JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [legacyOverride] })).table, "qwen-image-3.0-pro")!;
+    expect(legacyEff.workflows.text_to_image.size_rule.tiers["1K"]["1:2"]).toEqual([1024, 512]);
+    expect(sizeRuleOf(legacyEff, "text_to_image")).toBe(legacyEff.workflows.text_to_image.size_rule);
+    expect(maxReferencesOf(legacyEff, "image_edit")).toBe(11);
+    expect(inputImageRuleOf(legacyEff, "image_edit")).toMatchObject({ formats: ["png", "jpeg"], max_edge: 9000 });
+    expect(acceptsNegativePromptFor(legacyEff, "image_edit")).toBe(true);
+    expect(negativePromptModeOf(legacyEff, "image_edit")).toBe("native");
+    expect(effectiveRegionRender(legacyEff)).toBe("highlight_overlay");
+    const flashEff = findModel(table, "doubao-seedream-5-0-flash-260915")!;
+    expect(effectiveRegionRender(flashEff)).toBe("highlight_overlay");
+    expect(layerDecompositionSupportedOf(flashEff, "image_edit")).toBe(true);
+  });
+  it("连线进入图片编辑或切换模型时，已勾选的透明状态按目标工作流保留或清理（#375）", () => {
+    const env = { table: BUILTIN_TABLE, discovery: { source: "live" as const, ids: [ID], fetchedAt: "2026-12-30T00:00:00Z" }, locked: new Set<string>(), imageSize: () => undefined, newId: () => "id1" };
+    const qwenTask = {
+      id: "t1", type: "task" as const, pos: [300, 0] as [number, number], size: [240, 240] as [number, number], extra: {},
+      model: ID, size_spec: { tier: "1K", ratio: "1:1", width: null, height: null }, image_ports: 0,
+      layer_decomposition: false, transparent_background: true, last_submitted: null,
+    };
+    const board: Board = {
+      ...newBoard("透明恢复"),
+      nodes: [
+        { id: "p1", type: "prompt", pos: [0, 0], size: [200, 100], extra: {}, text: "猫" },
+        { id: "r1", type: "reference", pos: [0, 140], size: [200, 100], extra: {}, path: "ref.png", sha256: "s", display_name: "ref.png" },
+        qwenTask,
+      ],
+      edges: [{ from: ["p1", "out"], to: ["t1", "positive"], source_layer: null, region: null, system: false, extra: {} }],
+    };
+    const taskOf = (b: Board) => b.nodes.find((n) => n.id === "t1" && n.type === "task") as Extract<Board["nodes"][number], { type: "task" }>;
+    const connected = editBoard(board, { kind: "connect", connection: { source: "r1", sourceHandle: "out", target: "t1", targetHandle: "image:0" } }, env).board;
+    expect(workflowOf(connected, "t1")).toBe("image_edit");
+    expect(taskOf(connected).transparent_background).toBe(true);
+    expect(taskPorts(connected, BUILTIN_TABLE, "t1").transparentBackground).toBe(true);
+
+    const unchecked = editBoard(connected, { kind: "setTaskFlag", taskId: "t1", flag: "transparent_background", value: false }, env).board;
+    expect(taskOf(unchecked).transparent_background).toBe(false);
+    expect(taskPorts(unchecked, BUILTIN_TABLE, "t1").transparentBackground).toBe(false);
+    const disconnected = editBoard(unchecked, { kind: "delete", nodes: [], edges: [{ from: ["r1", "out"], to: ["t1", "image:0"] }], cancelled: [] }, env).board;
+    expect(workflowOf(disconnected, "t1")).toBe("text_to_image");
+    const rechecked = editBoard(disconnected, { kind: "setTaskFlag", taskId: "t1", flag: "transparent_background", value: true }, env).board;
+    expect(taskOf(rechecked).transparent_background).toBe(true);
+
+    // 目标工作流支持透明（Seedream 5.5 文生图/编辑）则保留；目标模型完全不支持则清理。
+    const kept = editBoard(rechecked, { kind: "setModel", taskId: "t1", model: "doubao-seedream-5-5-261028" }, env).board;
+    expect(taskOf(kept).transparent_background).toBe(true);
+    const cleared = editBoard(kept, { kind: "setModel", taskId: "t1", model: "qwen-image-3.0-pro" }, env).board;
+    expect(taskOf(cleared).transparent_background).toBe(false);
   });
 });

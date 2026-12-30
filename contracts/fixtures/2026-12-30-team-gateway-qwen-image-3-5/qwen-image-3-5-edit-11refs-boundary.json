@@ -1,0 +1,52 @@
+{
+  "interface": "image_edit",
+  "recorded_at": "2026-12-30T14:15:22.000Z",
+  "note": "qwen-image-3.5 image edit with eleven data-URL references: HTTP 400 plugin_request_invalid, plugin alibaba@1.5.2 rejected too many input images before upstream generation.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/images/generations",
+    "headers": {
+      "Accept": "application/json",
+      "Authorization": "[REDACTED]",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "model": "qwen-image-3.5",
+      "prompt": "[REDACTED_PROMPT]",
+      "n": 1,
+      "size": "1024x1024",
+      "watermark": false,
+      "image": [
+        "[REDACTED_IMAGE]",
+        "[REDACTED_IMAGE]",
+        "[REDACTED_IMAGE]",
+        "[REDACTED_IMAGE]",
+        "[REDACTED_IMAGE]",
+        "[REDACTED_IMAGE]",
+        "[REDACTED_IMAGE]",
+        "[REDACTED_IMAGE]",
+        "[REDACTED_IMAGE]",
+        "[REDACTED_IMAGE]",
+        "[REDACTED_IMAGE]"
+      ]
+    }
+  },
+  "response": {
+    "status": 400,
+    "elapsed_ms": 100,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Length": "273",
+      "Date": "Wed, 30 Dec 2026 14:15:22 GMT",
+      "X-New-Api-Version": "v1.0.0-rc.53",
+      "X-Oneapi-Request-Id": "202612301415226793418008268d9d6L9jWgnmr"
+    },
+    "body": {
+      "error": {
+        "code": "plugin_request_invalid",
+        "message": "plugin alibaba@1.5.2 hook buildSubmitRequest failed: Error: too many input images for this model at convertImage (alibaba.js:684:38) (request id: 202612301415226793418008268d9d6L9jWgnmr)",
+        "type": "invalid_request_error"
+      }
+    }
+  }
+}

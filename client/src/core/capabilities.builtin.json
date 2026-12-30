@@ -209,6 +209,72 @@
       }
     },
     {
+      "model_id": "qwen-image-3.5",
+      "display_name": "Qwen-Image-3.5",
+      "tier": "economy",
+      "help_url": "https://platform.qianwenai.com/docs/models/qwen-image-3-5",
+      "pricing": {
+        "kind": "image",
+        "input_per_image": 0.05,
+        "output_tiers": [
+          { "max_pixels": 2250000, "per_image": 0.08, "label": "1K" },
+          { "max_pixels": null, "per_image": 0.16, "label": "2K" }
+        ]
+      },
+      "request_shape": "qwen_image_35_generations",
+      "fixed_params": {},
+      "input_image_rule": {
+        "formats": ["png"],
+        "max_bytes": 10485760,
+        "min_total_pixels": null,
+        "max_total_pixels": 64000000,
+        "min_short_edge": null,
+        "min_aspect_ratio": 0.1,
+        "max_aspect_ratio": 10,
+        "min_edge": 1,
+        "max_edge": 8000
+      },
+      "reference_phrasing": { "en_verified": "untested" },
+      "region_hint": {
+        "highlight_overlay": "untested",
+        "marked_image": "untested",
+        "bbox_tag": "unsupported"
+      },
+      "region_hint_phrasing": {},
+      "native_mask": "untested",
+      "transparent_background": "supported",
+      "workflows": {
+        "text_to_image": {
+          "supports_negative_prompt": "unsupported",
+          "min_references": 0,
+          "max_references": 0,
+          "size_rule": {
+            "tiers": {
+              "1K": { "1:1": [1024, 1024] },
+              "2K": { "1:1": [1536, 1536] }
+            },
+            "custom": null
+          },
+          "layer_decomposition": "unsupported",
+          "transparent_rule": "native",
+          "transparent_max_edge": 1024
+        },
+        "image_edit": {
+          "supports_negative_prompt": "unsupported",
+          "min_references": 1,
+          "max_references": 10,
+          "size_rule": {
+            "tiers": {
+              "1K": { "1:1": [1024, 1024] }
+            },
+            "custom": null
+          },
+          "layer_decomposition": "unsupported",
+          "transparent_rule": "unsupported"
+        }
+      }
+    },
+    {
       "model_id": "doubao-seedream-5-0-pro-260628",
       "display_name": "Seedream 5.0 pro",
       "tier": "flagship",

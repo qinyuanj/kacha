@@ -7,11 +7,13 @@ import {
   effectiveOutputOptions,
   listModels,
   normalizedOutputOptionsForRegenerate,
+  supportsWatermarkParam,
   type FetchLike,
   type GenerationInput,
   type OutputOptions,
 } from "./gateway";
 import { prepareJob, prepareRegenerate, writeJob, type RunDeps } from "./run";
+import { recordParamsSummary } from "./sendSummary";
 import { snapshotOf } from "./submission";
 import { taskFilePath } from "./taskDir";
 
@@ -19,6 +21,7 @@ const FLASH = "doubao-seedream-5-0-flash-260915";
 const PRO = "doubao-seedream-5-0-pro-260628";
 const GPT = "gpt-image-2.6-sunburst";
 const QWEN = "qwen-image-3.0-pro";
+const QWEN35 = "qwen-image-3.5";
 
 function boardWith(model: string, output_options?: TaskNode["output_options"]): Board {
   return {
@@ -124,6 +127,29 @@ describe("输出格式按请求形态归一", () => {
     expect(qwenReq.body).not.toHaveProperty("output_format");
     expect(qwenReq.body.watermark).toBe(true);
     expect(JSON.stringify(qwenReq.body)).not.toContain("webp");
+  });
+
+  it("Qwen-Image-3.5 水印固定 false：即使覆盖文件写入 fixed_params.watermark 也不开放开关或落入输出选项（#375）", () => {
+    const qwen35 = findModel(BUILTIN_TABLE, QWEN35)!;
+    const qwen30 = findModel(BUILTIN_TABLE, QWEN)!;
+    const seedream = findModel(BUILTIN_TABLE, PRO)!;
+    const overridden = { ...qwen35, fixed_params: { watermark: true, output_format: "jpeg" } };
+    const wantWatermark: OutputOptions = { output_format: "jpeg", response_format: "b64_json", watermark: true };
+
+    expect(supportsWatermarkParam(qwen35)).toBe(false);
+    expect(supportsWatermarkParam(overridden)).toBe(false);
+    expect(supportsWatermarkParam(qwen30)).toBe(true);
+    expect(supportsWatermarkParam(seedream)).toBe(true);
+    expect(defaultOutputOptions(qwen35)).toEqual({ output_format: "png", response_format: "url", watermark: false });
+    expect(defaultOutputOptions(overridden)).toEqual({ output_format: "jpeg", response_format: "url", watermark: false });
+    expect(effectiveOutputOptions(qwen35, wantWatermark)).toEqual({ output_format: "png", response_format: "url", watermark: false });
+    expect(effectiveOutputOptions(overridden, wantWatermark)).toEqual({ output_format: "jpeg", response_format: "url", watermark: false });
+    expect(normalizedOutputOptionsForRegenerate(qwen35, wantWatermark)).toEqual({ output_format: "png", response_format: "url", watermark: false });
+    expect(snapshotOf(boardWith(QWEN35, wantWatermark), BUILTIN_TABLE, "t1")?.output_options).toBeUndefined();
+    expect(recordParamsSummary({
+      model: "lzxsvn/qwen-image-3.5", prompt: "猫", negative_prompt: "", size_spec: { tier: "1K", ratio: "1:1", width: null, height: null },
+      submitted_at: "2026-12-30T00:00:00Z", output_options: { output_format: "png", response_format: "url", watermark: true },
+    })).toBeNull();
   });
 
   it("Flash 历史 WebP 在透明背景等路径也不会进入请求：有效输出回落 PNG 并保留水印", () => {

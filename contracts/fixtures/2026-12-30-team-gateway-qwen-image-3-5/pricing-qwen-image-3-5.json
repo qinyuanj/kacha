@@ -1,0 +1,183 @@
+{
+  "interface": "pricing",
+  "recorded_at": "2026-12-30T14:17:48.852Z",
+  "note": "Public GET /api/pricing filtered to qwen-image-3.5; values are gateway price units, converted to CNY via usd_exchange_rate 7.3 from gateway-status-currency.json.",
+  "request": {
+    "method": "GET",
+    "path": "/api/pricing",
+    "headers": {
+      "Accept": "application/json"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "Date": "Wed, 30 Dec 2026 14:17:49 GMT",
+      "X-New-Api-Version": "v1.0.0-rc.53",
+      "X-Oneapi-Request-Id": "202612301417492418655008268d9d6naYleW5I"
+    },
+    "body": {
+      "pricing_version": "a42d372ccf0b5dd13ecf71203521f9d2",
+      "data": [
+        {
+          "billing_plugin_variants": [
+            {
+              "plugin_key": "alibaba",
+              "plugin_name": "Alibaba Bailian",
+              "icon": "Bailian.Color",
+              "billing_expr": "u(\"output_image_type\") == \"qima_output_1k\" ? tier(\"qima_output_1k\", u(\"image_count\") * 0.010958904110 + u(\"input_image_count\") * 0.006849315068) : tier(\"qima_output_2k\", u(\"image_count\") * 0.021917808219 + u(\"input_image_count\") * 0.006849315068)",
+              "billing_mode": "tiered_expr",
+              "billing_usage_schema": {
+                "image_count": {
+                  "type": "number",
+                  "unit": "count",
+                  "unitLabel": {
+                    "en": "image",
+                    "fr": "image",
+                    "ja": "枚",
+                    "ru": "изображение",
+                    "vi": "ảnh",
+                    "zh": "张",
+                    "zh-TW": "張"
+                  },
+                  "description": {
+                    "en": "Image generation unit price",
+                    "zh": "图片生成单价"
+                  }
+                },
+                "input_image_count": {
+                  "type": "number",
+                  "unit": "count",
+                  "unitLabel": {
+                    "en": "image",
+                    "fr": "image",
+                    "ja": "枚",
+                    "ru": "изображение",
+                    "vi": "ảnh",
+                    "zh": "张",
+                    "zh-TW": "張"
+                  },
+                  "description": {
+                    "en": "Input image unit price",
+                    "zh": "输入图片单价"
+                  }
+                },
+                "output_image_type": {
+                  "enum": [
+                    "qima_output_1k",
+                    "qima_output_2k"
+                  ],
+                  "description": {
+                    "en": "Output image tier",
+                    "zh": "输出图片档位"
+                  },
+                  "enumLabels": {
+                    "qima_output_1k": {
+                      "en": "1K output",
+                      "zh": "1K 输出"
+                    },
+                    "qima_output_2k": {
+                      "en": "2K output",
+                      "zh": "2K 输出"
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "model_name": "qwen-image-3.5",
+          "description": "千问图像3.5：文生图与图像编辑，最多10张参考图，支持持续编辑与透明背景输出",
+          "icon": "Qwen.Color",
+          "tags": "文生图,图像编辑",
+          "vendor_id": 3,
+          "quota_type": 1,
+          "model_ratio": 0,
+          "model_price": 0.021917808219178082,
+          "owner_by": "",
+          "completion_ratio": 0,
+          "enable_groups": [
+            "default",
+            "中级",
+            "高级"
+          ],
+          "supported_endpoint_types": [
+            "image-generation",
+            "openai"
+          ],
+          "billing_mode": "tiered_expr",
+          "billing_expr": "u(\"output_image_type\") == \"qima_output_1k\" ? tier(\"qima_output_1k\", u(\"image_count\") * 0.010958904110 + u(\"input_image_count\") * 0.006849315068) : tier(\"qima_output_2k\", u(\"image_count\") * 0.021917808219 + u(\"input_image_count\") * 0.006849315068)",
+          "billing_usage_schema": {
+            "image_count": {
+              "type": "number",
+              "unit": "count",
+              "unitLabel": {
+                "en": "image",
+                "fr": "image",
+                "ja": "枚",
+                "ru": "изображение",
+                "vi": "ảnh",
+                "zh": "张",
+                "zh-TW": "張"
+              },
+              "description": {
+                "en": "Image generation unit price",
+                "zh": "图片生成单价"
+              }
+            },
+            "input_image_count": {
+              "type": "number",
+              "unit": "count",
+              "unitLabel": {
+                "en": "image",
+                "fr": "image",
+                "ja": "枚",
+                "ru": "изображение",
+                "vi": "ảnh",
+                "zh": "张",
+                "zh-TW": "張"
+              },
+              "description": {
+                "en": "Input image unit price",
+                "zh": "输入图片单价"
+              }
+            },
+            "output_image_type": {
+              "enum": [
+                "qima_output_1k",
+                "qima_output_2k"
+              ],
+              "description": {
+                "en": "Output image tier",
+                "zh": "输出图片档位"
+              },
+              "enumLabels": {
+                "qima_output_1k": {
+                  "en": "1K output",
+                  "zh": "1K 输出"
+                },
+                "qima_output_2k": {
+                  "en": "2K output",
+                  "zh": "2K 输出"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "group_ratio": {
+        "default": 1,
+        "中级": 1,
+        "高级": 1
+      },
+      "vendors": [
+        {
+          "id": 3,
+          "name": "阿里巴巴",
+          "icon": "Qwen.Color"
+        }
+      ]
+    }
+  }
+}

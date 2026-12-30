@@ -1,0 +1,86 @@
+{
+  "interface": "text_to_image",
+  "recorded_at": "2026-12-30T14:15:48.000Z",
+  "note": "qwen-image-3.5 text-to-image, 1536x1536: HTTP 200, one 1536x1536 RGB PNG, usage.output_image_type=qima_output_2k.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/images/generations",
+    "headers": {
+      "Accept": "application/json",
+      "Authorization": "[REDACTED]",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "model": "qwen-image-3.5",
+      "prompt": "[REDACTED_PROMPT]",
+      "n": 1,
+      "size": "1536x1536",
+      "watermark": false
+    }
+  },
+  "response": {
+    "status": 200,
+    "elapsed_ms": 21640,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Length": "871",
+      "Date": "Wed, 30 Dec 2026 14:15:48 GMT",
+      "X-New-Api-Version": "v1.0.0-rc.53",
+      "X-Oneapi-Request-Id": "202612301415271592752008268d9d6IKPhvW4I"
+    },
+    "body": {
+      "created": 1798640148,
+      "data": [
+        {
+          "url": "https://example.invalid/redacted.png"
+        }
+      ],
+      "metadata": {
+        "output": {
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "message": {
+                "content": [
+                  {
+                    "image": "https://example.invalid/redacted.png",
+                    "type": "image"
+                  }
+                ],
+                "role": "assistant"
+              }
+            }
+          ],
+          "rewrite_status": "success"
+        },
+        "request_id": "c732662a-3ecd-9a54-8dc5-1fe4a39dcb91",
+        "usage": {
+          "input_image_count": 0,
+          "input_image_type": "qima_input_2k",
+          "output_height": 1536,
+          "output_image_count": 1,
+          "output_image_type": "qima_output_2k",
+          "output_width": 1536
+        }
+      }
+    }
+  },
+  "verified_download": {
+    "http_status": 200,
+    "content_type": "image/png",
+    "bytes": 961410,
+    "url_is_https": true,
+    "url_has_signed_query_params": true,
+    "image": {
+      "format": "PNG",
+      "mode": "RGB",
+      "width": 1536,
+      "height": 1536,
+      "has_alpha": false,
+      "extrema_alpha": null
+    },
+    "matches_requested_size": true,
+    "download_without_bearer": true,
+    "visual_check": "not performed; automated PNG decode only"
+  }
+}

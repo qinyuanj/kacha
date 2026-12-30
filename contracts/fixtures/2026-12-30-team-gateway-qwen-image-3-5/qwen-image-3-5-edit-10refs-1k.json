@@ -1,0 +1,98 @@
+{
+  "interface": "image_edit",
+  "recorded_at": "2026-12-30T14:15:13.000Z",
+  "note": "qwen-image-3.5 image edit with ten ordered data-URL references (self-made abstract geometric PNGs): HTTP 200, usage.input_image_count=10, one 1024x1024 RGB PNG.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/images/generations",
+    "headers": {
+      "Accept": "application/json",
+      "Authorization": "[REDACTED]",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "model": "qwen-image-3.5",
+      "prompt": "[REDACTED_PROMPT]",
+      "n": 1,
+      "size": "1024x1024",
+      "watermark": false,
+      "image": [
+        "[REDACTED_IMAGE]",
+        "[REDACTED_IMAGE]",
+        "[REDACTED_IMAGE]",
+        "[REDACTED_IMAGE]",
+        "[REDACTED_IMAGE]",
+        "[REDACTED_IMAGE]",
+        "[REDACTED_IMAGE]",
+        "[REDACTED_IMAGE]",
+        "[REDACTED_IMAGE]",
+        "[REDACTED_IMAGE]"
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "elapsed_ms": 45950,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Length": "876",
+      "Date": "Wed, 30 Dec 2026 14:15:13 GMT",
+      "X-New-Api-Version": "v1.0.0-rc.53",
+      "X-Oneapi-Request-Id": "202612301414272757808008268d9d6bDfVliyG"
+    },
+    "body": {
+      "created": 1798640113,
+      "data": [
+        {
+          "url": "https://example.invalid/redacted.png"
+        }
+      ],
+      "metadata": {
+        "output": {
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "message": {
+                "content": [
+                  {
+                    "image": "https://example.invalid/redacted.png",
+                    "type": "image"
+                  }
+                ],
+                "role": "assistant"
+              }
+            }
+          ],
+          "rewrite_status": "success"
+        },
+        "request_id": "7fd60b69-4a06-9c25-a015-eef6e20d9939",
+        "usage": {
+          "input_image_count": 10,
+          "input_image_type": "qima_input_1k",
+          "output_height": 1024,
+          "output_image_count": 1,
+          "output_image_type": "qima_output_1k",
+          "output_width": 1024
+        }
+      }
+    }
+  },
+  "verified_download": {
+    "http_status": 200,
+    "content_type": "image/png",
+    "bytes": 290267,
+    "url_is_https": true,
+    "url_has_signed_query_params": true,
+    "image": {
+      "format": "PNG",
+      "mode": "RGB",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": false,
+      "extrema_alpha": null
+    },
+    "matches_requested_size": true,
+    "download_without_bearer": true,
+    "visual_check": "not performed; automated PNG decode only"
+  }
+}

@@ -7,6 +7,7 @@ const OPENAI_STANDARD_REQUEST_SHAPES: ReadonlySet<string> = new Set(["gpt_image_
 const OPENAI_COMPATIBLE_REQUEST_SHAPES: ReadonlySet<string> = new Set([
   "seedream_flash_images_generations",
   "qwen_images_edits",
+  "qwen_image_35_generations",
   "seedream_images_generations",
   "moss_images_generations",
   "happywan_openai_video",

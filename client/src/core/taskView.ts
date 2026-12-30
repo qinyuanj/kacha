@@ -2,7 +2,7 @@
 // 生成任务节点与二次确认（buildConfirmItems）消费同一份，「节点标红 ≡ 运行被拦」由构造保证。
 // 换模型绝不自动删线或改设置，只报告原因。
 import { findTask, runCopies, type Board, type BoardEdge, type TaskNode } from "./board";
-import { acceptsNegativePrompt, findModel, isRetiredModel, isSupported, isVideoModel, layerMaxImagesRuleOf, LITE_RETIRED_HINT, textRecognitionSupported, transparentRuleOf, workflowFor, type CapabilityTable, type LayerMaxImagesRule, type ModelCapability, type SizeRule, type VideoCapability, type WorkflowName } from "./capabilities";
+import { acceptsNegativePromptFor, findModel, isRetiredModel, isSupported, isVideoModel, layerDecompositionSupportedOf, layerMaxImagesRuleOf, LITE_RETIRED_HINT, maxReferencesOf, protocolShapeOf, sizeRuleOf, textRecognitionSupported, transparentRuleOf, transparentSizeError, workflowFor, type CapabilityTable, type LayerMaxImagesRule, type ModelCapability, type SizeRule, type VideoCapability, type WorkflowName } from "./capabilities";
 import { videoModeLabel, videoModeOf, videoParamIssues } from "./video";
 import { buildGenerationRequest, isFlashShape, isGptImageShape, isLayerSize, isRequestShapeImplemented, isSeedreamShape, LAYER_SIZES_TEXT, TEXT_TO_IMAGE_PATH } from "./gateway";
 import { videoProtocols } from "./videoGateway";
@@ -199,7 +199,7 @@ function taskModelReasons(board: Board, table: CapabilityTable, task: TaskNode, 
 }
 
 function layerBlock(board: Board, model: ModelCapability | undefined, taskId: string): string | null {
-  return model && !isSupported(model.workflows[workflowOf(board, taskId)].layer_decomposition) ? "模型不支持拆分图层" : null;
+  return model && !layerDecompositionSupportedOf(model, workflowOf(board, taskId)) ? "模型不支持拆分图层" : null;
 }
 
 function enabledToggleReasons(task: TaskNode, layer: string | null, transparent: ReturnType<typeof transparentBlock>): UnrunnableReason[] {
@@ -246,7 +246,7 @@ function taskSizeView(board: Board, task: TaskNode, model: ModelCapability | und
   if (isVideoModel(model)) return { size: null, ratioUnsupported: false };
   const taskId = task.id;
   const flashLayers = isFlashShape(model) && task.layer_decomposition;
-  const rule = model?.workflows[workflowOf(board, taskId)].size_rule;
+  const rule = model ? sizeRuleOf(model, workflowOf(board, taskId)) : undefined;
   const size = !flashLayers && rule ? resolveSize(rule, task.size_spec) : null;
   return { size, ratioUnsupported: manualRatioUnsupported(rule, task.size_spec, size) };
 }
@@ -270,6 +270,12 @@ function modelLabel(table: CapabilityTable, discovery: Discovery, modelId: strin
  * 透明背景按展开后的实际参考图数、所选文件的 alpha 与输出格式校验，开关和不可运行原因共用规则。
  * 透明通道未知时阻止启用；模型缺失时由「不在能力表内」拦。
  */
+function transparentAlphaBlock(alpha: boolean | undefined): { kind: ReasonKind; text: string; hint: string } | null {
+  if (alpha === true) return null;
+  if (alpha === false) return { kind: "transparentNoAlpha", text: "该图不带透明通道", hint: "该图不带透明通道" };
+  return { kind: "transparentNoAlpha", text: "参考图透明通道尚未确认", hint: "透明通道尚未确认" };
+}
+
 function transparentBlock(board: Board, model: ModelCapability | undefined, taskId: string, facts: TaskFacts): { kind: ReasonKind; text: string; hint: string } | null {
   if (!model) return null;
   if (!isSupported(model.transparent_background)) return { kind: "transparentUnsupported", text: "模型不支持透明背景", hint: "模型不支持透明背景" };
@@ -277,17 +283,30 @@ function transparentBlock(board: Board, model: ModelCapability | undefined, task
   const count = expandImageEdges(edges, model).length;
   const workflow = workflowFor(count);
   const task = findTask(board, taskId)!;
-  const needsPng = transparentNeedsPng(model, task, workflow);
-  // 原生 RGBA 的工作流（#182：Seedream 5.5 文生图）只要求 PNG 输出，不要参考图、不查 alpha。
-  if (transparentRuleOf(model, workflow) === "native") return needsPng;
+  if (transparentRuleOf(model, workflow) === "unsupported") {
+    const text = "当前工作流不支持透明背景";
+    return { kind: "transparentUnsupported", text, hint: text };
+  }
+  const outputBlock = transparentOutputBlock(model, task, workflow);
+  // 原生 RGBA 的工作流（#182：Seedream 5.5 文生图）只要求 PNG 输出与透明尺寸上限，不要参考图、不查 alpha。
+  if (transparentRuleOf(model, workflow) === "native") return outputBlock;
   if (count !== 1) {
     const text = isFlashShape(model) ? "需要恰好一张实际参考图" : "需要恰好一条图片线";
     return { kind: "transparentNeedsOneImage", text: `透明背景${text}`, hint: text };
   }
-  if (needsPng) return needsPng;
+  if (outputBlock) return outputBlock;
   const edge = edges[0];
   const alpha = facts.alphaByNode.get(imageKey(edge.from[0], edge.source_layer));
-  return alpha === true ? null : { kind: "transparentNoAlpha", text: alpha === false ? "该图不带透明通道" : "参考图透明通道尚未确认", hint: alpha === false ? "该图不带透明通道" : "透明通道尚未确认" };
+  return transparentAlphaBlock(alpha);
+}
+
+function transparentSizeBlock(model: ModelCapability, workflow: WorkflowName, task: TaskNode): { kind: ReasonKind; text: string; hint: string } | null {
+  const text = transparentSizeError(model, workflow, resolveSize(sizeRuleOf(model, workflow), task.size_spec));
+  return text ? { kind: "transparentUnsupported", text, hint: text } : null;
+}
+
+function transparentOutputBlock(model: ModelCapability, task: TaskNode, workflow: WorkflowName): { kind: ReasonKind; text: string; hint: string } | null {
+  return transparentNeedsPng(model, task, workflow) ?? transparentSizeBlock(model, workflow, task);
 }
 
 /** 透明背景输出必须为 PNG：Seedream 全系与原生 RGBA 形态都只出 PNG，其余形态沿用既有行为。 */
@@ -339,7 +358,7 @@ function slotImageLabel(board: Board, slot: PortSlot): string {
 
 function previewSize(board: Board, model: ModelCapability, task: TaskNode): { width: number; height: number } | null {
   if (isFlashShape(model) && task.layer_decomposition) return { width: 1024, height: 1024 };
-  return resolveSize(model.workflows[workflowOf(board, task.id)].size_rule, task.size_spec);
+  return resolveSize(sizeRuleOf(model, workflowOf(board, task.id)), task.size_spec);
 }
 
 function buildPreviewBody(
@@ -350,6 +369,7 @@ function buildPreviewBody(
   size: { width: number; height: number },
   slots: PortSlot[],
 ): RequestPreview {
+  // 同步预览只用 1 字节 placeholder 代替已拟合引用；真实发送链必须先经拟合与严格解码。
   const placeholder = { mediaType: "image/png", bytes: new Uint8Array([0]), ...(task.transparent_background ? { hasAlpha: true } : {}) };
   try {
     const req = buildGenerationRequest({
@@ -420,7 +440,7 @@ function availabilityReasons(table: CapabilityTable, discovery: Discovery, model
   if (unshelved) out.push(unshelved);
   const unavailable = modelAvailabilityIssue(table, discovery, model.model_id);
   if (unavailable) out.push(reason("modelNotFromGateway", unavailable));
-  if (!isRequestShapeImplemented(model) && !videoProtocols.has(model.request_shape)) {
+  if (!isRequestShapeImplemented(model) && !videoProtocols.has(protocolShapeOf(model))) {
     out.push(reason("requestShapeMissing", `模型 ${model.display_name} 的请求形态尚未接入`));
   }
   return out;
@@ -445,7 +465,7 @@ export function sourceStateReasons(prefix: string, model: ModelCapability, state
   if (!state.keyConfigured) out.push(reason("sourceKeyMissing", `${prefix} 未配置 API 密钥`));
   const discovery = sourceDiscoveryIssue(prefix, model, state);
   if (discovery) out.push(discovery);
-  if (!supportsRequestShape(state.source, model.request_shape)) {
+  if (!supportsRequestShape(state.source, protocolShapeOf(model))) {
     out.push(reason("sourceProtocolIncompatible", `来源 ${prefix} 的协议不支持该模型请求形态`));
   }
   return out;
@@ -460,7 +480,7 @@ function sourceAvailabilityReasons(task: TaskNode, model: ModelCapability, sourc
   const state = ownRecordValue(sources, prefix);
   if (!state) out.push(reason("sourceMissing", `模型来源 ${prefix} 已不存在`));
   else out.push(...sourceStateReasons(prefix, model, state));
-  if (!isRequestShapeImplemented(model) && !videoProtocols.has(model.request_shape)) {
+  if (!isRequestShapeImplemented(model) && !videoProtocols.has(protocolShapeOf(model))) {
     out.push(reason("requestShapeMissing", `模型 ${model.display_name} 的请求形态尚未接入`));
   }
   return out;
@@ -477,7 +497,7 @@ function sourceUnavailableLabel(model: ModelCapability, prefix: string, state: S
       : `${model.display_name} · ${prefix}（模型列表尚未就绪）`;
   }
   if (!state.discovery.ids.includes(model.model_id)) return `${model.display_name} · ${prefix}（来源未提供）`;
-  if (!supportsRequestShape(state.source, model.request_shape)) return `${model.display_name} · ${prefix}（协议不兼容）`;
+  if (!supportsRequestShape(state.source, protocolShapeOf(model))) return `${model.display_name} · ${prefix}（协议不兼容）`;
   return null;
 }
 
@@ -540,18 +560,18 @@ function videoModelReasons(board: Board, model: ModelCapability & { video: Video
 function modelReasons(board: Board, model: ModelCapability, task: TaskNode): UnrunnableReason[] {
   if (isVideoModel(model)) return videoModelReasons(board, model, task);
   const edges = imageEdges(board, task.id);
-  const wf = model.workflows[workflowOf(board, task.id)];
+  const workflow = workflowOf(board, task.id);
   return [
     ...(keyframeEdges(board, task.id).length > 0 ? [reason("videoPortsConflict", "当前模型不支持首尾帧端口，请先断开首尾帧连线")] : []),
     ...referenceCountReasons(edges, model),
     ...regionReasons(edges, model),
-    ...(hasEdge(board, task.id, "negative") && !acceptsNegativePrompt(wf) ? [reason("negativeUnsupported", "模型不支持负向提示词")] : []),
-    ...generationSizeReasons(model, task, wf.size_rule),
+    ...(hasEdge(board, task.id, "negative") && !acceptsNegativePromptFor(model, workflow) ? [reason("negativeUnsupported", "模型不支持负向提示词")] : []),
+    ...generationSizeReasons(model, task, sizeRuleOf(model, workflow)),
   ];
 }
 
 function referenceCountReasons(edges: BoardEdge[], model: ModelCapability): UnrunnableReason[] {
-  const max = model.workflows.image_edit.max_references;
+  const max = maxReferencesOf(model, "image_edit");
   const expanded = expandImageEdges(edges, model).length;
   if (edges.length > 0 && max === 0) return [reason("imageEditUnsupported", "模型不支持图片编辑")];
   return expanded > max ? [reason("tooManyReferences", `参考图 ${expanded} 张超出模型上限 ${max} 张`)] : [];

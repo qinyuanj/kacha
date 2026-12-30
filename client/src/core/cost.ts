@@ -4,7 +4,9 @@ import {
   findModel,
   isSupported,
   isVideoModel,
+  layerDecompositionSupportedOf,
   layerMaxImagesRuleOf,
+  sizeRuleOf,
   type CapabilityTable,
   type ImageModelPricing,
   type ImagePricingTier,
@@ -54,7 +56,7 @@ function imagePricingLines(model: ModelCapability, pricing: ImageModelPricing): 
       ? `参考图输入：+${formatCny(pricing.input_per_image)}/张（含叠加图）`
       : "参考图输入：免费";
   const lines = [outputLine, inputLine];
-  if (isSupported(model.workflows.image_edit.layer_decomposition) || isSupported(model.workflows.text_to_image.layer_decomposition)) {
+  if (layerDecompositionSupportedOf(model, "image_edit") || layerDecompositionSupportedOf(model, "text_to_image")) {
     lines.push("图层拆分：按实拆张数（底图 + 图层）逐张计费");
   }
   return lines;
@@ -272,7 +274,7 @@ function estimateLayerSplitCost(
 ): TaskCostEstimate {
   const layerRange = resolveLayerImageRange(task, model, workflow, pricing);
   const minRate = pricing.output_tiers[0].per_image;
-  const maxRate = layerMaxRate(pricing.output_tiers, model.workflows[workflow].size_rule, task.layer_size);
+  const maxRate = layerMaxRate(pricing.output_tiers, sizeRuleOf(model, workflow), task.layer_size);
   const inputCost = sentImages * pricing.input_per_image;
   const singleMin = inputCost + layerRange[0] * minRate;
   const singleMax = inputCost + layerRange[1] * maxRate;
@@ -312,7 +314,7 @@ function estimateStandardImageCost(
   sentImages: number,
   copies: { set: number; actual: number },
 ): TaskCostEstimate | null {
-  const resolved = size ?? resolveSize(model.workflows[workflow].size_rule, task.size_spec);
+  const resolved = size ?? resolveSize(sizeRuleOf(model, workflow), task.size_spec);
   if (!resolved) return null;
   const tier = tierForPixels(pricing.output_tiers, resolved.width * resolved.height);
   const single = sentImages * pricing.input_per_image + tier.per_image;
@@ -347,7 +349,7 @@ export function estimateTaskCost(input: EstimateTaskCostInput): TaskCostEstimate
     return estimateVideoCost(task, model.video, model.pricing, copies);
   }
   if (model.pricing.kind !== "image") return null;
-  if (task.layer_decomposition && isFlashShape(model) && isSupported(model.workflows[workflow].layer_decomposition)) {
+  if (task.layer_decomposition && isFlashShape(model) && layerDecompositionSupportedOf(model, workflow)) {
     return estimateLayerSplitCost(task, model, workflow, model.pricing, sentImageCount, copies);
   }
   return estimateStandardImageCost(task, model, workflow, model.pricing, size, sentImageCount, copies);
@@ -359,7 +361,7 @@ export function estimateBoardTaskCost(board: Board, table: CapabilityTable, task
   if (!task) return null;
   const model = findModel(table, task.model);
   const workflow = workflowOf(board, taskId);
-  const size = model && !isVideoModel(model) ? resolveSize(model.workflows[workflow].size_rule, task.size_spec) : null;
+  const size = model && !isVideoModel(model) ? resolveSize(sizeRuleOf(model, workflow), task.size_spec) : null;
   const sentImageCount = imagePortSlots(board, table, taskId).length;
   return estimateTaskCost({ task, model, workflow, size, sentImageCount, concurrency });
 }

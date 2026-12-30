@@ -16,6 +16,7 @@ import {
   MEDIA_TYPE_LABELS,
   mediaTypeOf,
   modelReferenceLimit,
+  sizeRuleOf,
   speedVariantPair,
   textRecognitionSupported,
   TIER_LABELS,
@@ -1202,7 +1203,7 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
   const videoModel = isVideoModel(model);
   const layerMaxImages = !videoModel && node.layer_decomposition && model ? layerMaxImagesRuleOf(model, workflow) : null;
   const ocrSupported = !videoModel && model !== undefined && textRecognitionSupported(model, workflow);
-  const rule = videoModel ? undefined : model?.workflows[workflow].size_rule;
+  const rule = videoModel ? undefined : model ? sizeRuleOf(model, workflow) : undefined;
   const modelLabel = view.model.label;
   const listed = view.model.state === "ok";
   const sourced = availableSourceModels !== undefined;

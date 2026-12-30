@@ -6,7 +6,7 @@ import { DEFAULT_OUTPUT_OPTIONS, GPT_IMAGE_COMPLEXITIES, GPT_IMAGE_QUALITIES, de
 import { isDefaultPromptOptions, resolvePromptOptions, type PromptOptions } from "./sendPlan";
 import { syncAutoRatios } from "./autoRatio";
 import { isVideoResult, taskCount, type Board, type BoardEdge, type PortRef, type PromptNode, type Region, type TaskNode, type VideoParams } from "./board";
-import { findModel, isSupported, isVideoModel, type CapabilityTable, type ModelCapability } from "./capabilities";
+import { findModel, isSupported, isVideoModel, layerDecompositionSupportedOf, sizeRuleOf, transparentRuleOf, type CapabilityTable, type ModelCapability, type WorkflowName } from "./capabilities";
 import { defaultVideoParams, normalizeVideoParams } from "./video";
 import { modelSwitchConflict, videoModeSwitchConflict } from "./videoSwitch";
 import { attachReferences, newTask } from "./dragCreate";
@@ -184,8 +184,9 @@ const sameRef = (e: BoardEdge, r: EdgeRef) => e.from[0] === r.from[0] && e.from[
 const fromOutcome = (board: Board, r: Outcome, step: UserChange, selection?: string[]): Draft =>
   r.ok ? { board: r.board, step, selection } : { board, hint: r.reason };
 
-function sizeRuleOf(board: Board, table: CapabilityTable, task: TaskNode) {
-  return findModel(table, task.model)?.workflows[workflowOf(board, task.id)].size_rule;
+function taskSizeRuleOf(board: Board, table: CapabilityTable, task: TaskNode) {
+  const model = findModel(table, task.model);
+  return model ? sizeRuleOf(model, workflowOf(board, task.id)) : undefined;
 }
 
 // ---- 变更处理：一个种类一项，按类别分组 ----
@@ -363,7 +364,7 @@ function sizeDraft(board: Board, change: ChangeOf<"setTier" | "setRatio">, env: 
     case "setTier":
       return {
         board: mapTask(board, change.taskId, (t) => {
-          const rule = sizeRuleOf(board, env.table, t);
+          const rule = taskSizeRuleOf(board, env.table, t);
           return rule ? { ...t, size_spec: withSizeTier(rule, t.size_spec, change.tier) } : t;
         }),
         step: { label: "修改尺寸" },
@@ -372,7 +373,7 @@ function sizeDraft(board: Board, change: ChangeOf<"setTier" | "setRatio">, env: 
       return {
         board: mapTask(board, change.taskId, (t) => {
           if (change.ratio !== null) return { ...t, size_spec: manualSizeSpec(t.size_spec, change.ratio) };
-          const rule = sizeRuleOf(board, env.table, t);
+          const rule = taskSizeRuleOf(board, env.table, t);
           // 先标为自动，具体值由后置管线在同一次变更里按参考图算好。
           return rule ? { ...t, size_spec: autoSizeSpec(rule, t.size_spec.tier, null, null, t.size_spec) } : t;
         }),
@@ -532,7 +533,7 @@ function stripImageOnlyFields(task: TaskNode): TaskNode {
 }
 
 function supportsAnyLayerSplit(model: ModelCapability): boolean {
-  return isSupported(model.workflows.text_to_image.layer_decomposition) || isSupported(model.workflows.image_edit.layer_decomposition);
+  return layerDecompositionSupportedOf(model, "text_to_image") || layerDecompositionSupportedOf(model, "image_edit");
 }
 
 function cleanedLayerFields(task: TaskNode, nextModel: ModelCapability): TaskNode {
@@ -561,11 +562,20 @@ function cleanedOutputOptions(task: TaskNode, prevModel: ModelCapability | undef
   return sameOutputOptionsValue(cleaned, base) ? rest : { ...rest, output_options: cleaned };
 }
 
-function cleanImageTaskForTarget(task: TaskNode, prevModel: ModelCapability | undefined, nextModel: ModelCapability | undefined): TaskNode {
+function supportsWorkflowTransparency(model: ModelCapability, workflow: WorkflowName): boolean {
+  return isSupported(model.transparent_background) && transparentRuleOf(model, workflow) !== "unsupported";
+}
+
+function cleanImageTaskForTarget(
+  task: TaskNode,
+  prevModel: ModelCapability | undefined,
+  nextModel: ModelCapability | undefined,
+  workflow: WorkflowName,
+): TaskNode {
   const { video: _droppedVideo, ...base } = task;
   if (!nextModel) return base;
   let next = cleanedLayerFields(base, nextModel);
-  if (!isSupported(nextModel.transparent_background) && next.transparent_background) {
+  if (!supportsWorkflowTransparency(nextModel, workflow) && next.transparent_background) {
     next = { ...next, transparent_background: false };
   }
   next = cleanedOptimizeMode(next, nextModel);
@@ -577,6 +587,7 @@ function switchTaskModel(
   nextModelId: string,
   prevModel: ModelCapability | undefined,
   nextModel: ModelCapability | undefined,
+  workflow: WorkflowName,
 ): TaskNode {
   if (task.model === nextModelId) return task;
   if (isVideoModel(nextModel)) {
@@ -587,7 +598,7 @@ function switchTaskModel(
     const video = wasVideo ? normalizeVideoParams(nextModel.video, task.video) : defaultVideoParams(nextModel.video);
     return { ...base, model: nextModelId, video };
   }
-  return { ...cleanImageTaskForTarget(task, prevModel, nextModel), model: nextModelId };
+  return { ...cleanImageTaskForTarget(task, prevModel, nextModel, workflow), model: nextModelId };
 }
 
 function modelDraft(board: Board, change: ChangeOf<"setModel">, env: EditEnv): Draft {
@@ -595,7 +606,8 @@ function modelDraft(board: Board, change: ChangeOf<"setModel">, env: EditEnv): D
   if (conflict && !change.disconnectConflicts) return { board, hint: conflict.message };
   const target = findModel(env.table, change.model);
   const baseBoard = conflict ? { ...board, edges: disconnect(board, conflict.edges) } : board;
-  const next = mapTask(baseBoard, change.taskId, (t) => switchTaskModel(t, change.model, findModel(env.table, t.model), target));
+  const workflow = workflowOf(baseBoard, change.taskId);
+  const next = mapTask(baseBoard, change.taskId, (t) => switchTaskModel(t, change.model, findModel(env.table, t.model), target, workflow));
   if (next === board) return { board, step: { label: "切换模型" } };
   // 视频模型不写入画板级 last_model，确保新建任务默认与回落始终保持图片模型。
   const nextBoard = isVideoModel(target) ? next : { ...next, last_model: change.model };
