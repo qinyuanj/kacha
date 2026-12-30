@@ -4,4 +4,4 @@
  :hierarchical true
  :sources [{:lang :typescript :root "client/src"}]
  :foreign [react react-dom at.xyflow at.noble mygo-runtime]
- :order [shell ui core]}
+ :order [shell ui slices core]}

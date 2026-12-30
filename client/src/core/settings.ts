@@ -205,6 +205,21 @@ function parseSettingsFields(raw: Json): LoadedSettings {
   };
 }
 
+/** 写入前校验：新写入必须显式提供完整 model_sources；旧版单 base_url 只允许读取迁移，不能原样写回。 */
+export function parseSettingsForWrite(text: string): LoadedSettings {
+  if (text.trim() === "") return corrupt("设置文件为空，不是有效的 JSON");
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return corrupt("不是有效的 JSON");
+  }
+  if (!isObject(raw)) return corrupt("顶层必须是对象");
+  if (raw.format_version !== SETTINGS_FORMAT_VERSION) return corrupt("设置格式版本不受支持");
+  if (!Object.prototype.hasOwnProperty.call(raw, "model_sources")) return corrupt("新写入的设置必须显式包含 model_sources");
+  return parseSettingsFields(raw);
+}
+
 /** 并发上限输入框的草稿 → 最终值（四舍五入并钳到 MIN～MAX）。 */
 export function parseConcurrency(draft: string, fallback: number): number {
   const value = draft.trim() === "" ? NaN : Number(draft);
@@ -749,6 +764,10 @@ export async function saveSettingsForSources(
   if (validation) return { ok: false, error: validation };
   const settingsWritten = mayOverwriteSettings(baseline.fileKind);
   const settingsText = settingsWritten ? serializeSettings(next) : "";
+  if (settingsWritten) {
+    const writeable = parseSettingsForWrite(settingsText);
+    if (writeable.kind !== "ok") return { ok: false, error: writeable.kind === "corrupt" ? `设置内容无效：${writeable.reason}` : "设置内容无效" };
+  }
   const effectiveChanges = effectiveSourceKeyChanges(changes);
 
   if (ports.applySourceSettings) {
