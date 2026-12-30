@@ -38,7 +38,7 @@ function downloadFailure(outcome: DesktopDownloadOutcome): PortError {
   });
 }
 
-function headerValue(headers: Record<string, string>, name: string): string | null {
+export function headerValue(headers: Record<string, string>, name: string): string | null {
   if (headers[name] !== undefined) return headers[name];
   const lower = name.toLowerCase();
   for (const [k, v] of Object.entries(headers)) if (k.toLowerCase() === lower) return v;

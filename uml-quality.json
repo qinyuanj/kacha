@@ -8,6 +8,7 @@
       "client/src/core/__fixtures__",
       "client/src/core/testing",
       "client/src/shell/testing",
+      "client/src/slices/modelSources/testing",
       "client/src/mygo.ts"
     ]
   }
