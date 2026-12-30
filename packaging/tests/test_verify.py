@@ -329,7 +329,7 @@ class VerificationCommandsTest(unittest.TestCase):
         self.assertNotIn("===", run.stdout)
 
 
-def write_mygo_version_files(root: Path, version: str = "1.0.0-beta.15") -> None:
+def write_mygo_version_files(root: Path, version: str = "1.0.0-beta.19") -> None:
     """写入四处一致的 MyGo 钉版夹具（供预检测试在此基础上制造单点漂移）。"""
     (root / "packaging").mkdir(parents=True, exist_ok=True)
     (root / "packaging" / "build_desktop.py").write_text(
@@ -372,16 +372,16 @@ class MyGoVersionGateTest(unittest.TestCase):
             "build_constant_missing": lambda r: (r / "packaging" / "build_desktop.py").write_text(
                 'OTHER = "1"\n', encoding="utf-8"),
             "gomod_require": lambda r: (r / "go.mod").write_text(
-                (r / "go.mod").read_text(encoding="utf-8").replace("v1.0.0-beta.15", "v1.0.0-beta.14"),
+                (r / "go.mod").read_text(encoding="utf-8").replace("v1.0.0-beta.19", "v1.0.0-beta.14"),
                 encoding="utf-8"),
             "gomod_tool_missing": lambda r: (r / "go.mod").write_text(
                 (r / "go.mod").read_text(encoding="utf-8").replace(
                     "tool github.com/egoist/mygo/cmd/mygo\n", ""),
                 encoding="utf-8"),
             "package_caret_range": lambda r: (r / "client" / "package.json").write_text(
-                json.dumps({"dependencies": {"mygo-runtime": "^1.0.0-beta.15"}}), encoding="utf-8"),
+                json.dumps({"dependencies": {"mygo-runtime": "^1.0.0-beta.19"}}), encoding="utf-8"),
             "package_tilde_range": lambda r: (r / "client" / "package.json").write_text(
-                json.dumps({"dependencies": {"mygo-runtime": "~1.0.0-beta.15"}}), encoding="utf-8"),
+                json.dumps({"dependencies": {"mygo-runtime": "~1.0.0-beta.19"}}), encoding="utf-8"),
             "package_version_drift": lambda r: (r / "client" / "package.json").write_text(
                 json.dumps({"dependencies": {"mygo-runtime": "1.0.0-beta.16"}}), encoding="utf-8"),
             "lockfile_version_drift": lambda r: (r / "client" / "package-lock.json").write_text(
@@ -402,15 +402,15 @@ class MyGoVersionGateTest(unittest.TestCase):
         mutations = {
             "package_top_list": (Path("client/package.json"), "[]"),
             "package_top_null": (Path("client/package.json"), "null"),
-            "package_top_string": (Path("client/package.json"), '"1.0.0-beta.15"'),
+            "package_top_string": (Path("client/package.json"), '"1.0.0-beta.19"'),
             "package_deps_list": (Path("client/package.json"), '{"dependencies": ["mygo-runtime"]}'),
-            "package_deps_string": (Path("client/package.json"), '{"dependencies": "1.0.0-beta.15"}'),
+            "package_deps_string": (Path("client/package.json"), '{"dependencies": "1.0.0-beta.19"}'),
             "lock_top_list": (Path("client/package-lock.json"), "[1, 2]"),
             "lock_top_null": (Path("client/package-lock.json"), "null"),
             "lock_packages_list": (Path("client/package-lock.json"), '{"packages": []}'),
             "lock_entry_string": (
                 Path("client/package-lock.json"),
-                '{"packages": {"node_modules/mygo-runtime": "1.0.0-beta.15"}}',
+                '{"packages": {"node_modules/mygo-runtime": "1.0.0-beta.19"}}',
             ),
         }
         for name, (relative, raw) in mutations.items():
@@ -447,7 +447,7 @@ class MyGoVersionGateTest(unittest.TestCase):
                     root = Path(tmp)
                     write_mygo_version_files(root)
                     (root / "client" / "package.json").write_text(
-                        json.dumps({"dependencies": {"mygo-runtime": "^1.0.0-beta.15"}}),
+                        json.dumps({"dependencies": {"mygo-runtime": "^1.0.0-beta.19"}}),
                         encoding="utf-8",
                     )
                     with (

@@ -24,7 +24,7 @@ from release_gate import (
     updater_config_problems,
 )
 
-MYGO_VERSION = "1.0.0-beta.15"
+MYGO_VERSION = "1.0.0-beta.19"
 """固定的 MyGo 版本：go.mod 的 tool 指令也钉在同一版本，升级要单独验证（ADR 0023）。"""
 
 PLATFORM = "windows/amd64"

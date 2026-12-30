@@ -49,7 +49,7 @@ def write_stub(tools: Path, name: str, body: str) -> None:
 def make_repo(
     root: Path,
     changelog: str = VALID_CHANGELOG,
-    mygo_cli_output: str = "mygo 1.0.0-beta.15",
+    mygo_cli_output: str = "mygo 1.0.0-beta.19",
     config: str = CONFIG,
 ) -> dict[str, str]:
     """最小仓库：打包脚本与门禁模块、桌面清单、更新说明，与会写产物、记下调用参数的 go 桩。
@@ -163,8 +163,8 @@ def assert_prints_produced_exe(case: unittest.TestCase, root: Path, stdout: str)
 class VersionParsingTest(unittest.TestCase):
     """版本解析：从命令输出里取出要记录的那一段，读不到就是 None。"""
 
-    def test_mygo_version_constant_is_exact_beta15(self):
-        self.assertEqual(build_desktop.MYGO_VERSION, "1.0.0-beta.15")
+    def test_mygo_version_constant_is_exact_beta19(self):
+        self.assertEqual(build_desktop.MYGO_VERSION, "1.0.0-beta.19")
 
     def test_mygo_version_missing(self):
         self.assertIsNone(build_desktop.parse_mygo_version(""))
@@ -172,20 +172,20 @@ class VersionParsingTest(unittest.TestCase):
         self.assertIsNone(build_desktop.parse_mygo_version("mygo beta.15"))
 
     def test_mygo_version_preserves_prerelease_suffix(self):
-        self.assertEqual(build_desktop.parse_mygo_version("mygo 1.0.0-beta.15"), "1.0.0-beta.15")
-        self.assertEqual(build_desktop.parse_mygo_version("  mygo 1.0.0-beta.15 \r\n"), "1.0.0-beta.15")
+        self.assertEqual(build_desktop.parse_mygo_version("mygo 1.0.0-beta.19"), "1.0.0-beta.19")
+        self.assertEqual(build_desktop.parse_mygo_version("  mygo 1.0.0-beta.19 \r\n"), "1.0.0-beta.19")
         self.assertEqual(build_desktop.parse_mygo_version("mygo 1.2.3-rc.1"), "1.2.3-rc.1")
         self.assertEqual(build_desktop.parse_mygo_version("mygo 0.11.1"), "0.11.1")
 
     def test_mygo_version_rejects_unanchored_or_trailing_garbage_tokens(self):
         for output in (
-            "mygo 1.0.0-beta.15+custom",
-            "mygo 1.0.0-beta.15.",
-            "mygo 1.0.0-beta.15!",
-            "mygo 1.0.0-beta.15_foo",
-            "mygo 1.0.0-beta.15 extra",
-            "prefix mygo 1.0.0-beta.15",
-            "mygo\n1.0.0-beta.15",
+            "mygo 1.0.0-beta.19+custom",
+            "mygo 1.0.0-beta.19.",
+            "mygo 1.0.0-beta.19!",
+            "mygo 1.0.0-beta.19_foo",
+            "mygo 1.0.0-beta.19 extra",
+            "prefix mygo 1.0.0-beta.19",
+            "mygo\n1.0.0-beta.19",
         ):
             with self.subTest(output=output):
                 self.assertIsNone(build_desktop.parse_mygo_version(output))
@@ -325,7 +325,7 @@ class BuildDesktopTest(unittest.TestCase):
             info = json.loads((root / "build" / "windows-amd64" / "build-info.json").read_text(encoding="utf-8"))
             self.assertEqual(info["app"], "Kacha")
             self.assertEqual(info["version"], "0.1.0")
-            self.assertEqual(info["mygo"], "1.0.0-beta.15")
+            self.assertEqual(info["mygo"], "1.0.0-beta.19")
             self.assertEqual(info["go"], "go1.27.3")
             self.assertIn("webview2", info)
             self.assertEqual(info["platform"], "windows/amd64")
@@ -409,7 +409,7 @@ class BuildDesktopTest(unittest.TestCase):
                 "if sys.argv[1:2] == ['version']:\n"
                 "    print('go version go1.27.3 windows/amd64')\n"
                 "elif sys.argv[1:4] == ['tool', 'mygo', 'version']:\n"
-                "    print('mygo 1.0.0-beta.15')\n",
+                "    print('mygo 1.0.0-beta.19')\n",
                 encoding="utf-8",
             )
             result = run_build(root, env)
@@ -425,7 +425,7 @@ class BuildDesktopTest(unittest.TestCase):
                     go_py = root / "tools" / "go.py"
                     go_py.write_text(
                         go_py.read_text(encoding="utf-8").replace(
-                            "print('mygo 1.0.0-beta.15')",
+                            "print('mygo 1.0.0-beta.19')",
                             "print('mygo 0.11.1')",
                         ),
                         encoding="utf-8",
@@ -444,7 +444,7 @@ class BuildDesktopTest(unittest.TestCase):
             go_py = root / "tools" / "go.py"
             go_py.write_text(
                 go_py.read_text(encoding="utf-8").replace(
-                    "print('mygo 1.0.0-beta.15')",
+                    "print('mygo 1.0.0-beta.19')",
                     "print('mygo unknown')",
                 ),
                 encoding="utf-8",
@@ -457,10 +457,10 @@ class BuildDesktopTest(unittest.TestCase):
 
     def test_rejects_non_exact_mygo_cli_token_before_running_build(self):
         for cli_output in (
-            "mygo 1.0.0-beta.15+custom",
-            "mygo 1.0.0-beta.15.",
-            "mygo 1.0.0-beta.15-rc1",
-            "mygo 1.0.0-beta.15 extra",
+            "mygo 1.0.0-beta.19+custom",
+            "mygo 1.0.0-beta.19.",
+            "mygo 1.0.0-beta.19-rc1",
+            "mygo 1.0.0-beta.19 extra",
         ):
             with self.subTest(cli_output=cli_output):
                 with tempfile.TemporaryDirectory() as tmp:
