@@ -378,3 +378,14 @@ export function resumeNeedsSourceKey(target: SourceRouteTarget, modelId: string,
   if (target.sources) return target.sourceKeys !== undefined && ownRecordValue(target.sourceKeys, resolved.route.prefix) !== true;
   return !hasGlobalApiKey;
 }
+
+/**
+ * 同址已配置来源的续查是否仍在等待凭据修订：托管凭据的冻结请求必须携带非空修订才能联网，
+ * 修订尚未取得时暂缓入队，待修订可用后重新扫描；来源缺失、地址变更或脱敏记录仍交运行器明确失败。
+ */
+export function resumeNeedsCredentialRevision(target: SourceRouteTarget, modelId: string, remote: SourceRouteRemote): boolean {
+  if (!target.sources) return false;
+  const resolved = resolveSourceRoute(target, modelId, remote, { requireKey: false });
+  if (!resolved.ok) return false;
+  return resolved.route.managedCredential && !resolved.route.credentialRevision;
+}

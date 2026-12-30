@@ -46,8 +46,25 @@ async function writeLocalText(write: () => Promise<DesktopOutcome>): Promise<voi
 async function readCredentialFacts(gateway: GatewaySourceBridge, prefixes: readonly string[]): Promise<Record<string, ModelSourceCredentialFact>> {
   const facts: Record<string, ModelSourceCredentialFact> = {};
   for (const prefix of new Set(prefixes)) {
-    const configured = await localRun(() => gateway.hasApiKey(prefix));
-    facts[prefix] = { configured, revision: configured ? await localRun(() => gateway.sourceCredentialRevision(prefix)) : "" };
+    let configured = false;
+    try {
+      configured = await localRun(() => gateway.hasApiKey(prefix));
+    } catch {
+      // 单个来源的凭据存储损坏或不可解密只降级该来源，不影响其它来源的配置态与启动探测。
+      facts[prefix] = { configured: false, revision: "" };
+      continue;
+    }
+    if (!configured) {
+      facts[prefix] = { configured: false, revision: "" };
+      continue;
+    }
+    let revision = "";
+    try {
+      revision = await localRun(() => gateway.sourceCredentialRevision(prefix));
+    } catch {
+      // 已确认配置的来源读不到不透明修订时保留配置态，只把本轮修订降为空。
+    }
+    facts[prefix] = { configured: true, revision };
   }
   return facts;
 }

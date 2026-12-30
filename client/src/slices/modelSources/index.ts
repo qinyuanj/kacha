@@ -89,3 +89,5 @@ export interface ModelSourcesPort {
   readonly now: () => Date;
   readonly logConnection: (fields: Record<string, unknown>) => void;
 }
+
+export * from "./controller";

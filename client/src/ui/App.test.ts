@@ -487,6 +487,7 @@ describe("App 工作台集成", () => {
       userRoot,
       boards: [{ path: bPath, main: serializeBoard(board), version: "v1" }],
       files,
+      configuredSources: ["lzxsvn"],
       extractVideoPoster: async () => ({ posterBytes: jpg, durationSec: 5, resolution: "1280x720" }),
     });
     port.meta.readUiState = async () => JSON.stringify({ open_boards: [bPath], active_board: bPath });

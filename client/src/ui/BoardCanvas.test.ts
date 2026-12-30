@@ -5,7 +5,10 @@ import type { ReactFlowProps } from "@xyflow/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { newBoard, type Board, type ReferenceNode, type ResultNode, type TaskNode } from "../core/board";
 import { BUILTIN_TABLE } from "../core/capabilities";
-import { TEST_VIDEO_MODEL_ID as VIDEO_MODEL_ID, tableWithTestVideoModels } from "../core/testing/videoCapabilities";
+import { REMOTE_TASK_FILE } from "../core/remoteTask";
+import type { SourceState } from "../core/settings";
+import { taskFilePath } from "../core/taskDir";
+import { TEST_VIDEO_MODEL_ID as VIDEO_MODEL_ID, TEST_VIDEO_REQUEST_SHAPE, tableWithTestVideoModels } from "../core/testing/videoCapabilities";
 
 const TABLE_WITH_VIDEO = tableWithTestVideoModels();
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
@@ -108,6 +111,68 @@ function imageResultBoard(prompt: string, recordPatch: Partial<ResultNode["recor
 }
 
 describe("BoardCanvas 顶层接线", () => {
+  it("总配置标志不变时，单一 BYOK 来源凭据状态变化会刷新画板续查提示", async () => {
+    const userRoot = "/root";
+    const taskNodeId = "t-vid-byok";
+    const taskId = "20261230T120000Z-byokkey";
+    const board: Board = {
+      ...newBoard("BYOK 续查提示"),
+      nodes: [{
+        id: taskNodeId, type: "task", pos: [300, 0], size: [280, 260], extra: {},
+        model: `openai/${VIDEO_MODEL_ID}`,
+        size_spec: { tier: "720P", ratio: "16:9", width: null, height: null },
+        image_ports: 0, layer_decomposition: false, transparent_background: false,
+        video: { mode: "keyframe", duration: 5, resolution: "720P", aspect_ratio: "16:9", audio: false },
+        last_submitted: {
+          task_id: taskId, model: `openai/${VIDEO_MODEL_ID}`, prompt: "海岸灯塔", negative_prompt: "",
+          size_spec: { tier: "720P", ratio: "16:9", width: null, height: null }, references: [],
+          submitted_at: "2026-12-30T08:00:00.000Z",
+        },
+      }],
+      edges: [],
+    };
+    const remote = {
+      remote_task_id: "remote-byok-status", submitted_at: "2026-12-30T08:00:01.000Z",
+      request_shape: TEST_VIDEO_REQUEST_SHAPE, model: VIDEO_MODEL_ID,
+      source_prefix: "openai", base_url: "https://video.example/v1",
+    };
+    const port = createFakePort({
+      userRoot,
+      files: { [taskFilePath(userRoot, taskId, REMOTE_TASK_FILE)!]: new TextEncoder().encode(JSON.stringify(remote)) },
+    });
+    const team: SourceState = {
+      source: { prefix: "lzxsvn", base_url: "http://lzxsvn:3001", protocol: "openai-compatible", enabled: true },
+      keyConfigured: true, credentialRevision: "team-rev", discovery: { source: "none" },
+    };
+    const byok = (configured: boolean): SourceState => ({
+      source: { prefix: "openai", base_url: "https://video.example/v1", protocol: "openai-compatible", enabled: true },
+      keyConfigured: configured, credentialRevision: configured ? "byok-rev-1" : "", discovery: { source: "none" },
+    });
+    let byokConfigured = false;
+    const awaitingResume: NonNullable<ComponentProps<typeof BoardCanvas>["awaitingResume"]> = (request) =>
+      request.remote.source_prefix === "openai" && !byokConfigured;
+    const props = (configured: boolean): Partial<ComponentProps<typeof BoardCanvas>> => ({
+      board, boardFile: "byok.ugcboard.json", userRoot, table: TABLE_WITH_VIDEO,
+      apiKeyConfigured: true, awaitingResume, sources: [team, byok(configured)],
+    });
+    const taskStatus = () => {
+      const data = xyflow.captured?.nodes?.find((node) => node.id === taskNodeId)?.data as
+        | { status?: { kind?: string; detail?: string } | null }
+        | undefined;
+      return data?.status ?? null;
+    };
+
+    await renderCanvas(port, props(false));
+    await vi.waitFor(() => {
+      expect(taskStatus()).toMatchObject({ kind: "awaiting_resume" });
+      expect(taskStatus()?.detail).toContain("配置 API 密钥");
+    });
+
+    byokConfigured = true;
+    await renderCanvas(port, props(true));
+    await vi.waitFor(() => expect(taskStatus()).toBeNull());
+  });
+
   it("工具栏 portal、上下文菜单、主题与 ReactFlow 回调接线", async () => {
     const port = createFakePort();
     const apply = vi.fn(() => ({ board: newBoard("t"), step: null }));
