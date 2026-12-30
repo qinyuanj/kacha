@@ -5,6 +5,8 @@ import type { ImportOptions, ImportResult, PackEntryFact, PackExportSpec, PackFs
 import type { DirEntry, RelocateFs } from "../core/relocate";
 import type { DownloadToFileLike, RunDeps } from "../core/run";
 import type { SettingsPorts } from "../core/settings";
+import type { ModelSourcesPort } from "../slices/modelSources";
+import type { UiStateCoordinator } from "./uiStateCoordinator";
 import type { ImageProbe } from "../core/submission";
 import type { TaskFs } from "../core/taskDir";
 import type { ClipboardContent } from "../core/clipboardDispatch";
@@ -211,6 +213,7 @@ export interface CorePorts {
   packFs: PackFs;
   imageProbe: ImageProbe;
   settingsPorts: SettingsPorts;
+  modelSources: ModelSourcesPort;
 }
 
 export interface UpdatePort {
@@ -231,6 +234,7 @@ export interface ShellPort {
   readonly usage: UsagePort;
   readonly update: UpdatePort;
   readonly core: CorePorts;
+  readonly uiState: UiStateCoordinator;
   readonly dataRoot: DataRootStore;
   readonly feedback: FeedbackPort;
 }

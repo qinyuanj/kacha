@@ -3,9 +3,7 @@ import { newBoard, type Board } from "./core/board";
 import { BUILTIN_TABLE, type CapabilityTable } from "./core/capabilities";
 import type { BoardChange } from "./core/edit";
 import type { Runner, RunTarget } from "./core/runner";
-import type { Discovery, SourceState } from "./core/settings";
 import { toggleFavoriteModel } from "./core/modelFavorites";
-import { resumeNeedsSourceKey } from "./core/modelSources";
 import type { AwaitingResumePredicate } from "./core/submission";
 import type { UpdatePreparationPorts } from "./core/updatePreparation";
 import { shouldShowUpdateNotice } from "./core/changelog";
@@ -27,9 +25,9 @@ import { modalOpenOf } from "./ui/appHelpers";
 import type { UiState } from "./core/uiState";
 import { AppOverlays } from "./ui/appDialogs";
 import { createDataRootActions } from "./ui/dataRootMove";
+import type { UiStateCoordinator } from "./shell/uiStateCoordinator";
 import { AppShell } from "./ui/appShell";
 import { renameBlockedNotice } from "./ui/tabView";
-import { createUiStateCoordinator, type UiStateCoordinator } from "./shell/uiStateCoordinator";
 import { useAppState, useRestoreTabs, useStartupReads, useToastTimer, useVersionNotice, type AppStore } from "./ui/useAppState";
 import {
   appView,
@@ -362,7 +360,7 @@ export interface AppProps {
 
 export function App({ version }: AppProps) {
   const port = useShell();
-  const uiState = useMemo(() => createUiStateCoordinator(port.meta), [port.meta]);
+  const uiState = port.uiState;
   const userRoot = port.userRoot;
   const feedbackReceipts = useFeedbackReceipts(port);
   const store = useAppState();
@@ -373,15 +371,9 @@ export function App({ version }: AppProps) {
   const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [tabMenuOpen, setTabMenuOpen] = useState(false);
-  // 旧编辑/成本辅助仍消费单一 Discovery：这里只镜像内置来源，多来源任务视图直接用 sourcesRecord。
-  const builtinDiscovery = useMemo<Discovery>(
-    () => settings.sources.find((state) => state.source.prefix === "lzxsvn")?.discovery ?? { source: "none" },
-    [settings.sources],
-  );
-  const sourcesRecord = useMemo<Record<string, SourceState>>(
-    () => Object.fromEntries(settings.sources.map((state) => [state.source.prefix, state])),
-    [settings.sources],
-  );
+  // 来源投影由切片快照统一提供：旧编辑/成本辅助读内置发现，多来源任务视图直接用按前缀索引。
+  const builtinDiscovery = settings.builtinDiscovery;
+  const sourcesRecord = settings.sourcesByPrefix;
   const envRef = useRef({ table, discovery: builtinDiscovery, sources: sourcesRecord });
   envRef.current = { table, discovery: builtinDiscovery, sources: sourcesRecord };
   const runnerRef = useRef<Runner | null>(null);
@@ -439,20 +431,13 @@ export function App({ version }: AppProps) {
     (boardKey: string): RunTarget => {
       // 探测/确认可能跨过保存并发生在下一次 React 渲染前；提交目标必须同步读取最新已发布设置。
       const latest = currentSettings();
-      return {
-        boardKey, boardFile: boards.boardFileName(boardKey), table, userRoot,
-        baseUrl: latest.settings.base_url, apiKey: "",
-        sources: latest.settings.model_sources,
-        sourceKeys: Object.fromEntries(latest.sources.map((state) => [state.source.prefix, state.keyConfigured])),
-        sourceCredentials: Object.fromEntries(latest.sources.map((state) => [state.source.prefix, state.credentialRevision ?? ""])),
-        sourceStates: Object.fromEntries(latest.sources.map((state) => [state.source.prefix, state])),
-      };
+      return { boardKey, boardFile: boards.boardFileName(boardKey), table, userRoot, ...latest.runTarget };
     },
     [boards, table, userRoot, currentSettings],
   );
   const awaitingResume = useCallback<AwaitingResumePredicate>(
-    (request) => resumeNeedsSourceKey(targetOf(activeKey ?? ""), request.remote.model, request.remote, settings.anyApiKeyConfigured),
-    [targetOf, activeKey, settings.anyApiKeyConfigured],
+    (request) => settings.needsSourceKeyForResume(request.remote.model, request.remote),
+    [settings.needsSourceKeyForResume],
   );
 
   const { openRun, viewSendText, copyText, doRegenerate, runNow } = useRunCallbacks({

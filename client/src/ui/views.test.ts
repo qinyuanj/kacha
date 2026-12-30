@@ -20,7 +20,8 @@ import {
   removeSelected, shownRects, startDragAt, targetLabel, toggleChecked, toggleSolo,
 } from "./previewLogic";
 import { BUILTIN_TABLE } from "../core/capabilities";
-import { concurrencyOnBlur, connectionText, discoveryText, settingsFileProblem, sourceDraftView, sourcesDraftValid } from "./settingsPanelView";
+import { settingsFileProblem } from "../slices/modelSources/controller";
+import { concurrencyOnBlur, connectionText, discoveryText, sourceDraftView, sourcesDraftValid } from "./settingsPanelView";
 import { manualDownloadUrl, updateButtonView, updateSectionView, updateStatusView, updateToolbarView } from "./updateView";
 import { canClean, cleanUnreferenced, cleanupNote, limitDraftOf, parseLimitDraft, unreadableNotice, unreferencedSummary, usageBreakdown, usageByDate, usageNoticeOf } from "./usageView";
 

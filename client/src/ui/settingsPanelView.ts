@@ -14,12 +14,6 @@ export const SOURCE_PROTOCOL_OPTIONS: readonly { value: ModelSourceProtocol; lab
   { value: "openai-standard", label: "OpenAI 官方标准（仅官方图片协议）" },
 ]);
 
-export function settingsFileProblem(kind: "ok" | "newer" | "corrupt" | "unreadable", _version?: number, reason?: string): string | null {
-  if (kind === "ok") return null;
-  if (kind === "newer") return "设置文件由更新版本创建，当前版本无法读取，本次使用默认设置且不会覆盖原文件";
-  if (kind === "corrupt") return `设置文件无法解析（${reason ?? "未知原因"}），已保留原文件且不会覆盖；本次暂用默认设置，请修复或备份原文件后重启`;
-  return "无法读取设置文件，已保留原文件且不会覆盖；本次暂用默认设置，请检查文件权限后重启重试";
-}
 
 export const concurrencyOnBlur = (draft: string, savedConcurrency: number): string => String(parseConcurrency(draft, savedConcurrency));
 export const sourceEnabledText = (enabled: boolean, pending = false): string =>

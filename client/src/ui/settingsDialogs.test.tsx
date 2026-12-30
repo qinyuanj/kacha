@@ -14,7 +14,6 @@ import { ShellProvider } from "./shell";
 import { UsageLimitRow } from "./UsageLimitRow";
 import { UsageRecycle } from "./UsageRecycle";
 import { UsageSection } from "./UsageSection";
-import { cacheAfterSave, connectionResultOf, fileProblemOf, initialSettingsState, loadedState, loadSettingsState, mergeSavedSources, saveProblemOf, setThemeState } from "./useSettingsOps";
 import { useUsageLimit } from "./useUsageLimit";
 import { emptySnapshot } from "../core/update";
 import { UpdateToolbarControl } from "./UpdateToolbarControl";
@@ -194,77 +193,6 @@ describe("设置、诊断、数据根与用量界面", () => {
     function Probe({ enabled }: { enabled: boolean }) { got = useUsageLimit(enabled).notice; return null; }
     await renderIn(port, createElement(Probe, { enabled: true }));
     expect(got).toMatchObject({ level: "warn" });
-  });
-
-  it("useSettingsOps 多来源载入、主题写回、保存后状态合并与缓存隔离", async () => {
-    const ports: SettingsPorts = {
-      readSettings: async () => serializeSettings({ ...DEFAULT_SETTINGS, model_sources: [...DEFAULT_SETTINGS.model_sources, { prefix: "openai", base_url: "https://api.openai.com/v1", protocol: "openai-compatible" }] }),
-      defaultBaseUrl: async () => DEFAULT_SETTINGS.base_url,
-      writeSettings: vi.fn(async () => undefined),
-      readModelsCache: async () => JSON.stringify({ version: 2, sources: { lzxsvn: { prefix: "lzxsvn", base_url: DEFAULT_SETTINGS.base_url, fetched_at: "1970-01-01T00:00:00.000Z", model_ids: ["qwen-image-3.0-pro"] } } }),
-      writeModelsCache: vi.fn(async () => undefined),
-      hasApiKey: async (prefix) => prefix === "lzxsvn",
-      writeApiKeyForSource: vi.fn(async () => undefined),
-      deleteApiKeyForSource: vi.fn(async () => undefined),
-      fetch: vi.fn(async () => ({ status: 200, headers: { get: () => "application/json" }, text: async () => '{"data":[]}', arrayBuffer: async () => new ArrayBuffer(0) })),
-      now: () => new Date(0),
-      log: vi.fn(),
-    };
-    const { state } = await loadSettingsState(ports);
-    expect(state.loaded).toBe(true);
-    expect(state.sources.map((s) => [s.source.prefix, s.keyConfigured])).toEqual([["lzxsvn", true], ["openai", false]]);
-    expect("apiKey" in state).toBe(false);
-    expect(JSON.stringify(state)).not.toContain("sk-old");
-    expect(initialSettingsState().loaded).toBe(false);
-    expect(fileProblemOf({ kind: "corrupt", settings: DEFAULT_SETTINGS, reason: "bad" })).toContain("bad");
-    expect(fileProblemOf({ kind: "newer", settings: DEFAULT_SETTINGS, version: 9 })).toContain("更新版本");
-    expect((await setThemeState(ports, state, "dark")).settings.theme).toBe("dark");
-    expect((await setThemeState(ports, initialSettingsState(), "dark")).loaded).toBe(false);
-    expect(loadedState({ kind: "ok", settings: DEFAULT_SETTINGS }, state.sources, state.cache).sources[0].source.prefix).toBe("lzxsvn");
-    expect(connectionResultOf({ ok: true, cache: { prefix: "openai", base_url: "https://api.openai.com/v1", fetched_at: "0", model_ids: ["a"] } })).toEqual({ ok: true, count: 1 });
-    expect(connectionResultOf({ ok: false, message: null })).toEqual({ ok: false, message: "连接测试失败" });
-    expect(saveProblemOf({ ok: true })).toBeNull();
-    expect(saveProblemOf({ ok: false, error: "io" })).toContain("io");
-    // 修改 openai 的地址只清 openai 的发现与缓存；内置 lzxsvn 的发现原样保留。
-    const old = { ...state, sources: state.sources.map((s) => s.source.prefix === "lzxsvn" ? { ...s, discovery: { source: "live" as const, ids: ["qwen-image-3.0-pro"], fetchedAt: "0" } } : s.source.prefix === "openai" ? { ...s, keyConfigured: true, discovery: { source: "live" as const, ids: ["gpt-image-2.6-sunburst"], fetchedAt: "0" } } : s) };
-    const next = { ...state.settings, model_sources: state.settings.model_sources.map((s) => s.prefix === "openai" ? { ...s, base_url: "https://new.example/v1" } : s) };
-    const merged = mergeSavedSources(old.sources, next, { lzxsvn: true, openai: true }, ["openai"]);
-    expect(merged[0].discovery).toMatchObject({ source: "live", ids: ["qwen-image-3.0-pro"] });
-    expect(merged[1].discovery).toEqual({ source: "none" });
-    expect(merged[1].keyConfigured).toBe(true);
-    const emptied = cacheAfterSave(state.cache, next, ["openai"]);
-    expect(Object.keys(emptied.sources)).toEqual(["lzxsvn"]);
-    const deleted = cacheAfterSave(state.cache, { ...state.settings, model_sources: [state.settings.model_sources[0]] }, []);
-    expect(Object.keys(deleted.sources)).toEqual(["lzxsvn"]);
-
-    // constructor 是合法前缀：配置/缓存索引只读自有键，不能命中原型链上的构造器。
-    const CTOR = { prefix: "constructor", base_url: "https://constructor.example/v1", protocol: "openai-compatible" as const };
-    const ctorSettings = { ...state.settings, model_sources: [...state.settings.model_sources, CTOR] };
-    const ctorMerged = mergeSavedSources(old.sources, ctorSettings, {}, []);
-    expect(ctorMerged.at(-1)).toMatchObject({ source: CTOR, keyConfigured: false, credentialRevision: "", discovery: { source: "none" } });
-    expect(mergeSavedSources(old.sources, ctorSettings, { constructor: true }, []).at(-1)?.keyConfigured).toBe(true);
-    expect(Object.keys(cacheAfterSave(state.cache, ctorSettings, []).sources)).toEqual(["lzxsvn"]);
-    const cacheWithCtor = {
-      version: 2 as const,
-      sources: { ...state.cache.sources, constructor: { prefix: "constructor", base_url: CTOR.base_url, fetched_at: "0", model_ids: ["m"] } },
-    };
-    expect(Object.keys(cacheAfterSave(cacheWithCtor, ctorSettings, []).sources)).toEqual(["lzxsvn", "constructor"]);
-    expect(Object.keys(cacheAfterSave(cacheWithCtor, ctorSettings, ["constructor"]).sources)).toEqual(["lzxsvn"]);
-
-    // 凭据修订：保存结果带 revisions 时更新；未给出的未变来源保留旧值；被清空/换钥的来源为空。
-    const revOld = old.sources.map((s) => s.source.prefix === "lzxsvn" ? { ...s, credentialRevision: "rev-1" } : s.source.prefix === "openai" ? { ...s, credentialRevision: "rev-openai" } : s);
-    const revMerged = mergeSavedSources(revOld, ctorSettings, { lzxsvn: true, openai: true }, [], { lzxsvn: "rev-2", constructor: "rev-ctor" });
-    expect(revMerged.find((s) => s.source.prefix === "lzxsvn")?.credentialRevision).toBe("rev-2");
-    expect(revMerged.find((s) => s.source.prefix === "openai")?.credentialRevision).toBe("rev-openai");
-    expect(revMerged.find((s) => s.source.prefix === "constructor")?.credentialRevision).toBe("rev-ctor");
-    const revCleared = mergeSavedSources(revOld, state.settings, { lzxsvn: true, openai: true }, ["openai"], { lzxsvn: "rev-3" });
-    expect(revCleared.find((s) => s.source.prefix === "openai")?.credentialRevision).toBe("");
-    const revLegacy = mergeSavedSources(revOld, ctorSettings, { lzxsvn: true, openai: true }, []);
-    expect(revLegacy.find((s) => s.source.prefix === "lzxsvn")?.credentialRevision).toBe("rev-1");
-    expect(revLegacy.find((s) => s.source.prefix === "openai")?.credentialRevision).toBe("rev-openai");
-    expect(revLegacy.find((s) => s.source.prefix === "constructor")?.credentialRevision).toBe("");
-    const revDeletedKey = mergeSavedSources(revOld, state.settings, { lzxsvn: true, openai: false }, ["openai"], { lzxsvn: "rev-4" });
-    expect(revDeletedKey.find((s) => s.source.prefix === "openai")?.credentialRevision).toBe("");
   });
 
   it("AppOverlays 等设置加载后才挂载面板，草稿与并发值来自已加载设置", async () => {

@@ -6,8 +6,8 @@ import type { KnipConfig } from "knip";
 const config: KnipConfig = {
   // src/core/testing/**、src/shell/testing/** 与模型来源切片的 testing/** 是测试夹具与替身，只被 *.test.ts 引用：不属于生产项目文件。
   project: ["src/**/*.{ts,tsx}!", "!src/mygo.ts!", "!src/core/testing/**!", "!src/shell/testing/**!", "!src/slices/modelSources/testing/**!", "*.config.ts"],
-  // 模型来源切片与桌面适配器本票先落地独立端口接缝，后续工单接入工作台；先把它们登记为公共入口，避免生产死代码检查把尚未接入的切片当成死文件。
-  entry: ["src/slices/modelSources/index.ts", "src/shell/desktopModelSources.ts"],
+  // 模型来源切片是跨层公共入口；桌面与测试适配器均已接入工作台，不再需要额外登记。
+  entry: ["src/slices/modelSources/index.ts"],
   // 本文件内仍有生产调用的导出不算死代码（只是同时作为单测接缝导出）；
   // 真正要抓的是「整个生产图里都没有调用方」的符号。
   ignoreExportsUsedInFile: true,
