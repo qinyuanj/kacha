@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { Board } from "./core/board";
 import { BUILTIN_TABLE, type CapabilityTable } from "./core/capabilities";
 import type { BoardChange } from "./core/edit";
 import type { Runner, RunTarget } from "./core/runner";
-import type { AwaitingResumePredicate } from "./core/submission";
 import type { UpdatePreparationPorts } from "./core/updatePreparation";
 import { shouldShowUpdateNotice } from "./core/changelog";
 import { useUsageLimit } from "./ui/useUsageLimit";
@@ -24,8 +23,8 @@ import type { UiState } from "./core/uiState";
 import { AppOverlays } from "./ui/appDialogs";
 import { createDataRootActions } from "./ui/dataRootMove";
 import type { UiStateCoordinator } from "./shell/uiStateCoordinator";
-import type { FavoritesToggleResult } from "./slices/modelSources/controller";
 import { AppShell } from "./ui/appShell";
+import { ModelSourcesProvider } from "./slices/modelSources/context";
 import { renameBlockedNotice } from "./ui/tabView";
 import { isPristineNewBoard, useAppState, useRestoreTabs, useStartupReads, useToastTimer, useVersionNotice, type AppStore } from "./ui/useAppState";
 import {
@@ -162,13 +161,6 @@ function favoritesReadyOf(settings: { loaded: boolean; favoritesReadFailed: bool
   return settings.loaded && !settings.favoritesReadFailed;
 }
 
-function reportFavoriteToggle(result: FavoritesToggleResult, toast: (message: string) => void): void {
-  if (result.ok) return;
-  toast(result.reason === "read"
-    ? `读取界面偏好失败，收藏暂未保存：${result.message}`
-    : `界面偏好保存失败：${result.message}`);
-}
-
 async function persistRepairedUi(persistUi: () => Promise<void>, toast: (message: string) => void): Promise<void> {
   try {
     await persistUi();
@@ -299,16 +291,31 @@ export interface AppProps {
 
 export function App({ version }: AppProps) {
   const port = useShell();
+  const store = useAppState();
+  const [table, setTable] = useState<CapabilityTable>(BUILTIN_TABLE);
+  const toast = useCallback((message: string) => store.setToastText(message), [store.setToastText]);
+  // 工作台根部单次挂载模型来源切片上下文：来源投影、收藏、并发与续查判定由节点直接消费。
+  return (
+    <ModelSourcesProvider port={port.core.modelSources} table={table} onNotice={toast}>
+      <AppWorkbench version={version} store={store} table={table} setTable={setTable} />
+    </ModelSourcesProvider>
+  );
+}
+
+function AppWorkbench({ version, store, table, setTable }: AppProps & {
+  store: AppStore;
+  table: CapabilityTable;
+  setTable: Dispatch<SetStateAction<CapabilityTable>>;
+}) {
+  const port = useShell();
   const uiState = port.uiState;
   const userRoot = port.userRoot;
   const feedbackReceipts = useFeedbackReceipts(port);
-  const store = useAppState();
   const { state } = store;
   const settings = useSettings();
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const theme = useAppTheme({ settings, ui: port.ui });
-  const [table, setTable] = useState<CapabilityTable>(BUILTIN_TABLE);
   const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [tabMenuOpen, setTabMenuOpen] = useState(false);
@@ -380,11 +387,6 @@ export function App({ version }: AppProps) {
     },
     [boards, table, userRoot, currentSettings],
   );
-  const awaitingResume = useCallback<AwaitingResumePredicate>(
-    (request) => settings.needsSourceKeyForResume(request.remote.model, request.remote),
-    [settings.needsSourceKeyForResume],
-  );
-
   const { openRun, viewSendText, copyText, doRegenerate, runNow } = useRunCallbacks({
     activeKey,
     userRoot,
@@ -530,11 +532,6 @@ export function App({ version }: AppProps) {
     fallbackKeyRef: startupFallbackKeyRef,
     favoritesReady: favoritesReadyOf(settings),
   });
-  const sliceToggleFavorite = settings.toggleFavorite;
-  const toggleFavorite = useCallback((favoriteId: string) => {
-    void sliceToggleFavorite(favoriteId).then((result) => reportFavoriteToggle(result, toast));
-  }, [sliceToggleFavorite, toast]);
-
   const updateDeps = useMemo<UpdatePreparationPorts>(
     () => ({
       queue: {
@@ -615,12 +612,7 @@ export function App({ version }: AppProps) {
           board: canvasBoard(view.active, EMPTY_BOARD), boardFile: boardFileOf(view.active), table, userRoot: orEmpty(userRoot),
           apply: onCanvasApply, check: onCanvasCheck, locked: lockedOf(activeRun.locked),
           onUndo: onCanvasUndo, onRedo: onCanvasRedo, undoLabel: view.undoLabel, redoLabel: view.redoLabel, toast,
-          discovery: builtinDiscovery, sources: settings.sources, concurrency: settings.settings.concurrency,
-          favoriteModels: settings.favorites,
-          onToggleFavoriteModel: toggleFavorite,
           runNodes: activeRun.nodes, handled: handledOf(activeRun.handled),
-          apiKeyConfigured: !settings.loaded || settings.anyApiKeyConfigured,
-          awaitingResume,
           onRun: onCanvasRun, onCancelTask: cancelTask, onRegenerate: doRegenerate, onViewSendText: onCanvasViewSendText,
           toolbarSlot, theme: theme.effective, readOnly: view.activeArchived, modalOpen, focus: focusFor(state.focus, view.active),
         }}

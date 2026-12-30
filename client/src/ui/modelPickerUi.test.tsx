@@ -1,19 +1,19 @@
 // @vitest-environment jsdom
-// 模型选择浮层的唯一 UI 主 owner：ARIA/键盘/焦点、来源隔离、行内信息、收藏与 switchModel 接线。
-// 候选排序、搜索/筛选与偏好持久化的纯逻辑由 core/modelPicker.test.ts 与 slices/modelSources/controller.test.ts 证明。
-import { act, createElement, useState } from "react";
+// 选模浮层的跨切片集成护栏：任务节点接入切片上下文后的来源隔离、行内信息与 switchModel 接线；
+// 交互主契约由 slices/modelSources/modelPickerUi.test.tsx 独占；候选与布局纯逻辑见 modelChoices.test.ts / modelPickerLayout.test.ts。
+import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { newBoard, type Board } from "../core/board";
 import { BUILTIN_TABLE } from "../core/capabilities";
-import { toggleFavoriteModel } from "../core/modelFavorites";
-import { availableModels, availableSourceModels, DEFAULT_SETTINGS, type ModelSource, type SourceState } from "../core/settings";
+import { DEFAULT_SETTINGS, type ModelSource, type SourceState } from "../core/settings";
 import { createFakePort } from "../shell/testing/fakePort";
 import { canvasNodes } from "./canvasNodes";
 import { BoardContext } from "./context";
-import { ModelPicker } from "./ModelPicker";
 import { TaskNodeView, type TaskFlowNode } from "./nodes";
 import { ShellProvider } from "./shell";
+import { ModelSourcesProvider } from "../slices/modelSources";
+import { createModelSourcesViewFixture } from "../slices/modelSources/testing/modelSourcesViewFixture";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.mock("@xyflow/react", async () => {
@@ -125,16 +125,18 @@ async function mountTask(options: {
   let taskFlow = flowFor(states);
   const switchModel = vi.fn();
   const apply = vi.fn();
-  const toggleFavorite = vi.fn();
   const port = createFakePort();
   const render = async (overrides: Record<string, unknown> = {}) => {
-    const teamDiscovery = states.find((state) => state.source.prefix === "lzxsvn")?.discovery ?? { source: "none" as const };
+    const sources = states.map((state) => state.source);
+    const discovered: Record<string, readonly string[]> = {};
+    for (const state of states) {
+      if (state.discovery.source !== "none") discovered[state.source.prefix] = state.discovery.ids;
+    }
+    const unconfigured = states.filter((state) => !state.keyConfigured).map((state) => state.source.prefix);
+    const fixture = await createModelSourcesViewFixture({ sources, discovered, favorites, unconfigured, concurrency: 4 });
     const actions = {
       table: BUILTIN_TABLE,
       userRoot: "/root",
-      availableModels: availableModels(BUILTIN_TABLE, teamDiscovery),
-      availableSourceModels: availableSourceModels(BUILTIN_TABLE, states),
-      concurrency: 4,
       apply,
       switchModel,
       switchVideoMode: vi.fn(),
@@ -144,19 +146,21 @@ async function mountTask(options: {
       setPromptDraft: vi.fn(),
       takePromptFocus: vi.fn(),
       relocate: vi.fn(),
-      favoriteModels: favorites,
-      onToggleFavoriteModel: toggleFavorite,
       ...overrides,
     };
     await act(async () =>
       root.render(
         createElement(ShellProvider, {
           port,
-          children: createElement(
-            BoardContext.Provider,
-            { value: actions as never },
-            createElement(TaskNodeView, { id: "t1", data: taskFlow.data, selected: true } as never),
-          ),
+          children: createElement(ModelSourcesProvider, {
+            controller: fixture.controller,
+            table: BUILTIN_TABLE,
+            children: createElement(
+              BoardContext.Provider,
+              { value: actions as never },
+              createElement(TaskNodeView, { id: "t1", data: taskFlow.data, selected: true } as never),
+            ),
+          }),
         }),
       ),
     );
@@ -167,7 +171,7 @@ async function mountTask(options: {
     taskFlow = flowFor(states);
     await render(overrides);
   };
-  return { apply, switchModel, toggleFavorite, render, refreshStates, port };
+  return { apply, switchModel, render, refreshStates, port };
 }
 
 async function remount() {
@@ -203,32 +207,6 @@ async function press(target: EventTarget, key: string) {
   });
 }
 
-async function activateByKeyboard(button: HTMLButtonElement, key: "Enter" | " " = "Enter") {
-  button.focus();
-  await act(async () => {
-    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
-    button.dispatchEvent(event);
-    // jsdom 不会替原生 button 合成键盘激活的 click；真实浏览器与 Playwright 会。
-    if (!event.defaultPrevented) button.click();
-  });
-}
-
-function PickerHarness({ initialFavorites, onPick }: { initialFavorites: readonly string[]; onPick: (modelId: string) => void }) {
-  const [favorites, setFavorites] = useState<readonly string[]>(initialFavorites);
-  return createElement(ModelPicker, {
-    table: BUILTIN_TABLE,
-    availableModels: [],
-    availableSourceModels: availableSourceModels(BUILTIN_TABLE, TWO_SOURCES),
-    selectedId: `lzxsvn/${FLASH}`,
-    label: "Seedream 5.0 Flash · lzxsvn",
-    currentAvailable: true,
-    disabled: false,
-    favoriteModels: favorites,
-    onToggleFavorite: (favoriteId: string) => setFavorites((previous) => toggleFavoriteModel(previous, favoriteId)),
-    onPick,
-  });
-}
-
 describe("任务节点模型选择浮层（#345）", () => {
   it("替换原生 select；点击打开即聚焦搜索，来源与分类筛选、空态、行内信息及鼠标选择完整标识", async () => {
     const { switchModel, apply } = await mountTask();
@@ -242,7 +220,7 @@ describe("任务节点模型选择浮层（#345）", () => {
     expect(input.getAttribute("aria-expanded")).toBe("true");
     expect(input.getAttribute("aria-controls")).toBe(container.querySelector('[role="listbox"]')?.id);
     expect(trigger().getAttribute("aria-expanded")).toBe("true");
-    // 候选顺序、极速折叠与精确价格/参考图上限由 core/modelPicker.test.ts 独占；这里只守浮层渲染接线。
+    // 候选顺序、极速折叠与精确价格/参考图上限由 slices/modelSources/modelChoices.test.ts 独占；这里只守节点渲染接线。
     const teamGpt = option(`lzxsvn/${GPT}`)!;
     const byokGpt = option(`openai/${GPT}`)!;
     expect(teamGpt).not.toBeNull();
@@ -372,33 +350,6 @@ describe("任务节点模型选择浮层（#345）", () => {
     expect(search()).toBeNull();
   });
 
-  it("真实状态更新下键盘收藏：重排保持焦点；收藏页删行回到相邻控件，删空回到搜索框", async () => {
-    const onPick = vi.fn();
-    await act(async () => root.render(createElement(PickerHarness, { initialFavorites: [], onPick })));
-    await openWithClick();
-    const flashStar = starFor(`lzxsvn/${FLASH}`);
-    await activateByKeyboard(flashStar, " ");
-    expect(starFor(`lzxsvn/${FLASH}`)).toBe(flashStar);
-    expect(document.activeElement).toBe(flashStar);
-    expect(flashStar.getAttribute("aria-pressed")).toBe("true");
-    expect(container.querySelector(".model-picker-group-label")?.textContent).toBe("收藏");
-
-    await activateByKeyboard(starFor(`lzxsvn/${QWEN}`), "Enter");
-    expect(starFor(`lzxsvn/${QWEN}`).getAttribute("aria-pressed")).toBe("true");
-    await act(async () => chip("收藏").click());
-    expect(optionIds()).toContain(`lzxsvn/${QWEN}`);
-    expect(optionIds()).toContain(`lzxsvn/${FLASH}`);
-
-    await activateByKeyboard(starFor(`lzxsvn/${QWEN}`), "Enter");
-    expect(optionIds()).not.toContain(`lzxsvn/${QWEN}`);
-    expect(document.activeElement).toBe(starFor(`lzxsvn/${FLASH}`));
-    await activateByKeyboard(starFor(`lzxsvn/${FLASH}`), " ");
-    expect(optionIds()).toEqual([]);
-    expect(status()?.textContent).toContain("没有可用的已收藏模型");
-    expect(document.activeElement).toBe(search());
-    expect(onPick).not.toHaveBeenCalled();
-  });
-
   it("实际选中极速变体的任务节点打开选择器时展示标准版为当前项，点击当前项不降级改选", async () => {
     const { switchModel } = await mountTask({ model: `lzxsvn/${HAPPYWAN_FAST}` });
     await openWithClick();
@@ -498,7 +449,7 @@ describe("任务节点模型选择浮层（#345）", () => {
   });
 
   it("行内收藏切换走完整来源标识；收藏置顶、无重复、当前项高亮", async () => {
-    const { toggleFavorite, switchModel, apply, render } = await mountTask({ favorites: [`openai/${GPT}`] });
+    const { switchModel, apply } = await mountTask({ favorites: [`openai/${GPT}`] });
     await openWithClick();
     expect(container.querySelector(".model-picker-group-label")?.textContent).toBe("收藏");
     const byokStar = container.querySelector<HTMLButtonElement>(`button[aria-label="取消收藏 GPT Image 2.6 Sunburst（openai）"]`)!;
@@ -507,14 +458,13 @@ describe("任务节点模型选择浮层（#345）", () => {
     const flashStar = container.querySelector<HTMLButtonElement>(`button[aria-label="收藏 Seedream 5.0 Flash（lzxsvn）"]`)!;
     expect(flashStar.getAttribute("aria-pressed")).toBe("false");
     await act(async () => flashStar.click());
-    expect(toggleFavorite).toHaveBeenCalledWith(`lzxsvn/${FLASH}`);
-    expect(toggleFavorite).toHaveBeenCalledTimes(1);
+    // 收藏经切片控制器乐观生效并发布新快照；选择浮层保持打开且不改选模型。
+    await vi.waitFor(() => {
+      expect(container.querySelector<HTMLButtonElement>(`button[aria-label="取消收藏 Seedream 5.0 Flash（lzxsvn）"]`)?.getAttribute("aria-pressed")).toBe("true");
+    });
     expect(search()).not.toBeNull();
     expect(switchModel).not.toHaveBeenCalled();
     expect(apply).not.toHaveBeenCalled();
-
-    // 父级状态更新后只重绘收藏 prop；持久化与重启往返由 App.test.ts 独占覆盖。
-    await render({ favoriteModels: [`openai/${GPT}`, `lzxsvn/${FLASH}`] });
     expect(container.querySelectorAll(".model-picker-group-label")[0]?.textContent).toBe("收藏");
     expect(container.querySelectorAll(".model-picker-row .model-picker-favorite[aria-pressed='true']")).toHaveLength(2);
     expect([...container.querySelectorAll('[role="option"][aria-selected="true"]')].map((node) => (node as HTMLElement).dataset.modelId)).toEqual([`lzxsvn/${FLASH}`]);

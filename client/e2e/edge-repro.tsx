@@ -10,6 +10,7 @@ import { editBoard, type BoardChange, type EditResult } from "../src/core/edit";
 import { createFakePort } from "../src/shell/testing/fakePort";
 import { BoardCanvas } from "../src/ui/BoardCanvas";
 import { ShellProvider } from "../src/ui/shell";
+import { ModelSourcesProvider } from "../src/slices/modelSources";
 
 document.documentElement.dataset.theme = "light";
 
@@ -25,7 +26,6 @@ initial.edges = [
 ];
 
 const port = createFakePort();
-
 const allModels = { source: "live" as const, ids: BUILTIN_TABLE.models.map((m) => m.model_id), fetchedAt: "2026-11-26T09:00:00Z" };
 
 function Harness() {
@@ -40,12 +40,12 @@ function Harness() {
       taskId: "t", submittedTaskId: "task-1", file: "result.png", path: "2026-11-26/task-1/result.png",
       record: { model: "doubao-seedream-5-0-pro-260628", prompt: "把图1变成美少女", negative_prompt: "", size_spec: { tier: "2K", ratio: "1:1", width: null, height: null }, submitted_at: "2026-11-26T09:00:00Z" },
     } }) }, "完成生成"),
-    createElement(ReactFlowProvider, null, createElement(ShellProvider, { port, children: createElement(BoardCanvas, {
+    createElement(ReactFlowProvider, null, createElement(ShellProvider, { port, children: createElement(ModelSourcesProvider, { port: port.core.modelSources, table: BUILTIN_TABLE, children: createElement(BoardCanvas, {
       board, boardFile: "repro.json", table: BUILTIN_TABLE, userRoot: "/~", apply, check: () => null,
       locked: new Set<string>(), onUndo: () => {}, onRedo: () => {}, undoLabel: null, redoLabel: null,
-      toast: () => {}, discovery: allModels, concurrency: 2, runNodes: new Map(), handled: new Set<string>(),
+      toast: () => {}, runNodes: new Map(), handled: new Set<string>(),
       onRun: () => {}, onCancelTask: () => {}, onRegenerate: () => {}, onViewSendText: () => {}, toolbarSlot: null, focus: null, theme: "light",
-    }) })),
+    }) }) })),
   );
 }
 

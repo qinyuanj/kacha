@@ -22,12 +22,27 @@ import { ShellProvider } from "./shell";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const canvas = vi.hoisted(() => ({ props: null as Record<string, unknown> | null }));
-vi.mock("./BoardCanvas", () => ({
-  BoardCanvas: (props: Record<string, unknown>) => {
-    canvas.props = props;
-    return createElement("div", { className: "canvas-stub" });
-  },
-}));
+vi.mock("./BoardCanvas", async () => {
+  const { createElement: h } = await import("react");
+  const { useModelSourcesView } = await import("../slices/modelSources");
+  return {
+    BoardCanvas: (props: Record<string, unknown>) => {
+      const view = useModelSourcesView();
+      canvas.props = {
+        ...props,
+        sources: view.sources,
+        discovery: view.discovery,
+        concurrency: view.concurrency,
+        awaitingResume: (request: { remote: { model: string; source_prefix?: string } }) =>
+          view.needsSourceKeyForResume(request.remote.model, request.remote),
+        favoriteModels: view.favorites,
+        onToggleFavoriteModel: view.toggleFavorite,
+        apiKeyConfigured: view.apiKeyConfigured,
+      };
+      return h("div", { className: "canvas-stub" });
+    },
+  };
+});
 
 let container: HTMLDivElement;
 let root: Root;
@@ -926,9 +941,7 @@ describe("App 工作台集成", () => {
     await act(async () => {
       (container.querySelector(".settings-dialog .modal-foot button.primary") as HTMLButtonElement).click();
       await savedPublished;
-      // 同步状态已发布，但画布仍停留在旧渲染（enabled:true）：
-      // 若提交时读取渲染闭包而不是最新已发布设置，就会继续付费提交。
-      expect((canvas.props?.sources as SourceState[]).find((state) => state.source.prefix === "openai")?.source.enabled).toBe(true);
+      // 同步状态已发布后，尚未入队的延迟任务必须以最新已提交设置判定，不得继续付费提交。
       for (let i = 0; i < 20 && paidRequests.length === 0; i += 1) {
         await new Promise<void>((resolve) => { setTimeout(resolve, 1); });
       }

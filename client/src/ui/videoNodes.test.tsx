@@ -6,7 +6,7 @@ import { newBoard, type Board, type TaskNode } from "../core/board";
 import { BUILTIN_TABLE, findModel } from "../core/capabilities";
 import { editBoard, type BoardChange } from "../core/edit";
 import { FIRST_FRAME_PORT, IMAGE_PORT_PREFIX, LAST_FRAME_PORT } from "../core/graph";
-import { availableModels, PREFERRED_TASK_MODEL } from "../core/settings";
+import { availableModels, DEFAULT_SETTINGS, PREFERRED_TASK_MODEL } from "../core/settings";
 import { buildConfirmItems } from "../core/submission";
 import {
   tableWithTestVideoModels,
@@ -20,6 +20,8 @@ import { BoardContext } from "./context";
 import { ModelInfo, TaskNodeView, type TaskFlowNode } from "./nodes";
 import { RunConfirmDialog } from "./RunConfirmDialog";
 import { ShellProvider } from "./shell";
+import { ModelSourcesProvider } from "../slices/modelSources";
+import { createModelSourcesViewFixture } from "../slices/modelSources/testing/modelSourcesViewFixture";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.mock("@xyflow/react", async () => {
@@ -46,7 +48,18 @@ afterEach(async () => {
   container.remove();
 });
 
-const show = (el: ReactElement) => act(async () => root.render(createElement(ShellProvider, { port: createFakePort(), children: el })));
+const TEAM_SOURCE = { prefix: "lzxsvn", base_url: DEFAULT_SETTINGS.model_sources[0].base_url, protocol: "openai-compatible" as const, enabled: true };
+const VIDEO_SLICE = await createModelSourcesViewFixture({
+  sources: [TEAM_SOURCE],
+  discovered: { lzxsvn: [...BUILTIN_TABLE.models.map((model) => model.model_id), TEST_VIDEO_MODEL_ID, TEST_VIDEO_ECONOMY_ID] },
+  concurrency: 4,
+});
+type ViewSlice = Awaited<ReturnType<typeof createModelSourcesViewFixture>>;
+const showWithSlice = (el: ReactElement, slice: ViewSlice) => act(async () => root.render(createElement(ShellProvider, {
+  port: createFakePort(),
+  children: createElement(ModelSourcesProvider, { controller: slice.controller, table: BUILTIN_TABLE, children: el }),
+})));
+const show = (el: ReactElement) => showWithSlice(el, VIDEO_SLICE);
 
 function makeVideoBoardState() {
   const table = tableWithTestVideoModels();
@@ -317,7 +330,6 @@ describe("视频输入模式端口、切换冲突确认与二次确认弹窗（#
       boardFile: "test.kacha.json",
       userRoot: "/root",
       discovery,
-      concurrency: 4,
       apply: (change) => {
         applySpy(change);
         return null;
@@ -341,9 +353,11 @@ describe("视频输入模式端口、切换冲突确认与二次确认弹窗（#
     await act(async () =>
       root.render(
         <ShellProvider port={port}>
-          <BoardContext.Provider value={actions}>
-            {createElement(TaskNodeView, { id: taskId, data: taskFlow.data, selected: true } as never)}
-          </BoardContext.Provider>
+          <ModelSourcesProvider controller={VIDEO_SLICE.controller} table={table}>
+            <BoardContext.Provider value={actions}>
+              {createElement(TaskNodeView, { id: taskId, data: taskFlow.data, selected: true } as never)}
+            </BoardContext.Provider>
+          </ModelSourcesProvider>
         </ShellProvider>,
       ),
     );
@@ -387,15 +401,15 @@ describe("视频输入模式端口、切换冲突确认与二次确认弹窗（#
     };
     applySpy.mockClear();
     ask.mockResolvedValueOnce(false);
-    await chooseModel(PREFERRED_TASK_MODEL);
+    await chooseModel(`lzxsvn/${PREFERRED_TASK_MODEL}`);
     expect(applySpy).not.toHaveBeenCalled();
 
     ask.mockResolvedValueOnce(true);
-    await chooseModel(PREFERRED_TASK_MODEL);
+    await chooseModel(`lzxsvn/${PREFERRED_TASK_MODEL}`);
     expect(applySpy).toHaveBeenCalledWith({
       kind: "setModel",
       taskId,
-      model: PREFERRED_TASK_MODEL,
+      model: `lzxsvn/${PREFERRED_TASK_MODEL}`,
       disconnectConflicts: true,
     });
   });
@@ -451,6 +465,16 @@ describe("视频输入模式端口、切换冲突确认与二次确认弹窗（#
   });
 
   it("HappyWan 极速变体不与标准版在候选列表并列，改为节点内「标准 / 极速」分段切换，未发现 Prime 时置灰提示", async () => {
+    const bothSlice = await createModelSourcesViewFixture({
+      sources: [TEAM_SOURCE],
+      discovered: { lzxsvn: [PREFERRED_TASK_MODEL, "happywan", "happywan-prime"] },
+      concurrency: 4,
+    });
+    const stdOnlySlice = await createModelSourcesViewFixture({
+      sources: [TEAM_SOURCE],
+      discovered: { lzxsvn: [PREFERRED_TASK_MODEL, "happywan"] },
+      concurrency: 4,
+    });
     const bothDiscovery = {
       source: "live" as const,
       ids: [PREFERRED_TASK_MODEL, "happywan", "happywan-prime"],
@@ -510,12 +534,14 @@ describe("视频输入模式端口、切换冲突确认与二次确认弹窗（#
         takePromptFocus: vi.fn(),
         relocate: vi.fn(),
       } as never;
-      await show(
+      const slice = discovery.ids.includes("happywan-prime") ? bothSlice : stdOnlySlice;
+      await showWithSlice(
         createElement(
           BoardContext.Provider,
           { value: actions },
           createElement(TaskNodeView, { id: tId, data: taskFlow.data, selected: true } as never),
         ),
+        slice,
       );
       return { tId, switchModel };
     };
@@ -529,7 +555,7 @@ describe("视频输入模式端口、切换冲突确认与二次确认弹窗（#
     await act(async () => {
       fastBtn.click();
     });
-    expect(std.switchModel).toHaveBeenCalledWith(std.tId, "happywan-prime");
+    expect(std.switchModel).toHaveBeenCalledWith(std.tId, "lzxsvn/happywan-prime");
 
     // 切到 Prime 后：节点内「标准 / 极速」分段控件保持极速高亮，点击标准切回标准版。
     const fast = await renderHappywanTask("happywan-prime", bothDiscovery);
@@ -538,7 +564,7 @@ describe("视频输入模式端口、切换冲突确认与二次确认弹窗（#
     await act(async () => {
       stdBtn2.click();
     });
-    expect(fast.switchModel).toHaveBeenCalledWith(fast.tId, "happywan");
+    expect(fast.switchModel).toHaveBeenCalledWith(fast.tId, "lzxsvn/happywan");
 
     // 网关未提供 Prime 时，极速置灰并带提示文案
     await renderHappywanTask("happywan", stdOnlyDiscovery);

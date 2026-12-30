@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { newBoard, type Board, type ReferenceNode, type ResultNode, type TaskNode } from "../core/board";
 import { BUILTIN_TABLE } from "../core/capabilities";
 import { REMOTE_TASK_FILE } from "../core/remoteTask";
-import type { SourceState } from "../core/settings";
 import { taskFilePath } from "../core/taskDir";
 import { TEST_VIDEO_MODEL_ID as VIDEO_MODEL_ID, TEST_VIDEO_REQUEST_SHAPE, tableWithTestVideoModels } from "../core/testing/videoCapabilities";
 
@@ -14,6 +13,8 @@ const TABLE_WITH_VIDEO = tableWithTestVideoModels();
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
 import { BoardCanvas } from "./BoardCanvas";
 import { ShellProvider } from "./shell";
+import { ModelSourcesProvider } from "../slices/modelSources";
+import { createModelSourcesViewFixture } from "../slices/modelSources/testing/modelSourcesViewFixture";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -58,7 +59,15 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); slot.remove(); });
 
-function renderCanvas(port: FakePort, patch: Partial<ComponentProps<typeof BoardCanvas>> = {}) {
+const DEFAULT_TEAM_SOURCE = { prefix: "lzxsvn", base_url: "http://lzxsvn:3001", protocol: "openai-compatible" as const, enabled: true };
+const DEFAULT_SLICE = await createModelSourcesViewFixture({
+  sources: [DEFAULT_TEAM_SOURCE],
+  discovered: { lzxsvn: ["qwen-image-3.0-pro"] },
+  concurrency: 3,
+});
+type ViewSlice = Awaited<ReturnType<typeof createModelSourcesViewFixture>>;
+
+function renderCanvas(port: FakePort, patch: Partial<ComponentProps<typeof BoardCanvas>> = {}, slice: ViewSlice = DEFAULT_SLICE) {
   const b: Board = {
     ...newBoard("测试"),
     nodes: [
@@ -69,8 +78,7 @@ function renderCanvas(port: FakePort, patch: Partial<ComponentProps<typeof Board
   };
   const props: ComponentProps<typeof BoardCanvas> = {
     board: b, boardFile: "a.ugcboard.json", userRoot: "/root", table: BUILTIN_TABLE,
-    discovery: { source: "live", ids: ["qwen-image-3.0-pro"], fetchedAt: "0" },
-    locked: new Set(), runNodes: new Map(), handled: new Set(), concurrency: 3,
+    locked: new Set(), runNodes: new Map(), handled: new Set(),
     undoLabel: "u", redoLabel: "r", readOnly: false, modalOpen: false, theme: "light",
     toolbarSlot: slot, focus: null,
     apply: vi.fn(() => ({ board: b, step: null })), check: vi.fn(() => ({ board: b, step: null })),
@@ -78,7 +86,10 @@ function renderCanvas(port: FakePort, patch: Partial<ComponentProps<typeof Board
     onRegenerate: vi.fn(), onViewSendText: vi.fn(), toast: vi.fn(),
     ...patch,
   };
-  return act(async () => root.render(createElement(ShellProvider, { port, children: createElement(BoardCanvas, props) })));
+  return act(async () => root.render(createElement(ShellProvider, {
+    port,
+    children: createElement(ModelSourcesProvider, { controller: slice.controller, table: props.table, children: createElement(BoardCanvas, props) }),
+  })));
 }
 
 function imageResultBoard(prompt: string, recordPatch: Partial<ResultNode["record"]> = {}) {
@@ -140,20 +151,14 @@ describe("BoardCanvas 顶层接线", () => {
       userRoot,
       files: { [taskFilePath(userRoot, taskId, REMOTE_TASK_FILE)!]: new TextEncoder().encode(JSON.stringify(remote)) },
     });
-    const team: SourceState = {
-      source: { prefix: "lzxsvn", base_url: "http://lzxsvn:3001", protocol: "openai-compatible", enabled: true },
-      keyConfigured: true, credentialRevision: "team-rev", discovery: { source: "none" },
-    };
-    const byok = (configured: boolean): SourceState => ({
-      source: { prefix: "openai", base_url: "https://video.example/v1", protocol: "openai-compatible", enabled: true },
-      keyConfigured: configured, credentialRevision: configured ? "byok-rev-1" : "", discovery: { source: "none" },
-    });
-    let byokConfigured = false;
-    const awaitingResume: NonNullable<ComponentProps<typeof BoardCanvas>["awaitingResume"]> = (request) =>
-      request.remote.source_prefix === "openai" && !byokConfigured;
-    const props = (configured: boolean): Partial<ComponentProps<typeof BoardCanvas>> => ({
+    const sources = [
+      { prefix: "lzxsvn", base_url: "http://lzxsvn:3001", protocol: "openai-compatible" as const, enabled: true },
+      { prefix: "openai", base_url: "https://video.example/v1", protocol: "openai-compatible" as const, enabled: true },
+    ];
+    const missingKey = await createModelSourcesViewFixture({ sources, discovered: {}, unconfigured: ["openai"], concurrency: 3 });
+    const configured = await createModelSourcesViewFixture({ sources, discovered: {}, concurrency: 3 });
+    const props = (): Partial<ComponentProps<typeof BoardCanvas>> => ({
       board, boardFile: "byok.ugcboard.json", userRoot, table: TABLE_WITH_VIDEO,
-      apiKeyConfigured: true, awaitingResume, sources: [team, byok(configured)],
     });
     const taskStatus = () => {
       const data = xyflow.captured?.nodes?.find((node) => node.id === taskNodeId)?.data as
@@ -162,14 +167,13 @@ describe("BoardCanvas 顶层接线", () => {
       return data?.status ?? null;
     };
 
-    await renderCanvas(port, props(false));
+    await renderCanvas(port, props(), missingKey);
     await vi.waitFor(() => {
       expect(taskStatus()).toMatchObject({ kind: "awaiting_resume" });
       expect(taskStatus()?.detail).toContain("配置 API 密钥");
     });
 
-    byokConfigured = true;
-    await renderCanvas(port, props(true));
+    await renderCanvas(port, props(), configured);
     await vi.waitFor(() => expect(taskStatus()).toBeNull());
   });
 

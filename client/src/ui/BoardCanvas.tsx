@@ -19,7 +19,6 @@ import { resultCopyText } from "../core/hoverInfo";
 import { lineage } from "../core/iterate";
 import { connectablePorts, type DragFrom, type DragState } from "../core/ports";
 import type { NodeRunState } from "../core/runner";
-import type { Discovery, SourceState } from "../core/settings";
 import type { AwaitingResumePredicate } from "../core/submission";
 import type { EffectiveTheme } from "../core/theme";
 import { canvasBoardActions } from "./canvasBoardActions";
@@ -54,6 +53,7 @@ import { livePreviewRequest } from "./canvasPreview";
 import { CanvasToolbar } from "./canvasToolbar";
 import { BoardContext, primeImageInfo, type BoardActions } from "./context";
 import { useShell } from "./shell";
+import { useModelSourcesView } from "../slices/modelSources";
 import { errorText } from "../core/errors";
 import { edgeTypes } from "./edges";
 import { HoverProvider, useHoverLayer } from "./hoverInfo";
@@ -82,18 +82,8 @@ interface Props {
   undoLabel: string | null;
   redoLabel: string | null;
   toast: (message: string) => void;
-  discovery: Discovery;
-  /** 多来源状态；提供时模型选项按 <来源>/<上游> 限定，任务按各自来源判断可运行性。 */
-  sources?: readonly SourceState[];
-  /** 本机模型收藏偏好；只供模型选择浮层展示与切换，不进入画板。 */
-  favoriteModels?: readonly string[];
-  onToggleFavoriteModel?: (favoriteId: string) => void;
-  concurrency: number;
   runNodes: ReadonlyMap<string, NodeRunState>;
   handled: ReadonlySet<string>;
-  apiKeyConfigured?: boolean;
-  /** 按任务冻结来源判断是否等待配置密钥；缺省沿用 apiKeyConfigured 的全局旧逻辑。 */
-  awaitingResume?: AwaitingResumePredicate;
   onRun: (selectedIds: string[]) => void;
   onCancelTask: (taskId: string) => void;
   onRegenerate: (taskId: string, fromTaskId?: string) => void;
@@ -118,15 +108,8 @@ export function BoardCanvas({
   undoLabel,
   redoLabel,
   toast,
-  discovery,
-  sources,
-  favoriteModels,
-  onToggleFavoriteModel,
-  concurrency,
   runNodes,
   handled,
-  apiKeyConfigured = true,
-  awaitingResume,
   onRun,
   onCancelTask,
   onRegenerate,
@@ -138,6 +121,12 @@ export function BoardCanvas({
   theme,
 }: Props) {
   const port = useShell();
+  const modelSources = useModelSourcesView();
+  const { discovery, sources, concurrency, apiKeyConfigured } = modelSources;
+  const awaitingResume = useCallback<AwaitingResumePredicate>(
+    (request) => modelSources.needsSourceKeyForResume(request.remote.model, request.remote),
+    [modelSources.needsSourceKeyForResume],
+  );
   const flow = useReactFlow();
   const wrapper = useRef<HTMLDivElement>(null);
   const [measured, setMeasured] = useState<Record<string, { width?: number; height?: number }>>({});
@@ -226,12 +215,12 @@ export function BoardCanvas({
   const actions = useMemo(
     () =>
       canvasBoardActions({
-        table, boardFile, userRoot, discovery, sources, concurrency, apply, boardRef, selectedRef, lockedRef,
+        table, boardFile, userRoot, discovery, sources, apply, boardRef, selectedRef, lockedRef,
         focusPromptRef, requestPromptFocus, setPromptDrafts, setExpandOverrides,
         showPreview: overlays.openPreview, primeImageInfo, onRegenerate, toast, performRef, port,
-        readOnly, missingRef, onRegionSaved, favoriteModels, onToggleFavoriteModel,
+        readOnly, missingRef, onRegionSaved,
       }),
-    [table, boardFile, userRoot, discovery, sources, favoriteModels, onToggleFavoriteModel, concurrency, apply, requestPromptFocus, setPromptDrafts, setExpandOverrides, overlays.openPreview, onRegenerate, toast, port, readOnly, onRegionSaved],
+    [table, boardFile, userRoot, discovery, sources, apply, requestPromptFocus, setPromptDrafts, setExpandOverrides, overlays.openPreview, onRegenerate, toast, port, readOnly, onRegionSaved],
   );
   startRegionEditRef.current = actions.startRegionEdit;
 

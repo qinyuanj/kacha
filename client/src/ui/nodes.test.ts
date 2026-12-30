@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BUILTIN_TABLE, findModel } from "../core/capabilities";
 import { newBoard, type Board, type ResultNode } from "../core/board";
-import { availableModels } from "../core/settings";
+import { availableModels, DEFAULT_SETTINGS } from "../core/settings";
 import type { TaskStatus } from "../core/run";
 import { TEST_VIDEO_MODEL_ID as VIDEO_MODEL_ID, tableWithTestVideoModels } from "../core/testing/videoCapabilities";
 
@@ -14,6 +14,8 @@ import { BoardContext } from "./context";
 import { canvasNodes } from "./canvasNodes";
 import { ImageNode, LayerCountInput, ModelInfo, PromptNodeView, RatioCombo, ResultNodeView, StatusBadge, TaskNodeView, type TaskFlowNode } from "./nodes";
 import { ShellProvider } from "./shell";
+import { ModelSourcesProvider } from "../slices/modelSources";
+import { createModelSourcesViewFixture } from "../slices/modelSources/testing/modelSourcesViewFixture";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.mock("@xyflow/react", async () => {
@@ -32,7 +34,13 @@ let root: Root;
 beforeEach(() => { container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container); });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.useRealTimers(); });
 
-const show = (el: ReactElement) => act(async () => root.render(createElement(ShellProvider, { port: createFakePort(), children: el })));
+const SLICE = await createModelSourcesViewFixture({
+  sources: [{ prefix: "lzxsvn", base_url: DEFAULT_SETTINGS.model_sources[0].base_url, protocol: "openai-compatible", enabled: true }],
+  discovered: { lzxsvn: BUILTIN_TABLE.models.map((model) => model.model_id) },
+  concurrency: 4,
+});
+const withSlice = (el: ReactElement) => createElement(ModelSourcesProvider, { controller: SLICE.controller, table: BUILTIN_TABLE, children: el });
+const show = (el: ReactElement) => act(async () => root.render(createElement(ShellProvider, { port: createFakePort(), children: withSlice(el) })));
 
 describe("nodes 节点组件契约", () => {
   it("StatusBadge 覆盖全部任务状态与计时器", async () => {

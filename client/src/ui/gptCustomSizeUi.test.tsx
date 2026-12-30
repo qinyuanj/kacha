@@ -4,13 +4,15 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BUILTIN_TABLE } from "../core/capabilities";
 import { newBoard, type Board } from "../core/board";
-import { availableModels } from "../core/settings";
+import { availableModels, DEFAULT_SETTINGS } from "../core/settings";
 import type { SizeSpec } from "../core/size";
 import { createFakePort } from "../shell/testing/fakePort";
 import { BoardContext } from "./context";
 import { canvasNodes } from "./canvasNodes";
 import { TaskNodeView, type TaskFlowNode } from "./nodes";
 import { ShellProvider } from "./shell";
+import { ModelSourcesProvider } from "../slices/modelSources";
+import { createModelSourcesViewFixture } from "../slices/modelSources/testing/modelSourcesViewFixture";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.mock("@xyflow/react", async () => {
@@ -40,7 +42,13 @@ afterEach(async () => {
   container.remove();
 });
 
-const show = (el: ReactElement) => act(async () => root.render(createElement(ShellProvider, { port: createFakePort(), children: el })));
+const SLICE = await createModelSourcesViewFixture({
+  sources: [{ prefix: "lzxsvn", base_url: DEFAULT_SETTINGS.model_sources[0].base_url, protocol: "openai-compatible", enabled: true }],
+  discovered: { lzxsvn: BUILTIN_TABLE.models.map((model) => model.model_id) },
+  concurrency: 4,
+});
+const withSlice = (el: ReactElement) => createElement(ModelSourcesProvider, { controller: SLICE.controller, table: BUILTIN_TABLE, children: el });
+const show = (el: ReactElement) => act(async () => root.render(createElement(ShellProvider, { port: createFakePort(), children: withSlice(el) })));
 
 function boardWith(modelId: string, sizeSpec: SizeSpec): Board {
   return {

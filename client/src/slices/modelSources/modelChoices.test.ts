@@ -1,18 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
-import { BUILTIN_TABLE, type CapabilityTable } from "./capabilities";
+import { BUILTIN_TABLE, type CapabilityTable } from "../../core/capabilities";
 import {
   filterModelChoices,
   modelChoices,
   modelSourcePrefixes,
   type ModelChoice,
-} from "./modelPicker";
+} from "./modelChoices";
 import {
   availableModels,
   availableSourceModels,
   DEFAULT_SETTINGS,
   type ModelSource,
   type SourceState,
-} from "./settings";
+} from "../../core/settings";
 
 const FLASH = "doubao-seedream-5-0-flash-260915";
 const QWEN = "qwen-image-3.0-pro";

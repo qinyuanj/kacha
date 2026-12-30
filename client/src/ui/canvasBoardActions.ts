@@ -12,7 +12,7 @@ import { LOCKED_HINT, availableSourceEditChoice, producerOf } from "../core/iter
 import { basename, dirname, joinPath, resolveFromRoot, toRootRelative } from "../core/paths";
 import { REGION_NO_AUTO_MODEL_TEXT, regionEntryState, type RegionEntryState } from "../core/regionEntry";
 import { findReferenceFile, findResultFile } from "../core/relocate";
-import { availableModels, availableSourceModels, defaultEditModel, type Discovery, type SourceState } from "../core/settings";
+import { defaultEditModel, type Discovery, type SourceState } from "../core/settings";
 import type { ImageInfo, ShellPort } from "../shell/port";
 import { RELOCATE_TEXT, REGION_TEXT, VARIANT_TEXT } from "./boardText";
 import { ARCHIVE_TEXT } from "./boardText";
@@ -39,9 +39,6 @@ export interface CanvasBoardActionsDeps {
   discovery: Discovery;
   /** 多来源状态（每源是否已配密钥、发现与协议）；提供时节点模型选项用来源限定标识。 */
   sources?: readonly SourceState[];
-  favoriteModels?: readonly string[];
-  onToggleFavoriteModel?: (favoriteId: string) => void;
-  concurrency: number;
   /** 画板写入：被拒或需告知时提示原因，并在有建议选中时切换选区。 */
   apply: (change: BoardChange) => EditResult | null;
   boardRef: MutableRefObject<Board>;
@@ -446,11 +443,6 @@ export function canvasBoardActions(deps: CanvasBoardActionsDeps): BoardActions {
     perform: (action, target, at) => deps.performRef.current(action, target, at),
     table: deps.table,
     userRoot: deps.userRoot,
-    availableModels: availableModels(deps.table, deps.discovery),
-    ...(deps.sources ? { availableSourceModels: availableSourceModels(deps.table, deps.sources) } : {}),
-    favoriteModels: deps.favoriteModels,
-    onToggleFavoriteModel: deps.onToggleFavoriteModel,
-    concurrency: deps.concurrency,
     apply: (change) => deps.apply(change),
     switchModel: switchModelAction(deps),
     switchVideoMode: switchVideoModeAction(deps),

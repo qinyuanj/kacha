@@ -19,6 +19,7 @@ import { emptySnapshot } from "../core/update";
 import { UpdateToolbarControl } from "./UpdateToolbarControl";
 import { useUpdateActions } from "./useUpdate";
 import { useSettings } from "./useSettings";
+import { ModelSourcesProvider } from "../slices/modelSources";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -28,7 +29,10 @@ beforeEach(() => { container = document.createElement("div"); document.body.appe
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
 
 const renderIn = (port: FakePort, el: ReturnType<typeof createElement>) =>
-  act(async () => root.render(createElement(ShellProvider, { port, children: el })));
+  act(async () => root.render(createElement(ShellProvider, {
+    port,
+    children: createElement(ModelSourcesProvider, { port: port.core.modelSources, table: BUILTIN_TABLE, children: el }),
+  })));
 
 it("安装失败解除提交保护，可重试并打开可信手动下载页", async () => {
   const port = createFakePort();
@@ -485,6 +489,8 @@ describe("设置、诊断、数据根与用量界面", () => {
     expect(port.calls.deleteApiKeyForSource).toEqual([]);
 
     // 重新挂载模拟重启：停用来源不参与启动自动刷新，但保留的密钥/缓存仍被读取。
+    await act(async () => root.unmount());
+    root = createRoot(container);
     await renderIn(port, createElement(Harness, { key: 2, mountKey: 2 } as never));
     await vi.waitFor(() => expect(latest?.loaded).toBe(true));
     await vi.waitFor(() => expect(sourceOf("lzxsvn").discovery.source).toBe("live"));

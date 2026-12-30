@@ -17,11 +17,9 @@ import {
   mediaTypeOf,
   modelReferenceLimit,
   sizeRuleOf,
-  speedVariantPair,
   textRecognitionSupported,
   TIER_LABELS,
   untestedCapabilities,
-  type CapabilityTable,
   type InputImageRule,
   type ModelCapability,
   type SizeRule,
@@ -31,7 +29,6 @@ import type { MenuItem } from "../core/contextMenu";
 import {
   estimateTaskCost,
   modelPricingLines,
-  videoSpeedCostCompare,
   type EstimateTaskCostInput,
   type TaskCostEstimate,
 } from "../core/cost";
@@ -41,7 +38,7 @@ import type { TaskStatus } from "../core/run";
 import type { SummaryTone } from "../core/runner";
 import { inputImageAdviceAll } from "../core/fitImage";
 import { isFlashShape, isGptImageShape, isLayerSize, LAYER_SIZES } from "../core/gateway";
-import { canonicalSourceModel, DEFAULT_SOURCE_PREFIX, parseSourceModel } from "../core/modelSources";
+import { DEFAULT_SOURCE_PREFIX, parseSourceModel } from "../core/modelSources";
 import { FIRST_FRAME_PORT, IMAGE_PORT_PREFIX, LAST_FRAME_PORT, type KeyframePort, type TaskPorts } from "../core/graph";
 import { videoModeLabel } from "../core/video";
 import { imageMinSize } from "../core/nodeSize";
@@ -54,7 +51,7 @@ import { taskParamsSummary } from "../core/sendSummary";
 import type { RequestPreview, TaskView } from "../core/taskView";
 import { videoDurationLabel } from "../core/video";
 import { TaskDebugDetails, TaskPromptAssembly, TaskRequestParams } from "./TaskSendDetails";
-import { VideoParamsFields, type VideoSpeedControl } from "./VideoParamsFields";
+import { VideoParamsFields } from "./VideoParamsFields";
 import { ARCHIVE_TEXT } from "./boardText";
 import { useBoardActions, useImageInfo } from "./context";
 import { useShell } from "./shell";
@@ -63,7 +60,9 @@ import { ChevronDownIcon, ChevronRightIcon, GripIcon, InfoIcon, PlayIcon, Region
 import { Port } from "./ports";
 import type { Rect01 } from "./previewLogic";
 import { usePopoverDismiss } from "./useModalFocus";
-import { ModelPicker } from "./ModelPicker";
+import { useModelSourcesView } from "../slices/modelSources/context";
+import { ModelPicker } from "../slices/modelSources/ModelPicker";
+import { VideoSpeedField, useVideoSpeedSelection } from "../slices/modelSources/VideoSpeedField";
 
 export interface PromptReferenceGuideItem {
   port: number;
@@ -660,42 +659,6 @@ export const ResultNodeView = memo(function ResultNodeView({ data, selected, wid
   );
 });
 
-function videoSpeedControlFor(
-  table: CapabilityTable,
-  availableIds: readonly string[],
-  modelId: string,
-  listed: boolean,
-  onSelectModel: (nextModelId: string) => void,
-  resolution?: string,
-  qualified = false,
-): { control: VideoSpeedControl | null; pickerValue: string } {
-  const pair = speedVariantPair(table, modelId);
-  if (!pair) return { control: null, pickerValue: modelId };
-  const ids = new Set(availableIds);
-  const baseId = qualified ? pair.baseId : pair.base.model_id;
-  const fastId = qualified ? pair.fastId : pair.fast.model_id;
-  const baseAvailable = ids.has(baseId);
-  const fastAvailable = ids.has(fastId);
-  const pickerValue = listed && pair.isFast && baseAvailable ? baseId : modelId;
-  const costCompare = videoSpeedCostCompare(pair.base, pair.fast, resolution);
-  return {
-    pickerValue,
-    control: {
-      baseId,
-      baseName: pair.base.display_name,
-      baseAvailable,
-      fastId,
-      fastName: pair.fast.display_name,
-      fastAvailable,
-      isFast: pair.isFast,
-      multiplierLabel: costCompare.multiplierLabel,
-      baseRateLabel: costCompare.baseRateLabel,
-      fastRateLabel: costCompare.fastRateLabel,
-      onSelectModel,
-    },
-  };
-}
-
 function ModelPricingBlock({ model }: { model: ModelCapability }) {
   const lines = modelPricingLines(model);
   if (lines.length === 0) return null;
@@ -1185,7 +1148,8 @@ function portRegionPillView(unsupported: boolean, locked: boolean, readOnly: boo
 
 export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskFlowNode>) {
   const port = useShell();
-  const { table, apply, switchModel, switchVideoMode, availableModels, availableSourceModels, concurrency, editRegion, previewNode, perform, favoriteModels, onToggleFavoriteModel } = useBoardActions();
+  const { table, apply, switchModel, switchVideoMode, editRegion, previewNode, perform } = useBoardActions();
+  const { concurrency } = useModelSourcesView();
   const { node, ports, view, locked, readOnly = false, workflow, chained, sendPlan, requestPreview, slots, regionRender, hasPositive, status, summary, expanded, run } = data;
   const keyframeSlots = data.keyframeSlots ?? [];
   const filledImages = slots.filter((s) => s.kind === "image").length;
@@ -1206,23 +1170,13 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
   const rule = videoModel ? undefined : model ? sizeRuleOf(model, workflow) : undefined;
   const modelLabel = view.model.label;
   const listed = view.model.state === "ok";
-  const sourced = availableSourceModels !== undefined;
-  let selectedModelId = node.model;
-  if (sourced) {
-    try { selectedModelId = canonicalSourceModel(node.model); } catch { selectedModelId = node.model; }
-  }
-  const availableIds = sourced ? availableSourceModels.map((entry) => entry.id) : availableModels.map((m) => m.model_id);
   const onPickModel = (nextModelId: string) => (switchModel ? switchModel(node.id, nextModelId) : apply({ kind: "setModel", taskId: node.id, model: nextModelId }));
-  const { control: videoSpeed, pickerValue: selectedModelValue } = videoSpeedControlFor(
-    table,
-    availableIds,
-    selectedModelId,
+  const { control: videoSpeed, pickerValue: selectedModelValue } = useVideoSpeedSelection(
+    node.model,
     listed,
-    onPickModel,
     node.video?.resolution,
-    sourced,
+    onPickModel,
   );
-
   const [dropTo, setDropTo] = useState<number | null>(null);
   useEffect(() => {
     if (dragFrom === null) return;
@@ -1323,15 +1277,10 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
           <div className="field nodrag">
             <span className="field-label">模型</span>
             <ModelPicker
-              table={table}
-              availableModels={availableModels}
-              availableSourceModels={availableSourceModels}
               selectedId={selectedModelValue}
-              label={sourced ? modelLabel : listed ? `${modelLabel} · ${DEFAULT_SOURCE_PREFIX}` : modelLabel}
+              label={modelLabel}
               currentAvailable={listed}
               disabled={locked || readOnly}
-              favoriteModels={favoriteModels}
-              onToggleFavorite={onToggleFavoriteModel}
               onPick={onPickModel}
             />
             <HoverButton ref={infoButtonRef} className="icon" aria-label="模型说明" info={textHoverInfo("模型说明")} onClick={() => setInfoOpen((v) => !v)} disabled={!model}>
@@ -1405,7 +1354,7 @@ export const TaskNodeView = memo(function TaskNodeView({ data }: NodeProps<TaskF
           video={model.video}
           hasImages={hasImages}
           locked={locked}
-          speed={videoSpeed}
+          speedSlot={videoSpeed ? <VideoSpeedField speed={videoSpeed} locked={locked} /> : null}
           apply={apply}
           onSwitchMode={(mode) =>
             switchVideoMode ? switchVideoMode(node.id, mode) : apply({ kind: "setVideoParams", taskId: node.id, patch: { mode } })

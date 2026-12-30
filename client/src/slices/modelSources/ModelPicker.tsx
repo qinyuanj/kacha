@@ -12,7 +12,8 @@ import {
   type RefObject,
   type SetStateAction,
 } from "react";
-import type { CapabilityTable, ModelCapability } from "../core/capabilities";
+import { DEFAULT_SOURCE_PREFIX } from "../../core/modelSources";
+import { useModelSourcesView } from "./context";
 import {
   filterModelChoices,
   MODEL_CATEGORY_FILTERS,
@@ -21,15 +22,10 @@ import {
   type ModelCategoryFilter,
   type ModelChoice,
   type ModelScope,
-} from "../core/modelPicker";
-import { DEFAULT_SOURCE_PREFIX } from "../core/modelSources";
-import type { AvailableSourceModel } from "../core/settings";
+} from "./modelChoices";
 import { pickerLayoutInputOf, placeModelPicker, type PickerLayout } from "./modelPickerLayout";
 
 export interface ModelPickerProps {
-  table: CapabilityTable;
-  availableModels: readonly ModelCapability[];
-  availableSourceModels?: readonly AvailableSourceModel[];
   /** 当前高亮的有效选择（视频极速态折叠时是可见的同来源标准版标识）。 */
   selectedId: string;
   /** 触发器展示：当前模型名称、来源与不可用原因。 */
@@ -38,8 +34,6 @@ export interface ModelPickerProps {
   currentAvailable: boolean;
   /** 任务锁定或只读时不可展开、改选。 */
   disabled: boolean;
-  favoriteModels?: readonly string[];
-  onToggleFavorite?: (favoriteId: string) => void;
   onPick: (modelId: string) => void;
 }
 
@@ -731,12 +725,6 @@ function ModelPickerPopover(props: PopoverProps) {
   );
 }
 
-const NO_FAVORITES: readonly string[] = [];
-
-function favoritesOf(favoriteModels: readonly string[] | undefined): readonly string[] {
-  return favoriteModels ?? NO_FAVORITES;
-}
-
 function activeFavoriteIdOf(choice: ModelChoice | null): string | null {
   return choice?.favoriteId ?? null;
 }
@@ -752,7 +740,7 @@ function toggleFavoriteWithFocus(
   favoriteSet: ReadonlySet<string>,
   ordered: readonly ModelChoice[],
   pendingFavoriteFocusRef: RefObject<string | null | undefined>,
-  onToggleFavorite: ((favoriteId: string) => void) | undefined,
+  onToggleFavorite: (favoriteId: string) => void,
 ): void {
   if (scope.kind === "favorites" && favoriteSet.has(favoriteId)) {
     const index = ordered.findIndex((choice) => choice.favoriteId === favoriteId);
@@ -762,7 +750,7 @@ function toggleFavoriteWithFocus(
     // 取消/添加置顶会让行跨分组迁移；重排后把焦点目标滚回可视区，而不是只滚动活动项。
     pendingFavoriteFocusRef.current = favoriteId;
   }
-  onToggleFavorite?.(favoriteId);
+  onToggleFavorite(favoriteId);
 }
 
 function useResetPickerWhenClosed(
@@ -817,18 +805,13 @@ function useRestoreFavoriteFocus(
 }
 
 export function ModelPicker({
-  table,
-  availableModels,
-  availableSourceModels,
   selectedId,
   label,
   currentAvailable,
   disabled,
-  favoriteModels,
-  onToggleFavorite,
   onPick,
 }: ModelPickerProps) {
-  const favorites = favoritesOf(favoriteModels);
+  const { table, availableModels, availableSourceModels, favorites, toggleFavorite: onToggleFavorite } = useModelSourcesView();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<ModelScope>({ kind: "all" });
