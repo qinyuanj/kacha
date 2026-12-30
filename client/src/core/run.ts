@@ -1,9 +1,9 @@
 // 单个任务从提交到出结果的内部件：读参考图（提交）→ 写任务目录（派发，不可变）→ 调网关 → 存结果图。
 // 副作用全部由调用方注入；调用顺序与状态由任务运行器（runner.ts）负责，界面不直接调用。
 import type { Board, ResultRecord, TaskNode } from "./board";
-import { findModel, inputImageRuleOf, isRetiredModel, isSupported, isVideoModel, LITE_RETIRED_HINT, maxReferencesOf, transparentRuleOf, workflowFor, type CapabilityTable, type InputImageRule, type ModelCapability, type VideoCapability } from "./capabilities";
+import { findModel, inputImageRuleOf, isRetiredModel, isSupported, isVideoModel, LITE_RETIRED_HINT, maxReferencesOf, transparentRuleOf, transparentSizeError, workflowFor, type CapabilityTable, type InputImageRule, type ModelCapability, type VideoCapability, type WorkflowName } from "./capabilities";
 import { fitImage, type FittedBytes, type ImageCodec } from "./fitImage";
-import { ERROR_CATEGORY_LABELS, fetchResultImage, GatewayError, generate, isFlashShape, isGptImageShape, isQwenImage35Shape, normalizedOutputOptionsForRegenerate, type FetchLike, type GenerationInput, type LayerMetadata, validLayerBox } from "./gateway";
+import { ERROR_CATEGORY_LABELS, fetchResultImage, GatewayError, generate, isFlashShape, isGptImageShape, isQwenImage35Shape, normalizedOutputOptionsForRegenerate, qwenImage35SizeError, type FetchLike, type GenerationInput, type LayerMetadata, validLayerBox } from "./gateway";
 import { chainedEdit, chainedSubmission, imagePortSlots, imageSources, imageRuleViolations, keyframeEdges, referencePolicy, workflowOf, type KeyframePort } from "./graph";
 import type { RunResult } from "./layout";
 import { firstRegionOf, slotsFromReferences } from "./region";
@@ -113,23 +113,24 @@ export function failureOf(error: unknown): { kind: "failed"; label: string; deta
 
 /** 发给模型的那份按规则处理；画板上的原文件不动。 */
 async function fitForModel(deps: RunDeps, bytes: Uint8Array, model: ModelCapability): Promise<FittedBytes> {
-  const rule = model.input_image_rule;
+  const rule = inputImageRuleOf(model, "image_edit");
   const fitted = deps.imageCodec ? await fitImage(bytes, rule, deps.imageCodec) : { bytes };
-  if (isFlashShape(model)) await validateFlashReference(deps, fitted.bytes, rule);
+  if (isFlashShape(model)) await validateStrictReference(deps, fitted.bytes, rule, "Flash");
+  else if (isQwenImage35Shape(model)) await validateStrictReference(deps, fitted.bytes, rule, "Qwen-Image-3.5");
   return fitted;
 }
 
-async function validateFlashReference(deps: RunDeps, bytes: Uint8Array, rule: InputImageRule): Promise<void> {
-  if (!deps.imageCodec) throw new LocalError("Flash 参考图需要实际图片解码校验");
+async function validateStrictReference(deps: RunDeps, bytes: Uint8Array, rule: InputImageRule, label: string): Promise<void> {
+  if (!deps.imageCodec) throw new LocalError(`${label} 参考图需要实际图片解码校验`);
   const kind = sniffImage(bytes);
-  if (!kind) throw new LocalError("Flash 参考图格式无法识别");
+  if (!kind) throw new LocalError(`${label} 参考图格式无法识别`);
   let decoded;
   try { decoded = await deps.imageCodec.decode(bytes); }
-  catch { throw new LocalError("Flash 参考图无法解码"); }
+  catch { throw new LocalError(`${label} 参考图无法解码`); }
   try {
-    if (!validImageDimensions(decoded)) throw new LocalError("Flash 参考图尺寸无效");
+    if (!validImageDimensions(decoded)) throw new LocalError(`${label} 参考图尺寸无效`);
     const violations = imageRuleViolations({ format: kind.ext === "jpg" ? "jpeg" : kind.ext, bytes: bytes.length, width: decoded.width, height: decoded.height }, rule);
-    if (violations.length) throw new LocalError(`Flash 参考图不合规：${violations.join("；")}`);
+    if (violations.length) throw new LocalError(`${label} 参考图不合规：${violations.join("；")}`);
   } finally { decoded.close(); }
 }
 
@@ -401,15 +402,21 @@ function transparentFormatError(model: ModelCapability, format: string): string 
   return "透明背景输出必须为 PNG";
 }
 
+function transparentPrecheckError(plan: SubmissionPlan, model: ModelCapability): string | null {
+  if (!isSupported(model.transparent_background)) return "模型不支持透明背景";
+  if (transparentRuleOf(model, plan.send.workflow) === "unsupported") return "当前工作流不支持透明背景";
+  const sizeError = transparentSizeError(model, plan.send.workflow, plan.size);
+  if (sizeError) return sizeError;
+  return transparentFormatError(model, outputFormatOf(plan, model));
+}
+
 /** 透明背景只对能力表支持它的模型生效；原生透明文生图只验 PNG，其余按实际快照确认 alpha。 */
 async function validateTransparency(deps: RunDeps, plan: SubmissionPlan, model: ModelCapability): Promise<void> {
   if (!plan.transparentBackground) return;
-  if (!isSupported(model.transparent_background)) throw new LocalError("模型不支持透明背景");
-  if (transparentRuleOf(model, plan.send.workflow) === "unsupported") throw new LocalError("当前工作流不支持透明背景");
+  const precheck = transparentPrecheckError(plan, model);
+  if (precheck) throw new LocalError(precheck);
   const native = nativeTransparent(plan, model);
   if (!native && plan.references.length !== 1) throw new LocalError("透明背景需要恰好一张实际参考图");
-  const formatError = transparentFormatError(model, outputFormatOf(plan, model));
-  if (formatError) throw new LocalError(formatError);
   if (!native) await assertReferenceAlpha(deps, plan.references[0].bytes);
 }
 
@@ -448,16 +455,33 @@ function jobOf(taskNodeId: string, plan: SubmissionPlan, model: ModelCapability,
   };
 }
 
-async function validateRegeneratedReferences(deps: RunDeps, model: ModelCapability, references: SubmissionPlan["references"], layerDecomposition: boolean): Promise<void> {
-  if (isFlashShape(model)) {
-    if (references.length > 10) throw new LocalError("Flash 参考图最多 10 张");
-    const layerMax = maxReferencesOf(model, workflowFor(references.length), "layer_split");
-    if (layerDecomposition && references.length !== layerMax) throw new LocalError(layerSplitReferenceText(layerMax));
-    for (const ref of references) {
-      if (layerDecomposition) await validateLayerReference(deps, ref.bytes, inputImageRuleOf(model, workflowFor(references.length), "layer_split"));
-      else await validateFlashReference(deps, ref.bytes, model.input_image_rule);
-    }
+async function validateFlashRegeneratedReferences(deps: RunDeps, model: ModelCapability, references: SubmissionPlan["references"], layerDecomposition: boolean): Promise<void> {
+  if (references.length > 10) throw new LocalError("Flash 参考图最多 10 张");
+  const layerMax = maxReferencesOf(model, workflowFor(references.length), "layer_split");
+  if (layerDecomposition && references.length !== layerMax) throw new LocalError(layerSplitReferenceText(layerMax));
+  for (const ref of references) {
+    if (layerDecomposition) await validateLayerReference(deps, ref.bytes, inputImageRuleOf(model, workflowFor(references.length), "layer_split"));
+    else await validateStrictReference(deps, ref.bytes, inputImageRuleOf(model, "image_edit"), "Flash");
   }
+}
+
+async function validateQwen35RegeneratedReferences(deps: RunDeps, model: ModelCapability, references: SubmissionPlan["references"]): Promise<void> {
+  const workflow = workflowFor(references.length);
+  const maxRefs = maxReferencesOf(model, workflow);
+  if (references.length > maxRefs) throw new LocalError(`${model.display_name} 参考图最多 ${maxRefs} 张`);
+  const rule = inputImageRuleOf(model, "image_edit");
+  for (const ref of references) await validateStrictReference(deps, ref.bytes, rule, "Qwen-Image-3.5");
+}
+
+function validateQwen35RegeneratedSize(model: ModelCapability, workflow: WorkflowName, size: { width: number; height: number }): void {
+  if (!isQwenImage35Shape(model)) return;
+  const error = qwenImage35SizeError(model, workflow, size);
+  if (error) throw new LocalError(error);
+}
+
+async function validateRegeneratedReferences(deps: RunDeps, model: ModelCapability, references: SubmissionPlan["references"], layerDecomposition: boolean): Promise<void> {
+  if (isFlashShape(model)) await validateFlashRegeneratedReferences(deps, model, references, layerDecomposition);
+  else if (isQwenImage35Shape(model)) await validateQwen35RegeneratedReferences(deps, model, references);
 }
 
 function regenerationContext(board: Board, taskNodeId: string, sourceTaskId: string | undefined) {
@@ -644,6 +668,7 @@ export async function prepareRegenerate(
   const submittedAt = args.submittedAt ?? deps.now();
   const taskId = newTaskId(submittedAt);
   const plan = regeneratedPlan(previous, send, sized, references, { taskId, submittedAt, table: args.table, tableSha256: args.tableSha256, model });
+  validateQwen35RegeneratedSize(model, send.workflow, plan.size);
   await validateTransparency(deps, plan, model);
   const lastSubmitted = args.fromTaskId !== undefined
     ? undefined

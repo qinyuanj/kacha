@@ -3,7 +3,7 @@
 // HTTP 由调用方注入（壳里是浏览器原生 fetch，测试里是夹具回放）。
 // 发什么由发送计划（sendPlan.ts）决定；这里只把发送文本与原生负向放进请求体。
 import { PIXEL_STEP, resolveSize, withinPixelRange } from "./size";
-import { inputImageRuleOf, isSupported, layerMaxImagesRuleOf, maxReferencesOf, textRecognitionSupported, transparentRuleOf, workflowFor, type ModelCapability } from "./capabilities";
+import { inputImageRuleOf, isSupported, layerMaxImagesRuleOf, maxReferencesOf, textRecognitionSupported, transparentRuleOf, transparentSizeError, workflowFor, type ModelCapability, type WorkflowName } from "./capabilities";
 import { redactSourceAddress } from "./modelSources";
 import { errorText } from "./errors";
 import { imageRuleViolations } from "./imageRule";
@@ -189,6 +189,7 @@ export class GatewayError extends Error {
     message: string,
     readonly status: number | null = null,
     readonly requestId: string | null = null,
+    readonly retryable: boolean = true,
   ) {
     super(message);
     this.name = "GatewayError";
@@ -246,6 +247,9 @@ export function defaultOutputOptions(model: ModelCapability | null | undefined):
     const complexity = GPT_IMAGE_COMPLEXITIES.includes(fixed?.complexity as GptImageComplexity) ? (fixed!.complexity as GptImageComplexity) : "high";
     return { output_format, response_format: "b64_json", watermark: false, quality, complexity };
   }
+  if (isQwenImage35Shape(model)) {
+    return { output_format, response_format: DEFAULT_OUTPUT_OPTIONS.response_format, watermark: false };
+  }
   const watermark = typeof fixed?.watermark === "boolean" ? fixed.watermark : DEFAULT_OUTPUT_OPTIONS.watermark;
   return { output_format, response_format: DEFAULT_OUTPUT_OPTIONS.response_format, watermark };
 }
@@ -274,6 +278,9 @@ export function effectiveOutputOptions(model: ModelCapability | null | undefined
   }
   if (isSeedreamShape(model)) {
     return { output_format: legacyOutputFormat(parsed, base), response_format: "url", watermark: parsed.watermark };
+  }
+  if (isQwenImage35Shape(model)) {
+    return { ...base, watermark: false };
   }
   return { ...base, watermark: parsed.watermark };
 }
@@ -412,6 +419,28 @@ const buildQwenImagesGenerations: RequestShape["build"] = (input) => {
 
 export const QWEN_IMAGE_35_SHAPE = "qwen_image_35_generations";
 
+export function qwenImage35SizeError(model: ModelCapability, workflow: WorkflowName, size: { width: number; height: number }): string | null {
+  const sizeRule = model.workflows[workflow].size_rule;
+  const allowed = Object.values(sizeRule.tiers).some((ratios) => Object.values(ratios).some(([w, h]) => w === size.width && h === size.height));
+  if (allowed || (sizeRule.custom !== null && withinPixelRange(sizeRule.custom, size.width, size.height))) return null;
+  return `Qwen-Image-3.5 当前工作流不支持尺寸 ${size.width}x${size.height}`;
+}
+
+function assertQwenImage35Size(model: ModelCapability, workflow: WorkflowName, size: { width: number; height: number }): void {
+  const error = qwenImage35SizeError(model, workflow, size);
+  if (error) throw new GatewayError("config", error);
+}
+
+function assertQwenImage35References(model: ModelCapability, workflow: WorkflowName, references: readonly ReferenceImage[]): void {
+  const maxReferences = maxReferencesOf(model, workflow);
+  if (references.length > maxReferences) throw new GatewayError("config", `${model.display_name} 参考图最多 ${maxReferences} 张`);
+  const rule = inputImageRuleOf(model, workflow);
+  const violations = references.flatMap((ref) =>
+    imageRuleViolations({ format: mediaFormatOf(ref.mediaType), bytes: ref.bytes.length, width: 0, height: 0 }, rule),
+  );
+  if (violations.length) throw new GatewayError("config", `Qwen-Image-3.5 参考图不合规：${violations[0]}`);
+}
+
 /**
  * qwen-image-3.5（2026-12-30 团队网关实测）：沿用 Qwen 顶层字段，只发已证实字段；
  * 3.5 不支持原生 negative_prompt，透明背景使用顶层 force_rgba=true。
@@ -419,14 +448,9 @@ export const QWEN_IMAGE_35_SHAPE = "qwen_image_35_generations";
 const buildQwenImage35Generations: RequestShape["build"] = (input) => {
   const { model, text, size, references } = input;
   const workflow = workflowFor(references.length);
-  const maxReferences = maxReferencesOf(model, workflow);
-  if (references.length > maxReferences) throw new GatewayError("config", `${model.display_name} 参考图最多 ${maxReferences} 张`);
+  assertQwenImage35References(model, workflow, references);
   if (input.nativeNegativePrompt) throw new GatewayError("config", "Qwen-Image-3.5 不支持原生负向提示词字段");
-  const sizeRule = model.workflows[workflow].size_rule;
-  const allowed = Object.values(sizeRule.tiers).some((ratios) => Object.values(ratios).some(([w, h]) => w === size.width && h === size.height));
-  if (!allowed && (sizeRule.custom === null || !withinPixelRange(sizeRule.custom, size.width, size.height))) {
-    throw new GatewayError("config", `Qwen-Image-3.5 当前工作流不支持尺寸 ${size.width}x${size.height}`);
-  }
+  assertQwenImage35Size(model, workflow, size);
   const options = effectiveOutputOptions(model, input.outputOptions);
   // 2026-12-30 实测只证明 watermark:false；不读取 fixed_params，也不接受外部覆盖为 true。
   const body: Record<string, unknown> = { model: model.model_id, prompt: text, n: 1, size: `${size.width}x${size.height}`, watermark: false };
@@ -538,8 +562,11 @@ function assertAlphaReferenceTransparent(input: GenerationInput, options: Return
  * 其余沿用 5.0 Flash 的「恰好一张带 alpha 的参考图」。
  */
 function assertTransparentBackground(input: GenerationInput, options: ReturnType<typeof outputOptions>): void {
-  const rule = transparentRuleOf(input.model, workflowFor(input.references.length));
+  const workflow = workflowFor(input.references.length);
+  const rule = transparentRuleOf(input.model, workflow);
   if (rule === "unsupported") throw new GatewayError("config", "当前工作流不支持透明背景");
+  const sizeError = transparentSizeError(input.model, workflow, input.size);
+  if (sizeError) throw new GatewayError("config", sizeError);
   if (rule !== "native") {
     assertAlphaReferenceTransparent(input, options);
     return;
@@ -719,7 +746,7 @@ export function isGptImageShape(model: ModelCapability | null | undefined): mode
 
 /** 界面是否开放 watermark 开关（Seedream 全系与在 fixed_params 声明 watermark 的既有 Qwen 3.0 系列）；Qwen 3.5 固定发送 false。 */
 export function supportsWatermarkParam(model: ModelCapability | null | undefined): boolean {
-  if (!model) return false;
+  if (!model || model.request_shape === QWEN_IMAGE_35_SHAPE) return false;
   return typeof model.fixed_params.watermark === "boolean" || isSeedreamShape(model);
 }
 
@@ -899,9 +926,12 @@ function generatedChoiceImages(choice: any): GeneratedImage[] {
   });
 }
 
-/** qwen-image-3.5 严格只读顶层 data 单项 url：恰好一项、仅合法规范 http(s) URL，忽略 metadata 中任何结果。 */
+/** qwen-image-3.5 严格只读顶层 data 单项 url：顶层与 data[0] 均拒绝自有 error / b64_json，忽略 metadata 中任何结果。 */
 function parseQwenImage35(body: unknown): GeneratedImage[] {
-  const data = (body as { data?: unknown } | null)?.data;
+  if (!plainObject(body) || hasForbiddenOwnKeys(body)) {
+    throw new GatewayError("invalid_response", "Qwen-Image-3.5 响应结构无效");
+  }
+  const data = body.data;
   if (!Array.isArray(data) || data.length !== 1) throw new GatewayError("invalid_response", "Qwen-Image-3.5 必须返回恰好一张图片");
   const url = urlOnlyItem(data[0]);
   if (url === null) throw new GatewayError("invalid_response", "Qwen-Image-3.5 响应 data[0] 必须包含合法 HTTP(S) URL");
@@ -1034,10 +1064,13 @@ function gptImageHttpUrl(value: unknown): string | null {
   return gptTailEquivalent(tail, parsed) ? parsed.href : null;
 }
 
+function hasForbiddenOwnKeys(obj: Record<string, unknown>): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, "error") || Object.prototype.hasOwnProperty.call(obj, "b64_json");
+}
+
 /** 严格单 url 项（MOSS / Qwen 3.5 共用）：自有属性 error 或 b64_json 存在（含 null/false/0/""）即拒绝。 */
 function urlOnlyItem(item: unknown): string | null {
-  if (!plainObject(item)) return null;
-  if (Object.prototype.hasOwnProperty.call(item, "error") || Object.prototype.hasOwnProperty.call(item, "b64_json")) return null;
+  if (!plainObject(item) || hasForbiddenOwnKeys(item)) return null;
   return strictHttpUrl(item.url);
 }
 
@@ -1139,12 +1172,12 @@ export async function fetchResultImage(fetch: FetchLike, image: GeneratedImage):
     response = await fetch(image.url, { method: "GET", headers: { Accept: "image/*" } });
   } catch (e) {
     // 不带原始错误：可能含临时签名地址。
-    throw new GatewayError("network", "下载结果图失败：网络不可达");
+    throw new GatewayError("network", "下载结果图失败：网络不可达", null, null, false);
   }
-  if (response.status >= 400) throw new GatewayError(categoryForStatus(response.status), `下载结果图失败：HTTP ${response.status}`, response.status);
+  if (response.status >= 400) throw new GatewayError(categoryForStatus(response.status), `下载结果图失败：HTTP ${response.status}`, response.status, null, false);
   let bytes: Uint8Array;
   try { bytes = new Uint8Array(await response.arrayBuffer()); }
-  catch { throw new GatewayError("network", "下载结果图失败：无法读取响应"); }
-  if (!bytes.length) throw new GatewayError("invalid_response", "下载结果图为空");
+  catch { throw new GatewayError("network", "下载结果图失败：无法读取响应", null, null, false); }
+  if (!bytes.length) throw new GatewayError("invalid_response", "下载结果图为空", null, null, false);
   return bytes;
 }

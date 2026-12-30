@@ -704,6 +704,8 @@ describe("Qwen-Image-3.5 能力表、尺寸与参考图规则（#375）", () => 
     });
     expect(m.workflows.text_to_image.inline_negative_prompt).toBeUndefined();
     expect(m.workflows.image_edit.inline_negative_prompt).toBeUndefined();
+    expect(m.workflows.text_to_image.transparent_max_edge).toBe(1024);
+    expect(m.workflows.image_edit.transparent_max_edge).toBeUndefined();
 
     // 3.0 / 3.0 Pro 的请求形态、能力与参考图上限不变
     for (const id of ["qwen-image-3.0", "qwen-image-3.0-pro"]) {
@@ -750,5 +752,51 @@ describe("Qwen-Image-3.5 能力表、尺寸与参考图规则（#375）", () => 
     raw.input_image_rule.max_edge = 8000;
     raw.input_image_rule.min_edge = 9000;
     expect(parseCapabilityTable({ format_version: 1, models: [raw] }).ok).toBe(false);
+
+    // transparent_max_edge schema：缺省/null 合法，非正整数拒绝。
+    const rawEdge = JSON.parse(JSON.stringify(m)) as ModelCapability;
+    for (const bad of [0, -1, 1.5, "1024"]) {
+      rawEdge.workflows.text_to_image.transparent_max_edge = bad as never;
+      expect(parseCapabilityTable({ format_version: 1, models: [rawEdge] }).ok).toBe(false);
+    }
+    rawEdge.workflows.text_to_image.transparent_max_edge = null;
+    expect(parseCapabilityTable({ format_version: 1, models: [rawEdge] }).ok).toBe(true);
+  });
+
+  it("连线进入图片编辑或切换模型时，已勾选的透明状态按目标工作流保留或清理（#375）", () => {
+    const env = { table: BUILTIN_TABLE, discovery: { source: "live" as const, ids: [ID], fetchedAt: "2026-12-30T00:00:00Z" }, locked: new Set<string>(), imageSize: () => undefined, newId: () => "id1" };
+    const qwenTask = {
+      id: "t1", type: "task" as const, pos: [300, 0] as [number, number], size: [240, 240] as [number, number], extra: {},
+      model: ID, size_spec: { tier: "1K", ratio: "1:1", width: null, height: null }, image_ports: 0,
+      layer_decomposition: false, transparent_background: true, last_submitted: null,
+    };
+    const board: Board = {
+      ...newBoard("透明恢复"),
+      nodes: [
+        { id: "p1", type: "prompt", pos: [0, 0], size: [200, 100], extra: {}, text: "猫" },
+        { id: "r1", type: "reference", pos: [0, 140], size: [200, 100], extra: {}, path: "ref.png", sha256: "s", display_name: "ref.png" },
+        qwenTask,
+      ],
+      edges: [{ from: ["p1", "out"], to: ["t1", "positive"], source_layer: null, region: null, system: false, extra: {} }],
+    };
+    const taskOf = (b: Board) => b.nodes.find((n) => n.id === "t1" && n.type === "task") as Extract<Board["nodes"][number], { type: "task" }>;
+    const connected = editBoard(board, { kind: "connect", connection: { source: "r1", sourceHandle: "out", target: "t1", targetHandle: "image:0" } }, env).board;
+    expect(workflowOf(connected, "t1")).toBe("image_edit");
+    expect(taskOf(connected).transparent_background).toBe(true);
+    expect(taskPorts(connected, BUILTIN_TABLE, "t1").transparentBackground).toBe(true);
+
+    const unchecked = editBoard(connected, { kind: "setTaskFlag", taskId: "t1", flag: "transparent_background", value: false }, env).board;
+    expect(taskOf(unchecked).transparent_background).toBe(false);
+    expect(taskPorts(unchecked, BUILTIN_TABLE, "t1").transparentBackground).toBe(false);
+    const disconnected = editBoard(unchecked, { kind: "delete", nodes: [], edges: [{ from: ["r1", "out"], to: ["t1", "image:0"] }], cancelled: [] }, env).board;
+    expect(workflowOf(disconnected, "t1")).toBe("text_to_image");
+    const rechecked = editBoard(disconnected, { kind: "setTaskFlag", taskId: "t1", flag: "transparent_background", value: true }, env).board;
+    expect(taskOf(rechecked).transparent_background).toBe(true);
+
+    // 目标工作流支持透明（Seedream 5.5 文生图/编辑）则保留；目标模型完全不支持则清理。
+    const kept = editBoard(rechecked, { kind: "setModel", taskId: "t1", model: "doubao-seedream-5-5-261028" }, env).board;
+    expect(taskOf(kept).transparent_background).toBe(true);
+    const cleared = editBoard(kept, { kind: "setModel", taskId: "t1", model: "qwen-image-3.0-pro" }, env).board;
+    expect(taskOf(cleared).transparent_background).toBe(false);
   });
 });

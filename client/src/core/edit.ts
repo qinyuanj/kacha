@@ -6,7 +6,7 @@ import { DEFAULT_OUTPUT_OPTIONS, GPT_IMAGE_COMPLEXITIES, GPT_IMAGE_QUALITIES, de
 import { isDefaultPromptOptions, resolvePromptOptions, type PromptOptions } from "./sendPlan";
 import { syncAutoRatios } from "./autoRatio";
 import { isVideoResult, taskCount, type Board, type BoardEdge, type PortRef, type PromptNode, type Region, type TaskNode, type VideoParams } from "./board";
-import { findModel, isSupported, isVideoModel, type CapabilityTable, type ModelCapability } from "./capabilities";
+import { findModel, isSupported, isVideoModel, transparentRuleOf, type CapabilityTable, type ModelCapability, type WorkflowName } from "./capabilities";
 import { defaultVideoParams, normalizeVideoParams } from "./video";
 import { modelSwitchConflict, videoModeSwitchConflict } from "./videoSwitch";
 import { attachReferences, newTask } from "./dragCreate";
@@ -561,11 +561,20 @@ function cleanedOutputOptions(task: TaskNode, prevModel: ModelCapability | undef
   return sameOutputOptionsValue(cleaned, base) ? rest : { ...rest, output_options: cleaned };
 }
 
-function cleanImageTaskForTarget(task: TaskNode, prevModel: ModelCapability | undefined, nextModel: ModelCapability | undefined): TaskNode {
+function supportsWorkflowTransparency(model: ModelCapability, workflow: WorkflowName): boolean {
+  return isSupported(model.transparent_background) && transparentRuleOf(model, workflow) !== "unsupported";
+}
+
+function cleanImageTaskForTarget(
+  task: TaskNode,
+  prevModel: ModelCapability | undefined,
+  nextModel: ModelCapability | undefined,
+  workflow: WorkflowName,
+): TaskNode {
   const { video: _droppedVideo, ...base } = task;
   if (!nextModel) return base;
   let next = cleanedLayerFields(base, nextModel);
-  if (!isSupported(nextModel.transparent_background) && next.transparent_background) {
+  if (!supportsWorkflowTransparency(nextModel, workflow) && next.transparent_background) {
     next = { ...next, transparent_background: false };
   }
   next = cleanedOptimizeMode(next, nextModel);
@@ -577,6 +586,7 @@ function switchTaskModel(
   nextModelId: string,
   prevModel: ModelCapability | undefined,
   nextModel: ModelCapability | undefined,
+  workflow: WorkflowName,
 ): TaskNode {
   if (task.model === nextModelId) return task;
   if (isVideoModel(nextModel)) {
@@ -587,7 +597,7 @@ function switchTaskModel(
     const video = wasVideo ? normalizeVideoParams(nextModel.video, task.video) : defaultVideoParams(nextModel.video);
     return { ...base, model: nextModelId, video };
   }
-  return { ...cleanImageTaskForTarget(task, prevModel, nextModel), model: nextModelId };
+  return { ...cleanImageTaskForTarget(task, prevModel, nextModel, workflow), model: nextModelId };
 }
 
 function modelDraft(board: Board, change: ChangeOf<"setModel">, env: EditEnv): Draft {
@@ -595,7 +605,8 @@ function modelDraft(board: Board, change: ChangeOf<"setModel">, env: EditEnv): D
   if (conflict && !change.disconnectConflicts) return { board, hint: conflict.message };
   const target = findModel(env.table, change.model);
   const baseBoard = conflict ? { ...board, edges: disconnect(board, conflict.edges) } : board;
-  const next = mapTask(baseBoard, change.taskId, (t) => switchTaskModel(t, change.model, findModel(env.table, t.model), target));
+  const workflow = workflowOf(baseBoard, change.taskId);
+  const next = mapTask(baseBoard, change.taskId, (t) => switchTaskModel(t, change.model, findModel(env.table, t.model), target, workflow));
   if (next === board) return { board, step: { label: "切换模型" } };
   // 视频模型不写入画板级 last_model，确保新建任务默认与回落始终保持图片模型。
   const nextBoard = isVideoModel(target) ? next : { ...next, last_model: change.model };

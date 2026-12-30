@@ -2,7 +2,7 @@
 // 生成任务节点与二次确认（buildConfirmItems）消费同一份，「节点标红 ≡ 运行被拦」由构造保证。
 // 换模型绝不自动删线或改设置，只报告原因。
 import { findTask, runCopies, type Board, type BoardEdge, type TaskNode } from "./board";
-import { acceptsNegativePrompt, findModel, isRetiredModel, isSupported, isVideoModel, layerMaxImagesRuleOf, LITE_RETIRED_HINT, textRecognitionSupported, transparentRuleOf, workflowFor, type CapabilityTable, type LayerMaxImagesRule, type ModelCapability, type SizeRule, type VideoCapability, type WorkflowName } from "./capabilities";
+import { acceptsNegativePrompt, findModel, isRetiredModel, isSupported, isVideoModel, layerMaxImagesRuleOf, LITE_RETIRED_HINT, textRecognitionSupported, transparentRuleOf, transparentSizeError, workflowFor, type CapabilityTable, type LayerMaxImagesRule, type ModelCapability, type SizeRule, type VideoCapability, type WorkflowName } from "./capabilities";
 import { videoModeLabel, videoModeOf, videoParamIssues } from "./video";
 import { buildGenerationRequest, isFlashShape, isGptImageShape, isLayerSize, isRequestShapeImplemented, isSeedreamShape, LAYER_SIZES_TEXT, TEXT_TO_IMAGE_PATH } from "./gateway";
 import { videoProtocols } from "./videoGateway";
@@ -287,17 +287,26 @@ function transparentBlock(board: Board, model: ModelCapability | undefined, task
     const text = "当前工作流不支持透明背景";
     return { kind: "transparentUnsupported", text, hint: text };
   }
-  const needsPng = transparentNeedsPng(model, task, workflow);
-  // 原生 RGBA 的工作流（#182：Seedream 5.5 文生图）只要求 PNG 输出，不要参考图、不查 alpha。
-  if (transparentRuleOf(model, workflow) === "native") return needsPng;
+  const outputBlock = transparentOutputBlock(model, task, workflow);
+  // 原生 RGBA 的工作流（#182：Seedream 5.5 文生图）只要求 PNG 输出与透明尺寸上限，不要参考图、不查 alpha。
+  if (transparentRuleOf(model, workflow) === "native") return outputBlock;
   if (count !== 1) {
     const text = isFlashShape(model) ? "需要恰好一张实际参考图" : "需要恰好一条图片线";
     return { kind: "transparentNeedsOneImage", text: `透明背景${text}`, hint: text };
   }
-  if (needsPng) return needsPng;
+  if (outputBlock) return outputBlock;
   const edge = edges[0];
   const alpha = facts.alphaByNode.get(imageKey(edge.from[0], edge.source_layer));
   return transparentAlphaBlock(alpha);
+}
+
+function transparentSizeBlock(model: ModelCapability, workflow: WorkflowName, task: TaskNode): { kind: ReasonKind; text: string; hint: string } | null {
+  const text = transparentSizeError(model, workflow, resolveSize(model.workflows[workflow].size_rule, task.size_spec));
+  return text ? { kind: "transparentUnsupported", text, hint: text } : null;
+}
+
+function transparentOutputBlock(model: ModelCapability, task: TaskNode, workflow: WorkflowName): { kind: ReasonKind; text: string; hint: string } | null {
+  return transparentNeedsPng(model, task, workflow) ?? transparentSizeBlock(model, workflow, task);
 }
 
 /** 透明背景输出必须为 PNG：Seedream 全系与原生 RGBA 形态都只出 PNG，其余形态沿用既有行为。 */

@@ -139,6 +139,8 @@ export interface WorkflowCapability {
   layer_decomposition: TriState;
   /** 透明背景怎么落地；缺省 alpha_reference（见 TransparentRule）。只在模型支持透明背景时有意义。 */
   transparent_rule?: TransparentRule;
+  /** 可选：该工作流开启透明背景时的单边像素上限（正整数）；缺省不额外限制。 */
+  transparent_max_edge?: number | null;
   /** 拆分图层的输出张数约束；缺省 = 该工作流不发 max_images（见 LayerMaxImagesRule）。 */
   layer_max_images?: LayerMaxImagesRule | null;
   /**
@@ -253,6 +255,13 @@ export function textRecognitionSupported(model: ModelCapability, workflow: Workf
 /** 该工作流下透明背景怎么落地；未声明按 alpha_reference（既有行为）。 */
 export function transparentRuleOf(model: ModelCapability, workflow: WorkflowName): TransparentRule {
   return model.workflows[workflow].transparent_rule ?? "alpha_reference";
+}
+
+/** 该工作流开启透明背景时的单边像素上限校验；未声明上限时返回 null。 */
+export function transparentSizeError(model: ModelCapability, workflow: WorkflowName, size: { width: number; height: number } | null): string | null {
+  const maxEdge = model.workflows[workflow].transparent_max_edge ?? null;
+  if (maxEdge === null || !size) return null;
+  return size.width > maxEdge || size.height > maxEdge ? `透明背景仅支持单边不超过 ${maxEdge} px 的尺寸` : null;
 }
 
 export function findModel(table: CapabilityTable, modelId: string): ModelCapability | undefined {
@@ -392,6 +401,10 @@ function checkTransparentRule(value: unknown, path: string, errors: string[]): v
   }
 }
 
+function checkOptionalPositiveInt(value: unknown, path: string, errors: string[]): void {
+  if (value !== undefined && value !== null) checkPositiveInt(value, path, errors);
+}
+
 function checkPositiveInt(value: unknown, path: string, errors: string[]): void {
   if (!Number.isInteger(value) || (value as number) < 1) errors.push(`${path} 必须是正整数`);
 }
@@ -457,6 +470,7 @@ function checkWorkflow(value: unknown, path: string, errors: string[]): void {
   }
   checkTri(value.layer_decomposition, `${path}.layer_decomposition`, errors);
   checkTransparentRule(value.transparent_rule, `${path}.transparent_rule`, errors);
+  checkOptionalPositiveInt(value.transparent_max_edge, `${path}.transparent_max_edge`, errors);
   checkLayerMaxImages(value.layer_max_images, `${path}.layer_max_images`, errors);
   if (value.text_recognition !== undefined) checkTri(value.text_recognition, `${path}.text_recognition`, errors);
   if (value.input_image_rule != null) checkInputImageRule(value.input_image_rule, `${path}.input_image_rule`, errors);

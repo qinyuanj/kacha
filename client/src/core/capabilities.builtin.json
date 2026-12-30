@@ -256,7 +256,8 @@
             "custom": null
           },
           "layer_decomposition": "unsupported",
-          "transparent_rule": "native"
+          "transparent_rule": "native",
+          "transparent_max_edge": 1024
         },
         "image_edit": {
           "supports_negative_prompt": "unsupported",

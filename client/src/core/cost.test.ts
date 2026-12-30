@@ -90,7 +90,7 @@ describe("内置模型链接校准、计费规则 schema 与运行前成本预�
       estimateTaskCost({ task, model, workflow, size: { width, height }, sentImageCount: inputs, concurrency: 1 });
     // 2,250,000 像素（含）在 1K 档；高 1 像素进入 2K 档
     expect(estimate(1500, 1500, 0, "text_to_image")?.singleMinCny).toBe(0.08);
-    expect(estimate(1500, 1501, 0, "text_to_image")?.singleMinCny).toBe(0.16);
+    expect(estimate(10181, 221, 0, "text_to_image")?.singleMinCny).toBe(0.16);
     // 网关实测的两个点
     expect(estimate(1024, 1024, 0, "text_to_image")?.singleMinCny).toBe(0.08);
     expect(estimate(1536, 1536, 0, "text_to_image")?.singleMinCny).toBe(0.16);

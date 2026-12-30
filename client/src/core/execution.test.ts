@@ -1,11 +1,10 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { inflateSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import { newBoard, type Board, type BoardEdge, type TaskNode } from "./board";
 import { BUILTIN_TABLE, findModel, inputImageRuleOf } from "./capabilities";
 import { encodeWithin, inputImageAdvice, JPEG_QUALITIES, planFit } from "./fitImage";
-import { buildGenerationRequest, categoryForStatus, defaultOutputOptions, effectiveOutputOptions, GatewayError, generate, isLayerSize, isQwenImage35Shape, isRequestShapeImplemented, LAYER_SIZES, outputOptions, QWEN_IMAGE_35_SHAPE, supportsWatermarkParam, type GenerationInput } from "./gateway";
+import { buildGenerationRequest, categoryForStatus, defaultOutputOptions, effectiveOutputOptions, GatewayError, generate, isLayerSize, isQwenImage35Shape, isRequestShapeImplemented, LAYER_SIZES, outputOptions, QWEN_IMAGE_35_SHAPE, type GenerationInput } from "./gateway";
 import { imageRuleViolations, taskPorts } from "./graph";
 import { applyHighlightOverlay, denormalizeRect, REGION_COLORS } from "./overlay";
 import { effectiveRegionRender, expandImageEdges, setEdgeRegion } from "./region";
@@ -18,6 +17,7 @@ import { validateSourceBaseUrl } from "./modelSources";
 import { buildConfirmItems, collectRunFacts, copiesByNode, isDirty, regenerateDispatch, runDispatch, runScope, snapshotOf } from "./submission";
 import { newTaskId, parseLayersFile, readLayers, readSubmission, saveLayers, saveResult, sniffImage, taskDirOfTaskId, writeSubmission } from "./taskDir";
 import { requestPreviewOf, submissionBlockers, taskView } from "./taskView";
+import { JPEG_1X1, PNG_11X1_RATIO, PNG_1X1_OPAQUE, PNG_1X1_RGBA_ALPHA, PNG_1X1_RGBA_OPAQUE, realTestImageCodec } from "./testing/imageFixtures";
 import { PNG_1X1 } from "./testing/png";
 
 const MODEL = "qwen-image-3.0-pro";
@@ -950,10 +950,11 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
   const QWEN35_FIXTURE_DIR = resolve(__dirname, "../../../contracts/fixtures/2026-12-30-team-gateway-qwen-image-3-5");
   const loadQwen35Fixture = (file: string): any => JSON.parse(readFileSync(resolve(QWEN35_FIXTURE_DIR, file), "utf-8"));
 
-  // 真实 PNG 字节：1×1 RGB(colorType=2) 与 1×1 RGBA(colorType=6, alpha=128)，以及 10 张彼此不同的真实 RGB PNG。
+  // 真实 PNG 字节：1×1 RGB、1×1 RGBA(alpha=128 / 完全不透明 255)、11×1 超比例、8001×1000 超单边，以及 10 张彼此不同的真实 RGB PNG。
   const pngBase64Bytes = (text: string): Uint8Array => Uint8Array.from(Buffer.from(text, "base64"));
-  const PNG_RGB_1X1 = pngBase64Bytes("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC");
-  const PNG_RGBA_1X1 = pngBase64Bytes("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg+M/QAAADggGA8sg/+gAAAABJRU5ErkJggg==");
+  const OVERSIZED_EDGE_PNG = readFileSync(resolve(__dirname, "testing/fixtures/qwen-8001x1000.png"));
+  const TOO_LARGE_PNG = new Uint8Array(10_485_761);
+  TOO_LARGE_PNG.set(PNG_1X1_OPAQUE);
   const TEN_DISTINCT_PNGS = [
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgSDkBAAGUAS3P+bxAAAAAAElFTkSuQmCC",
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQSTkBAAHQAUHAZ3dkAAAAAElFTkSuQmCC",
@@ -966,72 +967,6 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNYkHICAAN0Ac3skRpdAAAAAElFTkSuQmCC",
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPYknICAAOwAeFsn08QAAAAAElFTkSuQmCC",
   ].map(pngBase64Bytes);
-
-  function pngCrc32(bytes: Uint8Array): number {
-    let crc = 0xffffffff;
-    for (const byte of bytes) {
-      crc ^= byte;
-      for (let k = 0; k < 8; k++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
-    }
-    return (crc ^ 0xffffffff) >>> 0;
-  }
-
-  function pngInfo(bytes: Uint8Array): { width: number; height: number; hasAlpha: boolean } {
-    const data = Buffer.from(bytes);
-    const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-    if (data.length < 8 || signature.some((b, i) => data[i] !== b)) throw new Error("PNG 签名无效");
-    let offset = 8;
-    let width = 0;
-    let height = 0;
-    let colorType = -1;
-    let sawIhdr = false;
-    let sawIend = false;
-    const idat: Buffer[] = [];
-    while (offset + 8 <= data.length) {
-      const length = data.readUInt32BE(offset);
-      const type = data.subarray(offset + 4, offset + 8).toString("ascii");
-      const end = offset + 12 + length;
-      if (end > data.length) throw new Error("PNG 数据截断");
-      const payload = data.subarray(offset + 8, offset + 8 + length);
-      const expectedCrc = data.readUInt32BE(offset + 8 + length);
-      if (pngCrc32(data.subarray(offset + 4, offset + 8 + length)) !== expectedCrc) throw new Error("PNG CRC 无效");
-      if (type === "IHDR") {
-        if (sawIhdr || length !== 13) throw new Error("PNG IHDR 无效");
-        width = payload.readUInt32BE(0);
-        height = payload.readUInt32BE(4);
-        colorType = payload[9];
-        sawIhdr = true;
-      } else if (type === "IDAT") {
-        idat.push(payload);
-      } else if (type === "IEND") {
-        if (length !== 0) throw new Error("PNG IEND 无效");
-        sawIend = true;
-        offset = end;
-        break;
-      }
-      offset = end;
-    }
-    if (!sawIhdr || !sawIend || offset !== data.length || idat.length === 0) throw new Error("PNG 数据不完整");
-    const channels = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 4 ? 2 : colorType === 6 ? 4 : 0;
-    if (!channels) throw new Error("PNG 颜色类型不支持");
-    const raw = inflateSync(Buffer.concat(idat));
-    if (raw.length !== height * (width * channels + 1)) throw new Error("PNG 像素数据长度不符");
-    return { width, height, hasAlpha: colorType === 4 || colorType === 6 };
-  }
-
-  /** 测试用严格 PNG 解码替身：校验签名、块 CRC、IEND 与 IDAT 可解压，hasAlpha 真正取 IHDR colorType。 */
-  const pngCodec = () => ({
-    async decode(bytes: Uint8Array) {
-      const info = pngInfo(bytes);
-      return {
-        width: info.width,
-        height: info.height,
-        hasAlpha: () => info.hasAlpha,
-        encode: async () => bytes,
-        close: () => undefined,
-      };
-    },
-  });
 
   const qwen35Board = (referencePaths: string[] = [], transparent = false): Board => {
     const nodes: Board["nodes"] = [
@@ -1064,9 +999,6 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     expect(model.request_shape).toBe(QWEN_IMAGE_35_SHAPE);
     expect(isRequestShapeImplemented(model)).toBe(true);
     expect(isQwenImage35Shape(model)).toBe(true);
-    expect(supportsWatermarkParam(model)).toBe(false);
-    expect(supportsWatermarkParam(findModel(BUILTIN_TABLE, "qwen-image-3.0")!)).toBe(true);
-    expect(supportsWatermarkParam(findModel(BUILTIN_TABLE, "doubao-seedream-5-5-261028")!)).toBe(true);
     const prompt = "自拟几何图形提示词";
     const base = qwen35Input(model);
     const t2i = loadQwen35Fixture("qwen-image-3-5-text-1k.json");
@@ -1081,6 +1013,9 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     expect(requestedWatermark.body.watermark).toBe(false);
     const poisoned = { ...model, fixed_params: { watermark: true, negative_prompt: "x", force_rgba: true, response_format: "b64_json", output_format: "webp" } };
     expect(buildGenerationRequest(qwen35Input(poisoned)).body).toEqual(req.body);
+    const taskNode = qwen35Board().nodes.find((n): n is TaskNode => n.type === "task" && n.id === "t1")!;
+    expect(taskParamsSummary({ ...taskNode, output_options: { output_format: "jpeg", response_format: "b64_json", watermark: true } }, poisoned)).toBeNull();
+    expect(taskParamsSummary(taskNode, model)).toBeNull();
 
     // 3.5 不开放内联负向入口；构造器拒绝原生负向，3.0 系列仍走原形态。
     expect(model.workflows.text_to_image.inline_negative_prompt).toBeUndefined();
@@ -1096,6 +1031,7 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     expect(transparent.body).toMatchObject({ watermark: false, force_rgba: true });
 
     const refs = TEN_DISTINCT_PNGS.map((bytes) => ({ mediaType: "image/png", bytes }));
+    expect(() => buildGenerationRequest(qwen35Input(model, { references: [{ mediaType: "image/jpeg", bytes: JPEG_1X1 }] }))).toThrowError(/参考图不合规/);
     const expectedImages = refs.map((r) => "data:image/png;base64," + Buffer.from(r.bytes).toString("base64"));
     const oneFx = loadQwen35Fixture("qwen-image-3-5-edit-1ref-1k.json");
     const oneBody = buildGenerationRequest(qwen35Input(model, { references: [refs[0]] })).body;
@@ -1115,6 +1051,7 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
       { size: { width: 1152, height: 864 } },
       { references: [refs[0]], size: { width: 1024, height: 1024 }, transparentBackground: true },
     ];
+    expect(() => buildGenerationRequest(qwen35Input(model, { size: { width: 1536, height: 1536 }, transparentBackground: true }))).toThrowError(/透明背景仅支持单边不超过 1024 px 的尺寸/);
     for (const overrides of rejectedSizes) {
       expect(() => buildGenerationRequest(qwen35Input(model, overrides))).toThrowError(GatewayError);
       try {
@@ -1134,7 +1071,7 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     expect(imageRuleViolations({ format: "png", width: 8000, height: 800, bytes: 100 }, rule)).toEqual([]);
   });
 
-  it("qwen-image-3.5 只读顶层 data[0].url：空/多/畸形/非法 URL 与 metadata 合法图均不能掩盖，且不下载、不落盘、不重发 POST（#375）", async () => {
+  it("qwen-image-3.5 只读顶层 data[0].url：空/多/畸形/非法 URL、顶层与 data[0] 自有 error/b64_json 与 metadata 合法图均不能掩盖，且不下载、不落盘、不重发 POST（#375）", async () => {
     const good = "https://cdn.example.test/a.png";
     const validMetadata = { metadata: { output: { choices: [{ message: { content: [{ type: "image", image: "https://metadata.example.test/valid.png" }] } }] } } };
     const badBodies: unknown[] = [
@@ -1163,8 +1100,18 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
       { data: [{ url: good, error: { message: "partial" } }] },
       { data: [{ url: good, error: null }] },
       { data: [{ url: good, error: false }] },
+      { data: [{ url: good }], error: null },
+      { data: [{ url: good }], error: { message: "partial" } },
+      { data: [{ url: good }], error: false },
+      { data: [{ url: good }], error: 0 },
+      { data: [{ url: good }], error: "" },
+      { data: [{ url: good }], b64_json: null },
+      { data: [{ url: good }], b64_json: false },
+      { data: [{ url: good }], b64_json: 0 },
+      { data: [{ url: good }], b64_json: "" },
+      { data: [{ url: good }], b64_json: "iVBORw0KGgo=" },
     ];
-    const runCase = async (body: unknown, downloadBytes: Uint8Array = PNG_RGB_1X1) => {
+    const runCase = async (body: unknown, downloadBytes: Uint8Array = PNG_1X1_OPAQUE) => {
       const files = new Map<string, Uint8Array>();
       const fetch = vi.fn(async (_url: string, init: { method: string }) => init.method === "POST"
         ? jsonFetchResponse(200, body)
@@ -1173,7 +1120,7 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
         readFile: async (p: string) => files.get(p)!,
         writeNewFile: async (p: string, data: Uint8Array) => { files.set(p, data); },
         isFile: async (p: string) => files.has(p),
-        imageCodec: pngCodec(),
+        imageCodec: realTestImageCodec,
         fetch,
         now: () => new Date("2026-12-30T08:00:00Z"),
         schedule: (ms: number, fn: () => void) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
@@ -1202,13 +1149,13 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     const fetch = vi.fn(async (url: string, init: { method: string; headers: Record<string, string> }) => {
       calls.push({ url, method: init.method, auth: init.headers?.Authorization });
       if (init.method === "POST") return jsonFetchResponse(t2i.response.status, poisoned, t2i.response.headers["X-Oneapi-Request-Id"]);
-      return { status: 200, headers: { get: () => "image/png" }, text: async () => "", arrayBuffer: async () => PNG_RGB_1X1.slice().buffer };
+      return { status: 200, headers: { get: () => "image/png" }, text: async () => "", arrayBuffer: async () => PNG_1X1_OPAQUE.slice().buffer };
     });
     const deps = {
       readFile: async (p: string) => files.get(p)!,
       writeNewFile: async (p: string, data: Uint8Array) => { files.set(p, data); },
       isFile: async (p: string) => files.has(p),
-      imageCodec: pngCodec(),
+      imageCodec: realTestImageCodec,
       fetch,
       now: () => new Date("2026-12-30T08:00:00Z"),
       schedule: (ms: number, fn: () => void) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
@@ -1231,16 +1178,16 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     expect(dataOnly.fetch.mock.calls[1][0]).toBe(good);
 
     // 普通输出必须经 imageCodec 真正解码：真实 8 字节 PNG 头（可过魔数嗅探）仍 invalid_response，不落盘、不重发 POST。
-    const truncated = await runCase({ data: [{ url: good }] }, PNG_RGB_1X1.slice(0, 8));
+    const truncated = await runCase({ data: [{ url: good }] }, PNG_1X1_OPAQUE.slice(0, 8));
     await expect(executeJob(truncated.deps, truncated.args)).rejects.toMatchObject({ name: "GatewayError", category: "invalid_response" });
     expect(truncated.fetch.mock.calls.filter((c) => c[1].method === "POST")).toHaveLength(1);
     expect(truncated.fetch.mock.calls.filter((c) => c[1].method === "GET")).toHaveLength(1);
     expect([...truncated.files.keys()].some((p) => p.endsWith("/result.png"))).toBe(false);
   });
 
-  it("qwen-image-3.5 透明范围：文生图 RGBA 成功、RGB 被真实 alpha 守卫拒绝，图片编辑透明在界面与提交前关闭（#375）", async () => {
+  it("qwen-image-3.5 透明范围：文生图 RGBA 成功，RGB 与 colorType=6 全不透明 RGBA 均被真实 alpha 守卫拒绝，图片编辑透明在界面与提交前关闭（#375）", async () => {
     const model = findModel(BUILTIN_TABLE, "qwen-image-3.5")!;
-    const ref = { mediaType: "image/png", bytes: PNG_RGB_1X1 };
+    const ref = { mediaType: "image/png", bytes: PNG_1X1_OPAQUE };
     expect(() => buildGenerationRequest(qwen35Input(model, { references: [ref], transparentBackground: true }))).toThrowError(/当前工作流不支持透明背景/);
 
     const editBoard = qwen35Board(["ref.png"], true);
@@ -1255,13 +1202,13 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     expect(taskPorts(qwen35Board(["ref.png"], false), BUILTIN_TABLE, "t1").transparentBackground).toBe(false);
     expect(taskPorts(qwen35Board(), BUILTIN_TABLE, "t1").transparentBackground).toBe(true);
 
-    const editFiles = new Map<string, Uint8Array>([["/root/ref.png", PNG_RGB_1X1]]);
+    const editFiles = new Map<string, Uint8Array>([["/root/ref.png", PNG_1X1_OPAQUE]]);
     const editFetch = vi.fn(async () => jsonFetchResponse(200, {}));
     const editDeps = {
       readFile: async (p: string) => editFiles.get(p)!,
       writeNewFile: async (p: string, data: Uint8Array) => { editFiles.set(p, data); },
       isFile: async (p: string) => editFiles.has(p),
-      imageCodec: pngCodec(),
+      imageCodec: realTestImageCodec,
       fetch: editFetch,
       now: () => new Date("2026-12-30T08:00:00Z"),
       schedule: (ms: number, fn: () => void) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
@@ -1273,6 +1220,13 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     const textFacts = { ...editFacts, alphaByNode: new Map<string, boolean>() };
     const textView = taskView(textBoard, BUILTIN_TABLE, "t1", textFacts)!;
     expect(textView.reasons.some((r) => r.kind === "transparentUnsupported")).toBe(false);
+    const largeBoard = qwen35Board([], true);
+    const largeTask = largeBoard.nodes.find((n) => n.id === "t1");
+    if (!largeTask || largeTask.type !== "task") throw new Error("缺少任务节点");
+    largeTask.size_spec = { tier: "2K", ratio: "1:1", width: null, height: null };
+    const largeView = taskView(largeBoard, BUILTIN_TABLE, "t1", textFacts)!;
+    expect(largeView.size).toEqual({ width: 1536, height: 1536 });
+    expect(largeView.reasons).toContainEqual(expect.objectContaining({ kind: "transparentUnsupported", text: "透明背景仅支持单边不超过 1024 px 的尺寸" }));
 
     const transparentCase = (downloadBytes: Uint8Array) => {
       const files = new Map<string, Uint8Array>();
@@ -1283,7 +1237,7 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
         readFile: async (p: string) => files.get(p)!,
         writeNewFile: async (p: string, data: Uint8Array) => { files.set(p, data); },
         isFile: async (p: string) => files.has(p),
-        imageCodec: pngCodec(),
+        imageCodec: realTestImageCodec,
         fetch,
         now: () => new Date("2026-12-30T08:00:00Z"),
         schedule: (ms: number, fn: () => void) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
@@ -1291,7 +1245,7 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
       return { files, fetch, deps };
     };
 
-    const rgba = transparentCase(PNG_RGBA_1X1);
+    const rgba = transparentCase(PNG_1X1_RGBA_ALPHA);
     const prepared = await prepareJob(rgba.deps, { board: textBoard, table: BUILTIN_TABLE, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" });
     expect(prepared.job.input.transparentBackground).toBe(true);
     const written = await writeJob(rgba.deps, "/root", prepared.job);
@@ -1302,14 +1256,109 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     expect(postBody).toMatchObject({ model: "qwen-image-3.5", force_rgba: true, size: "1024x1024", n: 1, watermark: false });
     expect("negative_prompt" in postBody).toBe(false);
 
-    const rgb = transparentCase(PNG_RGB_1X1);
-    const rgbPrepared = await prepareJob(rgb.deps, { board: textBoard, table: BUILTIN_TABLE, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" });
-    const rgbWritten = await writeJob(rgb.deps, "/root", rgbPrepared.job);
-    await expect(executeJob(rgb.deps, { job: rgbWritten, userRoot: "/root", baseUrl: "https://gw.test", apiKey: "sk-qwen-test" }))
-      .rejects.toMatchObject({ name: "GatewayError", category: "invalid_response" });
-    expect(rgb.fetch.mock.calls.filter((c) => c[1].method === "POST")).toHaveLength(1);
-    expect(rgb.fetch.mock.calls.filter((c) => c[1].method === "GET")).toHaveLength(1);
-    expect([...rgb.files.keys()].some((p) => p.endsWith("/result.png"))).toBe(false);
+    for (const bytes of [PNG_1X1_OPAQUE, PNG_1X1_RGBA_OPAQUE]) {
+      const opaque = transparentCase(bytes);
+      const opaquePrepared = await prepareJob(opaque.deps, { board: textBoard, table: BUILTIN_TABLE, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" });
+      const opaqueWritten = await writeJob(opaque.deps, "/root", opaquePrepared.job);
+      await expect(executeJob(opaque.deps, { job: opaqueWritten, userRoot: "/root", baseUrl: "https://gw.test", apiKey: "sk-qwen-test" }))
+        .rejects.toMatchObject({ name: "GatewayError", category: "invalid_response" });
+      expect(opaque.fetch.mock.calls.filter((c) => c[1].method === "POST")).toHaveLength(1);
+      expect(opaque.fetch.mock.calls.filter((c) => c[1].method === "GET")).toHaveLength(1);
+      expect([...opaque.files.keys()].some((p) => p.endsWith("/result.png"))).toBe(false);
+    }
+  });
+
+  it("qwen-image-3.5 参考图实际发送字节：常规提交与快照重跑均按真实 PNG 解码校验格式、尺寸、体积与比例（#375）", async () => {
+    const makeDeps = (files: Map<string, Uint8Array>) => ({
+      readFile: async (p: string) => { const v = files.get(p); if (!v) throw new Error("ENOENT"); return v; },
+      writeNewFile: async (p: string, data: Uint8Array) => { files.set(p, data); },
+      isFile: async (p: string) => files.has(p),
+      imageCodec: realTestImageCodec,
+      fetch: vi.fn(async () => jsonFetchResponse(200, {})),
+      now: () => new Date("2026-12-30T08:00:00Z"),
+      schedule: (ms: number, fn: () => void) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
+    });
+    const invalid: { bytes: Uint8Array; message: RegExp }[] = [
+      { bytes: JPEG_1X1, message: /格式 JPEG 不受支持/ },
+      { bytes: PNG_11X1_RATIO, message: /宽高比/ },
+      { bytes: OVERSIZED_EDGE_PNG, message: /最长边 8001 px 超过上限 8000 px/ },
+      { bytes: TOO_LARGE_PNG, message: /超过上限 10.0 MB/ },
+    ];
+    for (const c of invalid) {
+      const files = new Map<string, Uint8Array>([["/root/ref.png", c.bytes]]);
+      const deps = makeDeps(files);
+      await expect(prepareJob(deps, { board: qwen35Board(["ref.png"]), table: BUILTIN_TABLE, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" })).rejects.toThrow(c.message);
+      expect(deps.fetch).not.toHaveBeenCalled();
+    }
+    const files = new Map<string, Uint8Array>([["/root/ref.png", PNG_1X1_OPAQUE]]);
+    const deps = makeDeps(files);
+    const board = qwen35Board(["ref.png"]);
+    const prepared = await prepareJob(deps, { board, table: BUILTIN_TABLE, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" });
+    const written = await writeJob(deps, "/root", prepared.job);
+    const snapKey = [...files.keys()].find((k) => k.endsWith("/reference-1.png"))!;
+    for (const c of invalid) {
+      files.set(snapKey, c.bytes);
+      await expect(prepareRegenerate(deps, { board, table: BUILTIN_TABLE, tableSha256: "d", taskNodeId: "t1", userRoot: "/root", fromTaskId: written.taskId })).rejects.toThrow(c.message);
+    }
+    files.set(snapKey, PNG_1X1_OPAQUE);
+    const regen = await prepareRegenerate(deps, { board, table: BUILTIN_TABLE, tableSha256: "d", taskNodeId: "t1", userRoot: "/root", fromTaskId: written.taskId });
+    expect(regen.job.plan.references[0].bytes).toEqual(PNG_1X1_OPAQUE);
+
+    const taskKey = [...files.keys()].find((k) => k.endsWith("/task.json"))!;
+    const raw = JSON.parse(new TextDecoder().decode(files.get(taskKey)!));
+    raw.size = { width: 1536, height: 1536 };
+    files.set(taskKey, new TextEncoder().encode(JSON.stringify(raw)));
+    await expect(prepareRegenerate(deps, { board, table: BUILTIN_TABLE, tableSha256: "d", taskNodeId: "t1", userRoot: "/root", fromTaskId: written.taskId }))
+      .rejects.toThrow("Qwen-Image-3.5 当前工作流不支持尺寸 1536x1536");
+
+    const textFiles = new Map<string, Uint8Array>();
+    const textDeps = makeDeps(textFiles);
+    const textBoard = qwen35Board([], true);
+    const textPrepared = await prepareJob(textDeps, { board: textBoard, table: BUILTIN_TABLE, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" });
+    const textWritten = await writeJob(textDeps, "/root", textPrepared.job);
+    const textTaskKey = [...textFiles.keys()].find((k) => k.endsWith("/task.json"))!;
+    const textRaw = JSON.parse(new TextDecoder().decode(textFiles.get(textTaskKey)!));
+    textRaw.size = { width: 1536, height: 1536 };
+    textFiles.set(textTaskKey, new TextEncoder().encode(JSON.stringify(textRaw)));
+    await expect(prepareRegenerate(textDeps, { board: textBoard, table: BUILTIN_TABLE, tableSha256: "d", taskNodeId: "t1", userRoot: "/root", fromTaskId: textWritten.taskId }))
+      .rejects.toThrow("透明背景仅支持单边不超过 1024 px 的尺寸");
+  });
+
+  it("运行器：Qwen-Image-3.5 结果 GET 429 直接失败，不触发付费 POST 重试（#375）", async () => {
+    const files = new Map<string, Uint8Array>();
+    let posts = 0;
+    let gets = 0;
+    const timers: (() => void)[] = [];
+    const fetch = vi.fn(async (_url: string, init: { method: string }) => {
+      if (init.method === "POST") {
+        posts++;
+        return jsonFetchResponse(200, { data: [{ url: "https://cdn.example.test/result.png" }] });
+      }
+      gets++;
+      return { status: 429, headers: { get: () => "application/json" }, text: async () => "rate limit", arrayBuffer: async () => new ArrayBuffer(0) };
+    });
+    const deps = {
+      readFile: async (p: string) => { const v = files.get(p); if (!v) throw new Error("ENOENT"); return v; },
+      writeNewFile: async (p: string, data: Uint8Array) => { files.set(p, data); },
+      isFile: async (p: string) => files.has(p),
+      imageCodec: realTestImageCodec,
+      fetch: fetch as Parameters<typeof executeJob>[0]["fetch"],
+      now: () => new Date("2026-12-30T08:00:00Z"),
+      schedule: (_ms: number, fn: () => void) => { timers.push(fn); return () => undefined; },
+    };
+    const logs: { kind: string; fields: Record<string, unknown> }[] = [];
+    const apply = vi.fn();
+    const runner = createRunner({ deps, apply, log: (kind, fields) => { logs.push({ kind, fields }); }, concurrency: 1 });
+    const target = { boardKey: "k-qwen-get", boardFile: "q.ugcboard.json", userRoot: "/root", table: BUILTIN_TABLE, baseUrl: "https://gw.test", apiKey: "sk-qwen" };
+    await runner.submit(target, qwen35Board(), ["t1"], { t1: 1 });
+    await vi.waitFor(() => expect(logs.some((l) => l.kind === "task" && l.fields.to_status === "failed")).toBe(true));
+    expect(posts).toBe(1);
+    expect(gets).toBe(1);
+    expect(timers).toHaveLength(0);
+    expect(logs.some((l) => l.kind === "rate_limit")).toBe(false);
+    expect(apply.mock.calls.some((c) => c[1]?.kind === "runResult")).toBe(false);
+    expect([...files.keys()].some((p) => p.endsWith("/result.png"))).toBe(false);
+    runner.closeBoard("k-qwen-get");
   });
 
   it("encodeWithin 体积循环：超限时 PNG→JPEG、逐级降质量、等比缩小，1×1 仍超限报错", async () => {

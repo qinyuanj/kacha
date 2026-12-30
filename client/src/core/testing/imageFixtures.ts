@@ -7,6 +7,12 @@ const fromBase64 = (b64: string): Uint8Array => Uint8Array.from(atob(b64), (c) =
 
 /** 1x1 RGB PNG (255, 0, 0)，无透明通道。 */
 export const PNG_1X1_OPAQUE = fromBase64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC");
+/** 1x1 RGBA PNG (0, 255, 0, 128)，含半透明像素。 */
+export const PNG_1X1_RGBA_ALPHA = fromBase64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg+M/QAAADggGA8sg/+gAAAABJRU5ErkJggg==");
+/** 1x1 RGBA PNG (0, 255, 0, 255)，colorType=6 但实际像素完全不透明。 */
+export const PNG_1X1_RGBA_OPAQUE = fromBase64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg+M/wHwAEAQH/cetH5QAAAABJRU5ErkJggg==");
+/** 11x1 RGB PNG，宽高比 11:1（超出 Qwen-Image-3.5 的 10:1 上限）。 */
+export const PNG_11X1_RATIO = fromBase64("iVBORw0KGgoAAAANSUhEUgAAAAsAAAABCAIAAACHVcMXAAAADklEQVR4nGP4z8CAHwEAxVwK9gaDNioAAAAASUVORK5CYII=");
 /** 1x1 无损 VP8L RGBA WebP (255, 0, 0, 128)，含半透明像素。 */
 export const WEBP_1X1_ALPHA = fromBase64("UklGRhwAAABXRUJQVlA4TA8AAAAvAAAAEAcQ/Y8CBiKi/wEA");
 /** 1x1 无损 VP8L RGB WebP (255, 0, 0)，不含透明通道。 */

@@ -1,6 +1,7 @@
 // 发送参数与提示词补充的白话表述：画布任务卡片、折叠摘要、悬浮信息与发送确认共用同一份文案与判定。
 import type { ResultRecord, TaskNode } from "./board";
 import { isVideoModel, type ModelCapability } from "./capabilities";
+import { upstreamModelId } from "./modelSources";
 import { defaultVideoParams, videoParamsSummary } from "./video";
 import {
   defaultOutputOptions,
@@ -215,21 +216,27 @@ function recordWatermarkTag(out: Partial<OutputOptions>): string | null {
   return out.watermark ? "AI 水印" : "无水印";
 }
 
-function recordOutputParts(raw: unknown): string[] {
+function recordOutputParts(raw: unknown, includeWatermark = true): string[] {
   if (typeof raw !== "object" || raw === null) return [];
   const out = raw as Partial<OutputOptions>;
   const parts: string[] = [];
   const format = formatSummaryTag(out.output_format);
   if (format) parts.push(format);
   if (out.quality !== undefined || out.complexity !== undefined) return [...parts, ...recordGptOutputTags(out)];
-  const watermark = recordWatermarkTag(out);
-  if (watermark) parts.push(watermark);
+  if (includeWatermark) {
+    const watermark = recordWatermarkTag(out);
+    if (watermark) parts.push(watermark);
+  }
   return parts;
+}
+
+function isQwen35Record(record: ResultRecord): boolean {
+  try { return upstreamModelId(record.model) === "qwen-image-3.5"; } catch { return false; }
 }
 
 /** 结果记录的白话参数摘要（结果节点悬停信息用），与画布卡片口径一致。 */
 export function recordParamsSummary(record: ResultRecord): string | null {
-  const parts = recordOutputParts(record.output_options);
+  const parts = recordOutputParts(record.output_options, !isQwen35Record(record));
   const opt = record.optimize_prompt_mode as OptimizePromptMode | undefined;
   if (typeof opt === "string" && opt in OPTIMIZE_PROMPT_LABELS) {
     parts.push(`润色：${OPTIMIZE_PROMPT_LABELS[opt]}`);
