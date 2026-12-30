@@ -3,7 +3,7 @@
 import { ERROR_CATEGORY_LABELS } from "../../../core/gateway";
 import { normalizeFavoriteModels, toggleFavoriteModel } from "../../../core/modelFavorites";
 import { normalizeSourceBaseUrl, redactSourceAddress, validateSourceBaseUrl, validateSourcePrefix } from "../../../core/modelSources";
-import { parseSettings, DEFAULT_SETTINGS, type Settings } from "../../../core/settings";
+import { parseSettings, parseSettingsForWrite, DEFAULT_SETTINGS, type Settings } from "../../../core/settings";
 import { sha256Hex } from "../../../core/sha256";
 import { parseUiState, serializeUiState, type UiState } from "../../../core/uiState";
 import type {
@@ -82,6 +82,7 @@ export function createFakeModelSourcesPort(options: FakeModelSourcesOptions = {}
   let faultCacheWrite = false;
   let faultUiRead = false;
   let faultUiWrite = false;
+  let commitTail: Promise<void> = Promise.resolve();
 
   const now = options.now ?? (() => new Date());
   const probeQueue: FakeProbeOutcome[] = [];
@@ -187,7 +188,7 @@ export function createFakeModelSourcesPort(options: FakeModelSourcesOptions = {}
   }
 
   function validateIncomingSettings(text: string): Settings {
-    const parsed = parseSettings(text);
+    const parsed = parseSettingsForWrite(text);
     if (parsed.kind === "ok") return parsed.settings;
     if (parsed.kind === "corrupt") throw new Error(`设置内容无效：${parsed.reason}`);
     if (parsed.kind === "newer") throw new Error(`设置版本 ${parsed.version} 不受支持`);
@@ -233,7 +234,7 @@ export function createFakeModelSourcesPort(options: FakeModelSourcesOptions = {}
     credentials.set(change.prefix, { key: change.key, revision, seq });
   }
 
-  async function commit(request: SettingsCommitRequest): Promise<SettingsCommitResult> {
+  async function commitUnlocked(request: SettingsCommitRequest): Promise<SettingsCommitResult> {
     const changes = normalizeChanges(request.changes);
     let nextSettings: string | null = null;
     let committed: Settings | null = null;
@@ -268,6 +269,12 @@ export function createFakeModelSourcesPort(options: FakeModelSourcesOptions = {}
       revisions[prefix] = fact.revision;
     }
     return { settingsWritten: request.writeSettings, configured, revisions };
+  }
+
+  function commit(request: SettingsCommitRequest): Promise<SettingsCommitResult> {
+    const run = commitTail.then(() => commitUnlocked(request));
+    commitTail = run.then(() => undefined, () => undefined);
+    return run;
   }
 
   // ---- 缓存读写：只搬运原文，分桶隔离由核心纯函数负责 ----

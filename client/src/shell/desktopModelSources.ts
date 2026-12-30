@@ -3,7 +3,7 @@
 import { errorText } from "../core/errors";
 import { ERROR_CATEGORY_LABELS, GatewayError, listModels, type FetchLike, type FetchResponse } from "../core/gateway";
 import { DEFAULT_SOURCE_PREFIX, normalizeSourceBaseUrl, redactSourceAddress, validateSourceBaseUrl, type ModelSource } from "../core/modelSources";
-import { DEFAULT_SETTINGS, parseSettings } from "../core/settings";
+import { DEFAULT_SETTINGS, parseSettings, parseSettingsForWrite } from "../core/settings";
 import type {
   DiscoveryProbeInput, DiscoveryProbeResult, FavoritesChange, FavoritesCommitResult, FavoritesSnapshot,
   ModelSourceCredentialChange, ModelSourceCredentialFact, ModelSourcesCachePort, ModelSourcesFavoritesPort, ModelSourcesPort, ModelSourcesVaultPort,
@@ -59,6 +59,10 @@ function desktopKeyChanges(changes: readonly ModelSourceCredentialChange[]): Des
 }
 
 async function commitSettings(gateway: GatewaySourceBridge, request: SettingsCommitRequest): Promise<SettingsCommitResult> {
+  if (request.writeSettings) {
+    const parsed = parseSettingsForWrite(request.settingsText);
+    if (parsed.kind !== "ok") throw new Error(parsed.kind === "corrupt" ? `设置内容无效：${parsed.reason}` : "设置内容无效");
+  }
   const result = await localRun(() => gateway.applySourceSettings({
     write_settings: request.writeSettings,
     settings_text: request.settingsText,

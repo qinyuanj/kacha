@@ -1,7 +1,7 @@
 // 模型来源切片外部端口 ModelSourcesPort 的唯一主契约：同一套断言同时驱动桌面生产适配器与内存同形适配器。
 // 覆盖设置/凭据事务、分桶缓存、收藏双故障恢复与探测凭据分支；测试替身与连接细节都不在这里断言。
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SETTINGS, modelsCacheFor, parseModelsCaches, serializeModelsCaches, serializeSettings, type Settings } from "../../../core/settings";
+import { DEFAULT_SETTINGS, modelsCacheFor, parseModelsCaches, parseSettings, serializeModelsCaches, serializeSettings, type Settings } from "../../../core/settings";
 import type { DiscoveryProbeInput, ModelSourcesPort } from "..";
 import type { ModelSourcesTestHarness } from "./fakeModelSourcesPort";
 
@@ -146,6 +146,45 @@ export function modelSourcesPortContract(name: string, createHarness: () => Mode
       }
     });
 
+    it("旧格式设置允许读取迁移，但原样作为新写入被拒绝", async () => {
+      const h = await createHarness();
+      const { port } = h;
+      const legacy = JSON.stringify({ format_version: 1, base_url: "http://lzxsvn:3001" });
+      h.seedSettings(legacy);
+      expect(await port.vault.readSettings()).toBe(legacy);
+      expect(parseSettings(legacy).kind).toBe("ok");
+      await expect(port.vault.commit({
+        writeSettings: true, settingsText: legacy,
+        changes: [{ prefix: "lzxsvn", action: "replace", key: "sk-legacy" }],
+        prefixes: ["lzxsvn"],
+      })).rejects.toThrow();
+      expect(h.settingsText()).toBe(legacy);
+      expect((await port.vault.credentialFacts(["lzxsvn"])).lzxsvn.configured).toBe(false);
+    });
+
+    it("联合提交串行执行：A 在设置写入阶段失败不会覆盖随后 B 已提交的设置", async () => {
+      const h = await createHarness();
+      const { port } = h;
+      const baseline = settingsWithSources(4);
+      await port.vault.commit({ writeSettings: true, settingsText: baseline, changes: [], prefixes: ["lzxsvn", "openai"] });
+      const settingsB = settingsWithSources(9);
+      h.failNextCommit("settings-write");
+      const a = port.vault.commit({
+        writeSettings: true, settingsText: settingsWithSources(7),
+        changes: [{ prefix: "openai", action: "replace", key: "sk-race-a" }],
+        prefixes: ["openai"],
+      });
+      const b = port.vault.commit({
+        writeSettings: true, settingsText: settingsB,
+        changes: [], prefixes: ["lzxsvn", "openai"],
+      });
+      await expect(a).rejects.toThrow();
+      const bResult = await b;
+      expect(bResult.settingsWritten).toBe(true);
+      expect(h.settingsText()).toBe(settingsB);
+      expect((await port.vault.credentialFacts(["lzxsvn", "openai"])).openai.configured).toBe(false);
+    });
+
     it("发现缓存只搬运原文，并保留按来源前缀与规范化地址隔离的分桶", async () => {
       const h = await createHarness();
       const { port } = h;
@@ -261,6 +300,27 @@ export function modelSourcesPortContract(name: string, createHarness: () => Mode
       expect(noKey).toMatchObject({ ok: false, category: "auth" });
       expect(h.probeLog().length).toBe(beforeMissing);
       expect(h.logEntries().some((entry) => entry.stage === "list_models" && entry.ok === true)).toBe(true);
+    });
+
+    it("已提交来源地址带 /v1 时，模型发现请求按该来源的模型列表端点校验", async () => {
+      const h = await createHarness();
+      const { port } = h;
+      const settings: Settings = {
+        ...DEFAULT_SETTINGS,
+        model_sources: [
+          { prefix: "lzxsvn", base_url: "http://lzxsvn:3001", protocol: "openai-compatible", enabled: true },
+          { prefix: "openai", base_url: "https://api.example/v1", protocol: "openai-compatible", enabled: true },
+        ],
+      };
+      h.seedSettings(serializeSettings(settings));
+      await port.vault.commit({ writeSettings: false, settingsText: "", changes: [{ prefix: "openai", action: "replace", key: "sk-v1" }], prefixes: ["openai"] });
+      h.queueProbe({ ok: true, ids: ["v1-model"] });
+      const stored = await port.discoveryProbe.probeModels({ kind: "stored-credential", prefix: "openai" });
+      expect(stored).toEqual({ ok: true, ids: ["v1-model"], fetchedAt: port.now().toISOString() });
+      expect(h.probeLog().at(-1)).toEqual({ prefix: "openai", baseUrl: "https://api.example/v1", credential: "stored" });
+      h.queueProbe({ ok: true, ids: ["draft-v1-model"] });
+      const draft = await port.discoveryProbe.probeModels({ kind: "draft-key", prefix: "openai", baseUrl: "https://api.example/v1", draftApiKey: "sk-draft-v1" });
+      expect(draft).toEqual({ ok: true, ids: ["draft-v1-model"], fetchedAt: port.now().toISOString() });
     });
 
     it("探测失败返回脱敏后的结构化结果；设置不可用时已存凭据探测明确失败", async () => {

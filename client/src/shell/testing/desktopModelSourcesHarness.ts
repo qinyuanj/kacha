@@ -1,6 +1,7 @@
 // 桌面生产适配器的测试替身：用内存模拟 Go 端的 settings/凭据存储、界面状态文件与按来源请求。
 // 事务部分镜像 Go 的两阶段提交与失败回滚；只用于驱动桌面适配器跑共享端口契约。
-import { parseSettings } from "../../core/settings";
+import { gatewayEndpoint, MODELS_PATH } from "../../core/gateway";
+import { parseSettings, parseSettingsForWrite } from "../../core/settings";
 import { normalizeSourceBaseUrl, validateSourcePrefix } from "../../core/modelSources";
 import type { DesktopGatewayResponse, DesktopOutcome, DesktopSourceSettingsRequest, DesktopSourceSettingsResult } from "../desktop";
 import { createDesktopModelSourcesPort } from "../desktopModelSources";
@@ -91,7 +92,7 @@ export function createDesktopModelSourcesHarness(): ModelSourcesTestHarness {
       if (error) throw new Error(error);
     }
     if (req.write_settings) {
-      if (parseSettings(req.settings_text).kind !== "ok") throw new Error("设置内容无效");
+      if (parseSettingsForWrite(req.settings_text).kind !== "ok") throw new Error("设置内容无效");
       if (settings !== null && parseSettings(settings).kind !== "ok") throw new Error("现有设置文件不可覆盖，已保留原文件");
     }
     const fault = faultCommit;
@@ -138,17 +139,20 @@ export function createDesktopModelSourcesHarness(): ModelSourcesTestHarness {
   async function requestForSource(url: string, method: string, _headers: Record<string, string>, _body: string, prefix: string, draftApiKey: string): Promise<DesktopGatewayResponse> {
     const isDraft = draftApiKey.trim().length > 0;
     const suffix = "/v1/models";
-    const baseFromUrl = url.endsWith(suffix) ? url.slice(0, -suffix.length) : url;
+    let observedBase: string;
     if (isDraft) {
-      if (method !== "GET" || !url.endsWith(suffix)) throw new Error("草稿探测只允许 GET 模型列表");
+      if (method !== "GET" || !url.endsWith("/models")) throw new Error("草稿探测只允许 GET 模型列表");
+      const baseFromUrl = url.endsWith(suffix) ? url.slice(0, -suffix.length) : url;
+      observedBase = normalizeSourceBaseUrl(baseFromUrl);
     } else {
       const base = committedBaseUrl(prefix);
       if (base === null) throw new Error(`来源 "${prefix}" 未配置`);
-      if (normalizeSourceBaseUrl(baseFromUrl) !== base) throw new Error("请求地址与已提交来源地址不匹配");
+      if (url !== gatewayEndpoint(base, MODELS_PATH)) throw new Error("请求地址与已提交来源地址不匹配");
       const entry = keys.get(prefix);
       if (!entry || !entry.key) throw new Error(`来源 "${prefix}" 未配置 API 密钥`);
+      observedBase = base;
     }
-    observations.push({ prefix, baseUrl: normalizeSourceBaseUrl(baseFromUrl), credential: isDraft ? "draft" : "stored" });
+    observations.push({ prefix, baseUrl: observedBase, credential: isDraft ? "draft" : "stored" });
     const outcome = probeQueue.shift() ?? { ok: true, ids: [] as string[] };
     if (!outcome.ok) {
       if (outcome.category === "network") throw new Error(outcome.message);
