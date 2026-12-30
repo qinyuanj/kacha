@@ -188,6 +188,11 @@ function submissionContext(board: Board, table: CapabilityTable, taskNodeId: str
   return { task, snapshot, model };
 }
 
+/** 3.5 不支持任何形式的负向提示词：历史快照或绕过界面进入的负向文本都在发送前拒绝。 */
+function rejectQwen35NegativePrompt(model: ModelCapability, negativePrompt: string): void {
+  if (isQwenImage35Protocol(model) && negativePrompt.trim()) throw new LocalError("Qwen-Image-3.5 不支持负向提示词");
+}
+
 function layerSend(send: ReturnType<typeof planSend>, layers: boolean, prompt: string, negative: string): ReturnType<typeof planSend> {
   return layers && !prompt.trim() && !negative.trim() ? { ...send, text: "" } : send;
 }
@@ -356,6 +361,7 @@ export async function prepareJob(
   const chained = chainedEdit(board, taskNodeId);
   const send = planSend(model, slots, snapshot.prompt, snapshot.negative_prompt, { chained, promptOptions: task.prompt_options });
   validateSubmissionInputs(board, table, taskNodeId, sources.length, slots.length, flashLayers);
+  rejectQwen35NegativePrompt(model, snapshot.negative_prompt);
   const sourceBytes = await readSourceImages(deps, sources, model, flashLayers);
   const references = await prepareReferences(deps, slots, snapshot, sourceBytes, model);
   // 同一次提交按份数展开的各份共用提交时刻，任务记录除任务编号外相同。
@@ -657,6 +663,7 @@ export async function prepareRegenerate(
   if (!model) throw new LocalError(`模型 ${previous.model} 已不在能力表内`);
   const unshelved = unshelvedModelReason(model);
   if (unshelved) throw new LocalError(unshelved.text);
+  rejectQwen35NegativePrompt(model, previous.negative_prompt);
   if (isVideoModel(model)) {
     return prepareVideoRegenerate(deps, { table: args.table, tableSha256: args.tableSha256, taskNodeId, last, fromTaskId: args.fromTaskId, model, previous, snapshots, submittedAt: args.submittedAt });
   }

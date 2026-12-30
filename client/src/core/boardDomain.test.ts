@@ -4,7 +4,7 @@ import { syncAutoRatios } from "./autoRatio";
 import { base64Of, base64ToBytes } from "./base64";
 import { BOARD_EXTENSION, newBoard, openBoard, parseBoard, runCopies, serializeBoard, uniqueBoardFileName, type Board, type PromptNode } from "./board";
 import { bySizeDescending, sizeTier } from "./boardSize";
-import { BUILTIN_TABLE, effectiveTable, findModel, isRetiredModel, mediaTypeOf, modelsByMediaAndTier, modelsByTier, parseCapabilityTable, QWEN_IMAGE_35_SHAPE, RETIRED_LITE_MODEL, sizeRuleOf, transparentRuleOf, transparentSizeError, type ModelCapability, type PixelRange, type SizeRule } from "./capabilities";
+import { acceptsNegativePromptFor, BUILTIN_TABLE, effectiveTable, findModel, inputImageRuleOf, isRetiredModel, maxReferencesOf, mediaTypeOf, modelsByMediaAndTier, modelsByTier, negativePromptModeOf, parseCapabilityTable, QWEN_IMAGE_35_SHAPE, RETIRED_LITE_MODEL, sizeRuleOf, transparentRuleOf, transparentSizeError, type ModelCapability, type PixelRange, type SizeRule } from "./capabilities";
 import { cardDropConnection, dragCreateItems } from "./dragCreate";
 import { changeClass, continueEditingChange, editBoard, type BoardChange } from "./edit";
 import { errorText } from "./errors";
@@ -776,10 +776,33 @@ describe("Qwen-Image-3.5 能力表、尺寸与参考图规则（#375）", () => 
     poisoned.workflows.image_edit.size_rule = poisonedRule;
     poisoned.workflows.text_to_image.transparent_max_edge = 1536;
     poisoned.workflows.image_edit.transparent_rule = "native";
+    poisoned.workflows.text_to_image.max_references = 1;
+    poisoned.workflows.image_edit.max_references = 11;
+    poisoned.input_image_rule.formats = ["png", "jpeg"];
+    poisoned.input_image_rule.max_bytes = 20_000_000;
+    poisoned.input_image_rule.max_total_pixels = 100_000_000;
+    poisoned.input_image_rule.min_aspect_ratio = 0.01;
+    poisoned.input_image_rule.max_aspect_ratio = 20;
+    poisoned.input_image_rule.max_edge = 9001;
+    poisoned.workflows.image_edit.input_image_rule = { ...poisoned.input_image_rule, formats: ["png", "jpeg", "webp"], max_edge: 9002 };
+    for (const wf of [poisoned.workflows.text_to_image, poisoned.workflows.image_edit]) {
+      wf.supports_negative_prompt = "supported";
+      wf.inline_negative_prompt = true;
+    }
     const { table, error } = effectiveTable(JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [poisoned] }));
     expect(error).toBeNull();
     const eff = findModel(table, ID)!;
     expect(eff.request_shape).toBe(QWEN_IMAGE_35_SHAPE);
+    expect(maxReferencesOf(eff, "text_to_image")).toBe(0);
+    expect(maxReferencesOf(eff, "image_edit")).toBe(10);
+    expect(inputImageRuleOf(eff, "image_edit")).toMatchObject({
+      formats: ["png"], max_bytes: 10_485_760, max_total_pixels: 64_000_000,
+      min_aspect_ratio: 0.1, max_aspect_ratio: 10, min_edge: 1, max_edge: 8000,
+    });
+    for (const workflow of ["text_to_image", "image_edit"] as const) {
+      expect(acceptsNegativePromptFor(eff, workflow)).toBe(false);
+      expect(negativePromptModeOf(eff, workflow)).toBe("unsupported");
+    }
     const wrongMedia = JSON.parse(JSON.stringify(m)) as ModelCapability;
     wrongMedia.media_type = "video";
     expect(effectiveTable(JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [wrongMedia] })).error).toContain("media_type 固定为 image");
@@ -794,20 +817,34 @@ describe("Qwen-Image-3.5 能力表、尺寸与参考图规则（#375）", () => 
     const tight = JSON.parse(JSON.stringify(eff)) as ModelCapability;
     tight.workflows.text_to_image.size_rule = { tiers: { "2K": { "1:1": [1536, 1536] } }, custom: null };
     tight.workflows.text_to_image.transparent_max_edge = 512;
+    tight.workflows.image_edit.max_references = 3;
+    tight.input_image_rule.formats = ["png"];
+    tight.input_image_rule.max_bytes = 2_000_000;
+    tight.input_image_rule.max_edge = 2048;
     const tightTable = effectiveTable(JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [tight] })).table;
     const tightEff = findModel(tightTable, ID)!;
     expect(sizeRuleOf(tightEff, "text_to_image")).toEqual({ tiers: { "2K": { "1:1": [1536, 1536] } }, custom: null });
     expect(resolveSize(sizeRuleOf(tightEff, "text_to_image"), { tier: "1K", ratio: "1:1", width: null, height: null })).toBeNull();
     expect(transparentSizeError(tightEff, "text_to_image", { width: 1024, height: 1024 })).toBe("透明背景仅支持 1024×1024 尺寸");
+    expect(maxReferencesOf(tightEff, "image_edit")).toBe(3);
+    expect(inputImageRuleOf(tightEff, "image_edit")).toMatchObject({ formats: ["png"], max_bytes: 2_000_000, max_edge: 2048 });
 
     const legacy = findModel(BUILTIN_TABLE, "qwen-image-3.0-pro")!;
     expect(sizeRuleOf(legacy, "text_to_image")).toBe(legacy.workflows.text_to_image.size_rule);
     expect(sizeRuleOf(legacy, "text_to_image").custom).not.toBeNull();
     const legacyOverride = JSON.parse(JSON.stringify(legacy)) as ModelCapability;
     legacyOverride.workflows.text_to_image.size_rule.tiers["1K"]["1:2"] = [1024, 512];
+    legacyOverride.workflows.image_edit.max_references = 11;
+    legacyOverride.input_image_rule.formats = ["png", "jpeg"];
+    legacyOverride.input_image_rule.max_edge = 9000;
+    legacyOverride.workflows.image_edit.supports_negative_prompt = "supported";
     const legacyEff = findModel(effectiveTable(JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [legacyOverride] })).table, "qwen-image-3.0-pro")!;
     expect(legacyEff.workflows.text_to_image.size_rule.tiers["1K"]["1:2"]).toEqual([1024, 512]);
     expect(sizeRuleOf(legacyEff, "text_to_image")).toBe(legacyEff.workflows.text_to_image.size_rule);
+    expect(maxReferencesOf(legacyEff, "image_edit")).toBe(11);
+    expect(inputImageRuleOf(legacyEff, "image_edit")).toMatchObject({ formats: ["png", "jpeg"], max_edge: 9000 });
+    expect(acceptsNegativePromptFor(legacyEff, "image_edit")).toBe(true);
+    expect(negativePromptModeOf(legacyEff, "image_edit")).toBe("native");
   });
   it("连线进入图片编辑或切换模型时，已勾选的透明状态按目标工作流保留或清理（#375）", () => {
     const env = { table: BUILTIN_TABLE, discovery: { source: "live" as const, ids: [ID], fetchedAt: "2026-12-30T00:00:00Z" }, locked: new Set<string>(), imageSize: () => undefined, newId: () => "id1" };

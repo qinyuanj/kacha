@@ -1,6 +1,6 @@
 // 高级设置、多模型来源与按来源隔离的模型发现。
 // settings.json 只保存非敏感配置；API 密钥由桌面 Go 服务按来源保护存储，前端只读取“是否已配置”。
-import { findModel, isVideoModel, modelsByTier, protocolShapeOf, type CapabilityTable, type ModelCapability } from "./capabilities";
+import { findModel, isVideoModel, maxReferencesOf, modelsByTier, protocolShapeOf, type CapabilityTable, type ModelCapability } from "./capabilities";
 import { ERROR_CATEGORY_LABELS, GatewayError, isRequestShapeImplemented, listModels, type FetchLike, type GatewayConfig } from "./gateway";
 import { errorText } from "./errors";
 import {
@@ -542,7 +542,7 @@ export function defaultSourceTaskModel(
 
 /** 旧默认编辑模型推导；保留给旧 core/UI 调用方。 */
 export function defaultEditModel(table: CapabilityTable, discovery: Discovery, lastModel: string | null | undefined): ModelCapability | null {
-  const canEdit = (m: ModelCapability) => !isVideoModel(m) && m.workflows.image_edit.max_references > 0;
+  const canEdit = (m: ModelCapability) => !isVideoModel(m) && maxReferencesOf(m, "image_edit") > 0;
   const toolbar = table.models.find((m) => m.model_id === defaultTaskModel(table, discovery, lastModel));
   if (toolbar && canEdit(toolbar)) return toolbar;
   return availableModels(table, discovery).find(canEdit) ?? shelved(table).find(canEdit) ?? null;

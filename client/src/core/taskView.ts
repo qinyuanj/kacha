@@ -2,7 +2,7 @@
 // 生成任务节点与二次确认（buildConfirmItems）消费同一份，「节点标红 ≡ 运行被拦」由构造保证。
 // 换模型绝不自动删线或改设置，只报告原因。
 import { findTask, runCopies, type Board, type BoardEdge, type TaskNode } from "./board";
-import { acceptsNegativePrompt, findModel, isRetiredModel, isSupported, isVideoModel, layerMaxImagesRuleOf, LITE_RETIRED_HINT, protocolShapeOf, sizeRuleOf, textRecognitionSupported, transparentRuleOf, transparentSizeError, workflowFor, type CapabilityTable, type LayerMaxImagesRule, type ModelCapability, type SizeRule, type VideoCapability, type WorkflowName } from "./capabilities";
+import { acceptsNegativePromptFor, findModel, isRetiredModel, isSupported, isVideoModel, layerMaxImagesRuleOf, LITE_RETIRED_HINT, maxReferencesOf, protocolShapeOf, sizeRuleOf, textRecognitionSupported, transparentRuleOf, transparentSizeError, workflowFor, type CapabilityTable, type LayerMaxImagesRule, type ModelCapability, type SizeRule, type VideoCapability, type WorkflowName } from "./capabilities";
 import { videoModeLabel, videoModeOf, videoParamIssues } from "./video";
 import { buildGenerationRequest, isFlashShape, isGptImageShape, isLayerSize, isRequestShapeImplemented, isSeedreamShape, LAYER_SIZES_TEXT, TEXT_TO_IMAGE_PATH } from "./gateway";
 import { videoProtocols } from "./videoGateway";
@@ -560,18 +560,17 @@ function modelReasons(board: Board, model: ModelCapability, task: TaskNode): Unr
   if (isVideoModel(model)) return videoModelReasons(board, model, task);
   const edges = imageEdges(board, task.id);
   const workflow = workflowOf(board, task.id);
-  const wf = model.workflows[workflow];
   return [
     ...(keyframeEdges(board, task.id).length > 0 ? [reason("videoPortsConflict", "当前模型不支持首尾帧端口，请先断开首尾帧连线")] : []),
     ...referenceCountReasons(edges, model),
     ...regionReasons(edges, model),
-    ...(hasEdge(board, task.id, "negative") && !acceptsNegativePrompt(wf) ? [reason("negativeUnsupported", "模型不支持负向提示词")] : []),
+    ...(hasEdge(board, task.id, "negative") && !acceptsNegativePromptFor(model, workflow) ? [reason("negativeUnsupported", "模型不支持负向提示词")] : []),
     ...generationSizeReasons(model, task, sizeRuleOf(model, workflow)),
   ];
 }
 
 function referenceCountReasons(edges: BoardEdge[], model: ModelCapability): UnrunnableReason[] {
-  const max = model.workflows.image_edit.max_references;
+  const max = maxReferencesOf(model, "image_edit");
   const expanded = expandImageEdges(edges, model).length;
   if (edges.length > 0 && max === 0) return [reason("imageEditUnsupported", "模型不支持图片编辑")];
   return expanded > max ? [reason("tooManyReferences", `参考图 ${expanded} 张超出模型上限 ${max} 张`)] : [];

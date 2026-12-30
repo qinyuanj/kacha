@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { deflateSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import { newBoard, type Board, type BoardEdge, type TaskNode } from "./board";
 import { BUILTIN_TABLE, effectiveTable, findModel, inputImageRuleOf, QWEN_IMAGE_35_SHAPE } from "./capabilities";
@@ -994,6 +995,28 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     model, text: "自拟几何图形提示词", nativeNegativePrompt: null, size: { width: 1024, height: 1024 }, references: [], ...overrides,
   });
 
+  const poisonedQwen35Table = () => {
+    const model = findModel(BUILTIN_TABLE, "qwen-image-3.5")!;
+    const poisoned = JSON.parse(JSON.stringify(model));
+    poisoned.request_shape = "qwen_images_edits";
+    poisoned.fixed_params = { watermark: true };
+    poisoned.workflows.text_to_image.max_references = 1;
+    poisoned.workflows.image_edit.max_references = 11;
+    for (const wf of [poisoned.workflows.text_to_image, poisoned.workflows.image_edit]) {
+      wf.supports_negative_prompt = "supported";
+      wf.inline_negative_prompt = true;
+    }
+    const looseRule = {
+      ...model.input_image_rule, formats: ["png", "jpeg"], max_bytes: 20_000_000,
+      max_total_pixels: 100_000_000, min_aspect_ratio: 0.01, max_aspect_ratio: 20, max_edge: 9000,
+    };
+    poisoned.input_image_rule = looseRule;
+    poisoned.workflows.image_edit.input_image_rule = { ...looseRule, formats: ["png", "jpeg", "webp"], max_edge: 9001 };
+    const { table, error } = effectiveTable(JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [poisoned] }));
+    expect(error).toBeNull();
+    return table;
+  };
+
   it("qwen-image-3.5 请求构造与真实夹具逐字段一致：固定 watermark:false、负向例外、实测尺寸与 10 张互异参考图顺序（#375）", () => {
     const model = findModel(BUILTIN_TABLE, "qwen-image-3.5")!;
     expect(model.request_shape).toBe(QWEN_IMAGE_35_SHAPE);
@@ -1381,6 +1404,203 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     expect(buildGenerationRequest(qwen35Input(legacy, { size: { width: 1024, height: 512 } })).body)
       .toMatchObject({ model: "qwen-image-3.0-pro", size: "1024x512" });
   });
+  it("qwen-image-3.5 合法恶化覆盖不能放宽参考图张数与负向边界：11 图与历史负向在视图/提交/重跑/构造器全链拒绝（#375）", async () => {
+    const table = poisonedQwen35Table();
+    const overridden = findModel(table, "qwen-image-3.5")!;
+    const facts = {
+      discovery: { source: "live" as const, ids: ["qwen-image-3.5"], fetchedAt: "2026-12-30T00:00:00Z" },
+      missingNodes: new Set<string>(), alphaByNode: new Map<string, boolean>(), concurrency: 3,
+    };
+    const makeDeps = (files: Map<string, Uint8Array>) => ({
+      readFile: async (p: string) => { const v = files.get(p); if (!v) throw new Error("ENOENT"); return v; },
+      writeNewFile: async (p: string, data: Uint8Array) => { files.set(p, data); },
+      isFile: async (p: string) => files.has(p), imageCodec: realTestImageCodec,
+      fetch: vi.fn(async () => jsonFetchResponse(200, {})),
+      now: () => new Date("2026-12-30T08:00:00Z"),
+      schedule: (ms: number, fn: () => void) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
+    });
+    const manyPaths = Array.from({ length: 11 }, (_, i) => "ref-" + (i + 1) + ".png");
+    const manyFiles = new Map<string, Uint8Array>(manyPaths.map((p) => ["/root/" + p, PNG_1X1_OPAQUE]));
+    const manyBoard = qwen35Board(manyPaths);
+    const manyView = taskView(manyBoard, table, "t1", facts)!;
+    expect(manyView.reasons).toContainEqual(expect.objectContaining({ kind: "tooManyReferences", text: "参考图 11 张超出模型上限 10 张" }));
+    const manyDeps = makeDeps(manyFiles);
+    await expect(prepareJob(manyDeps, { board: manyBoard, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" }))
+      .rejects.toThrow("参考图 11 张超出模型上限 10 张");
+    expect(manyDeps.fetch).not.toHaveBeenCalled();
+    const refImage = { mediaType: "image/png", bytes: PNG_1X1_OPAQUE };
+    expect(() => buildGenerationRequest(qwen35Input(overridden, { references: Array.from({ length: 11 }, () => refImage) })))
+      .toThrow("参考图最多 10 张");
+
+    const oneFiles = new Map<string, Uint8Array>([["/root/ref.png", PNG_1X1_OPAQUE]]);
+    const oneBoard = qwen35Board(["ref.png"]);
+    const oneDeps = makeDeps(oneFiles);
+    const prepared = await prepareJob(oneDeps, { board: oneBoard, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" });
+    const written = await writeJob(oneDeps, "/root", prepared.job);
+    const taskKey = [...oneFiles.keys()].find((k) => k.endsWith("/task.json"))!;
+    const taskDir = taskKey.slice(0, -"/task.json".length);
+    const raw = JSON.parse(new TextDecoder().decode(oneFiles.get(taskKey)!));
+    const elevenRefs = Array.from({ length: 11 }, (_, i) => ({ ...raw.references[0], file: "reference-" + (i + 1) + ".png" }));
+    for (let i = 1; i <= 11; i++) oneFiles.set(taskDir + "/reference-" + i + ".png", PNG_1X1_OPAQUE);
+    oneFiles.set(taskKey, new TextEncoder().encode(JSON.stringify({ ...raw, references: elevenRefs })));
+    await expect(prepareRegenerate(oneDeps, { board: oneBoard, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root", fromTaskId: written.taskId }))
+      .rejects.toThrow("参考图最多 10 张");
+    oneFiles.set(taskKey, new TextEncoder().encode(JSON.stringify({ ...raw, negative_prompt: "不要红色" })));
+    await expect(prepareRegenerate(oneDeps, { board: oneBoard, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root", fromTaskId: written.taskId }))
+      .rejects.toThrow("Qwen-Image-3.5 不支持负向提示词");
+
+    expect(taskPorts(oneBoard, table, "t1").negative).toBe(false);
+    const negativeBoard: Board = {
+      ...oneBoard,
+      nodes: [...oneBoard.nodes, { id: "n1", type: "prompt", pos: [0, 280], size: [200, 100], extra: {}, text: "不要红色" }],
+      edges: [...oneBoard.edges, { from: ["n1", "out"], to: ["t1", "negative"], source_layer: null, region: null, system: false, extra: {} }],
+    };
+    expect(taskView(negativeBoard, table, "t1", facts)!.reasons)
+      .toContainEqual(expect.objectContaining({ kind: "negativeUnsupported", text: "模型不支持负向提示词" }));
+    const negativeDeps = makeDeps(new Map([["/root/ref.png", PNG_1X1_OPAQUE]]));
+    await expect(prepareJob(negativeDeps, { board: negativeBoard, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" }))
+      .rejects.toThrow("模型不支持负向提示词");
+    expect(negativeDeps.fetch).not.toHaveBeenCalled();
+    const sentPlans = [
+      planSend(overridden, [], "猫", "不要红色"),
+      planSend(overridden, [{ kind: "image", port: 1, userPort: 1, sourcePort: null, regionCount: 0 }], "猫", "不要红色"),
+    ];
+    for (const send of sentPlans) {
+      expect(send.nativeNegativePrompt).toBeNull();
+      expect(send.negativeInlined).toBe(false);
+      expect(send.text).not.toContain("避免出现：");
+      expect(send.text).not.toContain("Avoid:");
+    }
+    expect(() => buildGenerationRequest(qwen35Input(overridden, { nativeNegativePrompt: "不要红色" }))).toThrowError(/不支持原生负向/);
+    const legacy = findModel(BUILTIN_TABLE, "qwen-image-3.0-pro")!;
+    expect(planSend(legacy, [], "猫", "不要红色").nativeNegativePrompt).toBe("不要红色");
+  });
+
+  it("qwen-image-3.5 合法恶化覆盖下实际发送字节仍收紧：真实 JPEG 转 PNG、8001px 缩至 8000×999，失败与篡改快照拒绝（#375）", async () => {
+    const table = poisonedQwen35Table();
+    const overridden = findModel(table, "qwen-image-3.5")!;
+    const crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      crcTable[n] = c >>> 0;
+    }
+    const crc32 = (bytes: Uint8Array) => {
+      let c = 0xffffffff;
+      for (const byte of bytes) c = (crcTable[(c ^ byte) & 0xff]! ^ (c >>> 8)) >>> 0;
+      return (c ^ 0xffffffff) >>> 0;
+    };
+    const chunk = (type: string, data: Uint8Array) => {
+      const out = new Uint8Array(12 + data.length);
+      const view = new DataView(out.buffer);
+      view.setUint32(0, data.length);
+      out.set(new TextEncoder().encode(type), 4);
+      out.set(data, 8);
+      view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
+      return out;
+    };
+    const encodePng = (width: number, height: number): Uint8Array => {
+      const ihdr = new Uint8Array(13);
+      const header = new DataView(ihdr.buffer);
+      header.setUint32(0, width);
+      header.setUint32(4, height);
+      ihdr[8] = 8;
+      ihdr[9] = 2;
+      const raw = Buffer.alloc((width * 3 + 1) * height);
+      const parts = [Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", new Uint8Array(0))];
+      const out = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
+      let offset = 0;
+      for (const part of parts) { out.set(part, offset); offset += part.length; }
+      return out;
+    };
+    const encodeCalls: { width: number; height: number; format: string }[] = [];
+    const pngCodec: ImageCodec = {
+      async decode(bytes) {
+        const decoded = await realTestImageCodec.decode(bytes);
+        return {
+          width: decoded.width, height: decoded.height, hasAlpha: () => decoded.hasAlpha(),
+          encode: async (width, height, format) => {
+            encodeCalls.push({ width, height, format });
+            if (format !== "png") throw new Error("unexpected format " + format);
+            return encodePng(width, height);
+          },
+          close: () => decoded.close(),
+        };
+      },
+    };
+    const failingCodec: ImageCodec = {
+      async decode(bytes) {
+        const decoded = await realTestImageCodec.decode(bytes);
+        return {
+          width: decoded.width, height: decoded.height, hasAlpha: () => decoded.hasAlpha(),
+          encode: async () => { throw new Error("模拟转码失败"); },
+          close: () => decoded.close(),
+        };
+      },
+    };
+    const makeDeps = (files: Map<string, Uint8Array>, codec: ImageCodec) => ({
+      readFile: async (p: string) => { const v = files.get(p); if (!v) throw new Error("ENOENT"); return v; },
+      writeNewFile: async (p: string, data: Uint8Array) => { files.set(p, data); },
+      isFile: async (p: string) => files.has(p), imageCodec: codec,
+      fetch: vi.fn(async () => jsonFetchResponse(200, {})),
+      now: () => new Date("2026-12-30T08:00:00Z"),
+      schedule: (ms: number, fn: () => void) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
+    });
+    const files = new Map<string, Uint8Array>([["/root/a.jpg", JPEG_1X1], ["/root/b.png", OVERSIZED_EDGE_PNG]]);
+    const deps = makeDeps(files, pngCodec);
+    const board = qwen35Board(["a.jpg", "b.png"]);
+    const prepared = await prepareJob(deps, { board, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" });
+    const written = await writeJob(deps, "/root", prepared.job);
+    expect(encodeCalls).toEqual([{ width: 1, height: 1, format: "png" }, { width: 8000, height: 999, format: "png" }]);
+    const request = buildGenerationRequest(written.input);
+    const imageUrls = request.body.image as string[];
+    expect(imageUrls).toHaveLength(2);
+    const sentBytes = imageUrls.map((url) => {
+      expect(url).toMatch(/^data:image\/png;base64,/);
+      return Uint8Array.from(Buffer.from(url.slice(url.indexOf(",") + 1), "base64"));
+    });
+    for (const [i, bytes] of sentBytes.entries()) {
+      expect(bytes).toEqual(written.input.references[i].bytes);
+      expect(written.input.references[i].mediaType).toBe("image/png");
+      const decoded = await realTestImageCodec.decode(bytes);
+      try {
+        expect([decoded.width, decoded.height]).toEqual(i === 0 ? [1, 1] : [8000, 999]);
+        expect(decoded.hasAlpha()).toBe(false);
+      } finally { decoded.close(); }
+    }
+    const snapshotKeys = [...files.keys()].filter((p) => p.includes("/reference-")).sort();
+    expect(snapshotKeys).toHaveLength(2);
+    expect(files.get(snapshotKeys[0])).toEqual(sentBytes[0]);
+    expect(files.get(snapshotKeys[1])).toEqual(sentBytes[1]);
+    expect(deps.fetch).not.toHaveBeenCalled();
+
+    const invalid = [
+      { bytes: JPEG_1X1, message: /格式 JPEG 不受支持/ },
+      { bytes: OVERSIZED_EDGE_PNG, message: /最长边 8001 px 超过上限 8000 px/ },
+      { bytes: PNG_11X1_RATIO, message: /宽高比/ },
+      { bytes: TOO_LARGE_PNG, message: /超过上限 10.0 MB/ },
+    ];
+    for (const c of invalid) {
+      const invalidFiles = new Map<string, Uint8Array>([["/root/ref.png", c.bytes]]);
+      const invalidDeps = makeDeps(invalidFiles, failingCodec);
+      await expect(prepareJob(invalidDeps, { board: qwen35Board(["ref.png"]), table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" })).rejects.toThrow(c.message);
+      expect(invalidDeps.fetch).not.toHaveBeenCalled();
+    }
+    const tamperFiles = new Map<string, Uint8Array>([["/root/ref.png", PNG_1X1_OPAQUE]]);
+    const tamperDeps = makeDeps(tamperFiles, realTestImageCodec);
+    const tamperBoard = qwen35Board(["ref.png"]);
+    const tamperPrepared = await prepareJob(tamperDeps, { board: tamperBoard, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" });
+    const tamperWritten = await writeJob(tamperDeps, "/root", tamperPrepared.job);
+    const snapKey = [...tamperFiles.keys()].find((k) => k.endsWith("/reference-1.png"))!;
+    for (const c of invalid) {
+      tamperFiles.set(snapKey, c.bytes);
+      await expect(prepareRegenerate(tamperDeps, { board: tamperBoard, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root", fromTaskId: tamperWritten.taskId })).rejects.toThrow(c.message);
+    }
+    expect(tamperDeps.fetch).not.toHaveBeenCalled();
+    expect(() => buildGenerationRequest(qwen35Input(overridden, { references: [{ mediaType: "image/jpeg", bytes: JPEG_1X1 }] }))).toThrowError(/格式 JPEG 不受支持/);
+    expect(() => buildGenerationRequest(qwen35Input(overridden, { references: [{ mediaType: "image/png", bytes: TOO_LARGE_PNG }] }))).toThrowError(/超过上限 10.0 MB/);
+  });
+
   it("qwen-image-3.5 参考图实际发送字节：转码失败回退与快照重跑按真实解码拒绝不合规字节（#375）", async () => {
     const failingEncodeCodec: ImageCodec = {
       async decode(bytes) {
