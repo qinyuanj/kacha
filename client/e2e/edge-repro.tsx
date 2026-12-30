@@ -25,8 +25,26 @@ initial.edges = [
   { from: ["r", "out"], to: ["t", "image:0"], source_layer: null, region: null, system: false, extra: {} },
 ];
 
-const port = createFakePort();
 const allModels = { source: "live" as const, ids: BUILTIN_TABLE.models.map((m) => m.model_id), fetchedAt: "2026-11-26T09:00:00Z" };
+const port = createFakePort({ configuredSources: ["lzxsvn"] });
+port.core.settingsPorts.readModelsCache = async () => JSON.stringify({
+  version: 2,
+  sources: {
+    lzxsvn: { prefix: "lzxsvn", base_url: "http://lzxsvn:3001", fetched_at: allModels.fetchedAt, model_ids: allModels.ids },
+  },
+});
+port.core.settingsPorts.fetch = async (url) => {
+  if (url.endsWith("/v1/models")) {
+    const raw = JSON.stringify({ object: "list", data: allModels.ids.map((id) => ({ id, object: "model" })) });
+    return {
+      status: 200,
+      headers: { get: (k: string) => (k.toLowerCase() === "x-oneapi-request-id" ? "req-e2e-edge-repro" : null) },
+      text: async () => raw,
+      arrayBuffer: async () => new TextEncoder().encode(raw).buffer,
+    };
+  }
+  return { status: 500, headers: { get: () => null }, text: async () => "", arrayBuffer: async () => new ArrayBuffer(0) };
+};
 
 function Harness() {
   const [board, setBoard] = useState<Board>(initial);
