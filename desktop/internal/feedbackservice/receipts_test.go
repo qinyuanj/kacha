@@ -52,7 +52,8 @@ func TestListMineMapsStatusesFiltersPRsAndCaches(t *testing.T) {
 				{"number":3,"title":"研发中","state":"open","comments":1,"updated_at":"2026-12-28T07:50:00Z","labels":[{"name":"feedback/promoted"}],"html_url":"http://gitea/3"},
 				{"number":4,"title":"暂不处理","state":"open","comments":1,"updated_at":"2026-12-27T07:50:00Z","labels":[{"name":"feedback/wontfix"}],"html_url":"http://gitea/4"},
 				{"number":5,"title":"排队","state":"open","comments":0,"updated_at":"2026-12-26T07:50:00Z","labels":[],"html_url":"http://gitea/5"},
-				{"number":6,"title":"旧关闭","state":"closed","comments":0,"updated_at":"2026-12-01T07:50:00Z","labels":[],"html_url":"http://gitea/6"},
+				{"number":6,"title":"旧关闭","state":"closed","comments":2,"updated_at":"2026-12-01T07:50:00Z","labels":[],"html_url":"http://gitea/6"},
+				{"number":8,"title":"旧已发布","state":"closed","comments":2,"updated_at":"2026-11-01T07:50:00Z","labels":[{"name":"feedback/released"}],"html_url":"http://gitea/8"},
 				{"number":7,"title":"PR","state":"open","comments":0,"updated_at":"2026-12-30T07:55:00Z","pull_request":{},"html_url":"http://gitea/7"}
 			]`))
 		default:
@@ -64,13 +65,13 @@ func TestListMineMapsStatusesFiltersPRsAndCaches(t *testing.T) {
 	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, Auth: &stubAuth{token: "tok-read"}, HTTPClient: gitea.Client(), RootFunc: func() string { return t.TempDir() }})
 	svc.now = func() time.Time { return fixedNow }
 	out := svc.ListMine(false)
-	if !out.OK || !out.IdentityReady || len(out.Items) != 6 {
+	if !out.OK || !out.IdentityReady || len(out.Items) != 7 {
 		t.Fatalf("ListMine = %+v", out)
 	}
 	if !strings.Contains(lastQuery, "created_by=artist") || !strings.Contains(lastQuery, "sort=recentupdate") || !strings.Contains(lastQuery, "type=issues") {
 		t.Fatalf("list query = %q", lastQuery)
 	}
-	wantStatus := []string{StatusNeedsInfo, StatusReleased, StatusPromoted, StatusWontfix, StatusQueued, StatusClosed}
+	wantStatus := []string{StatusNeedsInfo, StatusReleased, StatusPromoted, StatusWontfix, StatusQueued, StatusClosed, StatusReleased}
 	for i, want := range wantStatus {
 		if out.Items[i].Status != want {
 			t.Fatalf("item %d status = %q, want %q", i, out.Items[i].Status, want)
@@ -79,7 +80,7 @@ func TestListMineMapsStatusesFiltersPRsAndCaches(t *testing.T) {
 			t.Fatalf("item %d missing Chinese status label", i)
 		}
 	}
-	if out.Items[0].Unread != true || out.Items[1].Unread != true || out.Items[2].Unread != true || out.Items[3].Unread != true || out.Items[4].Unread != false || out.Items[5].Unread != false {
+	if out.Items[0].Unread != true || out.Items[1].Unread != true || out.Items[2].Unread != true || out.Items[3].Unread != true || out.Items[4].Unread != false || out.Items[5].Unread != false || out.Items[6].Unread != false {
 		t.Fatalf("unread baselines = %+v", out.Items)
 	}
 	if out.UnreadCount != 4 || out.NeedsInfoCount != 1 {

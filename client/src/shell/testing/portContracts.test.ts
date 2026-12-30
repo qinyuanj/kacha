@@ -1,7 +1,7 @@
-import { createDesktopPort, type DesktopLocalBridge } from "../desktop";
+import { createDesktopPort, type DesktopFeedbackBridge, type DesktopLocalBridge } from "../desktop";
 import { sha256Hex } from "../../core/sha256";
 import { createFakePort } from "./fakePort";
-import { boardStoreContract, downloadToFileContract, fileStoreContract, makeBridge } from "./portContracts";
+import { boardStoreContract, downloadToFileContract, fileStoreContract, makeBridge, TEST_INFO } from "./portContracts";
 import { FEEDBACK_CONTRIBUTORS, FEEDBACK_LIST, FEEDBACK_THREAD, feedbackPortContract, markFeedbackListRead } from "./feedbackContract";
 import type { FeedbackListOutcome, FeedbackOutcome, FeedbackReadSpec, FeedbackSpec, FeedbackThreadOutcome } from "../port";
 
@@ -90,8 +90,7 @@ feedbackPortContract("桌面壳", async (outcome: FeedbackOutcome, contributors:
   let threadOutcome: FeedbackThreadOutcome = FEEDBACK_THREAD;
   let lastForce: boolean | undefined;
   let lastMarkRead: FeedbackReadSpec | undefined;
-  const { port } = await createDesktopPort(makeBridge({
-    feedback: {
+  const feedbackBridge: DesktopFeedbackBridge = {
       send: async (s) => { sent = s; return outcome; },
       authStatus: async () => ({ authorized: true, pending: false, message: "" }),
       authStart: async () => ({ ok: true, url: "", message: "" }),
@@ -103,8 +102,12 @@ feedbackPortContract("桌面壳", async (outcome: FeedbackOutcome, contributors:
       listMine: async (force) => { lastForce = force; return listOutcome; },
       thread: async () => threadOutcome,
       markRead: async (spec) => { lastMarkRead = spec; listOutcome = markFeedbackListRead(listOutcome, spec); },
-    },
-  }));
+  };
+  const buildPort = async (feedbackEnabled: boolean) => (await createDesktopPort(makeBridge({
+    info: async () => ({ ...TEST_INFO, features: { ...TEST_INFO.features, feedback: feedbackEnabled } }),
+    feedback: feedbackBridge,
+  }))).port;
+  const port = await buildPort(true);
   return {
     port,
     lastSpec: () => sent,
@@ -114,6 +117,7 @@ feedbackPortContract("桌面壳", async (outcome: FeedbackOutcome, contributors:
     lastMarkRead: () => lastMarkRead,
     setListOutcome: (next) => { listOutcome = next; },
     setThreadOutcome: (next) => { threadOutcome = next; },
+    setFeedbackEnabled: (enabled) => buildPort(enabled),
   };
 });
 feedbackPortContract("内存替身", (outcome: FeedbackOutcome, contributors: string[] = [...FEEDBACK_CONTRIBUTORS]) => {
@@ -123,7 +127,8 @@ feedbackPortContract("内存替身", (outcome: FeedbackOutcome, contributors: st
   let threadOutcome: FeedbackThreadOutcome = FEEDBACK_THREAD;
   let lastForce: boolean | undefined;
   let lastMarkRead: FeedbackReadSpec | undefined;
-  const port = createFakePort({
+  const buildPort = (feedbackEnabled: boolean) => createFakePort({
+    feedbackDisabled: !feedbackEnabled,
     feedbackOutcome: outcome,
     feedbackAuthReset: () => authResetHandler(),
     feedbackContributors: async () => {
@@ -134,6 +139,7 @@ feedbackPortContract("内存替身", (outcome: FeedbackOutcome, contributors: st
     feedbackThread: () => threadOutcome,
     feedbackMarkRead: (spec) => { lastMarkRead = spec; listOutcome = markFeedbackListRead(listOutcome, spec); },
   });
+  const port = buildPort(true);
   return {
     port,
     lastSpec: () => port.calls.feedback.at(-1),
@@ -143,5 +149,6 @@ feedbackPortContract("内存替身", (outcome: FeedbackOutcome, contributors: st
     lastMarkRead: () => lastMarkRead,
     setListOutcome: (next) => { listOutcome = next; },
     setThreadOutcome: (next) => { threadOutcome = next; },
+    setFeedbackEnabled: async (enabled) => buildPort(enabled),
   };
 });

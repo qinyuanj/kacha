@@ -19,6 +19,7 @@ export type LogKind =
 
 export interface ShellFeatures {
   readonly update: boolean;
+  readonly feedback: boolean;
 }
 
 export type PortFailureKind =

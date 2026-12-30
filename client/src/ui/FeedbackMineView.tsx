@@ -187,9 +187,10 @@ function threadFailureMessage(result: FeedbackThreadOutcome): string {
 }
 
 async function markOpenedThread(item: FeedbackSummary, result: FeedbackThreadOutcome, markRead: FeedbackReceiptsControl["markRead"]): Promise<boolean> {
-  if (!item.unread) return true;
+  const changed = item.unread || result.updated_at !== item.updated_at || result.status !== item.status || result.comments.length !== item.comments;
+  if (!changed) return true;
   try {
-    await markRead({ ...item, updated_at: result.updated_at, status: result.status }, latestCommentId(result.comments));
+    await markRead({ ...item, updated_at: result.updated_at, status: result.status, comments: result.comments.length }, latestCommentId(result.comments));
     return true;
   } catch {
     return false;

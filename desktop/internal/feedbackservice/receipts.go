@@ -2,6 +2,7 @@ package feedbackservice
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -105,13 +106,17 @@ type ThreadOutcome struct {
 }
 
 type mineCacheEntry struct {
-	at     time.Time
-	result MineListOutcome
+	at       time.Time
+	gen      uint64
+	identity string
+	result   MineListOutcome
 }
 
 type mineFlight struct {
-	done   chan struct{}
-	result MineListOutcome
+	done     chan struct{}
+	gen      uint64
+	identity string
+	result   MineListOutcome
 }
 
 func isValidStatus(status string) bool {
@@ -300,8 +305,17 @@ func (s *Service) clearReceiptState() error {
 }
 
 func (s *Service) rememberIdentity(user giteaUser) error {
+	return s.rememberIdentityAt(user, s.resetGenSnapshot())
+}
+
+func (s *Service) rememberIdentityAt(user giteaUser, gen uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.resetGen != gen {
+		return nil
+	}
 	previous := s.loadReceiptState()
-	changedIdentity := previous.Login != "" && previous.Login != user.Login
+	changedIdentity := previous.Login != "" && (previous.Login != user.Login || previous.UserID != user.ID)
 	err := s.updateReceiptState(func(state *receiptState) bool {
 		if state.Login == user.Login && state.DisplayName == user.displayName() && state.UserID == user.ID {
 			return false
@@ -317,7 +331,12 @@ func (s *Service) rememberIdentity(user giteaUser) error {
 	return err
 }
 
-func (s *Service) recordSubmittedIssue(user giteaUser, number int) error {
+func (s *Service) recordSubmittedIssue(user giteaUser, number int, gen uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.resetGen != gen {
+		return nil
+	}
 	err := s.updateReceiptState(func(state *receiptState) bool {
 		state.Login = user.Login
 		state.DisplayName = user.displayName()
@@ -351,17 +370,29 @@ func (s *Service) activeAuthToken() string {
 }
 
 func (s *Service) resolveIdentity() (string, receiptState) {
+	token, state, _ := s.resolveIdentityAt(s.resetGenSnapshot())
+	return token, state
+}
+
+func (s *Service) resolveIdentityAt(gen uint64) (string, receiptState, bool) {
 	state := s.loadReceiptState()
 	token := s.activeAuthToken()
 	if token != "" {
-		if user, err := s.resolveUser(token); err == nil {
-			_ = s.rememberIdentity(user)
+		user, err := s.resolveUserAt(token, gen)
+		if s.resetGenSnapshot() != gen {
+			return "", state, true
+		}
+		if err == nil {
+			_ = s.rememberIdentityAt(user, gen)
 			state.Login = user.Login
 			state.DisplayName = user.displayName()
 			state.UserID = user.ID
 		}
 	}
-	return token, state
+	if s.resetGenSnapshot() != gen {
+		return "", state, true
+	}
+	return token, state, false
 }
 
 func cloneMine(out MineListOutcome) MineListOutcome {
@@ -376,17 +407,22 @@ func (s *Service) invalidateMineCache() {
 }
 
 func (s *Service) ListMine(force bool) MineListOutcome {
-	token, state := s.resolveIdentity()
+	gen := s.resetGenSnapshot()
+	token, state, staleGen := s.resolveIdentityAt(gen)
+	if staleGen {
+		return MineListOutcome{OK: true, Kind: KindNoIdentity, Message: "", Items: []FeedbackListItem{}}
+	}
 	login := strings.TrimSpace(state.Login)
 	submitted := append([]int(nil), state.SubmittedNumbers...)
 	if login == "" && len(submitted) == 0 {
 		return MineListOutcome{OK: true, Kind: KindNoIdentity, Message: "", Items: []FeedbackListItem{}}
 	}
+	identity := mineIdentityKey(token, login, submitted)
 
 	now := s.now()
 	s.mineMu.Lock()
 	var stale *MineListOutcome
-	if s.mineCache != nil {
+	if s.mineCache != nil && s.mineCache.gen == gen && s.mineCache.identity == identity {
 		copy := cloneMine(s.mineCache.result)
 		stale = &copy
 		if !force && now.Before(s.mineCache.at.Add(mineCacheTTL)) {
@@ -395,19 +431,24 @@ func (s *Service) ListMine(force bool) MineListOutcome {
 			return copy
 		}
 	}
-	if flight := s.mineFlight; flight != nil {
+	if flight := s.mineFlight; flight != nil && flight.gen == gen && flight.identity == identity {
 		s.mineMu.Unlock()
 		<-flight.done
+		if s.resetGenSnapshot() != gen {
+			return MineListOutcome{OK: true, Kind: KindNoIdentity, Message: "", Items: []FeedbackListItem{}}
+		}
 		return cloneMine(flight.result)
 	}
-	flight := &mineFlight{done: make(chan struct{})}
+	flight := &mineFlight{done: make(chan struct{}), gen: gen, identity: identity}
 	s.mineFlight = flight
 	s.mineMu.Unlock()
 
 	result := s.fetchMine(token, login, submitted)
-	if result.OK {
+	if s.resetGenSnapshot() != gen {
+		result = MineListOutcome{OK: true, Kind: KindNoIdentity, Message: "", Items: []FeedbackListItem{}}
+	} else if result.OK {
 		s.mineMu.Lock()
-		s.mineCache = &mineCacheEntry{at: s.now(), result: cloneMine(result)}
+		s.mineCache = &mineCacheEntry{at: s.now(), gen: gen, identity: identity, result: cloneMine(result)}
 		s.mineMu.Unlock()
 	} else if stale != nil {
 		result.Items = stale.Items
@@ -425,6 +466,14 @@ func (s *Service) ListMine(force bool) MineListOutcome {
 	close(flight.done)
 	s.mineMu.Unlock()
 	return result
+}
+
+func mineIdentityKey(token, login string, submitted []int) string {
+	if login != "" {
+		return "login:" + strings.ToLower(login)
+	}
+	sum := sha256.Sum256([]byte(token))
+	return fmt.Sprintf("token:%x:%v", sum, submitted)
 }
 
 type giteaIssue struct {
@@ -588,7 +637,7 @@ func (s *Service) fetchMine(token, login string, submitted []int) MineListOutcom
 			Comments: issue.Comments, UpdatedAt: issue.UpdatedAt, CreatedAt: issue.CreatedAt,
 			HTMLURL: issue.HTMLURL,
 		}
-		item.Unread = receiptUnread(item, state, now)
+		item.Unread = receiptUnread(item, strings.EqualFold(issue.State, "closed"), state, now)
 		if item.Unread {
 			unreadCount++
 			if item.Status == StatusNeedsInfo {
@@ -640,7 +689,7 @@ func submittedContains(numbers []int, number int) bool {
 	return false
 }
 
-func receiptUnread(item FeedbackListItem, state receiptState, now time.Time) bool {
+func receiptUnread(item FeedbackListItem, closed bool, state receiptState, now time.Time) bool {
 	cursor, seen := state.ReadState[strconv.Itoa(item.Number)]
 	if seen {
 		if cursor.LastSeenStatus != "" && cursor.LastSeenStatus != item.Status {
@@ -657,16 +706,16 @@ func receiptUnread(item FeedbackListItem, state receiptState, now time.Time) boo
 	if submittedContains(state.SubmittedNumbers, item.Number) && item.Comments == 0 && item.Status == StatusQueued {
 		return false
 	}
+	if closed {
+		if updated, ok := parseTimestamp(item.UpdatedAt); ok && now.Sub(updated) > 7*24*time.Hour {
+			return false
+		}
+	}
 	if item.Comments > 0 {
 		return true
 	}
 	if item.Status == StatusQueued {
 		return false
-	}
-	if item.Status == StatusClosed {
-		if updated, ok := parseTimestamp(item.UpdatedAt); ok && now.Sub(updated) > 7*24*time.Hour {
-			return false
-		}
 	}
 	return true
 }
@@ -687,9 +736,43 @@ func (s *Service) MarkRead(spec MarkReadSpec) error {
 		return true
 	})
 	if err == nil {
-		s.invalidateMineCache()
+		s.markMineCacheRead(spec)
 	}
 	return err
+}
+
+func (s *Service) markMineCacheRead(spec MarkReadSpec) {
+	s.mineMu.Lock()
+	defer s.mineMu.Unlock()
+	if s.mineCache == nil {
+		return
+	}
+	entry := cloneMine(s.mineCache.result)
+	for i := range entry.Items {
+		if entry.Items[i].Number != spec.Number {
+			continue
+		}
+		entry.Items[i].Unread = false
+		if strings.TrimSpace(spec.UpdatedAt) != "" {
+			entry.Items[i].UpdatedAt = strings.TrimSpace(spec.UpdatedAt)
+		}
+		if spec.Status != "" {
+			entry.Items[i].Status = spec.Status
+			entry.Items[i].StatusLabel = statusLabel(spec.Status)
+		}
+	}
+	entry.UnreadCount = 0
+	entry.NeedsInfoCount = 0
+	for _, item := range entry.Items {
+		if !item.Unread {
+			continue
+		}
+		entry.UnreadCount++
+		if item.Status == StatusNeedsInfo {
+			entry.NeedsInfoCount++
+		}
+	}
+	s.mineCache.result = entry
 }
 
 func (s *Service) Thread(number int) ThreadOutcome {
@@ -715,7 +798,14 @@ func (s *Service) Thread(number int) ThreadOutcome {
 		return ThreadOutcome{OK: false, Kind: KindNotFound, Message: MessageNotFound, Comments: []FeedbackComment{}}
 	}
 
-	comments := make([]FeedbackComment, 0, issue.Comments)
+	capacity := issue.Comments
+	if capacity < 0 {
+		capacity = 0
+	}
+	if maxCapacity := threadPageSize * threadMaxPages; capacity > maxCapacity {
+		capacity = maxCapacity
+	}
+	comments := make([]FeedbackComment, 0, capacity)
 	remainingBytes := int64(threadTotalBytes)
 	for page := 1; page <= threadMaxPages; page++ {
 		query := url.Values{}

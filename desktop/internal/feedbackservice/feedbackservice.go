@@ -248,11 +248,15 @@ func (s *Service) AuthStatus() feedbackauth.Status {
 	if err != nil || strings.TrimSpace(token) == "" {
 		return status
 	}
-	user, err := s.resolveUser(strings.TrimSpace(token))
+	gen := s.resetGenSnapshot()
+	user, err := s.resolveUserAt(strings.TrimSpace(token), gen)
 	if err != nil {
 		return status
 	}
-	_ = s.rememberIdentity(user)
+	if s.resetGenSnapshot() != gen {
+		return status
+	}
+	_ = s.rememberIdentityAt(user, gen)
 	status.UserID = user.ID
 	status.UserName = user.displayName()
 	return status
@@ -269,13 +273,16 @@ func (s *Service) AuthReset() error {
 	s.mu.Lock()
 	s.dedup = map[string]dedupEntry{}
 	s.resetGen++
-	s.mu.Unlock()
 	stateErr := s.clearReceiptState()
-	s.invalidateMineCache()
 	s.userMu.Lock()
 	s.hasCachedUser = false
 	s.cachedUser = giteaUser{}
 	s.userMu.Unlock()
+	s.mu.Unlock()
+	s.mineMu.Lock()
+	s.mineCache = nil
+	s.mineFlight = nil
+	s.mineMu.Unlock()
 	if s.auth == nil {
 		return stateErr
 	}
@@ -286,20 +293,39 @@ func (s *Service) AuthReset() error {
 	return authErr
 }
 
+func (s *Service) resetGenSnapshot() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.resetGen
+}
+
 func (s *Service) resolveUser(token string) (giteaUser, error) {
+	return s.resolveUserAt(token, s.resetGenSnapshot())
+}
+
+func (s *Service) resolveUserAt(token string, gen uint64) (giteaUser, error) {
 	tokenHash := sha256.Sum256([]byte(token))
 	s.userMu.Lock()
-	defer s.userMu.Unlock()
 	if s.hasCachedUser && s.userTokenHash == tokenHash {
-		return s.cachedUser, nil
+		user := s.cachedUser
+		s.userMu.Unlock()
+		return user, nil
 	}
+	s.userMu.Unlock()
 	user, err := s.fetchUser(token)
 	if err != nil {
 		return giteaUser{}, err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.resetGen != gen {
+		return user, nil
+	}
+	s.userMu.Lock()
 	s.userTokenHash = tokenHash
 	s.cachedUser = user
 	s.hasCachedUser = true
+	s.userMu.Unlock()
 	return user, nil
 }
 
@@ -360,7 +386,7 @@ func (s *Service) Send(spec Spec) Outcome {
 	}
 	// The issue already exists; remember it immediately and treat the user's own
 	// fresh submission as read so the new item does not raise an unread badge.
-	_ = s.recordSubmittedIssue(user, issue.Number)
+	_ = s.recordSubmittedIssue(user, issue.Number, startGen)
 	// 建单已经成功，贡献者名单应立即失效；后续附件或回填失败不改变这次发送的结局。
 	s.invalidateContributors()
 

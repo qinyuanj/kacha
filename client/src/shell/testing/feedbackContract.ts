@@ -96,6 +96,7 @@ export interface FeedbackPortHarness {
   lastMarkRead(): FeedbackReadSpec | undefined;
   setListOutcome(outcome: FeedbackListOutcome): void;
   setThreadOutcome(outcome: FeedbackThreadOutcome): void;
+  setFeedbackEnabled(enabled: boolean): Promise<ShellPort>;
 }
 
 /** 真实端口与内存替身共用这一组断言：失败是返回值，不靠异常或 HTTP 状态分支。 */
@@ -216,6 +217,20 @@ export function feedbackPortContract(
       expect(got.ok).toBe(false);
       expect(got.degraded).toBe(true);
       expect(got.items).toHaveLength(1);
+    });
+
+    it("反馈特性关闭时返回结构化不可用且不发起读取", async () => {
+      const harness = await createHarness(FEEDBACK_SUCCESS);
+      const port = await harness.setFeedbackEnabled(false);
+      expect(port.features.feedback).toBe(false);
+      const list = await port.feedback.listMine({ force: true });
+      expect(list.ok).toBe(false);
+      expect(list.kind).toBe("unavailable");
+      expect(list.items).toEqual([]);
+      const thread = await port.feedback.thread(17);
+      expect(thread.ok).toBe(false);
+      expect(thread.kind).toBe("unavailable");
+      expect(harness.lastListForce()).toBeUndefined();
     });
   });
 }

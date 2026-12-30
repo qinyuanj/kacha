@@ -25,7 +25,7 @@ import { composeOverlay } from "./overlay";
 import { createDesktopVideoPosterExtractor } from "./videoPoster";
 import { createGatewayPorts } from "./desktopGateway";
 import { DEFAULT_SETTINGS } from "../core/settings";
-import { FEEDBACK_READ_FAILED } from "../core/feedback";
+import { FEEDBACK_FAILURE_MESSAGES, FEEDBACK_READ_FAILED } from "../core/feedback";
 
 export interface DesktopOutcome { ok: boolean; kind: string; message: string; version: string }
 export interface DesktopBoardListing {
@@ -35,7 +35,7 @@ export interface DesktopBoardListing {
 }
 export interface DesktopInfo {
   version: string; user_data_root: string; board_root: string;
-  features: { update?: boolean };
+  features: { update?: boolean; feedback?: boolean };
 }
 export interface DesktopPickedImage { name: string; data: string }
 export interface DesktopPickedVideoOutcome extends DesktopOutcome { path: string; name: string; sha256: string }
@@ -285,6 +285,20 @@ function degradedFeedbackList(): FeedbackListOutcome {
   };
 }
 
+function unavailableFeedbackList(): FeedbackListOutcome {
+  return {
+    ok: false, kind: "unavailable", message: FEEDBACK_FAILURE_MESSAGES.unavailable, identity_ready: false,
+    from_cache: false, degraded: true, items: [], unread_count: 0, needs_info_count: 0,
+  };
+}
+
+function unavailableFeedbackThread(number: number): FeedbackThreadOutcome {
+  return {
+    ok: false, kind: "unavailable", message: FEEDBACK_FAILURE_MESSAGES.unavailable, number, title: "", body: "",
+    html_url: "", status: "queued", status_label: "", created_at: "", updated_at: "", comments: [],
+  };
+}
+
 function degradedFeedbackThread(number: number): FeedbackThreadOutcome {
   return {
     ok: false, kind: "unreachable", message: FEEDBACK_READ_FAILED, number, title: "", body: "",
@@ -319,7 +333,19 @@ async function readContributors(bridge: DesktopFeedbackBridge): Promise<string[]
   }
 }
 
-function desktopFeedback(bridge: DesktopFeedbackBridge): ShellPort["feedback"] {
+function desktopFeedback(bridge: DesktopFeedbackBridge, enabled: boolean): ShellPort["feedback"] {
+  if (!enabled) {
+    return {
+      send: async () => ({ ok: false, kind: "unavailable", message: FEEDBACK_FAILURE_MESSAGES.unavailable }),
+      authStatus: () => bridge.authStatus(),
+      authStart: () => bridge.authStart(),
+      authReset: () => bridge.authReset(),
+      contributors: async () => [],
+      listMine: async () => unavailableFeedbackList(),
+      thread: async (number) => unavailableFeedbackThread(number),
+      markRead: async () => undefined,
+    };
+  }
   return {
     send: (spec) => bridge.send(spec),
     authStatus: () => bridge.authStatus(),
@@ -355,7 +381,10 @@ function desktopUi(bridge: DesktopBridge, info: DesktopInfo, desktopPack: Return
 export async function createDesktopPort(bridge: DesktopBridge): Promise<DesktopShell> {
   const info = await bridge.info();
   const { local, clipboard } = bridge;
-  const features: ShellFeatures = { update: bridge.update !== undefined && (info.features.update ?? false) };
+  const features: ShellFeatures = {
+    update: bridge.update !== undefined && (info.features.update ?? false),
+    feedback: bridge.feedback !== undefined && (info.features.feedback ?? false),
+  };
   const files = desktopFileStore(local);
   const meta = desktopMetaStore(local);
   const desktopPack = createDesktopPack(bridge);
@@ -388,7 +417,7 @@ export async function createDesktopPort(bridge: DesktopBridge): Promise<DesktopS
     usage: desktopUsageStore(bridge.usage),
     update,
     dataRoot: desktopDataRootStore(bridge.dataRoot),
-    feedback: desktopFeedback(bridge.feedback),
+    feedback: desktopFeedback(bridge.feedback, features.feedback),
     core: {
       taskFs: { writeNewFile: files.writeNewFile, readFile: files.readFile },
       runDeps: {

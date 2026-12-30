@@ -819,13 +819,15 @@ function useFeedbackDialogTab(initialUnread: number, authorized: boolean, sendin
   return { tab, select };
 }
 
-function FeedbackDialogTabs({ tab, unreadCount, sending, onSelect }: { tab: FeedbackTab; unreadCount: number; sending: boolean; onSelect(next: FeedbackTab): void }) {
+function FeedbackDialogTabs({ tab, unreadCount, sending, showMine, onSelect }: { tab: FeedbackTab; unreadCount: number; sending: boolean; showMine: boolean; onSelect(next: FeedbackTab): void }) {
   return (
     <div className='feedback-tabs' role='tablist' aria-label='反馈视图'>
       <button type='button' role='tab' aria-selected={tab === 'submit'} className={tab === 'submit' ? 'is-active' : ''} disabled={sending} onClick={() => onSelect('submit')}>提交反馈</button>
-      <button type='button' role='tab' aria-selected={tab === 'mine'} className={tab === 'mine' ? 'is-active' : ''} disabled={sending} onClick={() => onSelect('mine')}>
-        我的反馈{unreadCount > 0 && <span className='feedback-tab-badge' aria-label={`${unreadCount} 条未读`}>{unreadCount}</span>}
-      </button>
+      {showMine && (
+        <button type='button' role='tab' aria-selected={tab === 'mine'} className={tab === 'mine' ? 'is-active' : ''} disabled={sending} onClick={() => onSelect('mine')}>
+          我的反馈{unreadCount > 0 && <span className='feedback-tab-badge' aria-label={`${unreadCount} 条未读`}>{unreadCount}</span>}
+        </button>
+      )}
     </div>
   );
 }
@@ -872,7 +874,8 @@ export function FeedbackDialog({ version, build, boardName, onClose, receipts: s
   const activateReceipts = receipts.activate;
   const refreshReceipts = receipts.refresh;
   const clearReceipts = receipts.clear;
-  const { tab, select: selectTab } = useFeedbackDialogTab(receipts.unreadCount, authView.auth.authorized, sending, activateReceipts, refreshReceipts);
+  const feedbackEnabled = port.features.feedback === true;
+  const { tab, select: selectTab } = useFeedbackDialogTab(feedbackEnabled ? receipts.unreadCount : 0, authView.auth.authorized, sending, activateReceipts, refreshReceipts);
   const spec = feedbackSpecOf({ title, category, body, version, build, boardName, screenshots, diagnosticsPack });
   const submitter = feedbackSubmitterLabel(authView.auth);
   const attachmentSummary = feedbackAttachmentSummary(screenshots, diagnosticsPack);
@@ -892,8 +895,8 @@ export function FeedbackDialog({ version, build, boardName, onClose, receipts: s
           <h2 id='feedback-title'>反馈</h2>
           <button ref={closeRef} className='icon-button' aria-label='关闭反馈' disabled={sending} onClick={onClose}><CloseIcon /></button>
         </div>
-        <FeedbackDialogTabs tab={tab} unreadCount={receipts.unreadCount} sending={sending} onSelect={selectTab} />
-        {tab === 'mine'
+        <FeedbackDialogTabs tab={tab} unreadCount={receipts.unreadCount} sending={sending} showMine={feedbackEnabled} onSelect={selectTab} />
+        {tab === 'mine' && feedbackEnabled
           ? <FeedbackMineView receipts={receipts} version={version} onGoSubmit={() => selectTab('submit')} />
           : <FeedbackSubmitPanels step={step} outcome={outcome} copied={copied} sending={sending} title={title} setTitle={setTitle} category={category} setCategory={setCategory} body={body} setBody={setBody} screenshots={screenshots} setScreenshots={setScreenshots} diagnosticsPack={diagnosticsPack} attachmentError={attachmentError} auth={authView.auth} authBusy={authView.busy} authUrl={authView.url} authMessage={authView.message} onAuthStart={authView.start} spec={spec} submitter={submitter} attachmentSummary={attachmentSummary} submittedSpec={submittedSpec} onPick={() => void pick()} onToggleDiagnostics={(pressed) => void toggle(pressed)} onClose={onClose} setStep={setStep} onSend={(request) => void send(request)} onEditAgain={editAgain} onCopy={copyContent} onReauth={reauth} />}
       </div>

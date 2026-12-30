@@ -10,7 +10,7 @@ import type { ShellPort } from "../port";
 import { FEEDBACK_CONTRIBUTORS } from "./feedbackContract";
 
 const OK = { ok: true, kind: "", message: "", version: "v1" };
-export const TEST_INFO: DesktopInfo = { version: "1.8.6", user_data_root: "C:/data", board_root: "C:/data/画板", features: { update: true } };
+export const TEST_INFO: DesktopInfo = { version: "1.8.6", user_data_root: "C:/data", board_root: "C:/data/画板", features: { update: true, feedback: true } };
 
 export function makeBridge(overrides: Partial<DesktopBridge> = {}): DesktopBridge {
   const local: DesktopLocalBridge = {

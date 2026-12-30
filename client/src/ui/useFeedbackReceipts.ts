@@ -54,9 +54,24 @@ function readSpecOf(item: FeedbackSummary, lastCommentId?: number): FeedbackRead
   };
 }
 
+function hasPreviousItems(previous: FeedbackListOutcome | null): previous is FeedbackListOutcome {
+  return Boolean(previous && previous.kind !== "no_identity" && previous.items.length > 0);
+}
+
+function isStructuredEmptyFailure(next: FeedbackListOutcome): boolean {
+  return !next.ok && next.items.length === 0 && next.kind !== "no_identity";
+}
+
 async function fetchListOutcome(port: ShellPort, force: boolean, previous: FeedbackListOutcome | null): Promise<FeedbackListOutcome> {
   try {
-    return normalizeList(await port.feedback.listMine({ force }));
+    const next = normalizeList(await port.feedback.listMine({ force }));
+    if (hasPreviousItems(previous) && isStructuredEmptyFailure(next)) {
+      return withItems({
+        ...previous, ok: false, kind: next.kind, message: next.message || previous.message,
+        degraded: true, identity_ready: previous.identity_ready,
+      }, previous.items);
+    }
+    return next;
   } catch {
     return previous ? { ...previous, ok: false, kind: "unreachable", message: FEEDBACK_READ_FAILED, degraded: true } : EMPTY_LIST;
   }
@@ -70,6 +85,7 @@ function useFeedbackReceiptState(port: ShellPort) {
   const activeRef = useRef(false);
   const lastCheckedRef = useRef(0);
   const queueRef = useRef<Promise<void>>(Promise.resolve());
+  const generationRef = useRef(0);
   listRef.current = list;
 
   useEffect(() => {
@@ -78,10 +94,13 @@ function useFeedbackReceiptState(port: ShellPort) {
   }, []);
 
   const fetchNow = useCallback((force: boolean, explicit: boolean) => {
+    if (port.features.feedback !== true) return Promise.resolve();
+    const generation = generationRef.current;
     const run = async () => {
+      if (generation !== generationRef.current) return;
       if (explicit) setRefreshing(true);
       const next = await fetchListOutcome(port, force, listRef.current);
-      if (!aliveRef.current) return;
+      if (!aliveRef.current || generation !== generationRef.current) return;
       listRef.current = next;
       setList(next);
       activeRef.current = next.identity_ready && next.kind !== "no_identity";
@@ -106,56 +125,66 @@ function useFeedbackReceiptState(port: ShellPort) {
   }, [silentRefresh]);
 
   const clear = useCallback(() => {
+    generationRef.current += 1;
     activeRef.current = false;
     lastCheckedRef.current = 0;
     listRef.current = null;
+    setRefreshing(false);
     setList(null);
   }, []);
 
-  return { list, setList, listRef, aliveRef, activeRef, lastCheckedRef, refreshing, silentRefresh, refresh, activate, clear };
+  return { list, setList, listRef, aliveRef, activeRef, generationRef, lastCheckedRef, refreshing, silentRefresh, refresh, activate, clear };
 }
 
 function useFeedbackMarkRead(
   port: ShellPort,
   aliveRef: { current: boolean },
   listRef: { current: FeedbackListOutcome | null },
+  generationRef: { current: number },
   setList: (update: (previous: FeedbackListOutcome | null) => FeedbackListOutcome | null) => void,
 ) {
   return useCallback(async (item: FeedbackSummary, lastCommentId?: number) => {
-    await port.feedback.markRead(readSpecOf(item, lastCommentId));
-    if (!aliveRef.current) return;
+    const spec = readSpecOf(item, lastCommentId);
+    const generation = generationRef.current;
+    await port.feedback.markRead(spec);
+    if (!aliveRef.current || generation !== generationRef.current) return;
     setList((previous) => {
       if (!previous) return previous;
-      const next = applyRead(previous, new Set([item.number]));
+      const next = withItems(previous, previous.items.map((entry) => entry.number === spec.number
+        ? { ...entry, unread: false, updated_at: spec.updated_at, status: spec.status, comments: item.comments }
+        : entry));
       listRef.current = next;
       return next;
     });
-  }, [aliveRef, listRef, port, setList]);
+  }, [aliveRef, generationRef, listRef, port, setList]);
 }
 
 function useFeedbackMarkAllRead(
   port: ShellPort,
   aliveRef: { current: boolean },
   listRef: { current: FeedbackListOutcome | null },
+  generationRef: { current: number },
   setList: (update: (previous: FeedbackListOutcome | null) => FeedbackListOutcome | null) => void,
 ) {
   return useCallback(async () => {
     const current = listRef.current;
     if (!current) return;
+    const generation = generationRef.current;
     const unread = current.items.filter((item) => item.unread);
     const read = new Set<number>();
     for (const item of unread) {
+      if (generation !== generationRef.current) return;
       await port.feedback.markRead(readSpecOf(item));
       read.add(item.number);
     }
-    if (!aliveRef.current) return;
+    if (!aliveRef.current || generation !== generationRef.current) return;
     setList((previous) => {
       if (!previous) return previous;
       const next = applyRead(previous, read);
       listRef.current = next;
       return next;
     });
-  }, [aliveRef, listRef, port, setList]);
+  }, [aliveRef, generationRef, listRef, port, setList]);
 }
 
 function useFeedbackAutoPoll(
@@ -187,9 +216,9 @@ function useFeedbackAutoPoll(
 /** 工作台共享的回执状态：低频静默轮询，顶栏角标与弹窗列表读写同一份数据。 */
 export function useFeedbackReceipts(port: ShellPort, options: { auto?: boolean } = {}): FeedbackReceiptsControl {
   const state = useFeedbackReceiptState(port);
-  const markRead = useFeedbackMarkRead(port, state.aliveRef, state.listRef, state.setList);
-  const markAllRead = useFeedbackMarkAllRead(port, state.aliveRef, state.listRef, state.setList);
-  useFeedbackAutoPoll(state.silentRefresh, state.activeRef, state.lastCheckedRef, options.auto !== false);
+  const markRead = useFeedbackMarkRead(port, state.aliveRef, state.listRef, state.generationRef, state.setList);
+  const markAllRead = useFeedbackMarkAllRead(port, state.aliveRef, state.listRef, state.generationRef, state.setList);
+  useFeedbackAutoPoll(state.silentRefresh, state.activeRef, state.lastCheckedRef, port.features.feedback === true && options.auto !== false);
   const effective = state.list ?? EMPTY_LIST;
   return {
     list: state.list, loading: state.list === null, refreshing: state.refreshing,

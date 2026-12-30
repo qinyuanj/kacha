@@ -783,4 +783,19 @@ describe("App 工作台集成", () => {
       vi.useRealTimers();
     }
   });
+
+  it("反馈特性关闭时后台不轮询回执且顶栏不显示未读角标", async () => {
+    vi.useFakeTimers();
+    try {
+      const port = createFakePort({ feedbackDisabled: true });
+      port.board.list = async () => listing();
+      await renderApp(port);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(port.calls.feedbackList).toHaveLength(0);
+      expect(container.querySelector("button.feedback-entry")).not.toBeNull();
+      expect(container.querySelector("button.feedback-entry .topbar-badge")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

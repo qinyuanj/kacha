@@ -319,4 +319,87 @@ describe("FeedbackDialog 授权、附件、脱敏、预览、发送与重试", (
     expect(container.querySelectorAll(".feedback-unread-dot")).toHaveLength(0);
     expect(container.querySelector(".feedback-tab-badge")).toBeNull();
   });
+
+  it("标已读后遇到结构化离线降级仍保留已展示列表与清零后的未读", async () => {
+    let offline = false;
+    const port = createFakePort({
+      feedbackAuthStatus: { authorized: true, pending: false, message: "已完成授权" },
+      feedbackList: () => offline
+        ? { ok: false, kind: "unreachable", message: "反馈回执暂时无法加载，请稍后重试", identity_ready: true, from_cache: false, degraded: true, items: [], unread_count: 0, needs_info_count: 0 }
+        : {
+          ok: true, kind: "ok", message: "", identity_ready: true, from_cache: false, degraded: false,
+          items: [{
+            number: 17, title: "画板打开失败", status: "promoted", status_label: "已转入研发", comments: 1,
+            updated_at: "2026-12-30T07:50:00Z", created_at: "2026-12-29T01:00:00Z",
+            html_url: "https://gitea.test/kacha-feedback/issues/17", unread: true,
+          }],
+          unread_count: 1, needs_info_count: 0,
+        },
+      feedbackThread: {
+        ok: true, kind: "ok", message: "", number: 17, title: "画板打开失败", body: "启动后点不开最近画板",
+        html_url: "https://gitea.test/kacha-feedback/issues/17", status: "promoted", status_label: "已转入研发",
+        created_at: "2026-12-29T01:00:00Z", updated_at: "2026-12-30T07:50:00Z",
+        comments: [{ id: 88, body: "已转入研发", author: "维护者", created_at: "2026-12-30T07:50:00Z", updated_at: "2026-12-30T07:50:00Z" }],
+      },
+    });
+    await show(port);
+    await clickBtn("我的反馈");
+    await flush();
+    await clickBtn("#17");
+    await flush();
+    await clickBtn("返回列表");
+    offline = true;
+    await clickBtn("刷新");
+    await flush();
+    expect(container.textContent).toContain("#17");
+    expect(container.textContent).toContain("反馈回执暂时无法加载，请稍后重试");
+    expect(container.querySelector(".feedback-unread-dot")).toBeNull();
+    expect(container.textContent).not.toContain("1 条未读");
+  });
+
+  it("列表快照未标未读但线程有更新时打开详情仍持久化已读游标", async () => {
+    const port = createFakePort({
+      feedbackAuthStatus: { authorized: true, pending: false, message: "已完成授权" },
+      feedbackList: {
+        ok: true, kind: "ok", message: "", identity_ready: true, from_cache: false, degraded: false,
+        items: [{
+          number: 21, title: "迟到的回复", status: "promoted", status_label: "已转入研发", comments: 1,
+          updated_at: "2026-12-30T07:50:00Z", created_at: "2026-12-29T01:00:00Z",
+          html_url: "https://gitea.test/kacha-feedback/issues/21", unread: false,
+        }],
+        unread_count: 0, needs_info_count: 0,
+      },
+      feedbackThread: {
+        ok: true, kind: "ok", message: "", number: 21, title: "迟到的回复", body: "正文",
+        html_url: "https://gitea.test/kacha-feedback/issues/21", status: "promoted", status_label: "已转入研发",
+        created_at: "2026-12-29T01:00:00Z", updated_at: "2026-12-30T08:10:00Z",
+        comments: [
+          { id: 95, body: "第一条", author: "维护者", created_at: "2026-12-30T07:50:00Z", updated_at: "2026-12-30T07:50:00Z" },
+          { id: 96, body: "最新回复", author: "维护者", created_at: "2026-12-30T08:10:00Z", updated_at: "2026-12-30T08:10:00Z" },
+        ],
+      },
+    });
+    await show(port);
+    await clickBtn("我的反馈");
+    await flush();
+    await clickBtn("#21");
+    await flush();
+    expect(port.calls.feedbackMarkRead).toHaveLength(1);
+    expect(port.calls.feedbackMarkRead[0]).toMatchObject({
+      number: 21, updated_at: "2026-12-30T08:10:00Z", status: "promoted", last_comment_id: 96,
+    });
+  });
+
+  it("反馈特性关闭时隐藏我的反馈入口且不发起回执读取", async () => {
+    const port = createFakePort({
+      feedbackDisabled: true,
+      feedbackAuthStatus: { authorized: true, pending: false, message: "已完成授权" },
+    });
+    await show(port);
+    await flush();
+    expect([...container.querySelectorAll("button")].some((button) => button.textContent?.includes("我的反馈"))).toBe(false);
+    expect(container.textContent).toContain("提交反馈");
+    expect(port.calls.feedbackList).toHaveLength(0);
+    expect(port.calls.feedbackThread).toHaveLength(0);
+  });
 });
