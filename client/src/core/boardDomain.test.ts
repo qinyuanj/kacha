@@ -675,32 +675,21 @@ describe("自动宽高比回落与单边像素边界契约（#325）", () => {
   });
 });
 
-describe("Qwen-Image-3.5 能力表、上架、透明与参考图工作流契约（#375）", () => {
+describe("Qwen-Image-3.5 能力表、尺寸与参考图规则（#375）", () => {
   const ID = "qwen-image-3.5";
 
-  it("能力表字段、经济档上架与未实测边界；3.0 系列保持原样", () => {
+  it("能力表字段与未实测边界；3.0 系列保持原样", () => {
     const m = findModel(BUILTIN_TABLE, ID)!;
     expect(m).toBeDefined();
-    expect(m.tier).toBe("economy");
     expect(m.display_name).toBe("Qwen-Image-3.5");
-    expect(m.help_url).toBe("https://platform.qianwenai.com/docs/models/qwen-image-3-5");
     expect(m.request_shape).toBe("qwen_image_35_generations");
     expect(parseCapabilityTable({ format_version: 1, models: [JSON.parse(JSON.stringify(m))] }).ok).toBe(true);
-    expect(m.pricing).toEqual({
-      kind: "image",
-      input_per_image: 0.05,
-      output_tiers: [
-        { max_pixels: 2250000, per_image: 0.08, label: "1K" },
-        { max_pixels: null, per_image: 0.16, label: "2K" },
-      ],
-    });
     expect(m.transparent_background).toBe("supported");
     expect(m.native_mask).toBe("untested");
     expect(m.region_hint).toEqual({ highlight_overlay: "untested", marked_image: "untested", bbox_tag: "unsupported" });
     expect(m.reference_phrasing.en_verified).toBe("untested");
     expect(m.workflows.text_to_image).toMatchObject({
       supports_negative_prompt: "unsupported",
-      inline_negative_prompt: true,
       min_references: 0,
       max_references: 0,
       layer_decomposition: "unsupported",
@@ -708,12 +697,13 @@ describe("Qwen-Image-3.5 能力表、上架、透明与参考图工作流契约�
     });
     expect(m.workflows.image_edit).toMatchObject({
       supports_negative_prompt: "unsupported",
-      inline_negative_prompt: true,
       min_references: 1,
       max_references: 10,
       layer_decomposition: "unsupported",
-      transparent_rule: "native",
+      transparent_rule: "unsupported",
     });
+    expect(m.workflows.text_to_image.inline_negative_prompt).toBeUndefined();
+    expect(m.workflows.image_edit.inline_negative_prompt).toBeUndefined();
 
     // 3.0 / 3.0 Pro 的请求形态、能力与参考图上限不变
     for (const id of ["qwen-image-3.0", "qwen-image-3.0-pro"]) {
@@ -723,54 +713,42 @@ describe("Qwen-Image-3.5 能力表、上架、透明与参考图工作流契约�
       expect(old.workflows.text_to_image.supports_negative_prompt).toBe("supported");
       expect(old.workflows.image_edit.max_references).toBe(3);
     }
-
-    // 经济档分组、网关发现交集与 tier 门控
-    const groups = modelsByMediaAndTier(BUILTIN_TABLE);
-    const economy = groups.find((g) => g.label === "图片 · 经济")?.models.map((x) => x.model_id) ?? [];
-    const flagship = groups.find((g) => g.label === "图片 · 旗舰")?.models.map((x) => x.model_id) ?? [];
-    expect(economy).toContain(ID);
-    expect(flagship).not.toContain(ID);
-    expect(availableModels(BUILTIN_TABLE, { source: "live", ids: [ID], fetchedAt: "2026-12-30T00:00:00Z" }).map((x) => x.model_id)).toEqual([ID]);
-    expect(availableModels(BUILTIN_TABLE, { source: "live", ids: ["not-this-model"], fetchedAt: "2026-12-30T00:00:00Z" })).toEqual([]);
-    const raw = JSON.parse(JSON.stringify(m)) as ModelCapability;
-    raw.tier = null;
-    const unshelved = { format_version: BUILTIN_TABLE.format_version, models: [...BUILTIN_TABLE.models.filter((x) => x.model_id !== ID), raw] };
-    expect(modelsByMediaAndTier(unshelved).flatMap((g) => g.models).some((x) => x.model_id === ID)).toBe(false);
-    expect(availableModels(unshelved, { source: "live", ids: [ID], fetchedAt: "2026-12-30T00:00:00Z" })).toEqual([]);
   });
 
-  it("1K/2K 尺寸预设落在官方边界与计费分档内，custom 与自动比例解析合法", () => {
+  it("只开放实测尺寸与 PNG 参考图规则：custom 关闭，单边 8000 独立约束", () => {
     const m = findModel(BUILTIN_TABLE, ID)!;
     expect(m.input_image_rule).toEqual({
-      formats: ["png", "jpeg", "webp", "bmp", "tiff", "gif"],
+      formats: ["png"],
       max_bytes: 10485760,
       min_total_pixels: null,
       max_total_pixels: 64000000,
       min_short_edge: null,
       min_aspect_ratio: 0.1,
       max_aspect_ratio: 10,
+      min_edge: 1,
+      max_edge: 8000,
     });
-    for (const wf of ["text_to_image", "image_edit"] as const) {
-      const rule = m.workflows[wf].size_rule;
-      expect(rule.custom).toEqual({ min_total_pixels: 262144, max_total_pixels: 4194304, min_aspect_ratio: 0.125, max_aspect_ratio: 8 });
-      expect(Object.keys(rule.tiers)).toEqual(["1K", "2K"]);
-      expect(Object.keys(rule.tiers["1K"])[0]).toBe("1:1");
-      expect(Object.keys(rule.tiers["2K"])[0]).toBe("1:1");
-      for (const [w, h] of Object.values(rule.tiers["1K"])) {
-        expect(w * h).toBeLessThanOrEqual(2250000);
-        expect(w * h).toBeGreaterThanOrEqual(262144);
-        expect(withinPixelRange(rule.custom!, w, h)).toBe(true);
-      }
-      for (const [w, h] of Object.values(rule.tiers["2K"])) {
-        expect(w * h).toBeGreaterThan(2250000);
-        expect(w * h).toBeLessThanOrEqual(4194304);
-        expect(withinPixelRange(rule.custom!, w, h)).toBe(true);
-      }
-      expect(resolveSize(rule, defaultSizeSpec(rule))).toEqual({ width: 1024, height: 1024 });
-      expect(resolveSize(rule, { tier: "2K", ratio: "1:1", width: null, height: null })).toEqual({ width: 1536, height: 1536 });
-      const customRatio = resolveSize(rule, { tier: "1K", ratio: "5:4", width: null, height: null });
-      expect(customRatio).not.toBeNull();
-      expect(withinPixelRange(rule.custom!, customRatio!.width, customRatio!.height)).toBe(true);
-    }
+    expect(m.workflows.text_to_image.size_rule).toEqual({
+      tiers: { "1K": { "1:1": [1024, 1024] }, "2K": { "1:1": [1536, 1536] } },
+      custom: null,
+    });
+    expect(m.workflows.image_edit.size_rule).toEqual({
+      tiers: { "1K": { "1:1": [1024, 1024] } },
+      custom: null,
+    });
+    expect(resolveSize(m.workflows.text_to_image.size_rule, defaultSizeSpec(m.workflows.text_to_image.size_rule))).toEqual({ width: 1024, height: 1024 });
+    expect(resolveSize(m.workflows.text_to_image.size_rule, { tier: "2K", ratio: "1:1", width: null, height: null })).toEqual({ width: 1536, height: 1536 });
+    expect(resolveSize(m.workflows.image_edit.size_rule, defaultSizeSpec(m.workflows.image_edit.size_rule))).toEqual({ width: 1024, height: 1024 });
+    // 非实测档位 / 比例（编辑 2K、文生图 4:3）未开放
+    expect(resolveSize(m.workflows.image_edit.size_rule, { tier: "2K", ratio: "1:1", width: null, height: null })).toBeNull();
+    expect(resolveSize(m.workflows.text_to_image.size_rule, { tier: "1K", ratio: "4:3", width: null, height: null })).toBeNull();
+
+    // InputImageRule 的 min_edge / max_edge schema 校验（正整数且 min ≤ max）
+    const raw = JSON.parse(JSON.stringify(m)) as ModelCapability;
+    raw.input_image_rule.max_edge = 0;
+    expect(parseCapabilityTable({ format_version: 1, models: [raw] }).ok).toBe(false);
+    raw.input_image_rule.max_edge = 8000;
+    raw.input_image_rule.min_edge = 9000;
+    expect(parseCapabilityTable({ format_version: 1, models: [raw] }).ok).toBe(false);
   });
 });

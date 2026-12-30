@@ -222,15 +222,17 @@
         ]
       },
       "request_shape": "qwen_image_35_generations",
-      "fixed_params": { "watermark": false },
+      "fixed_params": {},
       "input_image_rule": {
-        "formats": ["png", "jpeg", "webp", "bmp", "tiff", "gif"],
+        "formats": ["png"],
         "max_bytes": 10485760,
         "min_total_pixels": null,
         "max_total_pixels": 64000000,
         "min_short_edge": null,
         "min_aspect_ratio": 0.1,
-        "max_aspect_ratio": 10
+        "max_aspect_ratio": 10,
+        "min_edge": 1,
+        "max_edge": 8000
       },
       "reference_phrasing": { "en_verified": "untested" },
       "region_hint": {
@@ -244,33 +246,30 @@
       "workflows": {
         "text_to_image": {
           "supports_negative_prompt": "unsupported",
-          "inline_negative_prompt": true,
           "min_references": 0,
           "max_references": 0,
           "size_rule": {
             "tiers": {
-              "1K": { "1:1": [1024, 1024], "4:3": [1152, 864], "3:4": [864, 1152], "16:9": [1424, 800], "9:16": [800, 1424], "3:2": [1248, 832], "2:3": [832, 1248] },
-              "2K": { "1:1": [1536, 1536], "4:3": [2048, 1536], "3:4": [1536, 2048], "16:9": [2048, 1152], "9:16": [1152, 2048], "3:2": [1920, 1280], "2:3": [1280, 1920] }
+              "1K": { "1:1": [1024, 1024] },
+              "2K": { "1:1": [1536, 1536] }
             },
-            "custom": { "min_total_pixels": 262144, "max_total_pixels": 4194304, "min_aspect_ratio": 0.125, "max_aspect_ratio": 8 }
+            "custom": null
           },
           "layer_decomposition": "unsupported",
           "transparent_rule": "native"
         },
         "image_edit": {
           "supports_negative_prompt": "unsupported",
-          "inline_negative_prompt": true,
           "min_references": 1,
           "max_references": 10,
           "size_rule": {
             "tiers": {
-              "1K": { "1:1": [1024, 1024], "4:3": [1152, 864], "3:4": [864, 1152], "16:9": [1424, 800], "9:16": [800, 1424], "3:2": [1248, 832], "2:3": [832, 1248] },
-              "2K": { "1:1": [1536, 1536], "4:3": [2048, 1536], "3:4": [1536, 2048], "16:9": [2048, 1152], "9:16": [1152, 2048], "3:2": [1920, 1280], "2:3": [1280, 1920] }
+              "1K": { "1:1": [1024, 1024] }
             },
-            "custom": { "min_total_pixels": 262144, "max_total_pixels": 4194304, "min_aspect_ratio": 0.125, "max_aspect_ratio": 8 }
+            "custom": null
           },
           "layer_decomposition": "unsupported",
-          "transparent_rule": "native"
+          "transparent_rule": "unsupported"
         }
       }
     },

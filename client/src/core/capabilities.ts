@@ -55,9 +55,10 @@ export type WorkflowName = "text_to_image" | "image_edit";
  * 透明背景怎么落地（#182）：按**工作流**声明，不再写死在请求构造里。
  * - native：模型原生出 RGBA，不需要参考图（Seedream 5.5 文生图）
  * - alpha_reference：必须恰好一张已确认带透明通道的参考图（Seedream 5.0 Flash 的全部工作流）
+ * - unsupported：该工作流不支持 / 未实测透明背景，界面不开放透明开关
  * 未声明时按 alpha_reference 处理——那是既有行为，也是更严格的一侧。
  */
-export type TransparentRule = "native" | "alpha_reference";
+export type TransparentRule = "native" | "alpha_reference" | "unsupported";
 
 export const TIER_LABELS: Record<Tier, string> = { flagship: "旗舰", economy: "经济" };
 
@@ -83,6 +84,9 @@ export interface InputImageRule {
   min_short_edge: number | null;
   min_aspect_ratio: number | null;
   max_aspect_ratio: number | null;
+  /** 可选单边边长下限 / 上限（正整数）；缺省 / null 表示不限制单边。 */
+  min_edge?: number | null;
+  max_edge?: number | null;
 }
 
 export interface PixelRange {
@@ -381,9 +385,11 @@ function checkPixelRange(value: unknown, path: string, errors: string[]): void {
   }
 }
 
-/** 透明背景的落地方式只能取 native / alpha_reference；缺省表示沿用 alpha_reference。 */
+/** 透明背景的落地方式只能取 native / alpha_reference / unsupported；缺省表示沿用 alpha_reference。 */
 function checkTransparentRule(value: unknown, path: string, errors: string[]): void {
-  if (value !== undefined && value !== "native" && value !== "alpha_reference") errors.push(`${path} 必须是 native 或 alpha_reference`);
+  if (value !== undefined && value !== "native" && value !== "alpha_reference" && value !== "unsupported") {
+    errors.push(`${path} 必须是 native / alpha_reference / unsupported`);
+  }
 }
 
 function checkPositiveInt(value: unknown, path: string, errors: string[]): void {
@@ -492,6 +498,12 @@ function checkInputImageRule(rule: unknown, path: string, errors: string[]): voi
   if (!isObject(rule) || !Array.isArray(rule.formats)) return void errors.push(`${path}.formats 必须是数组`);
   for (const key of ["max_bytes", "min_total_pixels", "max_total_pixels", "min_short_edge", "min_aspect_ratio", "max_aspect_ratio"]) {
     checkNullableNumber(rule[key] ?? null, `${path}.${key}`, errors);
+  }
+  for (const key of ["min_edge", "max_edge"]) {
+    if (rule[key] !== undefined && rule[key] !== null) checkPositiveInt(rule[key], `${path}.${key}`, errors);
+  }
+  if (isInt(rule.min_edge) && isInt(rule.max_edge) && rule.min_edge > rule.max_edge) {
+    errors.push(`${path}.min_edge 不能大于 max_edge`);
   }
 }
 

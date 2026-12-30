@@ -1,4 +1,4 @@
-// 参考图规则的判定：格式、字节、总像素、短边与宽高比，只此一处实现。
+// 参考图规则的判定：格式、字节、总像素、短边、单边边长与宽高比，只此一处实现。
 // 界面标黄（ui/canvasNodes）、拖线拦截（core/graph）、请求体（core/gateway）与提交前快照（core/run）共用同一套说法，
 // 新增规则键时四处自动跟上，不会出现某处静默忽略。
 import type { InputImageRule } from "./capabilities";
@@ -40,6 +40,18 @@ function imagePixelViolations(image: ImageFacts, rule: InputImageRule): string[]
   if (rule.max_total_pixels !== null && total > rule.max_total_pixels) out.push(`总像素 ${total} 超过上限 ${rule.max_total_pixels}`);
   const short = Math.min(image.width, image.height);
   if (rule.min_short_edge !== null && short < rule.min_short_edge) out.push(`最短边 ${short} px 小于 ${rule.min_short_edge} px`);
+  out.push(...imageEdgeViolations(image, rule));
+  return out;
+}
+
+function imageEdgeViolations(image: ImageFacts, rule: InputImageRule): string[] {
+  const out: string[] = [];
+  const short = Math.min(image.width, image.height);
+  const minEdge = rule.min_edge ?? null;
+  if (minEdge !== null && short < minEdge) out.push(`最短边 ${short} px 小于下限 ${minEdge} px`);
+  const longest = Math.max(image.width, image.height);
+  const maxEdge = rule.max_edge ?? null;
+  if (maxEdge !== null && longest > maxEdge) out.push(`最长边 ${longest} px 超过上限 ${maxEdge} px`);
   return out;
 }
 

@@ -270,6 +270,12 @@ function modelLabel(table: CapabilityTable, discovery: Discovery, modelId: strin
  * 透明背景按展开后的实际参考图数、所选文件的 alpha 与输出格式校验，开关和不可运行原因共用规则。
  * 透明通道未知时阻止启用；模型缺失时由「不在能力表内」拦。
  */
+function transparentAlphaBlock(alpha: boolean | undefined): { kind: ReasonKind; text: string; hint: string } | null {
+  if (alpha === true) return null;
+  if (alpha === false) return { kind: "transparentNoAlpha", text: "该图不带透明通道", hint: "该图不带透明通道" };
+  return { kind: "transparentNoAlpha", text: "参考图透明通道尚未确认", hint: "透明通道尚未确认" };
+}
+
 function transparentBlock(board: Board, model: ModelCapability | undefined, taskId: string, facts: TaskFacts): { kind: ReasonKind; text: string; hint: string } | null {
   if (!model) return null;
   if (!isSupported(model.transparent_background)) return { kind: "transparentUnsupported", text: "模型不支持透明背景", hint: "模型不支持透明背景" };
@@ -277,6 +283,10 @@ function transparentBlock(board: Board, model: ModelCapability | undefined, task
   const count = expandImageEdges(edges, model).length;
   const workflow = workflowFor(count);
   const task = findTask(board, taskId)!;
+  if (transparentRuleOf(model, workflow) === "unsupported") {
+    const text = "当前工作流不支持透明背景";
+    return { kind: "transparentUnsupported", text, hint: text };
+  }
   const needsPng = transparentNeedsPng(model, task, workflow);
   // 原生 RGBA 的工作流（#182：Seedream 5.5 文生图）只要求 PNG 输出，不要参考图、不查 alpha。
   if (transparentRuleOf(model, workflow) === "native") return needsPng;
@@ -287,7 +297,7 @@ function transparentBlock(board: Board, model: ModelCapability | undefined, task
   if (needsPng) return needsPng;
   const edge = edges[0];
   const alpha = facts.alphaByNode.get(imageKey(edge.from[0], edge.source_layer));
-  return alpha === true ? null : { kind: "transparentNoAlpha", text: alpha === false ? "该图不带透明通道" : "参考图透明通道尚未确认", hint: alpha === false ? "该图不带透明通道" : "透明通道尚未确认" };
+  return transparentAlphaBlock(alpha);
 }
 
 /** 透明背景输出必须为 PNG：Seedream 全系与原生 RGBA 形态都只出 PNG，其余形态沿用既有行为。 */

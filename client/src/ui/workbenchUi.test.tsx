@@ -301,6 +301,12 @@ describe("工作台列表、标签栏、工具栏、主题与更新入口", () =
     expect(applied.some((c) => c.kind === "setOutputOptions" && c.options.output_format === "jpeg")).toBe(true);
     expect(applied.some((c) => c.kind === "setOutputOptions" && c.options.watermark === true)).toBe(true);
 
+    // Qwen-Image-3.5 只证明 watermark:false：不开放 AI 水印开关；上面的 Seedream 开关行为保持不变。
+    const qwen35 = findModel(BUILTIN_TABLE, "qwen-image-3.5")!;
+    await renderIn(port, createElement(TaskRequestParams, { node: makeTask("qwen-image-3.5"), model: qwen35, locked: false, apply }));
+    expect(container.textContent).not.toContain("AI 水印");
+    expect(container.querySelector('input[type="checkbox"]')).toBeNull();
+
     // TaskPromptAssembly & PromptPlainPreview: 预览展开/收起、只发原词/恢复默认、视频隐藏
     applied.length = 0;
     await renderIn(port, createElement(TaskPromptAssembly, {

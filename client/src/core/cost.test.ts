@@ -80,6 +80,7 @@ describe("内置模型链接校准、计费规则 schema 与运行前成本预�
 
   it("Qwen-Image-3.5 计费展示与 2,250,000 像素边界：输入 ¥0.05，1K ¥0.08，2K ¥0.16（#375）", () => {
     const model = findModel(BUILTIN_TABLE, "qwen-image-3.5")!;
+    expect(model.tier).toBe("economy");
     const lines = modelPricingLines(model).join("\n");
     expect(lines).toContain("1K ¥0.08/张");
     expect(lines).toContain("2K ¥0.16/张");

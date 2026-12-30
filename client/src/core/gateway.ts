@@ -410,7 +410,7 @@ const buildQwenImagesGenerations: RequestShape["build"] = (input) => {
   return { path: TEXT_TO_IMAGE_PATH, body };
 };
 
-const QWEN_IMAGE_35_SHAPE = "qwen_image_35_generations";
+export const QWEN_IMAGE_35_SHAPE = "qwen_image_35_generations";
 
 /**
  * qwen-image-3.5（2026-12-30 团队网关实测）：沿用 Qwen 顶层字段，只发已证实字段；
@@ -422,10 +422,14 @@ const buildQwenImage35Generations: RequestShape["build"] = (input) => {
   const maxReferences = maxReferencesOf(model, workflow);
   if (references.length > maxReferences) throw new GatewayError("config", `${model.display_name} 参考图最多 ${maxReferences} 张`);
   if (input.nativeNegativePrompt) throw new GatewayError("config", "Qwen-Image-3.5 不支持原生负向提示词字段");
+  const sizeRule = model.workflows[workflow].size_rule;
+  const allowed = Object.values(sizeRule.tiers).some((ratios) => Object.values(ratios).some(([w, h]) => w === size.width && h === size.height));
+  if (!allowed && (sizeRule.custom === null || !withinPixelRange(sizeRule.custom, size.width, size.height))) {
+    throw new GatewayError("config", `Qwen-Image-3.5 当前工作流不支持尺寸 ${size.width}x${size.height}`);
+  }
   const options = effectiveOutputOptions(model, input.outputOptions);
-  const body: Record<string, unknown> = { model: model.model_id, prompt: text, n: 1, size: `${size.width}x${size.height}` };
-  const watermark = input.outputOptions !== undefined ? options.watermark : model.fixed_params.watermark;
-  if (typeof watermark === "boolean") body.watermark = watermark;
+  // 2026-12-30 实测只证明 watermark:false；不读取 fixed_params，也不接受外部覆盖为 true。
+  const body: Record<string, unknown> = { model: model.model_id, prompt: text, n: 1, size: `${size.width}x${size.height}`, watermark: false };
   if (references.length) body.image = references.map(dataUrl);
   if (input.transparentBackground) {
     if (!isSupported(model.transparent_background)) throw new GatewayError("config", "模型不支持透明背景");
@@ -534,7 +538,9 @@ function assertAlphaReferenceTransparent(input: GenerationInput, options: Return
  * 其余沿用 5.0 Flash 的「恰好一张带 alpha 的参考图」。
  */
 function assertTransparentBackground(input: GenerationInput, options: ReturnType<typeof outputOptions>): void {
-  if (transparentRuleOf(input.model, workflowFor(input.references.length)) !== "native") {
+  const rule = transparentRuleOf(input.model, workflowFor(input.references.length));
+  if (rule === "unsupported") throw new GatewayError("config", "当前工作流不支持透明背景");
+  if (rule !== "native") {
     assertAlphaReferenceTransparent(input, options);
     return;
   }
@@ -711,10 +717,15 @@ export function isGptImageShape(model: ModelCapability | null | undefined): mode
   return model?.request_shape === GPT_IMAGE_SHAPE;
 }
 
-/** 模型请求体是否包含 watermark 字段（Seedream 全系与 Qwen）。 */
+/** 界面是否开放 watermark 开关（Seedream 全系与在 fixed_params 声明 watermark 的既有 Qwen 3.0 系列）；Qwen 3.5 固定发送 false。 */
 export function supportsWatermarkParam(model: ModelCapability | null | undefined): boolean {
   if (!model) return false;
   return typeof model.fixed_params.watermark === "boolean" || isSeedreamShape(model);
+}
+
+/** Qwen-Image-3.5 独立形态：只读顶层 data[0].url，固定 watermark:false，透明仅文生图。 */
+export function isQwenImage35Shape(model: ModelCapability | null | undefined): model is ModelCapability {
+  return model?.request_shape === QWEN_IMAGE_35_SHAPE;
 }
 
 /** 按能力表 request_shape 选择请求形态。 */
@@ -888,22 +899,13 @@ function generatedChoiceImages(choice: any): GeneratedImage[] {
   });
 }
 
-/** qwen-image-3.5 只认 metadata 内容里的图片，且必须恰好一张有效 URL 或 base64。 */
+/** qwen-image-3.5 严格只读顶层 data 单项 url：恰好一项、仅合法规范 http(s) URL，忽略 metadata 中任何结果。 */
 function parseQwenImage35(body: unknown): GeneratedImage[] {
-  const choices = (body as { metadata?: { output?: { choices?: unknown } } })?.metadata?.output?.choices;
-  if (!Array.isArray(choices)) throw new GatewayError("invalid_response", "Qwen-Image-3.5 响应缺少图片结果");
-  const items: unknown[] = [];
-  for (const choice of choices) {
-    const content = (choice as { message?: { content?: unknown } } | null)?.message?.content;
-    if (!Array.isArray(content)) continue;
-    for (const item of content) {
-      if (item && typeof item === "object" && "image" in item) items.push(item);
-    }
-  }
-  if (items.length !== 1) throw new GatewayError("invalid_response", "Qwen-Image-3.5 必须返回恰好一张图片");
-  const image = generatedImageOf(items[0]);
-  if (!image) throw new GatewayError("invalid_response", "Qwen-Image-3.5 图片结果缺少合法 URL 或 base64");
-  return [image];
+  const data = (body as { data?: unknown } | null)?.data;
+  if (!Array.isArray(data) || data.length !== 1) throw new GatewayError("invalid_response", "Qwen-Image-3.5 必须返回恰好一张图片");
+  const url = urlOnlyItem(data[0]);
+  if (url === null) throw new GatewayError("invalid_response", "Qwen-Image-3.5 响应 data[0] 必须包含合法 HTTP(S) URL");
+  return [{ kind: "url", url }];
 }
 
 export function parseGeneratedImages(body: unknown): GeneratedImage[] {
@@ -943,12 +945,12 @@ function parseFlashImage(body: unknown): GeneratedImage[] {
 }
 
 /**
- * MOSS 严格 http(s) URL：必须显式以 http:// 或 https:// 开头且紧跟非空 authority（非 / ? #），
+ * 严格 http(s) URL 守卫（MOSS / Qwen 3.5）：必须显式以 http:// 或 https:// 开头且紧跟非空 authority（非 / ? #），
  * 所有 % 后必须是两位十六进制转义，且 WHATWG 规范化后与原串完全一致（u.href === value）。
  * 拒绝会被浏览器自动补齐/改写（如 https:host、https:/host、反斜杠、../、控制字符）的地址，
  * 确保解析通过的字符串就是交给 Go net/url / http.NewRequest 下载的同一字符串。
  */
-function mossHttpUrl(value: unknown): string | null {
+function strictHttpUrl(value: unknown): string | null {
   if (typeof value !== "string" || !/^https?:\/\/[^/?#]/i.test(value) || /%(?![0-9A-Fa-f]{2})/.test(value)) return null;
   try {
     const href = new URL(value).href;
@@ -1032,18 +1034,18 @@ function gptImageHttpUrl(value: unknown): string | null {
   return gptTailEquivalent(tail, parsed) ? parsed.href : null;
 }
 
-/** MOSS 只接受实测确认的纯 url 项：自有属性 error 或 b64_json 存在（含 null/false/0/""）即拒绝。 */
-function mossItemUrl(item: unknown): string | null {
+/** 严格单 url 项（MOSS / Qwen 3.5 共用）：自有属性 error 或 b64_json 存在（含 null/false/0/""）即拒绝。 */
+function urlOnlyItem(item: unknown): string | null {
   if (!plainObject(item)) return null;
   if (Object.prototype.hasOwnProperty.call(item, "error") || Object.prototype.hasOwnProperty.call(item, "b64_json")) return null;
-  return mossHttpUrl(item.url);
+  return strictHttpUrl(item.url);
 }
 
 /** MOSS 单次严格恰好一张合法 http(s) URL（2026-12-23 夹具证实仅返回 url）；空、多、坏项明确失败。 */
 function parseMossImage(body: unknown): GeneratedImage[] {
   const data = (body as { data?: unknown }).data;
   if (!Array.isArray(data) || data.length !== 1) throw new GatewayError("invalid_response", "MOSS 文生图必须返回恰好一张图片");
-  const url = mossItemUrl(data[0]);
+  const url = urlOnlyItem(data[0]);
   if (url === null) throw new GatewayError("invalid_response", "MOSS 图片响应必须包含单个合法 http(s) URL");
   return [{ kind: "url", url }];
 }

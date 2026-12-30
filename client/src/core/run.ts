@@ -3,7 +3,7 @@
 import type { Board, ResultRecord, TaskNode } from "./board";
 import { findModel, inputImageRuleOf, isRetiredModel, isSupported, isVideoModel, LITE_RETIRED_HINT, maxReferencesOf, transparentRuleOf, workflowFor, type CapabilityTable, type InputImageRule, type ModelCapability, type VideoCapability } from "./capabilities";
 import { fitImage, type FittedBytes, type ImageCodec } from "./fitImage";
-import { ERROR_CATEGORY_LABELS, fetchResultImage, GatewayError, generate, isFlashShape, isGptImageShape, normalizedOutputOptionsForRegenerate, type FetchLike, type GenerationInput, type LayerMetadata, validLayerBox } from "./gateway";
+import { ERROR_CATEGORY_LABELS, fetchResultImage, GatewayError, generate, isFlashShape, isGptImageShape, isQwenImage35Shape, normalizedOutputOptionsForRegenerate, type FetchLike, type GenerationInput, type LayerMetadata, validLayerBox } from "./gateway";
 import { chainedEdit, chainedSubmission, imagePortSlots, imageSources, imageRuleViolations, keyframeEdges, referencePolicy, workflowOf, type KeyframePort } from "./graph";
 import type { RunResult } from "./layout";
 import { firstRegionOf, slotsFromReferences } from "./region";
@@ -405,6 +405,7 @@ function transparentFormatError(model: ModelCapability, format: string): string 
 async function validateTransparency(deps: RunDeps, plan: SubmissionPlan, model: ModelCapability): Promise<void> {
   if (!plan.transparentBackground) return;
   if (!isSupported(model.transparent_background)) throw new LocalError("模型不支持透明背景");
+  if (transparentRuleOf(model, plan.send.workflow) === "unsupported") throw new LocalError("当前工作流不支持透明背景");
   const native = nativeTransparent(plan, model);
   if (!native && plan.references.length !== 1) throw new LocalError("透明背景需要恰好一张实际参考图");
   const formatError = transparentFormatError(model, outputFormatOf(plan, model));
@@ -724,6 +725,7 @@ function ordinaryValidationLabel(job: WrittenJob): string | null {
   if (job.plan.transparentBackground) return null;
   if (isFlashShape(job.input.model) && !job.plan.layerDecomposition) return "Flash ";
   if (isGptImageShape(job.input.model)) return "GPT Image ";
+  if (isQwenImage35Shape(job.input.model)) return "Qwen-Image-3.5 ";
   return null;
 }
 
