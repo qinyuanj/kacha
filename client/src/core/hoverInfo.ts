@@ -41,6 +41,19 @@ export function sizeSpecText(spec: SizeSpec): string {
   return spec.tier !== null ? `${spec.tier} · ${spec.ratio ?? "?"}` : `${spec.width ?? "?"}×${spec.height ?? "?"}`;
 }
 
+/** 结果节点右键复制的固定纯文本：模型、完整提示词、非空负向提示词、尺寸、非空参数；不包含时间与任务号。 */
+export function resultCopyText(node: ResultNode, modelName: string): string {
+  const { record } = node;
+  const params = recordParamsSummary(record);
+  return [
+    `模型：${modelName}`,
+    `提示词：${record.prompt}`,
+    ...(record.negative_prompt.trim() ? [`负向提示词：${record.negative_prompt}`] : []),
+    `尺寸：${sizeSpecText(record.size_spec)}`,
+    ...(params ? [`参数：${params}`] : []),
+  ].join("\n");
+}
+
 function paramsLines(summary: string | null | undefined): HoverLine[] {
   return summary ? [line("参数", summary)] : [];
 }

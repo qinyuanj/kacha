@@ -10,11 +10,12 @@ import {
   type Node,
 } from "@xyflow/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Board } from "../core/board";
-import type { CapabilityTable } from "../core/capabilities";
+import { isVideoResult, type Board } from "../core/board";
+import { findModel, type CapabilityTable } from "../core/capabilities";
 import type { BoardAction, MenuFacts } from "../core/contextMenu";
 import type { BoardChange, EditResult, ImportedImage } from "../core/edit";
 import { toggleExpanded } from "../core/expand";
+import { resultCopyText } from "../core/hoverInfo";
 import { lineage } from "../core/iterate";
 import { connectablePorts, type DragFrom, type DragState } from "../core/ports";
 import type { NodeRunState } from "../core/runner";
@@ -269,10 +270,22 @@ export function BoardCanvas({
       openNodeTaskDirOf(nodeId, { board: boardRef.current, userRoot, toast, openTaskDir: (absPath) => port.media.openTaskDir(absPath) }),
     [userRoot, toast, port],
   );
+  const copyPromptParams = useCallback(
+    (nodeId: string) => {
+      const node = boardRef.current.nodes.find((n) => n.id === nodeId);
+      if (node?.type !== "result" || isVideoResult(node)) return;
+      const modelName = findModel(table, node.record.model)?.display_name ?? node.record.model;
+      return port.media.copyText(resultCopyText(node, modelName)).then(
+        () => { toast("已复制提示词与参数"); },
+        (e) => { toast(`复制失败：${errorText(e)}`); },
+      );
+    },
+    [table, toast, port],
+  );
 
   const commandDeps: CanvasCommandDeps = {
     apply, flow, selectedRef, lockedRef, actions, onUndo, onRedo, onRun, onCancelTask, onRegenerate, onViewSendText,
-    addPrompt, addTask, pickReferences, saveNodeAs, openTaskDir, toast, readOnly,
+    addPrompt, addTask, pickReferences, saveNodeAs, openTaskDir, toast, readOnly, onCopyPromptParams: copyPromptParams,
     onCopy: (ids) => void executeCopySelection(boardRef.current, ids, port, toast),
     onPaste: (at) =>
       void executeCanvasPaste({
