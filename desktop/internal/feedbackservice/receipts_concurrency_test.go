@@ -257,3 +257,187 @@ func TestAuthResetDiscardsInFlightIdentityAndListAcrossAccounts(t *testing.T) {
 		t.Fatalf("state file identity after phase 2 = %s", raw)
 	}
 }
+
+type refreshGateAuth struct {
+	tokenMu sync.Mutex
+	once    sync.Once
+	tokenIn chan struct{}
+	release chan struct{}
+	mu      sync.Mutex
+	token   string
+}
+
+func (a *refreshGateAuth) Token() (string, error) {
+	a.tokenMu.Lock()
+	defer a.tokenMu.Unlock()
+	a.once.Do(func() { close(a.tokenIn) })
+	<-a.release
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.token, nil
+}
+
+func (a *refreshGateAuth) Status() feedbackauth.Status {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return feedbackauth.Status{Authorized: a.token != ""}
+}
+
+func (a *refreshGateAuth) Start() feedbackauth.Start { return feedbackauth.Start{OK: true} }
+
+func (a *refreshGateAuth) Reset() error {
+	a.tokenMu.Lock()
+	defer a.tokenMu.Unlock()
+	a.mu.Lock()
+	a.token = ""
+	a.mu.Unlock()
+	return nil
+}
+
+func TestAuthStatusResetDuringCredentialRefreshDoesNotRestoreIdentity(t *testing.T) {
+	root := t.TempDir()
+	var issueRequests atomic.Int32
+	releaseUser := make(chan struct{})
+	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case testUserPath:
+			<-releaseUser
+			_, _ = w.Write([]byte(`{"id":1,"login":"alice","full_name":"爱丽丝"}`))
+		case testIssuesPath:
+			issueRequests.Add(1)
+			_, _ = w.Write([]byte(`[{"number":101,"title":"alice反馈","state":"open","comments":1,"updated_at":"2026-12-30T07:50:00Z","labels":[{"name":"feedback/promoted"}],"html_url":"http://gitea/101"}]`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer gitea.Close()
+
+	auth := &refreshGateAuth{token: "tok-a", tokenIn: make(chan struct{}), release: make(chan struct{})}
+	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, Auth: auth, HTTPClient: gitea.Client(), RootFunc: func() string { return root }})
+
+	statusCh := make(chan feedbackauth.Status, 1)
+	go func() { statusCh <- svc.AuthStatus() }()
+	select {
+	case <-auth.tokenIn:
+	case <-time.After(3 * time.Second):
+		t.Fatal("AuthStatus never started reading the credential")
+	}
+
+	resetCh := make(chan error, 1)
+	go func() { resetCh <- svc.AuthReset() }()
+	deadline := time.Now().Add(3 * time.Second)
+	for svc.resetGenSnapshot() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("AuthReset never advanced the reset generation")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(auth.release)
+	select {
+	case err := <-resetCh:
+		if err != nil {
+			t.Fatalf("AuthReset: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("AuthReset blocked on an in-flight credential refresh")
+	}
+	close(releaseUser)
+	select {
+	case st := <-statusCh:
+		if st.UserID != 0 || st.UserName != "" {
+			t.Fatalf("stale AuthStatus restored old identity after reset: %+v", st)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("AuthStatus did not finish")
+	}
+	if raw, err := os.ReadFile(filepath.Join(root, feedbackStateFilename)); err == nil && strings.Contains(string(raw), "alice") {
+		t.Fatalf("state file restored old login after reset: %s", raw)
+	}
+	out := svc.ListMine(false)
+	if out.Kind != KindNoIdentity || len(out.Items) != 0 || out.UnreadCount != 0 {
+		t.Fatalf("ListMine after reset restored old receipts: %+v", out)
+	}
+	if issueRequests.Load() != 0 {
+		t.Fatalf("ListMine after reset fetched old account issues: %d", issueRequests.Load())
+	}
+}
+
+type resetBlockAuth struct {
+	mu      sync.Mutex
+	token   string
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (a *resetBlockAuth) Token() (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.token, nil
+}
+
+func (a *resetBlockAuth) Status() feedbackauth.Status {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return feedbackauth.Status{Authorized: a.token != ""}
+}
+
+func (a *resetBlockAuth) Start() feedbackauth.Start { return feedbackauth.Start{OK: true} }
+
+func (a *resetBlockAuth) Reset() error {
+	a.once.Do(func() { close(a.entered) })
+	<-a.release
+	a.mu.Lock()
+	a.token = ""
+	a.mu.Unlock()
+	return nil
+}
+
+func TestListMineDuringAuthResetDoesNotReadOldCredential(t *testing.T) {
+	root := t.TempDir()
+	var requests atomic.Int32
+	gitea := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case testUserPath:
+			_, _ = w.Write([]byte(`{"id":1,"login":"alice","full_name":"爱丽丝"}`))
+		case testIssuesPath:
+			_, _ = w.Write([]byte(`[{"number":101,"title":"alice反馈","state":"open","comments":1,"updated_at":"2026-12-30T07:50:00Z","labels":[{"name":"feedback/promoted"}]}]`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer gitea.Close()
+	auth := &resetBlockAuth{token: "tok-a", entered: make(chan struct{}), release: make(chan struct{})}
+	svc := New(Config{GiteaBase: gitea.URL, OwnerRepo: testOwnerRepo, Auth: auth, HTTPClient: gitea.Client(), RootFunc: func() string { return root }})
+
+	resetCh := make(chan error, 1)
+	go func() { resetCh <- svc.AuthReset() }()
+	select {
+	case <-auth.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("AuthReset never reached the credential store")
+	}
+	during := svc.ListMine(false)
+	if during.Kind != KindNoIdentity || len(during.Items) != 0 || requests.Load() != 0 {
+		t.Fatalf("ListMine during AuthReset read old credential: %+v requests=%d", during, requests.Load())
+	}
+	close(auth.release)
+	select {
+	case err := <-resetCh:
+		if err != nil {
+			t.Fatalf("AuthReset: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("AuthReset did not finish")
+	}
+	if raw, err := os.ReadFile(filepath.Join(root, feedbackStateFilename)); err == nil && strings.Contains(string(raw), "alice") {
+		t.Fatalf("state file restored old login after reset: %s", raw)
+	}
+	after := svc.ListMine(false)
+	if after.Kind != KindNoIdentity || len(after.Items) != 0 || requests.Load() != 0 {
+		t.Fatalf("ListMine after reset restored old receipts: %+v requests=%d", after, requests.Load())
+	}
+}

@@ -370,16 +370,33 @@ func (s *Service) activeAuthToken() string {
 }
 
 func (s *Service) resolveIdentity() (string, receiptState) {
-	token, state, _ := s.resolveIdentityAt(s.resetGenSnapshot())
+	gen, resetting := s.beginIdentityRead()
+	if resetting {
+		return "", emptyReceiptState()
+	}
+	token, state, stale := s.resolveIdentityAt(gen)
+	if stale {
+		return "", emptyReceiptState()
+	}
 	return token, state
+}
+
+func emptyReceiptState() receiptState {
+	return receiptState{FormatVersion: feedbackStateVersion, ReadState: map[string]readCursor{}}
 }
 
 func (s *Service) resolveIdentityAt(gen uint64) (string, receiptState, bool) {
 	state := s.loadReceiptState()
+	if !s.identityGenCurrent(gen) {
+		return "", state, true
+	}
 	token := s.activeAuthToken()
+	if !s.identityGenCurrent(gen) {
+		return "", state, true
+	}
 	if token != "" {
 		user, err := s.resolveUserAt(token, gen)
-		if s.resetGenSnapshot() != gen {
+		if !s.identityGenCurrent(gen) {
 			return "", state, true
 		}
 		if err == nil {
@@ -389,7 +406,7 @@ func (s *Service) resolveIdentityAt(gen uint64) (string, receiptState, bool) {
 			state.UserID = user.ID
 		}
 	}
-	if s.resetGenSnapshot() != gen {
+	if !s.identityGenCurrent(gen) {
 		return "", state, true
 	}
 	return token, state, false
@@ -407,7 +424,10 @@ func (s *Service) invalidateMineCache() {
 }
 
 func (s *Service) ListMine(force bool) MineListOutcome {
-	gen := s.resetGenSnapshot()
+	gen, resetting := s.beginIdentityRead()
+	if resetting {
+		return MineListOutcome{OK: true, Kind: KindNoIdentity, Message: "", Items: []FeedbackListItem{}}
+	}
 	token, state, staleGen := s.resolveIdentityAt(gen)
 	if staleGen {
 		return MineListOutcome{OK: true, Kind: KindNoIdentity, Message: "", Items: []FeedbackListItem{}}
@@ -434,7 +454,7 @@ func (s *Service) ListMine(force bool) MineListOutcome {
 	if flight := s.mineFlight; flight != nil && flight.gen == gen && flight.identity == identity {
 		s.mineMu.Unlock()
 		<-flight.done
-		if s.resetGenSnapshot() != gen {
+		if !s.identityGenCurrent(gen) {
 			return MineListOutcome{OK: true, Kind: KindNoIdentity, Message: "", Items: []FeedbackListItem{}}
 		}
 		return cloneMine(flight.result)
@@ -444,7 +464,7 @@ func (s *Service) ListMine(force bool) MineListOutcome {
 	s.mineMu.Unlock()
 
 	result := s.fetchMine(token, login, submitted)
-	if s.resetGenSnapshot() != gen {
+	if !s.identityGenCurrent(gen) {
 		result = MineListOutcome{OK: true, Kind: KindNoIdentity, Message: "", Items: []FeedbackListItem{}}
 	} else if result.OK {
 		s.mineMu.Lock()

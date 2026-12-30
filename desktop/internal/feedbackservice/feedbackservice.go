@@ -145,6 +145,10 @@ type Service struct {
 	dedup    map[string]dedupEntry
 	inflight map[string]*inflightCall
 	resetGen uint64
+	// resetInProgress counts AuthReset calls whose underlying credential reset
+	// has not finished yet; identity reads are refused while it is non-zero so
+	// an old credential can never be attributed to the new generation.
+	resetInProgress int
 
 	userMu        sync.Mutex
 	userTokenHash [32]byte
@@ -240,20 +244,23 @@ func (s *Service) AuthStatus() feedbackauth.Status {
 	if s.auth == nil {
 		return feedbackauth.Status{Message: feedbackauth.MessageUnauthorized}
 	}
+	gen, resetting := s.beginIdentityRead()
 	status := s.auth.Status()
-	if !status.Authorized || status.Pending {
+	if resetting || !status.Authorized || status.Pending {
 		return status
 	}
 	token, err := s.auth.Token()
 	if err != nil || strings.TrimSpace(token) == "" {
 		return status
 	}
-	gen := s.resetGenSnapshot()
+	if !s.identityGenCurrent(gen) {
+		return status
+	}
 	user, err := s.resolveUserAt(strings.TrimSpace(token), gen)
 	if err != nil {
 		return status
 	}
-	if s.resetGenSnapshot() != gen {
+	if !s.identityGenCurrent(gen) {
 		return status
 	}
 	_ = s.rememberIdentityAt(user, gen)
@@ -273,12 +280,18 @@ func (s *Service) AuthReset() error {
 	s.mu.Lock()
 	s.dedup = map[string]dedupEntry{}
 	s.resetGen++
+	s.resetInProgress++
 	stateErr := s.clearReceiptState()
 	s.userMu.Lock()
 	s.hasCachedUser = false
 	s.cachedUser = giteaUser{}
 	s.userMu.Unlock()
 	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.resetInProgress--
+		s.mu.Unlock()
+	}()
 	s.mineMu.Lock()
 	s.mineCache = nil
 	s.mineFlight = nil
@@ -297,6 +310,22 @@ func (s *Service) resetGenSnapshot() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.resetGen
+}
+
+// beginIdentityRead snapshots the reset generation before any credential is
+// read. A reset that is already in progress rejects the read outright.
+func (s *Service) beginIdentityRead() (uint64, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.resetGen, s.resetInProgress > 0
+}
+
+// identityGenCurrent reports whether the generation bound before a credential
+// read is still the active one and no reset is in flight.
+func (s *Service) identityGenCurrent(gen uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.resetGen == gen && s.resetInProgress == 0
 }
 
 func (s *Service) resolveUser(token string) (giteaUser, error) {
@@ -343,15 +372,25 @@ func (s *Service) Send(spec Spec) Outcome {
 	if s.auth == nil {
 		return Outcome{Kind: KindUnauthorized, Message: MessageUnauthorized}
 	}
+	gen, resetting := s.beginIdentityRead()
+	if resetting {
+		return Outcome{Kind: KindUnauthorized, Message: MessageUnauthorized}
+	}
 	token, err := s.auth.Token()
 	if err != nil || strings.TrimSpace(token) == "" {
 		return Outcome{Kind: KindUnauthorized, Message: MessageUnauthorized}
 	}
+	if !s.identityGenCurrent(gen) {
+		return Outcome{Kind: KindUnauthorized, Message: MessageUnauthorized}
+	}
 	token = strings.TrimSpace(token)
 
-	user, err := s.resolveUser(token)
+	user, err := s.resolveUserAt(token, gen)
 	if err != nil {
 		return outcomeForError(err)
+	}
+	if !s.identityGenCurrent(gen) {
+		return Outcome{Kind: KindUnauthorized, Message: MessageUnauthorized}
 	}
 
 	safe := spec
