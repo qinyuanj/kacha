@@ -68,10 +68,11 @@ describe("桌面模型来源适配器", () => {
     expect(resumeNeedsCredentialRevision(failed.runTarget, "relay/model", remote)).toBe(true);
 
     harness.queueProbe({ ok: true, ids: ["relay-model"] });
-    const recovered = new ModelSourcesController(harness.port);
-    await recovered.start();
-    const second = recovered.getSnapshot();
+    expect(await controller.refreshSource(RELAY)).toEqual({ ok: true, count: 1 });
+    const second = controller.getSnapshot();
+    expect(second.sources.find((state) => state.source.prefix === "relay")).toMatchObject({ keyConfigured: true });
     expect(second.runTarget.sourceCredentials.relay).toBeTruthy();
     expect(resumeNeedsCredentialRevision(second.runTarget, "relay/model", remote)).toBe(false);
+    expect(harness.probeLog().filter((entry) => entry.prefix === "relay")).toHaveLength(2);
   });
 });

@@ -284,16 +284,18 @@ function scanSessionForResume(input: {
   targetOf(boardKey: string): RunTarget;
   notifiedBoards: Set<string>;
   onNeedsApiKey?: (count: number) => void;
+  onCredentialRevisionMissing?: () => void;
 }): void {
-  const { session, fs, userRoot, hasApiKey, runner, isAlive, targetOf, notifiedBoards, onNeedsApiKey } = input;
+  const { session, fs, userRoot, hasApiKey, runner, isAlive, targetOf, notifiedBoards, onNeedsApiKey, onCredentialRevisionMissing } = input;
   const handled = runner.getSnapshot().board(session.key).handled;
   if (interruptedCandidates(session.board, handled).length === 0) return;
   const boardFile = session.path.slice(session.path.lastIndexOf("/") + 1);
   void storedStatuses(fs, session.board, handled, userRoot, boardFile, { apiKeyConfigured: hasApiKey }).then(({ resumable }) => {
     if (!isAlive() || resumable.length === 0) return;
     const target = targetOf(session.key);
-    const { toResume, waiting } = planVideoResume(target, resumable, hasApiKey);
+    const { toResume, waiting, deferred } = planVideoResume(target, resumable, hasApiKey);
     if (toResume.length > 0) void runner.resume(target, session.board, toResume);
+    if (deferred > 0) onCredentialRevisionMissing?.();
     if (waiting > 0 && !notifiedBoards.has(session.key)) {
       notifiedBoards.add(session.key);
       onNeedsApiKey?.(waiting);
@@ -310,8 +312,10 @@ export function useResumeVideoTasks(options: {
   runner: Runner;
   targetOf(boardKey: string): RunTarget;
   onNeedsApiKey?: (count: number) => void;
+  /** 同址续查因已配置来源缺失凭据修订而暂缓时调用，由控制器重新读取并发布修订，触发下一次重扫。 */
+  onCredentialRevisionMissing?: () => void | Promise<void>;
 }): void {
-  const { sessions, userRoot, enabled, hasApiKey, runner, targetOf, onNeedsApiKey } = options;
+  const { sessions, userRoot, enabled, hasApiKey, runner, targetOf, onNeedsApiKey, onCredentialRevisionMissing } = options;
   const port = useShell();
   const open = resumableSessions(sessions, userRoot);
   const openRef = useRef(open);
@@ -320,6 +324,8 @@ export function useResumeVideoTasks(options: {
   targetRef.current = targetOf;
   const notifyRef = useRef(onNeedsApiKey);
   notifyRef.current = onNeedsApiKey;
+  const credentialRefreshRef = useRef(onCredentialRevisionMissing);
+  credentialRefreshRef.current = onCredentialRevisionMissing;
   const notifiedBoardsRef = useRef(new Set<string>());
   if (hasApiKey && notifiedBoardsRef.current.size > 0) notifiedBoardsRef.current.clear();
   const routing = open.map((s) => {
@@ -350,6 +356,7 @@ export function useResumeVideoTasks(options: {
         targetOf: (k) => targetRef.current(k),
         notifiedBoards: notifiedBoardsRef.current,
         onNeedsApiKey: (n) => notifyRef.current?.(n),
+        onCredentialRevisionMissing: () => { void credentialRefreshRef.current?.(); },
       });
     }
     return () => {

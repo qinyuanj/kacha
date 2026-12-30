@@ -26,6 +26,7 @@ export function useSettings() {
     clearApiKey: controller.clearApiKey,
     setTheme: controller.setTheme,
     refreshSource: controller.refreshSource,
+    reloadMissingCredentialRevisions: controller.reloadMissingCredentialRevisions,
     needsSourceKeyForResume: controller.needsSourceKeyForResume,
   };
 }

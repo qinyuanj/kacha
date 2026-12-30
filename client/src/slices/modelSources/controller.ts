@@ -128,6 +128,12 @@ function cloneSourceState(state: SourceState): SourceState {
   };
 }
 
+function recoveredCredentialRevision(state: SourceState, facts: Readonly<Record<string, ModelSourceCredentialFact>>): string {
+  if (!state.keyConfigured || state.credentialRevision) return "";
+  const fact = ownRecordValue(facts, state.source.prefix);
+  return fact?.configured && fact.revision ? fact.revision : "";
+}
+
 function buildRunTarget(settings: Settings, sources: readonly SourceState[]): ModelSourcesRunTarget {
   return {
     baseUrl: settings.base_url,
@@ -213,6 +219,7 @@ export class ModelSourcesController {
   private cacheWriteChain: Promise<void> = Promise.resolve();
   private loadPromise: Promise<void> | null = null;
   private loadedOnce = false;
+  private credentialReload: Promise<void> | null = null;
 
   constructor(private readonly port: ModelSourcesPort) {}
 
@@ -238,6 +245,45 @@ export class ModelSourcesController {
   private publish(next: ModelSourcesSnapshot): void {
     this.state = next;
     for (const listener of [...this.listeners]) listener();
+  }
+
+  /**
+   * 重新读取已配置来源缺失的凭据修订：凭据接口恢复后补齐空修订并发布，
+   * 由现有续查签名触发重扫。只补缺失修订，不回退已确认的配置态或已发布修订，无变化不发布。
+   */
+  reloadMissingCredentialRevisions = (): Promise<void> => {
+    if (this.credentialReload) return this.credentialReload;
+    const reload = this.readMissingCredentialRevisions().finally(() => {
+      if (this.credentialReload === reload) this.credentialReload = null;
+    });
+    this.credentialReload = reload;
+    return reload;
+  };
+
+  private async readMissingCredentialRevisions(): Promise<void> {
+    const missing = this.state.sources
+      .filter((state) => state.keyConfigured && !state.credentialRevision)
+      .map((state) => state.source.prefix);
+    if (missing.length === 0) return;
+    try {
+      this.publishRecoveredCredentialRevisions(await this.port.vault.credentialFacts(missing));
+    } catch {
+      // 凭据接口仍不可用时保持缺失修订，等下一次续查扫描或显式刷新再重试。
+    }
+  }
+
+  /** 只补齐当前仍缺修订的已配置来源；并发保存/清钥后的快照优先，不复活旧修订。 */
+  private publishRecoveredCredentialRevisions(facts: Readonly<Record<string, ModelSourceCredentialFact>>): void {
+    const current = this.state;
+    let changed = false;
+    const sources = current.sources.map((state) => {
+      const credentialRevision = recoveredCredentialRevision(state, facts);
+      if (!credentialRevision) return state;
+      changed = true;
+      return { ...state, credentialRevision };
+    });
+    if (!changed) return;
+    this.publish(buildSnapshot(current.loaded, current.file, current.fileProblem, current.settings, sources, current.cache));
   }
 
   private nextEpoch(prefix: string): number {
@@ -347,7 +393,10 @@ export class ModelSourcesController {
     return connectionResultOf(probe);
   }
 
-  refreshSource = (source: ModelSource): Promise<ConnectionResult> => this.refreshFormal(source);
+  refreshSource = async (source: ModelSource): Promise<ConnectionResult> => {
+    await this.reloadMissingCredentialRevisions();
+    return this.refreshFormal(source);
+  };
 
   private async probePreview(input: DiscoveryProbeInput): Promise<ConnectionResult> {
     let probe: DiscoveryProbeResult;
@@ -371,7 +420,7 @@ export class ModelSourcesController {
     if (normalizeSourceBaseUrl(existing.source.base_url) !== source.base_url) {
       return { ok: false, message: "修改基础地址后请先保存，或填写密钥后再测试连接" };
     }
-    if (sameSourceState(existing.source, source)) return this.refreshFormal(source);
+    if (sameSourceState(existing.source, source)) return this.refreshSource(source);
     return this.probePreview({ kind: "stored-credential", prefix: source.prefix });
   };
 

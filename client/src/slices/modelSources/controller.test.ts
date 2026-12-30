@@ -418,4 +418,39 @@ describe("ModelSourcesController 配置、凭据与刷新纵切契约", () => {
       source_prefix: "openai", base_url: OPENAI.base_url,
     })).toBe(true);
   });
+
+  it("凭据接口仍未恢复时重读缺失修订不抛错也不发布，恢复后补齐停用来源修订", async () => {
+    const disabled = { ...OPENAI, enabled: false };
+    const fake = createFakeModelSourcesPort({ settingsText: serializeSettings(settingsWith(BUILTIN, disabled)), now: NOW });
+    await grant(fake, "openai", "sk-openai");
+    let calls = 0;
+    const basePort = fake.port;
+    const port = {
+      ...basePort,
+      vault: {
+        ...basePort.vault,
+        credentialFacts: async (prefixes: readonly string[]) => {
+          calls += 1;
+          if (calls === 1) {
+            return { ...(await basePort.vault.credentialFacts(prefixes)), openai: { configured: true, revision: "" } };
+          }
+          if (calls === 2) throw new Error("凭据接口尚未恢复");
+          return basePort.vault.credentialFacts(prefixes);
+        },
+      },
+    };
+    const controller = new ModelSourcesController(port);
+    await controller.start();
+    const before = controller.getSnapshot();
+    expect(before.sources.find((state) => state.source.prefix === "openai")).toMatchObject({ keyConfigured: true, credentialRevision: "" });
+
+    await expect(controller.reloadMissingCredentialRevisions()).resolves.toBeUndefined();
+    expect(controller.getSnapshot()).toBe(before);
+
+    await controller.reloadMissingCredentialRevisions();
+    const recovered = controller.getSnapshot();
+    expect(recovered).not.toBe(before);
+    expect(recovered.sources.find((state) => state.source.prefix === "openai")?.credentialRevision).toBeTruthy();
+    expect(recovered.runTarget.sourceCredentials.openai).toBeTruthy();
+  });
 });

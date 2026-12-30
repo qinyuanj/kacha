@@ -463,6 +463,7 @@ export function App({ version }: AppProps) {
     runner,
     targetOf,
     onNeedsApiKey: (n) => toast(`有 ${n} 个视频任务待续查，请先配置 API 密钥，配置后将自动续查`),
+    onCredentialRevisionMissing: settings.reloadMissingCredentialRevisions,
   });
 
   const cancelTask = useCallback((taskNodeId: string) => cancelTaskOn(runner, activeKey, taskNodeId), [runner, activeKey]);
