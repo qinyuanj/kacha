@@ -5,11 +5,23 @@
 ## 请求与结局
 
 - 模型发现：`GET /v1/models`，Bearer 鉴权，按完整模型 ID 与本地能力表求交集，未知模型不启用。
-- Qwen 文生图与编辑：`POST /v1/images/generations`，顶层 `model`、`prompt`、`negative_prompt`、`n:1`、`size`（`WxH`）、`watermark`，参考图为有序 `image` data-URL 数组。当前请求不使用 `input` / `parameters`。结果取 `metadata.output.choices[].message.content[].image`，兼容 URL 与 base64。
+- Qwen 文生图与编辑：`POST /v1/images/generations`，顶层 `model`、`prompt`、`negative_prompt`（仅 3.0 系列）、`n:1`、`size`（`WxH`）、`watermark`，参考图为有序 `image` data-URL 数组。当前请求不使用 `input` / `parameters`。结果取 `metadata.output.choices[].message.content[].image`，兼容 URL 与 base64；3.5 的字段差异见下节。
 - Seedream 文生图与编辑：同一 generations 端点，顶层有序 `image`，结果取 `data`；Flash 的具体约束见下文。
-- 发送文本由发送计划统一生成，序号与区域引用在提交前校验。Qwen 负向走原生字段，Seedream 负向拼入文本。
+- 发送文本由发送计划统一生成，序号与区域引用在提交前校验。Qwen 3.0 系列负向走原生字段（3.5 官方不支持原生负向），Seedream 负向拼入文本。
 - 401 为鉴权失败，429 为限流，其他 4xx 为拒绝，5xx 为网关错误，连接或下载失败明确失败。生成不依赖未经证实的幂等键、网关取消、任务查询或 `Retry-After`。
 - Flash 拒绝含 429 不自动重发或换模型；取消只表示客户端不再等待和落结果。
+
+## Qwen-Image-3.5 文生图与编辑通路
+
+完整 ID 为 `qwen-image-3.5`，上架经济档（Owner 决定）。2026-12-30 在团队网关（响应头 `X-New-Api-Version: v1.0.0-rc.53`，边界错误显示插件 `alibaba@1.5.2`）实测：团队 token 的 `GET /v1/models` 返回 17 个模型并包含该 ID，`supported_endpoint_types` 为 `["image-generation","openai"]`；`GET /api/pricing` 公开可读。既有 `qwen-image-3.0` / `qwen-image-3.0-pro` 的行为与请求不变。
+
+- **请求字段**：`POST /v1/images/generations`，Bearer 鉴权，顶层 JSON。本轮只发送并证实 `model`、`prompt`、`n: 1`、`size`（`WxH`）、`watermark: false`，参考图用有序 `image` data-URL 数组（文生图省略该字段），透明输出用顶层 `force_rgba: true`。未发送 `negative_prompt`、`prompt_extend`、`prompt_extend_mode`、`enable_thinking`、`consistent_edit`、`seed`、`response_format`、`input`、`parameters`。官方 OpenAI 兼容文档写明 `negative_prompt` 仅 3.0 系列支持、3.5 不支持；`prompt_extend` 默认 `true`，本轮所有 200 响应均带 `metadata.output.rewrite_status: "success"`，显式开关行为未实测。`consistent_edit` 未实测，官方说明其与 `force_rgba` 互斥。
+- **响应 JSON**：200 响应顶层键为 `created`、`data`、`metadata`（没有顶层 `model` 或 `usage`）。`data` 恰 1 项且该项仅含 `url`；`metadata.output.choices[].message.content[]` 含 `{"type":"image","image":"<url>"}`；`metadata.usage` 为 `{input_image_count, input_image_type, output_height, output_image_count, output_image_type, output_width}`；另有 `metadata.request_id` 与 `metadata.output.rewrite_status`。`data[0].url` 与 content 内的 image 是同一 URL。客户端取 `data[0].url`，仍按 ADR 0011 要求恰好一张有效图片：空项、多项、畸形、下载失败均明确失败，不自动换模型。
+- **参考图数量**：实测 1 张与 10 张均返回 200，`metadata.usage.input_image_count` 分别为 1 与 10；11 张在网关插件 `buildSubmitRequest` 处以 `400 {"error":{"code":"plugin_request_invalid",..."too many input images for this model"...}}` 拒绝，未进入生成。上限 10 与官方一致。
+- **透明背景**：顶层 `force_rgba: true` 的 1024x1024 请求返回 200，下载为 1024x1024 RGBA PNG（alpha 极值 `[0,255]`）；未传该字段的成功请求输出 RGB PNG（无 alpha）。`force_rgba` 为 3.5 能力（官方），不能与 `consistent_edit` 同时开启。
+- **尺寸与计费**：官方 OpenAI 兼容文档的 `size` 范围为 `512x512` 至 `2048x2048`、宽高比 1:8 至 8:1，`output_image_type` 按总像素不超过 2,250,000 为 `qima_output_1k`、超过为 `qima_output_2k`。本轮只实测 `1024x1024`（`qima_output_1k`）与 `1536x1536`（`qima_output_2k`），该阈值边界与其他尺寸未逐一实测。`/api/pricing` 的 `billing_expr` 为 `qima_output_1k ? image_count*0.010958904110 + input_image_count*0.006849315068 : image_count*0.021917808219 + input_image_count*0.006849315068`，`model_ratio: 0`，`default` / `中级` / `高级` 组倍率均为 1；`/api/status` 的 `usd_exchange_rate` 为 7.3、`quota_display_type` 为 CNY，换算后与官方人民币价一致：1K 输出 `¥0.08/张`、2K 输出 `¥0.16/张`、输入图 `¥0.05/张`。能力表 `pricing` 按上述口径表达为 `input_per_image: 0.05`、`max_pixels: 2250000` 对应 1K `¥0.08`、`max_pixels: null` 对应 2K `¥0.16`；阈值由官方文档与网关 usage 档位支持，未做边界探测。不修改网关定价表达式或倍率。官方口径见 [Qwen OpenAI 兼容图像生成](https://platform.qianwenai.com/docs/api-reference/image-generation/qwen-text-to-image-openai) 与 [qwen-image-3.5 模型页](https://platform.qianwenai.com/docs/models/qwen-image-3-5)。
+- **未实测能力**：区域高亮、原生蒙版、图层拆分、原生负向（3.5 官方不支持）、`n > 1`、`b64_json`、`consistent_edit`、显式 `prompt_extend` 与 Agentic 联网搜索均未在 3.5 上取得网关证据，不能沿用 3.0 的结论；没有真实夹具前保守标为 `untested` / `unsupported`，不发送猜测参数。是否上架仍遵循既有三条件：能力表 `tier` 非空、`/v1/models` 发现该模型、来源协议支持其 `request_shape`。
+- **本轮授权与成本**：6 次付费 POST（5 次 200、1 次插件钩子 400 拒绝），0 重试，按上述换算参考合计 `¥1.03`，在授权上限 `¥2.00` 内。夹具不含密钥、完整提示词、输入图片、有效签名 URL 或账务信息。
 
 ## Flash 普通通路
 
@@ -65,6 +77,7 @@
 - `contracts/fixtures/2026-09-17-team-gateway-seedream/`：当时 pro/Lite 参考图和区域行为。不能直接用来证明 Flash 能力，Lite 不再上架。
 - [Flash 夹具](../../contracts/fixtures/2026-10-09-team-gateway-flash/manifest.json)：1024x1024 文生图、双图高亮叠加、1536x1536 透明三组真实脱敏交互。视觉结论来自原采集者，替代图片字节和合成测试只证明客户端处理。
 - [HappyWan 夹具](../../contracts/fixtures/2026-12-12-team-gateway-happywan/manifest.json)：`new-api v1.0.0-rc.52` + `alibaba_happywan@1.0.0` 实测脱敏交互，覆盖模型发现、`happywan` 与 `happywan-prime` 480P/2s 端到端提交-轮询-流式下载与 MP4 编解码校验（含文生/仅首帧/仅尾帧/首尾帧）、异步执行期失败、401/404/405/400 参数越界与多参考拒绝。
+- [Qwen-Image-3.5 夹具](../../contracts/fixtures/2026-12-30-team-gateway-qwen-image-3-5/manifest.json)：`new-api v1.0.0-rc.53` + `alibaba@1.5.2` 实测脱敏交互，覆盖 `/v1/models` 可见、公开 `/api/pricing` 与 `/api/status` 汇率口径、`1024x1024` 文生图、`force_rgba:true` 透明 RGBA、1 图编辑、10 图编辑 200 与 11 图 400 拒绝、`1536x1536` 2K 文生图；5 次成功响应均免 Bearer 下载为 PNG 并校验尺寸与 alpha，不含密钥、完整提示词、输入图片、有效签名 URL 或账务信息。
 - [MOSS 夹具](../../contracts/fixtures/2026-12-23-team-gateway-moss/manifest.json)：`new-api v1.0.0-rc.52` 实测脱敏交互，覆盖 `/v1/models` 双模型可见与 401、公开 `/api/pricing` 两档像素计费口径，以及 `moss-image-base-1.0` / `moss-image-sft-1.0` 各 `1024x1024`、`2048x1024` 共 4 次真实文生图 200 响应与免 Bearer PNG 下载校验（尺寸、RGB 无 alpha、无可见水印目视结论来自原采集者）；不含密钥、完整提示词、签名 URL 或账务信息。
 
 默认只有真实夹具确认的能力才准入。已批准的例外：Flash 允许官方明确支持、客户端实现与自动化验证齐备的能力开放；MOSS 尺寸范围按 Owner 2026-12-24 拍板开放官方文档明确支持的预设与 `custom` 边界（见上方「MOSS 文生图通路」与 ADR 0001 顶部补充说明）。官方支持、网关实测和实现证据仍分别记录，见 [ADR 0001](../adr/0001-integrate-only-through-team-gateway.md) 与 [Flash 依据](../research/seedream-flash.md)。未知协议保持未知，不将发现列表当生成成功，也不将官方文档支持尺寸写成网关实测夹具。

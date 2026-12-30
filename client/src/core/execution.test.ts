@@ -944,4 +944,217 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     expect(writeNewFile).not.toHaveBeenCalled();
     expect(runner.getSnapshot().pending("k-moss-ref")).toBe(0);
   });
+
+  const QWEN35_DIR = resolve(__dirname, "../../../contracts/fixtures/2026-12-30-team-gateway-qwen-image-3-5");
+  const loadQwen35Fixture = (file: string): any => JSON.parse(readFileSync(resolve(QWEN35_DIR, file), "utf-8"));
+  const qwen35Board = (withRef = false, transparent = false): Board => {
+    const nodes: Board["nodes"] = [
+      { id: "p1", type: "prompt", pos: [0, 0], size: [200, 100], extra: {}, text: "自拟几何图形提示词" },
+      ...(withRef ? [{ id: "r1", type: "reference" as const, pos: [0, 140] as [number, number], size: [200, 100] as [number, number], extra: {}, path: "ref.png", sha256: "s", display_name: "ref.png" }] : []),
+      {
+        id: "t1", type: "task", pos: [300, 0], size: [240, 240], extra: {}, model: "qwen-image-3.5",
+        size_spec: { tier: "1K", ratio: "1:1", width: null, height: null }, image_ports: withRef ? 1 : 0,
+        layer_decomposition: false, transparent_background: transparent, last_submitted: null,
+      },
+    ];
+    const edges: BoardEdge[] = [
+      { from: ["p1", "out"], to: ["t1", "positive"], source_layer: null, region: null, system: false, extra: {} },
+      ...(withRef ? [{ from: ["r1", "out"], to: ["t1", "image:0"], source_layer: null, region: null, system: false, extra: {} } as BoardEdge] : []),
+    ];
+    return { ...newBoard("Qwen 3.5"), nodes, edges };
+  };
+
+  it("qwen-image-3.5 请求构造与真实夹具逐字段一致，负向内联不发送，透明 force_rgba 与 10 图边界（#375）", () => {
+    const model = findModel(BUILTIN_TABLE, "qwen-image-3.5")!;
+    expect(isRequestShapeImplemented(model)).toBe(true);
+    expect(model.request_shape).toBe("qwen_image_35_generations");
+    const prompt = "自拟几何图形提示词";
+    const base: GenerationInput = { model, text: prompt, nativeNegativePrompt: null, size: { width: 1024, height: 1024 }, references: [] };
+    const t2i = loadQwen35Fixture("qwen-image-3-5-text-1k.json");
+    const req = buildGenerationRequest(base);
+    expect(req.path).toBe("/v1/images/generations");
+    expect(req.body).toEqual({ ...t2i.request.body, prompt });
+    expect(req.body).toEqual({ model: "qwen-image-3.5", prompt, n: 1, size: "1024x1024", watermark: false });
+    expect("negative_prompt" in req.body).toBe(false);
+    // 覆盖文件在 fixed_params 注入未证实字段也不会进入请求体（只发白名单字段）
+    const poisoned = { ...model, fixed_params: { watermark: false, negative_prompt: "x", force_rgba: true, response_format: "b64_json", output_format: "webp" } };
+    expect(buildGenerationRequest({ ...base, model: poisoned }).body).toEqual(req.body);
+
+    const send = planSend(model, [], prompt, "不要文字", {});
+    expect(send.negativeInlined).toBe(true);
+    expect(send.nativeNegativePrompt).toBeNull();
+    expect(send.text).toContain("避免出现：不要文字");
+    expect("negative_prompt" in buildGenerationRequest({ ...base, text: send.text, nativeNegativePrompt: send.nativeNegativePrompt }).body).toBe(false);
+    expect(() => buildGenerationRequest({ ...base, nativeNegativePrompt: "x" })).toThrowError(/不支持原生负向/);
+
+    const tFx = loadQwen35Fixture("qwen-image-3-5-transparent-1k.json");
+    expect(buildGenerationRequest({ ...base, transparentBackground: true }).body).toEqual({ ...tFx.request.body, prompt });
+
+    const ref = { mediaType: "image/png", bytes: new Uint8Array([1, 2, 3]) };
+    const dataUrl = "data:image/png;base64," + Buffer.from(ref.bytes).toString("base64");
+    const oneFx = loadQwen35Fixture("qwen-image-3-5-edit-1ref-1k.json");
+    expect(buildGenerationRequest({ ...base, references: [ref] }).body).toEqual({ ...oneFx.request.body, prompt, image: [dataUrl] });
+    const tenFx = loadQwen35Fixture("qwen-image-3-5-edit-10refs-1k.json");
+    expect(buildGenerationRequest({ ...base, references: Array.from({ length: 10 }, () => ref) }).body).toEqual({ ...tenFx.request.body, prompt, image: Array.from({ length: 10 }, () => dataUrl) });
+    expect(() => buildGenerationRequest({ ...base, references: Array.from({ length: 11 }, () => ref) })).toThrowError(/参考图最多 10 张/);
+
+    const twoK = loadQwen35Fixture("qwen-image-3-5-text-2k.json");
+    expect(buildGenerationRequest({ ...base, size: { width: 1536, height: 1536 } }).body).toEqual({ ...twoK.request.body, prompt });
+
+    // 3.0 系列仍走原形态，原生 negative_prompt 请求体不变
+    const legacy = findModel(BUILTIN_TABLE, "qwen-image-3.0-pro")!;
+    expect(legacy.request_shape).toBe("qwen_images_edits");
+    expect(buildGenerationRequest({ ...base, model: legacy, nativeNegativePrompt: "bad" }).body).toMatchObject({ model: "qwen-image-3.0-pro", negative_prompt: "bad" });
+  });
+
+  it("qwen-image-3.5 严格单图响应守卫与真实夹具回放：空/多/畸形/非法 URL 或 base64 均 invalid_response（#375）", async () => {
+    const t2i = loadQwen35Fixture("qwen-image-3-5-text-1k.json");
+    const runCase = async (body: unknown) => {
+      const files = new Map<string, Uint8Array>();
+      const fetch = vi.fn(async (_url: string, init: { method: string }) => init.method === "POST"
+        ? jsonFetchResponse(200, body)
+        : { status: 200, headers: { get: () => "image/png" }, text: async () => "", arrayBuffer: async () => PNG_1X1.slice().buffer });
+      const deps = {
+        readFile: async (p: string) => files.get(p)!,
+        writeNewFile: async (p: string, data: Uint8Array) => { files.set(p, data); },
+        isFile: async (p: string) => files.has(p),
+        fetch,
+        now: () => new Date("2026-12-30T08:00:00Z"),
+        schedule: (ms: number, fn: () => void) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
+      };
+      const prepared = await prepareJob(deps, { board: qwen35Board(), table: BUILTIN_TABLE, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" });
+      const written = await writeJob(deps, "/root", prepared.job);
+      const onDownload = vi.fn();
+      return { deps, files, fetch, onDownload, args: { job: written, userRoot: "/root", baseUrl: "https://gw.test", apiKey: "sk-qwen-test", onDownload } };
+    };
+    const good = "https://cdn.example.test/a.png";
+    const imageBody = (content: unknown) => ({ metadata: { output: { choices: [{ message: { content } }] } } });
+    const badBodies: unknown[] = [
+      {},
+      { metadata: {} },
+      { metadata: { output: {} } },
+      { metadata: { output: { choices: [] } } },
+      { metadata: { output: { choices: [{ message: { content: [] } }] } } },
+      { metadata: { output: { choices: [{ message: { content: "x" } }] } } },
+      { metadata: { output: { choices: "x" } } },
+      { data: [{ url: good }] },
+      imageBody([{ type: "image", image: good }, { type: "image", image: "https://cdn.example.test/b.png" }]),
+      imageBody([{ type: "image", image: "ftp://cdn.example.test/a.png" }]),
+      imageBody([{ type: "image", image: "%%%" }]),
+      imageBody([{ type: "image", image: "" }]),
+      imageBody([{ type: "image", image: 123 }]),
+    ];
+    for (const body of badBodies) {
+      const c = await runCase(body);
+      await expect(executeJob(c.deps, c.args)).rejects.toMatchObject({ name: "GatewayError", category: "invalid_response" });
+      expect(c.fetch).toHaveBeenCalledTimes(1);
+      expect(c.fetch.mock.calls[0][1].method).toBe("POST");
+      expect(c.onDownload).not.toHaveBeenCalled();
+      expect([...c.files.keys()].some((p) => p.endsWith("/result.png"))).toBe(false);
+    }
+
+    // 真实脱敏夹具回放：POST 只发一次，下载不带网关 Authorization，URL 不写进任务记录
+    const files = new Map<string, Uint8Array>();
+    const calls: { url: string; method: string; auth: string | undefined }[] = [];
+    const fetch = vi.fn(async (url: string, init: { method: string; headers: Record<string, string> }) => {
+      calls.push({ url, method: init.method, auth: init.headers.Authorization });
+      if (init.method === "POST") return jsonFetchResponse(t2i.response.status, t2i.response.body, t2i.response.headers["X-Oneapi-Request-Id"]);
+      return { status: 200, headers: { get: () => "image/png" }, text: async () => "", arrayBuffer: async () => PNG_1X1.slice().buffer };
+    });
+    const deps = {
+      readFile: async (p: string) => files.get(p)!,
+      writeNewFile: async (p: string, data: Uint8Array) => { files.set(p, data); },
+      isFile: async (p: string) => files.has(p),
+      fetch,
+      now: () => new Date("2026-12-30T08:00:00Z"),
+      schedule: (ms: number, fn: () => void) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
+    };
+    const prepared = await prepareJob(deps, { board: qwen35Board(), table: BUILTIN_TABLE, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" });
+    const written = await writeJob(deps, "/root", prepared.job);
+    const res = await executeJob(deps, { job: written, userRoot: "/root", baseUrl: "https://gw.test", apiKey: "sk-qwen-test" });
+    expect(res.file).toBe("result.png");
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatchObject({ url: "https://gw.test/v1/images/generations", method: "POST", auth: "Bearer sk-qwen-test" });
+    expect(calls[1]).toEqual({ url: "https://example.invalid/redacted.png", method: "GET", auth: undefined });
+    expect(JSON.stringify(res.record)).not.toContain("example.invalid");
+    expect(res.record.model).toBe("lzxsvn/qwen-image-3.5");
+
+    // base64 也接受：不触发下载，直接落盘
+    const b64 = await runCase(imageBody([{ type: "image", image: "data:image/png;base64," + Buffer.from(PNG_1X1).toString("base64") }]));
+    const b64Res = await executeJob(b64.deps, b64.args);
+    expect(b64Res.file).toBe("result.png");
+    expect(b64.fetch).toHaveBeenCalledTimes(1);
+
+    // 下载 HTTP 错误、空字节与坏图字节明确失败且不写 result.png，POST 仍只发一次
+    for (const dl of [
+      { status: 404, bytes: new Uint8Array(0) },
+      { status: 200, bytes: new Uint8Array(0) },
+      { status: 200, bytes: new Uint8Array([1, 2, 3, 4]) },
+    ]) {
+      const f = new Map<string, Uint8Array>();
+      let postCount = 0;
+      const failingFetch = async (_url: string, init: { method: string }) => {
+        if (init.method === "POST") { postCount++; return jsonFetchResponse(t2i.response.status, t2i.response.body); }
+        return { status: dl.status, headers: { get: () => "image/png" }, text: async () => "", arrayBuffer: async () => dl.bytes.slice().buffer };
+      };
+      const failingDeps = {
+        readFile: async (p: string) => f.get(p)!,
+        writeNewFile: async (p: string, data: Uint8Array) => { f.set(p, data); },
+        isFile: async () => true,
+        fetch: failingFetch,
+        now: () => new Date("2026-12-30T08:00:00Z"),
+        schedule: (ms: number, fn: () => void) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
+      };
+      const p = await prepareJob(failingDeps, { board: qwen35Board(), table: BUILTIN_TABLE, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" });
+      const w = await writeJob(failingDeps, "/root", p.job);
+      await expect(executeJob(failingDeps, { job: w, userRoot: "/root", baseUrl: "https://gw.test", apiKey: "sk-qwen-test" })).rejects.toBeInstanceOf(GatewayError);
+      expect(postCount).toBe(1);
+      expect([...f.keys()].some((k) => k.endsWith("/result.png"))).toBe(false);
+    }
+  });
+
+  it("qwen-image-3.5 原生透明编辑：RGB 参考图不要求 alpha，请求发送 force_rgba，结果必须含 alpha（#375）", async () => {
+    const tFx = loadQwen35Fixture("qwen-image-3-5-transparent-1k.json");
+    const files = new Map<string, Uint8Array>([["/root/ref.png", PNG_1X1]]);
+    const codec = (hasAlpha: boolean) => ({
+      decode: async () => ({ width: 1024, height: 1024, hasAlpha: () => hasAlpha, toRgba: () => new Uint8Array(1024 * 1024 * 4), encode: async () => PNG_1X1, close: () => undefined }),
+      encode: async () => PNG_1X1,
+      drawOverlay: async () => PNG_1X1,
+    });
+    const baseDeps = (hasAlpha: boolean) => ({
+      readFile: async (p: string) => files.get(p)!,
+      writeNewFile: async (p: string, data: Uint8Array) => { files.set(p, data); },
+      isFile: async (p: string) => files.has(p),
+      imageCodec: codec(hasAlpha),
+      fetch: vi.fn(async (_url: string, init: { method: string }) => init.method === "POST"
+        ? jsonFetchResponse(tFx.response.status, tFx.response.body)
+        : { status: 200, headers: { get: () => "image/png" }, text: async () => "", arrayBuffer: async () => PNG_1X1.slice().buffer }),
+      now: () => new Date("2026-12-30T08:00:00Z"),
+      schedule: (ms: number, fn: () => void) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
+    });
+    const board = qwen35Board(true, true);
+    const facts = {
+      discovery: { source: "live" as const, ids: ["qwen-image-3.5"], fetchedAt: "2026-12-30T00:00:00Z" },
+      missingNodes: new Set<string>(),
+      alphaByNode: new Map<string, boolean>([["r1", false]]),
+      concurrency: 3,
+    };
+    const view = taskView(board, BUILTIN_TABLE, "t1", facts)!;
+    expect(view.reasons.some((r) => r.kind === "transparentNoAlpha")).toBe(false);
+    expect(view.reasons.some((r) => r.kind === "transparentNeedsOneImage")).toBe(false);
+
+    const inputDeps = baseDeps(false);
+    const prepared = await prepareJob(inputDeps, { board, table: BUILTIN_TABLE, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" });
+    expect(prepared.job.input.transparentBackground).toBe(true);
+    const written = await writeJob(inputDeps, "/root", prepared.job);
+    const execDeps = baseDeps(true);
+    const res = await executeJob(execDeps, { job: written, userRoot: "/root", baseUrl: "https://gw.test", apiKey: "sk-qwen-test" });
+    expect(res.file).toBe("result.png");
+    const postCall = (execDeps.fetch as any).mock.calls.find((c: any[]) => c[1].method === "POST");
+    const body = JSON.parse(postCall[1].body);
+    expect(body).toMatchObject({ model: "qwen-image-3.5", force_rgba: true, size: "1024x1024", n: 1 });
+    expect(Array.isArray(body.image)).toBe(true);
+    expect(body.image).toHaveLength(1);
+    expect("negative_prompt" in body).toBe(false);
+  });
 });

@@ -209,6 +209,72 @@
       }
     },
     {
+      "model_id": "qwen-image-3.5",
+      "display_name": "Qwen-Image-3.5",
+      "tier": "economy",
+      "help_url": "https://platform.qianwenai.com/docs/models/qwen-image-3-5",
+      "pricing": {
+        "kind": "image",
+        "input_per_image": 0.05,
+        "output_tiers": [
+          { "max_pixels": 2250000, "per_image": 0.08, "label": "1K" },
+          { "max_pixels": null, "per_image": 0.16, "label": "2K" }
+        ]
+      },
+      "request_shape": "qwen_image_35_generations",
+      "fixed_params": { "watermark": false },
+      "input_image_rule": {
+        "formats": ["png", "jpeg", "webp", "bmp", "tiff", "gif"],
+        "max_bytes": 10485760,
+        "min_total_pixels": null,
+        "max_total_pixels": 64000000,
+        "min_short_edge": null,
+        "min_aspect_ratio": 0.1,
+        "max_aspect_ratio": 10
+      },
+      "reference_phrasing": { "en_verified": "untested" },
+      "region_hint": {
+        "highlight_overlay": "untested",
+        "marked_image": "untested",
+        "bbox_tag": "unsupported"
+      },
+      "region_hint_phrasing": {},
+      "native_mask": "untested",
+      "transparent_background": "supported",
+      "workflows": {
+        "text_to_image": {
+          "supports_negative_prompt": "unsupported",
+          "inline_negative_prompt": true,
+          "min_references": 0,
+          "max_references": 0,
+          "size_rule": {
+            "tiers": {
+              "1K": { "1:1": [1024, 1024], "4:3": [1152, 864], "3:4": [864, 1152], "16:9": [1424, 800], "9:16": [800, 1424], "3:2": [1248, 832], "2:3": [832, 1248] },
+              "2K": { "1:1": [1536, 1536], "4:3": [2048, 1536], "3:4": [1536, 2048], "16:9": [2048, 1152], "9:16": [1152, 2048], "3:2": [1920, 1280], "2:3": [1280, 1920] }
+            },
+            "custom": { "min_total_pixels": 262144, "max_total_pixels": 4194304, "min_aspect_ratio": 0.125, "max_aspect_ratio": 8 }
+          },
+          "layer_decomposition": "unsupported",
+          "transparent_rule": "native"
+        },
+        "image_edit": {
+          "supports_negative_prompt": "unsupported",
+          "inline_negative_prompt": true,
+          "min_references": 1,
+          "max_references": 10,
+          "size_rule": {
+            "tiers": {
+              "1K": { "1:1": [1024, 1024], "4:3": [1152, 864], "3:4": [864, 1152], "16:9": [1424, 800], "9:16": [800, 1424], "3:2": [1248, 832], "2:3": [832, 1248] },
+              "2K": { "1:1": [1536, 1536], "4:3": [2048, 1536], "3:4": [1536, 2048], "16:9": [2048, 1152], "9:16": [1152, 2048], "3:2": [1920, 1280], "2:3": [1280, 1920] }
+            },
+            "custom": { "min_total_pixels": 262144, "max_total_pixels": 4194304, "min_aspect_ratio": 0.125, "max_aspect_ratio": 8 }
+          },
+          "layer_decomposition": "unsupported",
+          "transparent_rule": "native"
+        }
+      }
+    },
+    {
       "model_id": "doubao-seedream-5-0-pro-260628",
       "display_name": "Seedream 5.0 pro",
       "tier": "flagship",

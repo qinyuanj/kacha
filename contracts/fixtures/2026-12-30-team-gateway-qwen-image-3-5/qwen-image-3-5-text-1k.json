@@ -1,0 +1,86 @@
+{
+  "interface": "text_to_image",
+  "recorded_at": "2026-12-30T14:13:06.000Z",
+  "note": "qwen-image-3.5 text-to-image, 1024x1024: HTTP 200, one 1024x1024 RGB PNG (no alpha), usage.output_image_type=qima_output_1k.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/images/generations",
+    "headers": {
+      "Accept": "application/json",
+      "Authorization": "[REDACTED]",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "model": "qwen-image-3.5",
+      "prompt": "[REDACTED_PROMPT]",
+      "n": 1,
+      "size": "1024x1024",
+      "watermark": false
+    }
+  },
+  "response": {
+    "status": 200,
+    "elapsed_ms": 21210,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Length": "875",
+      "Date": "Wed, 30 Dec 2026 14:13:06 GMT",
+      "X-New-Api-Version": "v1.0.0-rc.53",
+      "X-Oneapi-Request-Id": "202612301412457437574008268d9d6aRXYfopm"
+    },
+    "body": {
+      "created": 1798639986,
+      "data": [
+        {
+          "url": "https://example.invalid/redacted.png"
+        }
+      ],
+      "metadata": {
+        "output": {
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "message": {
+                "content": [
+                  {
+                    "image": "https://example.invalid/redacted.png",
+                    "type": "image"
+                  }
+                ],
+                "role": "assistant"
+              }
+            }
+          ],
+          "rewrite_status": "success"
+        },
+        "request_id": "e430e4a1-aa46-9f90-ae39-69fa9bc7145b",
+        "usage": {
+          "input_image_count": 0,
+          "input_image_type": "qima_input_1k",
+          "output_height": 1024,
+          "output_image_count": 1,
+          "output_image_type": "qima_output_1k",
+          "output_width": 1024
+        }
+      }
+    }
+  },
+  "verified_download": {
+    "http_status": 200,
+    "content_type": "image/png",
+    "bytes": 169314,
+    "url_is_https": true,
+    "url_has_signed_query_params": true,
+    "image": {
+      "format": "PNG",
+      "mode": "RGB",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": false,
+      "extrema_alpha": null
+    },
+    "matches_requested_size": true,
+    "download_without_bearer": true,
+    "visual_check": "not performed; automated PNG decode only"
+  }
+}

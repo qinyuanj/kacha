@@ -392,8 +392,7 @@ async function assertReferenceAlpha(deps: RunDeps, bytes: Uint8Array): Promise<v
 }
 
 function nativeTransparent(plan: SubmissionPlan, model: ModelCapability): boolean {
-  if (transparentRuleOf(model, plan.send.workflow) !== "native") return false;
-  return isGptImageShape(model) || plan.references.length === 0;
+  return transparentRuleOf(model, plan.send.workflow) === "native";
 }
 
 function transparentFormatError(model: ModelCapability, format: string): string | null {

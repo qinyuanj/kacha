@@ -1,0 +1,246 @@
+{
+  "schema_version": 1,
+  "verified_at": "2026-12-30",
+  "gateway": {
+    "base_url": "http://lzxsvn:3001",
+    "version": "X-New-Api-Version: v1.0.0-rc.53",
+    "plugin_observed": "alibaba@1.5.2 (named in 400 boundary error hook message)",
+    "vendor": {
+      "id": 3,
+      "name": "阿里巴巴"
+    },
+    "authentication": {
+      "header": "Authorization",
+      "scheme": "Bearer"
+    },
+    "response_headers": [
+      "X-New-Api-Version",
+      "X-Oneapi-Request-Id"
+    ],
+    "billing_note": "Reference prices come from public GET /api/pricing; GET /api/status reports usd_exchange_rate=7.3 and quota_display_type=CNY. Account quota/balance data is deliberately not recorded."
+  },
+  "authorization_and_budget": {
+    "authorized_by": "Owner (#375, economy tier) via lead; team gateway cumulative ceiling CNY 2.00.",
+    "paid_generation_post_limit": 6,
+    "paid_generation_post_attempts": 6,
+    "succeeded_200_count": 5,
+    "rejected_400_count": 1,
+    "retries": 0,
+    "non_generation_requests": [
+      "GET /v1/models (Bearer)",
+      "GET /api/pricing (public)",
+      "GET /api/status (public)",
+      "10x GET returned image URL without Bearer (free immediate download; data[0].url and metadata content image are the same URL, fetched twice per successful response)"
+    ],
+    "reference_total_cny": 1.03,
+    "cost_basis": "p1 1K output 0.08 + p2 1K output 0.08 + p3 1K output 0.08 + 1 input 0.05 + p4 1K output 0.08 + 10 inputs 0.50 + p6 2K output 0.16; p5 rejected in gateway plugin hook before upstream, 0.00. Raw gateway price units converted at usd_exchange_rate 7.3.",
+    "prompt_policy": "Self-made abstract geometric images and non-sensitive short prompts only; prompts redacted to [REDACTED_PROMPT] and reference images to [REDACTED_IMAGE]."
+  },
+  "interfaces": {
+    "models": {
+      "path": "/v1/models",
+      "method": "GET",
+      "exchanges": [
+        {
+          "evidence": "models-success.json",
+          "summary": "HTTP 200 with team token: 17 models; qwen-image-3.5 present with supported_endpoint_types=[image-generation, openai]."
+        }
+      ]
+    },
+    "pricing": {
+      "path": "/api/pricing",
+      "method": "GET",
+      "exchanges": [
+        {
+          "evidence": "pricing-qwen-image-3-5.json",
+          "summary": "Public HTTP 200: qwen-image-3.5 billing_mode=tiered_expr; model_ratio=0, model_price=0.021917808219178082; 1K output 0.010958904110 + input 0.006849315068 per image; 2K output 0.021917808219 + input 0.006849315068 per image; group_ratio=1 for default/中级/高级."
+        },
+        {
+          "evidence": "gateway-status-currency.json",
+          "summary": "Public HTTP 200: price/usd_exchange_rate=7.3, quota_display_type=CNY. Raw expr constants x 7.3 = CNY 0.08 (1K output), 0.16 (2K output), 0.05 (input image), matching the official model page."
+        }
+      ]
+    },
+    "text_to_image": {
+      "path": "/v1/images/generations",
+      "method": "POST",
+      "note": "Top-level JSON fields proven: model, prompt, n=1, size WxH, watermark=false; optional force_rgba=true. No input/parameters envelope used.",
+      "exchanges": [
+        {
+          "evidence": "qwen-image-3-5-text-1k.json",
+          "summary": "1024x1024: HTTP 200, 21.2s, one RGB PNG, usage.output_image_type=qima_output_1k; data[0].url and metadata.output.choices[0].message.content[0].image both URL."
+        },
+        {
+          "evidence": "qwen-image-3-5-text-2k.json",
+          "summary": "1536x1536: HTTP 200, 21.6s, one RGB PNG, usage.output_image_type=qima_output_2k; 2,359,296 pixels."
+        }
+      ]
+    },
+    "transparency": {
+      "path": "/v1/images/generations",
+      "method": "POST",
+      "exchanges": [
+        {
+          "evidence": "qwen-image-3-5-transparent-1k.json",
+          "summary": "Top-level force_rgba=true, 1024x1024: HTTP 200, one 1024x1024 RGBA PNG, alpha extrema [0,255]; 1K output tier."
+        }
+      ]
+    },
+    "image_edit": {
+      "path": "/v1/images/generations",
+      "method": "POST",
+      "note": "Editing uses top-level ordered image array of data URLs; image omitted for text-to-image. 1..10 accepted; 11 rejected.",
+      "exchanges": [
+        {
+          "evidence": "qwen-image-3-5-edit-1ref-1k.json",
+          "summary": "One reference: HTTP 200, usage.input_image_count=1, output 1K RGB."
+        },
+        {
+          "evidence": "qwen-image-3-5-edit-10refs-1k.json",
+          "summary": "Ten references: HTTP 200, usage.input_image_count=10, output 1K RGB."
+        },
+        {
+          "evidence": "qwen-image-3-5-edit-11refs-boundary.json",
+          "summary": "Eleven references: HTTP 400 plugin_request_invalid from alibaba@1.5.2 buildSubmitRequest hook: too many input images for this model. No generation output."
+        }
+      ]
+    },
+    "image_download": {
+      "path": "response data[0].url",
+      "method": "GET",
+      "exchanges": [
+        {
+          "evidence": "verified_download in each 200 fixture",
+          "summary": "All 5 URLs downloaded without Authorization header: HTTP 200 image/png. URLs are https with query parameters; values stripped from fixtures. Download immediately; do not persist temporary URLs."
+        }
+      ]
+    }
+  },
+  "observed_facts": {
+    "response_json_shape": {
+      "top_level_keys": [
+        "created",
+        "data",
+        "metadata"
+      ],
+      "data_item_keys": [
+        "url"
+      ],
+      "metadata_keys": [
+        "output",
+        "request_id",
+        "usage"
+      ],
+      "usage_keys": [
+        "input_image_count",
+        "input_image_type",
+        "output_height",
+        "output_image_count",
+        "output_image_type",
+        "output_width"
+      ],
+      "content_item_keys": [
+        "image",
+        "type"
+      ],
+      "note": "No top-level usage or model field. usage is under metadata.usage. Both data[0].url and metadata.output.choices[0].message.content[0].image carry the image URL."
+    },
+    "output_media": {
+      "container": "PNG",
+      "rgb_outputs": [
+        "p1",
+        "p3",
+        "p4",
+        "p6"
+      ],
+      "rgba_outputs": [
+        "p2 (force_rgba=true)"
+      ],
+      "alpha_note": "p2 alpha extrema [0,255]; RGB outputs have no alpha channel."
+    },
+    "size_tiers_proven_on_gateway": [
+      {
+        "size": "1024x1024",
+        "pixels": 1048576,
+        "usage_output_image_type": "qima_output_1k",
+        "weighted_cny": 0.08
+      },
+      {
+        "size": "1536x1536",
+        "pixels": 2359296,
+        "usage_output_image_type": "qima_output_2k",
+        "weighted_cny": 0.16
+      }
+    ],
+    "size_boundary_note": "Official OpenAI-compatible doc says output_image_type is qima_output_1k at <= 2,250,000 pixels and qima_output_2k above; this exact threshold was not boundary-probed. Only 1024x1024 and 1536x1536 were paid-probed.",
+    "reference_limit": {
+      "accepted": 10,
+      "rejected": 11,
+      "evidence": "p4 200 with usage.input_image_count=10; p5 400 plugin_request_invalid too many input images",
+      "official_max": 10
+    },
+    "transparency": {
+      "field": "top-level force_rgba:true",
+      "result": "HTTP 200, RGBA PNG alpha extrema [0,255]",
+      "mutual_exclusion": "Official docs say force_rgba cannot combine with consistent_edit; consistent_edit not probed."
+    },
+    "negative_prompt": {
+      "status": "not supported by official qwen-image-3.5 docs; not sent and not probed"
+    },
+    "prompt_extend": {
+      "status": "not sent in any probe; all 200 responses carried metadata.output.rewrite_status=success",
+      "note": "Official default is true; behavior of explicit false/true not probed."
+    },
+    "request_fields_proven": [
+      "model",
+      "prompt",
+      "n (1)",
+      "size (WxH)",
+      "watermark (false)",
+      "image (ordered data-URL array, 1..10)",
+      "force_rgba (true)"
+    ],
+    "request_fields_not_sent": [
+      "negative_prompt",
+      "prompt_extend",
+      "prompt_extend_mode",
+      "enable_thinking",
+      "consistent_edit",
+      "seed",
+      "response_format",
+      "input",
+      "parameters"
+    ]
+  },
+  "behaviors": {
+    "consistent_edit": {
+      "status": "untested_omitted",
+      "reason": "Feature out of #375 scope; official docs say cannot combine with force_rgba."
+    },
+    "n_greater_than_1": {
+      "status": "untested",
+      "reason": "Fixture-proven shape sends n=1 and receives one image; official OpenAI-compatible doc allows 1..6 but not probed here."
+    },
+    "b64_json_response": {
+      "status": "untested",
+      "reason": "Probes used url responses only."
+    },
+    "idempotency_key": {
+      "status": "unknown"
+    },
+    "remote_cancel": {
+      "status": "unknown"
+    },
+    "task_query": {
+      "status": "unsupported_evidence",
+      "reason": "Synchronous POST returned final image URL; no task id observed."
+    },
+    "retry_after": {
+      "status": "unknown"
+    },
+    "errors_429_5xx": {
+      "status": "untested",
+      "note": "Five 200 responses and one plugin-hook 400 observed; no 429/5xx triggered."
+    }
+  }
+}

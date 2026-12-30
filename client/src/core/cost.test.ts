@@ -45,17 +45,18 @@ function makeTask(modelId: string, overrides: Partial<TaskNode> = {}): { task: T
 }
 
 describe("内置模型链接校准、计费规则 schema 与运行前成本预估契约", () => {
-  it("全部 11 个内置模型具备官方 help_url；其余 9 个有结构化 CNY pricing，GPT Image 2.6 只展示官方美元 token 提示", () => {
-    expect(BUILTIN_TABLE.models).toHaveLength(11);
+  it("全部 12 个内置模型具备官方 help_url；其余 10 个有结构化 CNY pricing，GPT Image 2.6 只展示官方美元 token 提示", () => {
+    expect(BUILTIN_TABLE.models).toHaveLength(12);
     for (const model of BUILTIN_TABLE.models) {
       expect(model.help_url, model.model_id).toMatch(/^https:\/\//);
       expect(model.help_url, model.model_id).not.toContain("/docs/82379/");
       expect(model.help_url, model.model_id).not.toContain("ark.volcengine.com/region:");
       expect(model.help_url, model.model_id).not.toContain("/image-generation-api");
       expect(model.help_url, model.model_id).not.toMatch(/\/video-generation$/);
-      expect(model.help_url, model.model_id).not.toContain("platform.qianwenai.com");
       expect(model.help_url, model.model_id).not.toContain("help.aliyun.com");
-      if (model.model_id.startsWith("doubao-seedream-")) {
+      if (model.model_id === "qwen-image-3.5") {
+        expect(model.help_url).toBe("https://platform.qianwenai.com/docs/models/qwen-image-3-5");
+      } else if (model.model_id.startsWith("doubao-seedream-")) {
         expect(model.help_url).toMatch(/^https:\/\/docs\.volcengine\.com\/docs\/ark\/seedream-/);
       } else if (model.model_id.startsWith("happywan")) {
         expect(model.help_url).toBe("https://docs.bailian.console.aliyun.com/zh/model-studio/happywan-guide");
@@ -75,6 +76,27 @@ describe("内置模型链接校准、计费规则 schema 与运行前成本预�
       expect(model.pricing, model.model_id).toBeTruthy();
       expect(modelPricingLines(model).length, model.model_id).toBeGreaterThan(0);
     }
+  });
+
+  it("Qwen-Image-3.5 计费展示与 2,250,000 像素边界：输入 ¥0.05，1K ¥0.08，2K ¥0.16（#375）", () => {
+    const model = findModel(BUILTIN_TABLE, "qwen-image-3.5")!;
+    const lines = modelPricingLines(model).join("\n");
+    expect(lines).toContain("1K ¥0.08/张");
+    expect(lines).toContain("2K ¥0.16/张");
+    expect(lines).toContain("参考图输入：+¥0.05/张（含叠加图）");
+    const { task } = makeTask("qwen-image-3.5");
+    const estimate = (width: number, height: number, inputs: number, workflow: "text_to_image" | "image_edit") =>
+      estimateTaskCost({ task, model, workflow, size: { width, height }, sentImageCount: inputs, concurrency: 1 });
+    // 2,250,000 像素（含）在 1K 档；高 1 像素进入 2K 档
+    expect(estimate(1500, 1500, 0, "text_to_image")?.singleMinCny).toBe(0.08);
+    expect(estimate(1500, 1501, 0, "text_to_image")?.singleMinCny).toBe(0.16);
+    // 网关实测的两个点
+    expect(estimate(1024, 1024, 0, "text_to_image")?.singleMinCny).toBe(0.08);
+    expect(estimate(1536, 1536, 0, "text_to_image")?.singleMinCny).toBe(0.16);
+    // 10 张参考图：0.08 + 10×0.05 = 0.58
+    const withInputs = estimate(1024, 1024, 10, "image_edit")!;
+    expect(withInputs.singleMinCny).toBe(0.58);
+    expect(withInputs.formula).toBe("1K ¥0.08/张 + 输入 10×¥0.05 = ¥0.58");
   });
 
   it("能力表覆盖文件向后兼容：未写 pricing 继承同类型内置计费，显式 null 关闭计费，非法 pricing 整份拒绝", () => {

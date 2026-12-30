@@ -410,6 +410,31 @@ const buildQwenImagesGenerations: RequestShape["build"] = (input) => {
   return { path: TEXT_TO_IMAGE_PATH, body };
 };
 
+const QWEN_IMAGE_35_SHAPE = "qwen_image_35_generations";
+
+/**
+ * qwen-image-3.5（2026-12-30 团队网关实测）：沿用 Qwen 顶层字段，只发已证实字段；
+ * 3.5 不支持原生 negative_prompt，透明背景使用顶层 force_rgba=true。
+ */
+const buildQwenImage35Generations: RequestShape["build"] = (input) => {
+  const { model, text, size, references } = input;
+  const workflow = workflowFor(references.length);
+  const maxReferences = maxReferencesOf(model, workflow);
+  if (references.length > maxReferences) throw new GatewayError("config", `${model.display_name} 参考图最多 ${maxReferences} 张`);
+  if (input.nativeNegativePrompt) throw new GatewayError("config", "Qwen-Image-3.5 不支持原生负向提示词字段");
+  const options = effectiveOutputOptions(model, input.outputOptions);
+  const body: Record<string, unknown> = { model: model.model_id, prompt: text, n: 1, size: `${size.width}x${size.height}` };
+  const watermark = input.outputOptions !== undefined ? options.watermark : model.fixed_params.watermark;
+  if (typeof watermark === "boolean") body.watermark = watermark;
+  if (references.length) body.image = references.map(dataUrl);
+  if (input.transparentBackground) {
+    if (!isSupported(model.transparent_background)) throw new GatewayError("config", "模型不支持透明背景");
+    assertTransparentBackground(input, options);
+    body.force_rgba = true;
+  }
+  return { path: TEXT_TO_IMAGE_PATH, body };
+};
+
 /**
  * Seedream 系列（#83 实测）：文生图与图片编辑都走 /v1/images/generations 顶层字段，
  * 参考图为顶层 image 的 data-URL 数组（按序即图N）；无原生负向字段（能力表标不支持，发送计划已把负向拼进发送文本）。
@@ -696,6 +721,7 @@ export function supportsWatermarkParam(model: ModelCapability | null | undefined
 const REQUEST_SHAPES: Record<string, RequestShape> = {
   [FLASH_SHAPE]: { build: buildFlashImagesGenerations, parse: parseFlashImage },
   qwen_images_edits: { build: buildQwenImagesGenerations, parse: parseGeneratedImages },
+  [QWEN_IMAGE_35_SHAPE]: { build: buildQwenImage35Generations, parse: parseQwenImage35 },
   seedream_images_generations: { build: buildSeedreamImagesGenerations, parse: parseImageUrls },
   moss_images_generations: { build: buildMossImagesGenerations, parse: parseMossImage },
   [GPT_IMAGE_SHAPE]: { build: buildGptImage26, parse: parseGptImage26 },
@@ -860,6 +886,24 @@ function generatedChoiceImages(choice: any): GeneratedImage[] {
     const image = generatedImageOf(item);
     return image ? [image] : [];
   });
+}
+
+/** qwen-image-3.5 只认 metadata 内容里的图片，且必须恰好一张有效 URL 或 base64。 */
+function parseQwenImage35(body: unknown): GeneratedImage[] {
+  const choices = (body as { metadata?: { output?: { choices?: unknown } } })?.metadata?.output?.choices;
+  if (!Array.isArray(choices)) throw new GatewayError("invalid_response", "Qwen-Image-3.5 响应缺少图片结果");
+  const items: unknown[] = [];
+  for (const choice of choices) {
+    const content = (choice as { message?: { content?: unknown } } | null)?.message?.content;
+    if (!Array.isArray(content)) continue;
+    for (const item of content) {
+      if (item && typeof item === "object" && "image" in item) items.push(item);
+    }
+  }
+  if (items.length !== 1) throw new GatewayError("invalid_response", "Qwen-Image-3.5 必须返回恰好一张图片");
+  const image = generatedImageOf(items[0]);
+  if (!image) throw new GatewayError("invalid_response", "Qwen-Image-3.5 图片结果缺少合法 URL 或 base64");
+  return [image];
 }
 
 export function parseGeneratedImages(body: unknown): GeneratedImage[] {

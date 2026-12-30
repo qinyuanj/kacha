@@ -77,7 +77,9 @@ describe("来源模型标识", () => {
     expect(supportsRequestShape({ protocol: "openai-standard" }, "gpt_image_2_6")).toBe(true);
     expect(supportsRequestShape({ protocol: "openai-standard" }, "moss_images_generations")).toBe(false);
     expect(supportsRequestShape({ protocol: "openai-standard" }, "happywan_openai_video")).toBe(false);
+    expect(supportsRequestShape({ protocol: "openai-standard" }, "qwen_image_35_generations")).toBe(false);
     expect(supportsRequestShape({ protocol: "openai-compatible" }, "moss_images_generations")).toBe(true);
+    expect(supportsRequestShape({ protocol: "openai-compatible" }, "qwen_image_35_generations")).toBe(true);
     expect(supportsRequestShape({ protocol: "openai-compatible" }, "gpt_image_2_6")).toBe(true);
     expect(supportsRequestShape({ protocol: "openai-compatible" }, "happywan_openai_video")).toBe(true);
     expect(supportsRequestShape({ protocol: "openai-compatible" }, "unknown_future_shape")).toBe(false);
