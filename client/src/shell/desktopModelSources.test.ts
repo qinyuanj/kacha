@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, serializeSettings, type ModelSource } from "../core/settings";
+import { resumeNeedsCredentialRevision } from "../core/modelSources";
 import { ModelSourcesController } from "../slices/modelSources/controller";
 import { createDesktopModelSourcesHarness } from "./testing/desktopModelSourcesHarness";
 
@@ -40,5 +41,37 @@ describe("桌面模型来源适配器", () => {
     expect(byPrefix.openai).toMatchObject({ keyConfigured: false, credentialRevision: "", discovery: { source: "none" } });
     expect(byPrefix.relay).toMatchObject({ keyConfigured: true, credentialRevision: "", discovery: { source: "live", ids: ["healthy-model"] } });
     expect(harness.probeLog().map((entry) => entry.prefix)).toEqual(["lzxsvn", "relay"]);
+  });
+
+  it("一次修订查询失败后保留配置态并暂缓同址续查，修订恢复后可续查原远端任务", async () => {
+    const harness = createDesktopModelSourcesHarness();
+    harness.seedSettings(serializeSettings({ ...DEFAULT_SETTINGS, model_sources: [TEAM, RELAY] }));
+    await harness.port.vault.commit({
+      writeSettings: false,
+      settingsText: "",
+      changes: [{ prefix: "relay", action: "replace", key: "sk-relay" }],
+      prefixes: ["relay"],
+    });
+    harness.failCredentialFactOnce("relay", "revision");
+    harness.queueProbe({ ok: true, ids: ["relay-model"] });
+
+    const controller = new ModelSourcesController(harness.port);
+    await controller.start();
+    await vi.waitFor(() => {
+      expect(controller.getSnapshot().sources.find((state) => state.source.prefix === "relay")?.discovery.source).toBe("live");
+    });
+    const remote = { source_prefix: "relay", base_url: RELAY.base_url };
+    const failed = controller.getSnapshot();
+    expect(failed.sources.find((state) => state.source.prefix === "relay")).toMatchObject({ keyConfigured: true, credentialRevision: "" });
+    expect(failed.runTarget.sourceKeys.relay).toBe(true);
+    expect(failed.runTarget.sourceCredentials.relay).toBe("");
+    expect(resumeNeedsCredentialRevision(failed.runTarget, "relay/model", remote)).toBe(true);
+
+    harness.queueProbe({ ok: true, ids: ["relay-model"] });
+    const recovered = new ModelSourcesController(harness.port);
+    await recovered.start();
+    const second = recovered.getSnapshot();
+    expect(second.runTarget.sourceCredentials.relay).toBeTruthy();
+    expect(resumeNeedsCredentialRevision(second.runTarget, "relay/model", remote)).toBe(false);
   });
 });

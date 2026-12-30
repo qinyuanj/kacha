@@ -8,6 +8,7 @@ import {
   parseSourceModel,
   registerCompatibleRequestShape,
   resolveSourceRoute,
+  resumeNeedsCredentialRevision,
   resumeNeedsSourceKey,
   sourceDisabledReason,
   type ModelSource,
@@ -195,6 +196,11 @@ describe("启停影响选模、任务视图与付费提交守卫", () => {
     expect(resolveSourceRoute(target, `openai/${FLARE}`, { base_url_redacted: true })).toMatchObject({ ok: false, code: "redacted_base_url" });
     expect(resumeNeedsSourceKey(target, `openai/${FLARE}`, remote, true)).toBe(false);
     expect(resumeNeedsSourceKey({ ...target, sourceKeys: { openai: false } }, `openai/${FLARE}`, remote, true)).toBe(true);
+    expect(resumeNeedsCredentialRevision(target, `openai/${FLARE}`, remote)).toBe(false);
+    expect(resumeNeedsCredentialRevision({ ...target, sourceCredentials: { openai: "" } }, `openai/${FLARE}`, remote)).toBe(true);
+    expect(resumeNeedsCredentialRevision({ ...target, sourceCredentials: { openai: "" } }, `openai/${FLARE}`, {
+      source_prefix: "openai", base_url: "https://changed.example/v1",
+    })).toBe(false);
   });
 
   it("停用的已知来源：退役或未知模型的历史任务仍优先标明来源已停用，继续编辑明确拒绝且不自动换源", () => {
