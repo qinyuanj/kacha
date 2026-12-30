@@ -2,8 +2,8 @@ import { createDesktopPort, type DesktopLocalBridge } from "../desktop";
 import { sha256Hex } from "../../core/sha256";
 import { createFakePort } from "./fakePort";
 import { boardStoreContract, downloadToFileContract, fileStoreContract, makeBridge } from "./portContracts";
-import { FEEDBACK_CONTRIBUTORS, feedbackPortContract } from "./feedbackContract";
-import type { FeedbackOutcome, FeedbackSpec } from "../port";
+import { FEEDBACK_CONTRIBUTORS, FEEDBACK_LIST, FEEDBACK_THREAD, feedbackPortContract, markFeedbackListRead } from "./feedbackContract";
+import type { FeedbackListOutcome, FeedbackOutcome, FeedbackReadSpec, FeedbackSpec, FeedbackThreadOutcome } from "../port";
 
 const BOARD_PATH = "C:/data/画板/共享.ugcboard.json";
 const FILE_PATH = "C:/data/画板/任务/result.png";
@@ -86,6 +86,10 @@ feedbackPortContract("桌面壳", async (outcome: FeedbackOutcome, contributors:
   let sent: FeedbackSpec | undefined;
   let contributorsFailed = false;
   let authResetHandler: () => Promise<void> = async () => undefined;
+  let listOutcome: FeedbackListOutcome = { ...FEEDBACK_LIST, items: [], unread_count: 0 };
+  let threadOutcome: FeedbackThreadOutcome = FEEDBACK_THREAD;
+  let lastForce: boolean | undefined;
+  let lastMarkRead: FeedbackReadSpec | undefined;
   const { port } = await createDesktopPort(makeBridge({
     feedback: {
       send: async (s) => { sent = s; return outcome; },
@@ -96,6 +100,9 @@ feedbackPortContract("桌面壳", async (outcome: FeedbackOutcome, contributors:
         if (contributorsFailed) throw new Error("offline");
         return contributors;
       },
+      listMine: async (force) => { lastForce = force; return listOutcome; },
+      thread: async () => threadOutcome,
+      markRead: async (spec) => { lastMarkRead = spec; listOutcome = markFeedbackListRead(listOutcome, spec); },
     },
   }));
   return {
@@ -103,11 +110,19 @@ feedbackPortContract("桌面壳", async (outcome: FeedbackOutcome, contributors:
     lastSpec: () => sent,
     failContributors: () => { contributorsFailed = true; },
     setAuthReset: (handler) => { authResetHandler = handler; },
+    lastListForce: () => lastForce,
+    lastMarkRead: () => lastMarkRead,
+    setListOutcome: (next) => { listOutcome = next; },
+    setThreadOutcome: (next) => { threadOutcome = next; },
   };
 });
 feedbackPortContract("内存替身", (outcome: FeedbackOutcome, contributors: string[] = [...FEEDBACK_CONTRIBUTORS]) => {
   let contributorsFailed = false;
   let authResetHandler: () => Promise<void> = async () => undefined;
+  let listOutcome: FeedbackListOutcome = { ...FEEDBACK_LIST, items: [], unread_count: 0 };
+  let threadOutcome: FeedbackThreadOutcome = FEEDBACK_THREAD;
+  let lastForce: boolean | undefined;
+  let lastMarkRead: FeedbackReadSpec | undefined;
   const port = createFakePort({
     feedbackOutcome: outcome,
     feedbackAuthReset: () => authResetHandler(),
@@ -115,11 +130,18 @@ feedbackPortContract("内存替身", (outcome: FeedbackOutcome, contributors: st
       if (contributorsFailed) throw new Error("offline");
       return contributors;
     },
+    feedbackList: (force) => { lastForce = force; return listOutcome; },
+    feedbackThread: () => threadOutcome,
+    feedbackMarkRead: (spec) => { lastMarkRead = spec; listOutcome = markFeedbackListRead(listOutcome, spec); },
   });
   return {
     port,
     lastSpec: () => port.calls.feedback.at(-1),
     failContributors: () => { contributorsFailed = true; },
     setAuthReset: (handler) => { authResetHandler = handler; },
+    lastListForce: () => lastForce,
+    lastMarkRead: () => lastMarkRead,
+    setListOutcome: (next) => { listOutcome = next; },
+    setThreadOutcome: (next) => { threadOutcome = next; },
   };
 });

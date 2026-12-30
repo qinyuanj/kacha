@@ -41,6 +41,9 @@
 .toolbar-group > .toolbar-icon { width: 28px; padding: 0; font-size: 15px; }
 .board-toolbar-right { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; row-gap: 6px; margin-left: auto; }
 .board-toolbar-right .run-indicator { margin: 0; }
+.feedback-entry { position: relative; }
+.topbar-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 17px; height: 17px; padding: 0 4px; margin-left: 1px; font-size: 11px; line-height: 1; font-variant-numeric: tabular-nums; color: var(--text-on-accent); background: var(--accent); border-radius: 999px; }
+.topbar-badge.needs-info { background: var(--danger-text); }
 .update-notice { flex-shrink: 0; flex-wrap: wrap; background: var(--success-soft); }
 .update-notice > span { flex: 1 1 130px; }
 .update-status { flex-shrink: 0; flex-wrap: wrap; }

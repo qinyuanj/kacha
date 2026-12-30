@@ -9,6 +9,7 @@ import { SendTextDialog } from "./SendTextDialog";
 import type { DataRootActions } from "./dataRootMove";
 import { SettingsPanel } from "./SettingsPanel";
 import type { useSettings } from "./useSettings";
+import type { FeedbackReceiptsControl } from "./useFeedbackReceipts";
 
 /** 一次性的提示（底部浮出的那句话）。 */
 function AppToast({ text }: { text: string }) {
@@ -27,6 +28,7 @@ export function AppOverlays({
   feedbackOpen,
   onFeedbackClose,
   feedbackBoardName,
+  feedbackReceipts,
   confirm,
   onConfirmCancel,
   onConfirm,
@@ -48,6 +50,7 @@ export function AppOverlays({
   feedbackOpen: boolean;
   onFeedbackClose(): void;
   feedbackBoardName: string;
+  feedbackReceipts?: FeedbackReceiptsControl;
   confirm: { items: ConfirmItem[]; scope: "selection" | "board"; boardKey: string; board: import("../core/board").Board } | null;
   onConfirmCancel(): void;
   onConfirm(ids: string[]): void;
@@ -65,7 +68,7 @@ export function AppOverlays({
     <>
       {settingsOpen && settings.loaded && <SettingsPanel settings={settings} onClose={onSettingsClose} dataRoot={dataRoot} table={table} />}
       {changelogOpen && <ChangelogDialog currentVersion={version} onClose={onChangelogClose} />}
-      {feedbackOpen && <FeedbackDialog version={version} build={build} boardName={feedbackBoardName} onClose={onFeedbackClose} />}
+      {feedbackOpen && <FeedbackDialog version={version} build={build} boardName={feedbackBoardName} onClose={onFeedbackClose} receipts={feedbackReceipts} />}
       {confirm && (
         <RunConfirmDialog
           items={confirm.items}

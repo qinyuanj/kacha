@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import type { FeedbackOutcome, FeedbackSpec, ShellPort } from "../port";
+import type {
+  FeedbackListOutcome, FeedbackOutcome, FeedbackReadSpec, FeedbackSpec, FeedbackThreadOutcome, ShellPort,
+} from "../port";
 
 export const FEEDBACK_SPEC: FeedbackSpec = {
   title: "画板打开失败",
@@ -40,11 +42,60 @@ export const FEEDBACK_UNAUTHORIZED: FeedbackOutcome = {
 
 export const FEEDBACK_CONTRIBUTORS: readonly string[] = Object.freeze(["实时画师", "协作画师"]);
 
+export const FEEDBACK_LIST: FeedbackListOutcome = {
+  ok: true,
+  kind: "ok",
+  message: "",
+  identity_ready: true,
+  from_cache: false,
+  degraded: false,
+  items: [{
+    number: 17, title: "画板打开失败", status: "promoted", status_label: "已转入研发",
+    comments: 1, updated_at: "2026-12-30T07:50:00Z", created_at: "2026-12-29T01:00:00Z",
+    html_url: "https://gitea.test/kacha-feedback/issues/17", unread: true,
+  }],
+  unread_count: 1,
+  needs_info_count: 0,
+};
+
+export const FEEDBACK_THREAD: FeedbackThreadOutcome = {
+  ok: true,
+  kind: "ok",
+  message: "",
+  number: 17,
+  title: "画板打开失败",
+  body: "启动后点不开最近画板",
+  html_url: "https://gitea.test/kacha-feedback/issues/17",
+  status: "promoted",
+  status_label: "已转入研发",
+  created_at: "2026-12-29T01:00:00Z",
+  updated_at: "2026-12-30T07:50:00Z",
+  comments: [{ id: 88, body: "已转入研发", author: "维护者", created_at: "2026-12-30T07:50:00Z", updated_at: "2026-12-30T07:50:00Z" }],
+};
+
+export const FEEDBACK_THREAD_FAILURE: FeedbackThreadOutcome = {
+  ok: false, kind: "unreachable", message: "反馈回执暂时无法加载，请稍后重试", number: 17, title: "", body: "",
+  html_url: "", status: "queued", status_label: "", created_at: "", updated_at: "", comments: [],
+};
+
+export const FEEDBACK_READ: FeedbackReadSpec = {
+  number: 17, updated_at: "2026-12-30T07:50:00Z", status: "promoted", last_comment_id: 88,
+};
+
+export function markFeedbackListRead(list: FeedbackListOutcome, spec: FeedbackReadSpec): FeedbackListOutcome {
+  const items = list.items.map((item) => item.number === spec.number ? { ...item, unread: false } : item);
+  return { ...list, items, unread_count: items.filter((item) => item.unread).length, needs_info_count: items.filter((item) => item.unread && item.status === "needs_info").length };
+}
+
 export interface FeedbackPortHarness {
   port: ShellPort;
   lastSpec(): FeedbackSpec | undefined;
   failContributors(): void;
   setAuthReset(handler: () => Promise<void>): void;
+  lastListForce(): boolean | undefined;
+  lastMarkRead(): FeedbackReadSpec | undefined;
+  setListOutcome(outcome: FeedbackListOutcome): void;
+  setThreadOutcome(outcome: FeedbackThreadOutcome): void;
 }
 
 /** 真实端口与内存替身共用这一组断言：失败是返回值，不靠异常或 HTTP 状态分支。 */
@@ -122,6 +173,49 @@ export function feedbackPortContract(
       rejectReset(failure);
       await expect(failingReset).rejects.toBe(failure);
       expect(failureSettled).toBe(true);
+    });
+  });
+
+  describe(`${name} 的反馈回执端口契约`, () => {
+    it("listMine 返回结构化回执并透传 force 强制刷新", async () => {
+      const harness = await createHarness(FEEDBACK_SUCCESS);
+      harness.setListOutcome(FEEDBACK_LIST);
+      const got = await harness.port.feedback.listMine({ force: true });
+      expect(got).toEqual(FEEDBACK_LIST);
+      expect(harness.lastListForce()).toBe(true);
+      expect(Array.isArray(got.items)).toBe(true);
+      expect(got.unread_count).toBe(1);
+    });
+
+    it("thread 返回完整线程，降级时保持结构化失败而不抛异常", async () => {
+      const harness = await createHarness(FEEDBACK_SUCCESS);
+      harness.setThreadOutcome(FEEDBACK_THREAD);
+      expect(await harness.port.feedback.thread(17)).toEqual(FEEDBACK_THREAD);
+      harness.setThreadOutcome(FEEDBACK_THREAD_FAILURE);
+      const failed = await harness.port.feedback.thread(17);
+      expect(failed.ok).toBe(false);
+      expect(failed.kind).toBe("unreachable");
+      expect(failed.message).toBe("反馈回执暂时无法加载，请稍后重试");
+      expect(failed.comments).toEqual([]);
+    });
+
+    it("markRead 持久化已读快照后列表未读数立即归零", async () => {
+      const harness = await createHarness(FEEDBACK_SUCCESS);
+      harness.setListOutcome(FEEDBACK_LIST);
+      await harness.port.feedback.markRead(FEEDBACK_READ);
+      expect(harness.lastMarkRead()).toEqual(FEEDBACK_READ);
+      const got = await harness.port.feedback.listMine();
+      expect(got.items.find((item) => item.number === 17)?.unread).toBe(false);
+      expect(got.unread_count).toBe(0);
+    });
+
+    it("离线降级仍以返回值保留已有缓存条目", async () => {
+      const harness = await createHarness(FEEDBACK_SUCCESS);
+      harness.setListOutcome({ ...FEEDBACK_LIST, ok: false, kind: "unreachable", message: "反馈回执暂时无法加载，请稍后重试", from_cache: true, degraded: true });
+      const got = await harness.port.feedback.listMine();
+      expect(got.ok).toBe(false);
+      expect(got.degraded).toBe(true);
+      expect(got.items).toHaveLength(1);
     });
   });
 }

@@ -103,6 +103,9 @@ export function makeBridge(overrides: Partial<DesktopBridge> = {}): DesktopBridg
     authStart: vi.fn(async () => ({ ok: true, url: "http://auth", message: "" })),
     authReset: vi.fn(async () => undefined),
     contributors: vi.fn(async () => [...FEEDBACK_CONTRIBUTORS]),
+    listMine: vi.fn(async () => ({ ok: true, kind: "ok", message: "", identity_ready: true, from_cache: false, degraded: false, items: [], unread_count: 0, needs_info_count: 0 })),
+    thread: vi.fn(async (number: number) => ({ ok: true, kind: "ok", message: "", number, title: "", body: "", html_url: "", status: "queued", status_label: "排队处理中", created_at: "", updated_at: "", comments: [] })),
+    markRead: vi.fn(async () => undefined),
   };
   return { info: async () => TEST_INFO, setTheme: vi.fn(async () => undefined), local, clipboard, pack, gateway, diagnostics, usage, update, dataRoot, feedback, ...overrides };
 }

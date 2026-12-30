@@ -35,8 +35,9 @@ func bindServicesWithState(shell *shellapp.Shell, roots *dataroot.Roots, statePa
 	feedbackAuth := feedbackauth.New(feedbackauth.Config{RootFunc: roots.Current})
 	gw := gateway.NewFollowing(roots)
 	mygo.BindAs("Feedback", feedbackservice.New(feedbackservice.Config{
-		Auth:    feedbackAuth,
-		Secrets: func() []string { return collectDiagnosticSecrets(gw, feedbackAuth) },
+		Auth:     feedbackAuth,
+		RootFunc: roots.Current,
+		Secrets:  func() []string { return collectDiagnosticSecrets(gw, feedbackAuth) },
 	}))
 	mygo.BindAs("Local", localservice.New(store))
 	mygo.BindAs("Usage", usageservice.New(store))

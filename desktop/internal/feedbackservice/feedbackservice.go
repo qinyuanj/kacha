@@ -33,6 +33,26 @@ const (
 	KindUnavailable  = "unavailable"
 )
 
+// Receipt statuses and labels are mirrored in client/src/core/feedback.ts and
+// locked by packaging/tests/test_feedback_contract_sync.py.
+const (
+	StatusQueued    = "queued"
+	StatusNeedsInfo = "needs_info"
+	StatusPromoted  = "promoted"
+	StatusReleased  = "released"
+	StatusWontfix   = "wontfix"
+	StatusClosed    = "closed"
+)
+
+const (
+	StatusLabelQueued    = "排队处理中"
+	StatusLabelNeedsInfo = "待补充信息"
+	StatusLabelPromoted  = "已转入研发"
+	StatusLabelReleased  = "已发布"
+	StatusLabelWontfix   = "暂不处理"
+	StatusLabelClosed    = "已关闭"
+)
+
 const (
 	MessageUnavailable  = "反馈暂不可用"
 	MessageUnreachable  = "Gitea 不可达，请稍后再试"
@@ -44,6 +64,8 @@ const (
 	MessageFormat       = "截图只支持 PNG/JPG 格式，请转换后重试"
 	MessageBigShot      = "单张截图超过 10MB，请压缩后重试"
 	MessageBigPack      = "诊断包过大，请重新生成后再发送"
+	MessageReadFailed   = "反馈回执暂时无法加载，请稍后重试"
+	MessageNotFound     = "反馈不存在或已不可见"
 )
 
 var validCategories = map[string]bool{"bug": true, "feature": true, "suggestion": true, "other": true}
@@ -95,6 +117,8 @@ type Config struct {
 	OwnerRepo  string
 	Auth       FeedbackAuth
 	HTTPClient *http.Client
+	// RootFunc returns the current data root; receipt state follows migration dynamically.
+	RootFunc func() string
 	// Secrets optionally supplies process-local exact secrets (model-source keys)
 	// for redaction in addition to the generic pattern rules.
 	Secrets func() []string
@@ -126,6 +150,12 @@ type Service struct {
 	userTokenHash [32]byte
 	cachedUser    giteaUser
 	hasCachedUser bool
+
+	stateMu sync.Mutex
+	mineMu  sync.Mutex
+	// mineCache is the short-lived ListMine cache; mineFlight single-flights refreshes.
+	mineCache  *mineCacheEntry
+	mineFlight *mineFlight
 
 	contributors contributorCache
 }
@@ -222,6 +252,7 @@ func (s *Service) AuthStatus() feedbackauth.Status {
 	if err != nil {
 		return status
 	}
+	_ = s.rememberIdentity(user)
 	status.UserID = user.ID
 	status.UserName = user.displayName()
 	return status
@@ -239,14 +270,20 @@ func (s *Service) AuthReset() error {
 	s.dedup = map[string]dedupEntry{}
 	s.resetGen++
 	s.mu.Unlock()
+	stateErr := s.clearReceiptState()
+	s.invalidateMineCache()
 	s.userMu.Lock()
 	s.hasCachedUser = false
 	s.cachedUser = giteaUser{}
 	s.userMu.Unlock()
 	if s.auth == nil {
-		return nil
+		return stateErr
 	}
-	return s.auth.Reset()
+	authErr := s.auth.Reset()
+	if stateErr != nil {
+		return stateErr
+	}
+	return authErr
 }
 
 func (s *Service) resolveUser(token string) (giteaUser, error) {
@@ -321,6 +358,9 @@ func (s *Service) Send(spec Spec) Outcome {
 		outcome = outcomeForError(err)
 		return outcome
 	}
+	// The issue already exists; remember it immediately and treat the user's own
+	// fresh submission as read so the new item does not raise an unread badge.
+	_ = s.recordSubmittedIssue(user, issue.Number)
 	// 建单已经成功，贡献者名单应立即失效；后续附件或回填失败不改变这次发送的结局。
 	s.invalidateContributors()
 

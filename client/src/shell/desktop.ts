@@ -1,7 +1,8 @@
 import {
   PortError, portFailureOf, type BrowserOptions, type ClipboardContent, type DiagnosticsOutcome,
   type DiagnosticsPackOutcome, type FeedbackAuthStart, type FeedbackAuthStatus, type FeedbackOutcome,
-  type FeedbackSpec, type ImageCopyFailure, type ImageCopyResult, type ImageInfo, type LogKind,
+  type FeedbackListOutcome, type FeedbackReadSpec, type FeedbackSpec, type FeedbackThreadOutcome,
+  type ImageCopyFailure, type ImageCopyResult, type ImageInfo, type LogKind,
   type MediaStore, type PickedVideo, type RecycleEntry, type SaveCopyOutcome, type ShellFeatures, type ShellPort,
   type UpdatePort, type UsageCandidate,
 } from "./port";
@@ -24,6 +25,7 @@ import { composeOverlay } from "./overlay";
 import { createDesktopVideoPosterExtractor } from "./videoPoster";
 import { createGatewayPorts } from "./desktopGateway";
 import { DEFAULT_SETTINGS } from "../core/settings";
+import { FEEDBACK_READ_FAILED } from "../core/feedback";
 
 export interface DesktopOutcome { ok: boolean; kind: string; message: string; version: string }
 export interface DesktopBoardListing {
@@ -194,6 +196,9 @@ export interface DesktopFeedbackBridge {
   authStart(): Promise<FeedbackAuthStart>;
   authReset(): Promise<void>;
   contributors(): Promise<string[]>;
+  listMine(force: boolean): Promise<FeedbackListOutcome>;
+  thread(number: number): Promise<FeedbackThreadOutcome>;
+  markRead(spec: FeedbackReadSpec): Promise<void>;
 }
 export interface DesktopBridge {
   info(): Promise<DesktopInfo>;
@@ -273,20 +278,57 @@ function diagnosticsOutcomeOf(o: DesktopDiagnosticsOutcome): DiagnosticsOutcome 
   return { kind: "failed", message: o.message || "导出诊断包失败" };
 }
 
+function degradedFeedbackList(): FeedbackListOutcome {
+  return {
+    ok: false, kind: "unreachable", message: FEEDBACK_READ_FAILED, identity_ready: false,
+    from_cache: false, degraded: true, items: [], unread_count: 0, needs_info_count: 0,
+  };
+}
+
+function degradedFeedbackThread(number: number): FeedbackThreadOutcome {
+  return {
+    ok: false, kind: "unreachable", message: FEEDBACK_READ_FAILED, number, title: "", body: "",
+    html_url: "", status: "queued", status_label: "", created_at: "", updated_at: "", comments: [],
+  };
+}
+
+function normalizeMineOutcome(result: FeedbackListOutcome | null | undefined): FeedbackListOutcome {
+  if (!result || typeof result !== "object") return degradedFeedbackList();
+  return { ...degradedFeedbackList(), ...result, items: Array.isArray(result.items) ? result.items : [] };
+}
+
+function normalizeThreadOutcome(number: number, result: FeedbackThreadOutcome | null | undefined): FeedbackThreadOutcome {
+  if (!result || typeof result !== "object") return degradedFeedbackThread(number);
+  return { ...degradedFeedbackThread(number), ...result, comments: Array.isArray(result.comments) ? result.comments : [] };
+}
+
+async function readFeedbackList(bridge: DesktopFeedbackBridge, force: boolean): Promise<FeedbackListOutcome> {
+  try { return normalizeMineOutcome(await bridge.listMine(force)); } catch { return degradedFeedbackList(); }
+}
+
+async function readFeedbackThread(bridge: DesktopFeedbackBridge, number: number): Promise<FeedbackThreadOutcome> {
+  try { return normalizeThreadOutcome(number, await bridge.thread(number)); } catch { return degradedFeedbackThread(number); }
+}
+
+async function readContributors(bridge: DesktopFeedbackBridge): Promise<string[]> {
+  try {
+    const names = await bridge.contributors();
+    return Array.isArray(names) ? names.filter((name): name is string => typeof name === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 function desktopFeedback(bridge: DesktopFeedbackBridge): ShellPort["feedback"] {
   return {
     send: (spec) => bridge.send(spec),
     authStatus: () => bridge.authStatus(),
     authStart: () => bridge.authStart(),
     authReset: () => bridge.authReset(),
-    contributors: async () => {
-      try {
-        const names = await bridge.contributors();
-        return Array.isArray(names) ? names.filter((name): name is string => typeof name === "string") : [];
-      } catch {
-        return [];
-      }
-    },
+    contributors: () => readContributors(bridge),
+    listMine: (options) => readFeedbackList(bridge, options?.force === true),
+    thread: (number) => readFeedbackThread(bridge, number),
+    markRead: (spec) => bridge.markRead(spec),
   };
 }
 

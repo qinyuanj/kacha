@@ -20,6 +20,7 @@ import { errorText } from "./core/errors";
 import { useShell } from "./ui/shell";
 import { useUpdate } from "./ui/useUpdate";
 import { useUpdateAutoInstall } from "./ui/useUpdateAutoInstall";
+import { useFeedbackReceipts } from "./ui/useFeedbackReceipts";
 import { updateStatusView } from "./ui/updateView";
 import { applyFavoriteTogglesToUi, modalOpenOf, persistUiState } from "./ui/appHelpers";
 import { parseUiState, type UiState } from "./core/uiState";
@@ -286,6 +287,7 @@ export interface AppProps {
 export function App({ version }: AppProps) {
   const port = useShell();
   const userRoot = port.userRoot;
+  const feedbackReceipts = useFeedbackReceipts(port);
   const store = useAppState();
   const { state } = store;
   const settings = useSettings();
@@ -575,6 +577,7 @@ export function App({ version }: AppProps) {
         boardListOpen={state.boardListOpen} manageBoards={state.manageBoards}
         settingsLoaded={settingsEnabled(settings.loaded, userRoot)} tableError={state.tableError}
         settingsFileProblem={settings.fileProblem} settingsOpen={state.settingsOpen}
+        feedbackUnread={feedbackReceipts.unreadCount} feedbackNeedsInfo={feedbackReceipts.needsInfoCount}
         usageNotice={usageNotice} updateStatus={updateStatus} update={update} onDeferUpdate={autoInstall.defer}
         runIndicator={{
           active: runState.active, activity: runState.activity, titleOf: view.titleOf,
@@ -619,13 +622,14 @@ export function App({ version }: AppProps) {
         onDismissBoardNotice={() => dismissBoardNotice(view.active, boards.dismissNotice)}
         onReload={(key) => void boards.reload(key)} onRetrySave={(key) => void boards.retrySave(key)}
         onExportFailure={(key) => void pack.prepareExport(key)} onCloseMissing={(key) => void discardMissingBoard(key)}
-        onImportPack={() => void pack.importPack()} onOpenFeedback={() => setFeedbackOpen(true)}
+        onImportPack={() => void pack.importPack()} onOpenFeedback={() => { setFeedbackOpen(true); feedbackReceipts.activate(); }}
         theme={theme} onToolbarSlot={setToolbarSlot}
       />
       <AppOverlays
         settings={settings} settingsOpen={state.settingsOpen} onSettingsClose={() => store.setSettingsOpen(false)}
         changelogOpen={state.changelogOpen} version={versionOrEmpty(version)} onChangelogClose={() => store.setChangelogOpen(false)}
         build={versionOrEmpty(version)} feedbackOpen={feedbackOpen} onFeedbackClose={() => setFeedbackOpen(false)}
+        feedbackReceipts={feedbackReceipts}
         feedbackBoardName={activeKey ? view.titleOf(activeKey) : ""}
         confirm={state.confirm}
         onConfirmCancel={() => store.setConfirm(null)}
