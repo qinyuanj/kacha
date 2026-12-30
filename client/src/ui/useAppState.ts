@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
+import { useEffect, useRef, useState, type SetStateAction } from "react";
 import type { SizeTier } from "../core/boardSize";
 import type { UiState } from "../core/uiState";
 import type { ConfirmItem } from "../core/submission";
-import { readStartup, restorePlan, shouldRecordVersion } from "./appHelpers";
+import { readStartup, restorePlan, shouldRecordVersion, type StartupReads } from "./appHelpers";
 
 export interface AppState {
   settingsOpen: boolean;
@@ -105,7 +105,7 @@ export function useAppState(): AppStore {
 }
 
 export function useStartupReads(
-  reads: { capabilityOverride(): Promise<string | null>; uiState(): Promise<string | null> },
+  reads: StartupReads,
   store: Pick<AppStore, "setTableError" | "setLastSeenVersion" | "setFavoriteModels" | "setMetadataReady" | "setFatal" | "initialUi" | "uiReadFailedRef">,
   setTable: (table: import("../core/capabilities").CapabilityTable) => void,
 ): void {
@@ -206,15 +206,6 @@ export function useUpdateNoticeTimer(updateNotice: string | null, onClose: () =>
     const timer = setTimeout(() => onCloseRef.current(), UPDATE_NOTICE_AUTO_CLOSE_MS);
     return () => clearTimeout(timer);
   }, [updateNotice, paused]);
-}
-
-export function useUiStateWriter(write: () => Promise<void>): () => Promise<void> {
-  const chain = useRef(Promise.resolve());
-  return useCallback(() => {
-    const next = chain.current.then(() => write());
-    chain.current = next.catch(() => undefined);
-    return next;
-  }, [write]);
 }
 
 const errorMessage = (e: unknown): string => (e instanceof Error ? e.message : String(e));

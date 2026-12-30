@@ -12,7 +12,7 @@ import { dismissible, estimateText, exportButtonLabel, exportSummary, progressMa
 import { applyPasteEffect, decideClipboardPaste, pasteEffect, pastePosition } from "./canvasPasteApply";
 import { canvasClassName, canvasEdges, canvasThemeProps, clientPointOf, dropTargetAt, edgeIdOf, posOf } from "./canvasPoint";
 import { copyOutcome, imageCopyFailureText, imageFormatOf } from "./copySelection";
-import { decideRegenerate, decideRun, modalOpenOf, packExportDisabled, readStartup, restorePlan, saveFailureNotice, shouldRecordVersion, uiStateOf, uiStateText, usageNoticeVisible } from "./appHelpers";
+import { decideRegenerate, decideRun, modalOpenOf, packExportDisabled, readStartup, restorePlan, saveFailureNotice, shouldRecordVersion, usageNoticeVisible } from "./appHelpers";
 import {
   baseImageAlt, baseImagePath, clearRects, dragPoint, editStateOf, exportAllImages, exportOneImage,
   initialEditTarget, layerName, layerOcrStyles, layerOcrText, layerStyleOf, overRegionLimit,
@@ -334,7 +334,6 @@ describe("UI 视图与纯逻辑合集", () => {
     expect(sr.uiReadFailed).toBe(true);
     expect(restorePlan({ open_boards: ["/a", "/b", "/c"], active_board: "/b" }, ["/a"], ["/c"])).toEqual({ opened: ["/a"], notices: ["找不到画板文件：/b"], activate: "/a" });
     expect(shouldRecordVersion("1.0", undefined, false)).toBe(true);
-    expect(uiStateText(uiStateOf({ sessions: [{ key: "k", path: "/a" }], activeKey: "k" }, "1.0"))).toContain("/a");
     expect(usageNoticeVisible("warn", "warn")).toBe(false);
     expect(usageNoticeVisible("alert", "warn")).toBe(true);
     expect(modalOpenOf({ settingsOpen: false, changelogOpen: false, boardListOpen: false, confirmOpen: false, sendTextOpen: false, packDialogOpen: false })).toBe(false);

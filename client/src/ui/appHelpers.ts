@@ -2,23 +2,36 @@ import type { Board } from "../core/board";
 import type { SizeTier } from "../core/boardSize";
 import { effectiveTable, type CapabilityTable } from "../core/capabilities";
 import { errorText } from "../core/errors";
-import { normalizeFavoriteModels, toggleFavoriteModel } from "../core/modelFavorites";
 import { regenerateDispatch, runDispatch, type ConfirmItem } from "../core/submission";
-import { parseUiState, serializeUiState, type UiState } from "../core/uiState";
+import { DEFAULT_UI_STATE, parseUiState, type UiState } from "../core/uiState";
+import type { UiStateReadResult } from "../shell/uiStateCoordinator";
 import { MISSING_BOARD_RECOVERY_TEXT } from "./boardText";
 
-export interface StartupReads { capabilityOverride(): Promise<string | null>; uiState(): Promise<string | null> }
+export interface StartupReads {
+  capabilityOverride(): Promise<string | null>;
+  uiState(): Promise<string | null | UiStateReadResult>;
+}
 export interface StartupResult { table: CapabilityTable; tableError: string | null; ui: UiState; uiReadFailed: boolean }
 export interface RestoreResult { opened: string[]; notices: string[]; activate: string | null }
-export interface SessionSnapshot { sessions: { key: string; path: string }[]; activeKey: string | null }
 
 export async function readStartup(reads: StartupReads): Promise<StartupResult> {
   let tableError: string | null = null;
   const override = await reads.capabilityOverride().catch((e) => { tableError = `读取自定义模型配置失败：${e}`; return null; });
   const effective = effectiveTable(override);
+  let ui = DEFAULT_UI_STATE;
   let uiReadFailed = false;
-  const raw = await reads.uiState().catch(() => { uiReadFailed = true; return null; });
-  return { table: effective.table, tableError: tableError ?? effective.error, ui: parseUiState(raw), uiReadFailed };
+  try {
+    const loaded = await reads.uiState();
+    if (loaded !== null && typeof loaded === "object") {
+      ui = loaded.state;
+      uiReadFailed = loaded.readFailed;
+    } else {
+      ui = parseUiState(loaded);
+    }
+  } catch {
+    uiReadFailed = true;
+  }
+  return { table: effective.table, tableError: tableError ?? effective.error, ui, uiReadFailed };
 }
 
 export function restorePlan(ui: UiState, opened: readonly string[], failed: readonly string[] = []): RestoreResult {
@@ -51,44 +64,6 @@ export const boardMissingText = "画板不存在，可能已在别处改名或�
 export const boardRenamedText = "画板不存在，可能已在别处改名；请刷新列表";
 export const errorMessage = (e: unknown) => errorText(e);
 
-export function uiStateOf(
-  snapshot: SessionSnapshot,
-  lastSeenVersion: string | undefined,
-  favoriteModels: readonly string[] = [],
-  extra?: UiState["extra"],
-): UiState {
-  const active = snapshot.sessions.find((s) => s.key === snapshot.activeKey);
-  const state: UiState = { open_boards: snapshot.sessions.map((s) => s.path), active_board: active?.path ?? null };
-  if (lastSeenVersion !== undefined) state.last_seen_version = lastSeenVersion;
-  const favorites = normalizeFavoriteModels(favoriteModels);
-  if (favorites.length > 0) state.favorite_models = favorites;
-  if (extra && Object.keys(extra).length > 0) state.extra = { ...extra };
-  return state;
-}
-export const uiStateText = (state: UiState) => serializeUiState(state);
-
-/** 启动读取失败后的修复：以磁盘偏好为底，重放用户显式切换过的收藏，保留未知字段。 */
-export function applyFavoriteTogglesToUi(disk: UiState, toggles: readonly string[]): UiState {
-  let favorites = normalizeFavoriteModels(disk.favorite_models);
-  for (const id of toggles) favorites = toggleFavoriteModel(favorites, id);
-  const next: UiState = { ...disk };
-  if (favorites.length > 0) next.favorite_models = favorites;
-  else delete next.favorite_models;
-  return next;
-}
-
-/** 写回本机界面偏好；启动读取失败时内存里是回退值，绝不拿它覆盖磁盘上的收藏与未知字段。 */
-export function persistUiState(
-  write: (text: string) => Promise<void>,
-  snapshot: SessionSnapshot,
-  lastSeenVersion: string | undefined,
-  favoriteModels: readonly string[],
-  extra: UiState["extra"],
-  uiReadFailed: boolean,
-): Promise<void> {
-  if (uiReadFailed) return Promise.resolve();
-  return write(uiStateText(uiStateOf(snapshot, lastSeenVersion, favoriteModels, extra)));
-}
 export const usageNoticeVisible = (level: SizeTier | null, dismissed: SizeTier | null): boolean =>
   !!level && !(dismissed === "alert" || dismissed === level);
 
