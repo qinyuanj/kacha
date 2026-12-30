@@ -793,6 +793,7 @@ describe("Qwen-Image-3.5 能力表、尺寸与参考图规则（#375）", () => 
     poisoned.region_hint_phrasing.highlight_overlay = { zh: "区域提示", en: "region hint" };
     poisoned.workflows.image_edit.layer_decomposition = "supported";
     poisoned.workflows.text_to_image.layer_decomposition = "supported";
+    poisoned.workflows.image_edit.layer_max_images = { min: 1, max: 4, default: 2 };
     poisoned.workflows.image_edit.text_recognition = "supported";
     const { table, error } = effectiveTable(JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [poisoned] }));
     expect(error).toBeNull();

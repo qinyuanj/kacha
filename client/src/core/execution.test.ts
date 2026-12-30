@@ -3,12 +3,12 @@ import { resolve } from "node:path";
 import { deflateSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import { newBoard, type Board, type BoardEdge, type TaskNode } from "./board";
-import { BUILTIN_TABLE, effectiveTable, findModel, inputImageRuleOf, layerDecompositionSupportedOf, layerMaxImagesRuleOf, QWEN_IMAGE_35_SHAPE, textRecognitionSupported } from "./capabilities";
+import { BUILTIN_TABLE, effectiveTable, findModel, inputImageRuleOf, QWEN_IMAGE_35_SHAPE } from "./capabilities";
 import { encodeWithin, inputImageAdvice, JPEG_QUALITIES, planFit, type ImageCodec } from "./fitImage";
 import { buildGenerationRequest, categoryForStatus, defaultOutputOptions, effectiveOutputOptions, GatewayError, generate, isLayerSize, isQwenImage35Shape, isRequestShapeImplemented, LAYER_SIZES, outputOptions, supportsWatermarkParam, type GenerationInput } from "./gateway";
 import { imageEdges, imageRuleViolations, taskPorts } from "./graph";
 import { applyHighlightOverlay, denormalizeRect, REGION_COLORS } from "./overlay";
-import { coordinateRegionAvailable, effectiveRegionRender, expandImageEdges, setEdgeRegion } from "./region";
+import { effectiveRegionRender, expandImageEdges, setEdgeRegion } from "./region";
 import { executeJob, failureLabel, prepareJob, prepareRegenerate, writeJob } from "./run";
 import { createRunner, nodeCopyDetail, nodeStatus, nodeSummary, summaryTone } from "./runner";
 import { planSend } from "./sendPlan";
@@ -1484,12 +1484,6 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
   it("qwen-image-3.5 恶化覆盖不能启用未实测区域提示或图层拆分：视图、提交、快照与构造器拒绝（#375）", async () => {
     const table = poisonedQwen35Table();
     const overridden = findModel(table, "qwen-image-3.5")!;
-    expect(effectiveRegionRender(overridden)).toBeNull();
-    expect(coordinateRegionAvailable(overridden)).toBe(false);
-    expect(layerDecompositionSupportedOf(overridden, "image_edit")).toBe(false);
-    expect(layerDecompositionSupportedOf(overridden, "text_to_image")).toBe(false);
-    expect(layerMaxImagesRuleOf(overridden, "image_edit")).toBeNull();
-    expect(textRecognitionSupported(overridden, "image_edit")).toBe(false);
     const facts = {
       discovery: { source: "live" as const, ids: ["qwen-image-3.5"], fetchedAt: "2026-12-30T00:00:00Z" },
       missingNodes: new Set<string>(), alphaByNode: new Map<string, boolean>(), concurrency: 3,
