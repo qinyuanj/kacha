@@ -174,6 +174,10 @@ function isPristineNewBoard(session: Session): boolean {
   return session.status === "ok" && JSON.stringify(session.board) === JSON.stringify(newBoard());
 }
 
+function sameFavorites(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((id, index) => id === b[index]);
+}
+
 type UiPersistenceBoards = {
   snapshot(): { sessions: Session[]; activeKey: string | null };
   openPath(path: string, activate?: boolean): Promise<boolean>;
@@ -303,8 +307,10 @@ function useUiPersistence({ coordinator, boards, store, toast, fallbackPathRef }
   const workbenchRecovered = useRef(false);
 
   const publishFavorites = useCallback((confirmed: readonly string[]) => {
-    const next = pendingFavoriteToggles.current.reduce((current, id) => toggleFavoriteModel(current, id), confirmed);
-    store.setFavoriteModels(next);
+    store.setFavoriteModels((previous) => {
+      const next = pendingFavoriteToggles.current.reduce((current, id) => toggleFavoriteModel(current, id), confirmed);
+      return sameFavorites(previous, next) ? previous : next;
+    });
   }, [store]);
 
   const restoreWorkbench = useCallback(
