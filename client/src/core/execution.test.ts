@@ -1535,10 +1535,22 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     const raw = JSON.parse(new TextDecoder().decode(files.get(taskKey)!));
     files.set(taskKey, new TextEncoder().encode(JSON.stringify({ ...raw, layer_decomposition: true })));
     await expect(prepareRegenerate(deps, { board: base, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root", fromTaskId: written.taskId })).rejects.toThrow("Qwen-Image-3.5 不支持图层拆分");
-    const overlayRef = { ...raw.references[0], file: "reference-2.png", source: { kind: "overlay", of: 1 }, region: { rects: [[0.1, 0.1, 0.3, 0.3]], render: "highlight_overlay", source_port: 1 } };
+    // 两个反例分别只触发 run.ts 的一个 OR 分支：仅 region，或仅 kind=overlay。
+    const regionOnlyRef = { ...raw.references[0], region: { rects: [[0.1, 0.1, 0.3, 0.3]], render: "highlight_overlay", source_port: 1 } };
+    const overlayOnlyRef = { ...raw.references[0], file: "reference-2.png", source: { kind: "overlay", of: 1 }, region: undefined };
+    const regionSnapshotCases = [
+      { label: "仅 region", references: [regionOnlyRef] },
+      { label: "仅 kind=overlay", references: [raw.references[0], overlayOnlyRef] },
+    ];
+    expect(regionOnlyRef.source.kind).toBe("reference");
+    expect(regionOnlyRef.region).toBeDefined();
+    expect(overlayOnlyRef.source.kind).toBe("overlay");
+    expect(overlayOnlyRef.region).toBeUndefined();
     files.set(taskDir + "/reference-2.png", PNG_1X1_OPAQUE);
-    files.set(taskKey, new TextEncoder().encode(JSON.stringify({ ...raw, references: [raw.references[0], overlayRef] })));
-    await expect(prepareRegenerate(deps, { board: base, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root", fromTaskId: written.taskId })).rejects.toThrow("Qwen-Image-3.5 不支持区域提示");
+    for (const c of regionSnapshotCases) {
+      files.set(taskKey, new TextEncoder().encode(JSON.stringify({ ...raw, references: c.references })));
+      await expect(prepareRegenerate(deps, { board: base, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root", fromTaskId: written.taskId }), c.label).rejects.toThrow("Qwen-Image-3.5 不支持区域提示");
+    }
   });
 
   it("qwen-image-3.5 合法恶化覆盖下实际发送字节仍收紧：真实 JPEG 转 PNG、8001px 缩至 8000×999，失败与篡改快照拒绝（#375）", async () => {
