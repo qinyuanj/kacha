@@ -113,7 +113,7 @@ export function failureOf(error: unknown): { kind: "failed"; label: string; deta
 
 /** 发给模型的那份按规则处理；画板上的原文件不动。 */
 async function fitForModel(deps: RunDeps, bytes: Uint8Array, model: ModelCapability): Promise<FittedBytes> {
-  const rule = inputImageRuleOf(model, "image_edit");
+  const rule = isQwenImage35Protocol(model) ? inputImageRuleOf(model, "image_edit") : model.input_image_rule;
   const fitted = deps.imageCodec ? await fitImage(bytes, rule, deps.imageCodec) : { bytes };
   if (isFlashShape(model)) await validateStrictReference(deps, fitted.bytes, rule, "Flash");
   else if (isQwenImage35Shape(model)) await validateStrictReference(deps, fitted.bytes, rule, "Qwen-Image-3.5");
@@ -480,7 +480,7 @@ async function validateFlashRegeneratedReferences(deps: RunDeps, model: ModelCap
   if (layerDecomposition && references.length !== layerMax) throw new LocalError(layerSplitReferenceText(layerMax));
   for (const ref of references) {
     if (layerDecomposition) await validateLayerReference(deps, ref.bytes, inputImageRuleOf(model, workflowFor(references.length), "layer_split"));
-    else await validateStrictReference(deps, ref.bytes, inputImageRuleOf(model, "image_edit"), "Flash");
+    else await validateStrictReference(deps, ref.bytes, model.input_image_rule, "Flash");
   }
 }
 

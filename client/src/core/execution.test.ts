@@ -24,6 +24,41 @@ import { PNG_1X1 } from "./testing/png";
 const MODEL = "qwen-image-3.0-pro";
 const DISCOVERY = { source: "live" as const, ids: [MODEL], fetchedAt: "2026-01-01T00:00:00Z" };
 
+function encodeSolidPng(width: number, height: number): Uint8Array {
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (bytes: Uint8Array) => {
+    let c = 0xffffffff;
+    for (const byte of bytes) c = (crcTable[(c ^ byte) & 0xff]! ^ (c >>> 8)) >>> 0;
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type: string, data: Uint8Array) => {
+    const out = new Uint8Array(12 + data.length);
+    const view = new DataView(out.buffer);
+    view.setUint32(0, data.length);
+    out.set(new TextEncoder().encode(type), 4);
+    out.set(data, 8);
+    view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
+    return out;
+  };
+  const ihdr = new Uint8Array(13);
+  const header = new DataView(ihdr.buffer);
+  header.setUint32(0, width);
+  header.setUint32(4, height);
+  ihdr[8] = 8;
+  ihdr[9] = 0;
+  const raw = Buffer.alloc((width + 1) * height);
+  const parts = [Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", new Uint8Array(0))];
+  const out = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
+  let offset = 0;
+  for (const part of parts) { out.set(part, offset); offset += part.length; }
+  return out;
+}
+
 function simpleBoard(): Board {
   return {
     ...newBoard("执行"),
@@ -969,7 +1004,7 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPYknICAAOwAeFsn08QAAAAAElFTkSuQmCC",
   ].map(pngBase64Bytes);
 
-  const qwen35Board = (referencePaths: string[] = [], transparent = false): Board => {
+  const qwen35Board = (referencePaths: string[] = [], transparent = false, modelId = "qwen-image-3.5"): Board => {
     const nodes: Board["nodes"] = [
       { id: "p1", type: "prompt", pos: [0, 0], size: [200, 100], extra: {}, text: "自拟几何图形提示词" },
       ...referencePaths.map((path, i) => ({
@@ -977,7 +1012,7 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
         extra: {}, path, sha256: "s" + (i + 1), display_name: path,
       })),
       {
-        id: "t1", type: "task", pos: [300, 0], size: [240, 240], extra: {}, model: "qwen-image-3.5",
+        id: "t1", type: "task", pos: [300, 0], size: [240, 240], extra: {}, model: modelId,
         size_spec: { tier: "1K", ratio: "1:1", width: null, height: null }, image_ports: referencePaths.length,
         layer_decomposition: false, transparent_background: transparent, last_submitted: null,
       },
@@ -1093,6 +1128,87 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     expect(imageRuleViolations({ format: "png", width: 1024, height: 1024, bytes: 10485761 }, rule).join("；")).toContain("超过上限 10.0 MB");
     expect(planFit({ format: "png", width: 10000, height: 1000, bytes: 100, hasAlpha: false }, rule)).toMatchObject({ width: 8000, height: 800, format: "png", resized: true });
     expect(imageRuleViolations({ format: "png", width: 8000, height: 800, bytes: 100 }, rule)).toEqual([]);
+  });
+
+  it("fitImage 整数尺寸同时满足单边、像素与比例约束：横向/纵向 10:1 边界及超体积缩放不越界（#375）", async () => {
+    const rule = inputImageRuleOf(findModel(BUILTIN_TABLE, "qwen-image-3.5")!, "image_edit");
+    for (const [width, height] of [[10780, 1078], [1078, 10780]] as const) {
+      const plan = planFit({ format: "png", width, height, bytes: 100, hasAlpha: false }, rule);
+      expect(plan).not.toBeNull();
+      expect(Math.max(plan!.width, plan!.height)).toBeLessThanOrEqual(8000);
+      expect(plan!.width * plan!.height).toBeLessThanOrEqual(64_000_000);
+      expect(imageRuleViolations({ format: "png", bytes: 100, width: plan!.width, height: plan!.height }, rule)).toEqual([]);
+    }
+    const byteRule = { ...rule, max_bytes: 10_000 };
+    const calls: { width: number; height: number; format: string }[] = [];
+    const out = await encodeWithin({ width: 8000, height: 800, format: "png", resized: false }, byteRule, false, async (width, height, format) => {
+      calls.push({ width, height, format });
+      return new Uint8Array(calls.length === 1 ? 11_445 : 100);
+    });
+    expect(calls[0]).toEqual({ width: 8000, height: 800, format: "png" });
+    expect(out.width).toBeLessThan(8000);
+    expect(out.height).toBeLessThan(800);
+    expect(imageRuleViolations({ format: out.format, bytes: out.bytes.length, width: out.width, height: out.height }, byteRule)).toEqual([]);
+  });
+
+  it("旧模型常规参考图仍按模型级规则拟合：Qwen 3.0/3.0 Pro 的编辑工作流收紧不改 2048×2048 快照与 POST 字节（#375）", async () => {
+    const original = encodeSolidPng(2048, 2048);
+    for (const id of ["qwen-image-3.0", "qwen-image-3.0-pro"] as const) {
+      const override = JSON.parse(JSON.stringify(findModel(BUILTIN_TABLE, id)!));
+      override.input_image_rule.max_total_pixels = 4_194_304;
+      override.workflows.image_edit.input_image_rule = { ...override.input_image_rule, max_total_pixels: 1_048_576 };
+      const { table, error } = effectiveTable(JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [override] }));
+      expect(error).toBeNull();
+      const model = findModel(table, id)!;
+      expect(model.input_image_rule.max_total_pixels).toBe(4_194_304);
+      expect(inputImageRuleOf(model, "image_edit").max_total_pixels).toBe(1_048_576);
+
+      const files = new Map<string, Uint8Array>([["/root/ref.png", original]]);
+      const encodeCalls: { width: number; height: number; format: string }[] = [];
+      const codec: ImageCodec = {
+        async decode(bytes) {
+          const decoded = await realTestImageCodec.decode(bytes);
+          return {
+            width: decoded.width, height: decoded.height, hasAlpha: () => decoded.hasAlpha(),
+            encode: async (width, height, format) => {
+              encodeCalls.push({ width, height, format });
+              return encodeSolidPng(width, height);
+            },
+            close: () => decoded.close(),
+          };
+        },
+      };
+      const fetch = vi.fn(async (_url: string, init: { method: string; body?: string }) => {
+        if (init.method === "POST") {
+          return jsonFetchResponse(200, { metadata: { output: { choices: [{ message: { content: [{ image: "https://cdn.example.test/out.png" }] } }] } } });
+        }
+        return { status: 200, headers: { get: () => "image/png" }, text: async () => "", arrayBuffer: async () => PNG_1X1_OPAQUE.slice().buffer };
+      });
+      const deps = {
+        readFile: async (p: string) => { const v = files.get(p); if (!v) throw new Error("ENOENT"); return v; },
+        writeNewFile: async (p: string, data: Uint8Array) => { files.set(p, data); },
+        isFile: async (p: string) => files.has(p),
+        imageCodec: codec,
+        fetch,
+        now: () => new Date("2026-12-30T08:00:00Z"),
+        schedule: (ms: number, fn: () => void) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
+      };
+      const prepared = await prepareJob(deps, { board: qwen35Board(["ref.png"], false, id), table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" });
+      expect(encodeCalls).toEqual([]);
+      expect(prepared.job.plan.references[0].bytes).toEqual(original);
+      const written = await writeJob(deps, "/root", prepared.job);
+      const snapKey = [...files.keys()].find((k) => k.endsWith("/reference-1.png"))!;
+      expect(files.get(snapKey)).toEqual(original);
+      const executed = await executeJob(deps, { job: written, userRoot: "/root", baseUrl: "https://gw.test", apiKey: "sk-legacy-test" });
+      expect(executed.file).toBe("result.png");
+      const post = fetch.mock.calls.find(([, init]) => init.method === "POST");
+      const { image } = JSON.parse(post![1].body!) as { image: string[] };
+      expect(image).toHaveLength(1);
+      const postedBytes = Uint8Array.from(Buffer.from(image[0].slice(image[0].indexOf(",") + 1), "base64"));
+      expect(postedBytes).toEqual(original);
+      const decoded = await realTestImageCodec.decode(postedBytes);
+      try { expect([decoded.width, decoded.height]).toEqual([2048, 2048]); } finally { decoded.close(); }
+    }
   });
 
   it("qwen-image-3.5 只读顶层 data[0].url：空/多/畸形/非法 URL、顶层与 data[0] 自有 error/b64_json 与 metadata 合法图均不能掩盖，且不下载、不落盘、不重发 POST（#375）", async () => {
