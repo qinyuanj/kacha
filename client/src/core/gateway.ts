@@ -3,7 +3,7 @@
 // HTTP 由调用方注入（壳里是浏览器原生 fetch，测试里是夹具回放）。
 // 发什么由发送计划（sendPlan.ts）决定；这里只把发送文本与原生负向放进请求体。
 import { PIXEL_STEP, resolveSize, withinPixelRange } from "./size";
-import { inputImageRuleOf, isSupported, layerMaxImagesRuleOf, maxReferencesOf, QWEN_IMAGE_35_SHAPE, textRecognitionSupported, transparentRuleOf, transparentSizeError, workflowFor, type ModelCapability, type WorkflowName } from "./capabilities";
+import { inputImageRuleOf, isQwenImage35Protocol, isSupported, layerMaxImagesRuleOf, maxReferencesOf, protocolShapeOf, QWEN_IMAGE_35_SHAPE, sizeRuleOf, textRecognitionSupported, transparentRuleOf, transparentSizeError, workflowFor, type ModelCapability, type WorkflowName } from "./capabilities";
 import { redactSourceAddress } from "./modelSources";
 import { errorText } from "./errors";
 import { imageRuleViolations } from "./imageRule";
@@ -418,7 +418,7 @@ const buildQwenImagesGenerations: RequestShape["build"] = (input) => {
 };
 
 export function qwenImage35SizeError(model: ModelCapability, workflow: WorkflowName, size: { width: number; height: number }): string | null {
-  const sizeRule = model.workflows[workflow].size_rule;
+  const sizeRule = sizeRuleOf(model, workflow);
   const allowed = Object.values(sizeRule.tiers).some((ratios) => Object.values(ratios).some(([w, h]) => w === size.width && h === size.height));
   if (allowed || (sizeRule.custom !== null && withinPixelRange(sizeRule.custom, size.width, size.height))) return null;
   return `Qwen-Image-3.5 当前工作流不支持尺寸 ${size.width}x${size.height}`;
@@ -448,16 +448,16 @@ const buildQwenImage35Generations: RequestShape["build"] = (input) => {
   const workflow = workflowFor(references.length);
   assertQwenImage35References(model, workflow, references);
   if (input.nativeNegativePrompt) throw new GatewayError("config", "Qwen-Image-3.5 不支持原生负向提示词字段");
-  assertQwenImage35Size(model, workflow, size);
   const options = effectiveOutputOptions(model, input.outputOptions);
-  // 2026-12-30 实测只证明 watermark:false；不读取 fixed_params，也不接受外部覆盖为 true。
-  const body: Record<string, unknown> = { model: model.model_id, prompt: text, n: 1, size: `${size.width}x${size.height}`, watermark: false };
-  if (references.length) body.image = references.map(dataUrl);
   if (input.transparentBackground) {
     if (!isSupported(model.transparent_background)) throw new GatewayError("config", "模型不支持透明背景");
     assertTransparentBackground(input, options);
-    body.force_rgba = true;
   }
+  assertQwenImage35Size(model, workflow, size);
+  // 2026-12-30 实测只证明 watermark:false；不读取 fixed_params，也不接受外部覆盖为 true。
+  const body: Record<string, unknown> = { model: model.model_id, prompt: text, n: 1, size: `${size.width}x${size.height}`, watermark: false };
+  if (references.length) body.image = references.map(dataUrl);
+  if (input.transparentBackground) body.force_rgba = true;
   return { path: TEXT_TO_IMAGE_PATH, body };
 };
 
@@ -636,7 +636,7 @@ function assertMossTextOnly(input: GenerationInput): void {
 }
 
 function mossSizeText(model: ModelCapability, size: { width: number; height: number }): string | null {
-  const rule = model.workflows.text_to_image.size_rule;
+  const rule = sizeRuleOf(model, "text_to_image");
   for (const ratios of Object.values(rule.tiers)) {
     for (const [w, h] of Object.values(ratios)) {
       if (w === size.width && h === size.height) return `${w}x${h}`;
@@ -705,7 +705,7 @@ function gptImageRequest(input: GenerationInput, body: Record<string, unknown>):
 const buildGptImage26: RequestShape["build"] = (input) => {
   assertGptImageInput(input);
   const workflow = workflowFor(input.references.length);
-  const rule = input.model.workflows[workflow].size_rule;
+  const rule = sizeRuleOf(input.model, workflow);
   const size = gptImageSize(input, rule);
   if (!size) throw new GatewayError("config", "GPT Image 生成尺寸超出模型允许范围");
   const options = effectiveOutputOptions(input.model, input.outputOptions);
@@ -729,28 +729,28 @@ const SEEDREAM_PRO_SHAPE = "seedream_images_generations";
 
 /** 模型是否走 Flash 请求形态（参考图、透明背景、图层拆分等 Flash 专有规则都以此为准）。 */
 export function isFlashShape(model: ModelCapability | null | undefined): model is ModelCapability {
-  return model?.request_shape === FLASH_SHAPE;
+  return !!model && !isQwenImage35Protocol(model) && model.request_shape === FLASH_SHAPE;
 }
 
 /** 模型是否走 Seedream 请求形态（5.0 Flash / 5.5 / 5.0 pro），支持输出格式、水印与提示词优化参数。 */
 export function isSeedreamShape(model: ModelCapability | null | undefined): model is ModelCapability {
-  return model?.request_shape === FLASH_SHAPE || model?.request_shape === SEEDREAM_PRO_SHAPE;
+  return !!model && !isQwenImage35Protocol(model) && (model.request_shape === FLASH_SHAPE || model.request_shape === SEEDREAM_PRO_SHAPE);
 }
 
 /** GPT Image 2.6 独立形态：输出参数与响应协议均不复用 Seedream / MOSS。 */
 export function isGptImageShape(model: ModelCapability | null | undefined): model is ModelCapability {
-  return model?.request_shape === GPT_IMAGE_SHAPE;
+  return !!model && !isQwenImage35Protocol(model) && model.request_shape === GPT_IMAGE_SHAPE;
 }
 
 /** 界面是否开放 watermark 开关（Seedream 全系与在 fixed_params 声明 watermark 的既有 Qwen 3.0 系列）；Qwen 3.5 固定发送 false。 */
 export function supportsWatermarkParam(model: ModelCapability | null | undefined): boolean {
-  if (!model || model.request_shape === QWEN_IMAGE_35_SHAPE) return false;
+  if (!model || isQwenImage35Protocol(model)) return false;
   return typeof model.fixed_params.watermark === "boolean" || isSeedreamShape(model);
 }
 
 /** Qwen-Image-3.5 独立形态：只读顶层 data[0].url，固定 watermark:false，透明仅文生图。 */
 export function isQwenImage35Shape(model: ModelCapability | null | undefined): model is ModelCapability {
-  return model?.request_shape === QWEN_IMAGE_35_SHAPE;
+  return isQwenImage35Protocol(model);
 }
 
 /** 按能力表 request_shape 选择请求形态。 */
@@ -764,11 +764,11 @@ const REQUEST_SHAPES: Record<string, RequestShape> = {
 };
 
 export function isRequestShapeImplemented(model: ModelCapability): boolean {
-  return model.request_shape in REQUEST_SHAPES;
+  return protocolShapeOf(model) in REQUEST_SHAPES;
 }
 
 function requestShapeOf(model: ModelCapability): RequestShape {
-  const shape = REQUEST_SHAPES[model.request_shape];
+  const shape = REQUEST_SHAPES[protocolShapeOf(model)];
   if (!shape) throw new GatewayError("config", `模型 ${model.display_name} 的请求形态（${model.request_shape}）尚未实现`);
   return shape;
 }

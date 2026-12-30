@@ -5,6 +5,7 @@ import {
   isSupported,
   isVideoModel,
   layerMaxImagesRuleOf,
+  sizeRuleOf,
   type CapabilityTable,
   type ImageModelPricing,
   type ImagePricingTier,
@@ -272,7 +273,7 @@ function estimateLayerSplitCost(
 ): TaskCostEstimate {
   const layerRange = resolveLayerImageRange(task, model, workflow, pricing);
   const minRate = pricing.output_tiers[0].per_image;
-  const maxRate = layerMaxRate(pricing.output_tiers, model.workflows[workflow].size_rule, task.layer_size);
+  const maxRate = layerMaxRate(pricing.output_tiers, sizeRuleOf(model, workflow), task.layer_size);
   const inputCost = sentImages * pricing.input_per_image;
   const singleMin = inputCost + layerRange[0] * minRate;
   const singleMax = inputCost + layerRange[1] * maxRate;
@@ -312,7 +313,7 @@ function estimateStandardImageCost(
   sentImages: number,
   copies: { set: number; actual: number },
 ): TaskCostEstimate | null {
-  const resolved = size ?? resolveSize(model.workflows[workflow].size_rule, task.size_spec);
+  const resolved = size ?? resolveSize(sizeRuleOf(model, workflow), task.size_spec);
   if (!resolved) return null;
   const tier = tierForPixels(pricing.output_tiers, resolved.width * resolved.height);
   const single = sentImages * pricing.input_per_image + tier.per_image;
@@ -359,7 +360,7 @@ export function estimateBoardTaskCost(board: Board, table: CapabilityTable, task
   if (!task) return null;
   const model = findModel(table, task.model);
   const workflow = workflowOf(board, taskId);
-  const size = model && !isVideoModel(model) ? resolveSize(model.workflows[workflow].size_rule, task.size_spec) : null;
+  const size = model && !isVideoModel(model) ? resolveSize(sizeRuleOf(model, workflow), task.size_spec) : null;
   const sentImageCount = imagePortSlots(board, table, taskId).length;
   return estimateTaskCost({ task, model, workflow, size, sentImageCount, concurrency });
 }

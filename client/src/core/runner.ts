@@ -2,7 +2,7 @@
 // 队列跨画板 FIFO；429 自动退避重试，其余错误不重试。任务状态按任务编号记录、按（画板键, 任务节点 id）聚合，只在内存。
 // 时钟、文件、网关、画板写入与日志都经端口注入；运行器不直接调 Date.now() / setTimeout。
 import type { Board, TaskNode } from "./board";
-import { isVideoModel, type CapabilityTable, type ModelCapability } from "./capabilities";
+import { isVideoModel, protocolShapeOf, type CapabilityTable, type ModelCapability } from "./capabilities";
 import type { BoardChange } from "./edit";
 import { GatewayError, isFlashShape, type FetchLike, type GatewayConfig } from "./gateway";
 import { normalizeSourceBaseUrl, ownRecordValue, resolveSourceRoute, type ModelSource } from "./modelSources";
@@ -87,7 +87,7 @@ function assertSubmittableSource(target: RunTarget, modelId: string, model: Mode
   const unshelved = unshelvedModelReason(model);
   if (unshelved) throw new GatewayError("config", unshelved.text);
   if (!target.sources) return;
-  const resolved = resolveSourceRoute(target, modelId, undefined, { requestShape: model.request_shape });
+  const resolved = resolveSourceRoute(target, modelId, undefined, { requestShape: protocolShapeOf(model) });
   if (!resolved.ok) throw new GatewayError("config", resolved.reason);
   const prefix = resolved.route.prefix;
   const state = ownRecordValue(target.sourceStates, prefix);

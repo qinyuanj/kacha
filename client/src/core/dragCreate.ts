@@ -1,7 +1,7 @@
 // 拖线建节点：从端口拖线落空白建节点并接上；拖线落在任务节点卡片上接到下一个空端口。
 // 全部是纯函数；画布负责命中检测、文件对话框与写入画板（一次拖线 = 一个撤销步）。
 import { isVideoResult, type Board, type ReferenceNode, type TaskNode } from "./board";
-import { findModel, isVideoModel, type CapabilityTable } from "./capabilities";
+import { findModel, isVideoModel, sizeRuleOf, type CapabilityTable } from "./capabilities";
 import type { MenuItem } from "./contextMenu";
 import { canConnect, connect, imageEdges, imagePortIndex, isKeyframePort, nextImageTargetHandle, syncImagePorts, type Connection, type Verdict } from "./graph";
 import { LOCKED_HINT, userEdge, type Outcome } from "./iterate";
@@ -85,7 +85,7 @@ export function newTask(board: Board, table: CapabilityTable, discovery: Discove
     pos,
     size: TASK_NODE_SIZE,
     model: modelId!,
-    size_spec: defaultSizeSpec(model.workflows.text_to_image.size_rule),
+    size_spec: defaultSizeSpec(sizeRuleOf(model, "text_to_image")),
     image_ports: 0,
     layer_decomposition: false,
     transparent_background: false,

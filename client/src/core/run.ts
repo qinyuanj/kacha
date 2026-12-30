@@ -1,7 +1,7 @@
 // 单个任务从提交到出结果的内部件：读参考图（提交）→ 写任务目录（派发，不可变）→ 调网关 → 存结果图。
 // 副作用全部由调用方注入；调用顺序与状态由任务运行器（runner.ts）负责，界面不直接调用。
 import type { Board, ResultRecord, TaskNode } from "./board";
-import { findModel, inputImageRuleOf, isRetiredModel, isSupported, isVideoModel, LITE_RETIRED_HINT, maxReferencesOf, transparentRuleOf, transparentSizeError, workflowFor, type CapabilityTable, type InputImageRule, type ModelCapability, type VideoCapability, type WorkflowName } from "./capabilities";
+import { findModel, inputImageRuleOf, isQwenImage35Protocol, isRetiredModel, isSupported, isVideoModel, LITE_RETIRED_HINT, maxReferencesOf, sizeRuleOf, transparentRuleOf, transparentSizeError, workflowFor, type CapabilityTable, type InputImageRule, type ModelCapability, type VideoCapability, type WorkflowName } from "./capabilities";
 import { fitImage, type FittedBytes, type ImageCodec } from "./fitImage";
 import { ERROR_CATEGORY_LABELS, fetchResultImage, GatewayError, generate, isFlashShape, isGptImageShape, isQwenImage35Shape, normalizedOutputOptionsForRegenerate, qwenImage35SizeError, type FetchLike, type GenerationInput, type LayerMetadata, validLayerBox } from "./gateway";
 import { chainedEdit, chainedSubmission, imagePortSlots, imageSources, imageRuleViolations, keyframeEdges, referencePolicy, workflowOf, type KeyframePort } from "./graph";
@@ -192,6 +192,12 @@ function layerSend(send: ReturnType<typeof planSend>, layers: boolean, prompt: s
   return layers && !prompt.trim() && !negative.trim() ? { ...send, text: "" } : send;
 }
 
+function validateQwen35TransparentSize(model: ModelCapability, workflow: WorkflowName, size: { width: number; height: number } | null, transparent: boolean): void {
+  if (!transparent || !isQwenImage35Protocol(model)) return;
+  const error = transparentSizeError(model, workflow, size);
+  if (error) throw new LocalError(error);
+}
+
 function layerOptions(enabled: boolean, layerSize: SubmissionPlan["layerSize"], layerMaxImages: SubmissionPlan["layerMaxImages"], textRecognition: SubmissionPlan["layerTextRecognition"]): Pick<SubmissionPlan, "layerSize" | "layerMaxImages" | "layerTextRecognition"> {
   if (!enabled) return {};
   return {
@@ -340,7 +346,8 @@ export async function prepareJob(
   }
   const flashLayers = isFlashShape(model) && task.layer_decomposition;
   // 尺寸解析失败明确失败；图层拆分同样不静默兜底——写进 task.json 的尺寸必须是用户选的。
-  const size = resolveSize(model.workflows[workflowOf(board, taskNodeId)].size_rule, task.size_spec);
+  const size = resolveSize(sizeRuleOf(model, workflowOf(board, taskNodeId)), task.size_spec);
+  validateQwen35TransparentSize(model, workflowOf(board, taskNodeId), size, task.transparent_background);
   if (!size) throw new LocalError("生成尺寸不在模型尺寸表内");
 
   const sources = imageSources(board, taskNodeId, userRoot);
@@ -495,7 +502,7 @@ function regenerationContext(board: Board, taskNodeId: string, sourceTaskId: str
 
 function regenerateSize(task: Board["nodes"][number] | undefined, fromTaskId: string | undefined, model: ModelCapability, workflow: ReturnType<typeof planSend>["workflow"], previous: Awaited<ReturnType<typeof readSubmission>>["record"]): Pick<SubmissionPlan, "sizeSpec" | "size"> {
   const current = fromTaskId === undefined && task?.type === "task" && isAutoRatio(task.size_spec) ? task.size_spec : null;
-  const currentSize = current && resolveSize(model.workflows[workflow].size_rule, current);
+  const currentSize = current && resolveSize(sizeRuleOf(model, workflow), current);
   const sized: Pick<SubmissionPlan, "sizeSpec" | "size"> =
     current && currentSize
       ? { sizeSpec: { tier: current.tier, ratio: current.ratio, width: current.width, height: current.height }, size: currentSize }
@@ -668,8 +675,8 @@ export async function prepareRegenerate(
   const submittedAt = args.submittedAt ?? deps.now();
   const taskId = newTaskId(submittedAt);
   const plan = regeneratedPlan(previous, send, sized, references, { taskId, submittedAt, table: args.table, tableSha256: args.tableSha256, model });
-  validateQwen35RegeneratedSize(model, send.workflow, plan.size);
   await validateTransparency(deps, plan, model);
+  validateQwen35RegeneratedSize(model, send.workflow, plan.size);
   const lastSubmitted = args.fromTaskId !== undefined
     ? undefined
     : {

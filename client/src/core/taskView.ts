@@ -2,7 +2,7 @@
 // 生成任务节点与二次确认（buildConfirmItems）消费同一份，「节点标红 ≡ 运行被拦」由构造保证。
 // 换模型绝不自动删线或改设置，只报告原因。
 import { findTask, runCopies, type Board, type BoardEdge, type TaskNode } from "./board";
-import { acceptsNegativePrompt, findModel, isRetiredModel, isSupported, isVideoModel, layerMaxImagesRuleOf, LITE_RETIRED_HINT, textRecognitionSupported, transparentRuleOf, transparentSizeError, workflowFor, type CapabilityTable, type LayerMaxImagesRule, type ModelCapability, type SizeRule, type VideoCapability, type WorkflowName } from "./capabilities";
+import { acceptsNegativePrompt, findModel, isRetiredModel, isSupported, isVideoModel, layerMaxImagesRuleOf, LITE_RETIRED_HINT, protocolShapeOf, sizeRuleOf, textRecognitionSupported, transparentRuleOf, transparentSizeError, workflowFor, type CapabilityTable, type LayerMaxImagesRule, type ModelCapability, type SizeRule, type VideoCapability, type WorkflowName } from "./capabilities";
 import { videoModeLabel, videoModeOf, videoParamIssues } from "./video";
 import { buildGenerationRequest, isFlashShape, isGptImageShape, isLayerSize, isRequestShapeImplemented, isSeedreamShape, LAYER_SIZES_TEXT, TEXT_TO_IMAGE_PATH } from "./gateway";
 import { videoProtocols } from "./videoGateway";
@@ -246,7 +246,7 @@ function taskSizeView(board: Board, task: TaskNode, model: ModelCapability | und
   if (isVideoModel(model)) return { size: null, ratioUnsupported: false };
   const taskId = task.id;
   const flashLayers = isFlashShape(model) && task.layer_decomposition;
-  const rule = model?.workflows[workflowOf(board, taskId)].size_rule;
+  const rule = model ? sizeRuleOf(model, workflowOf(board, taskId)) : undefined;
   const size = !flashLayers && rule ? resolveSize(rule, task.size_spec) : null;
   return { size, ratioUnsupported: manualRatioUnsupported(rule, task.size_spec, size) };
 }
@@ -301,7 +301,7 @@ function transparentBlock(board: Board, model: ModelCapability | undefined, task
 }
 
 function transparentSizeBlock(model: ModelCapability, workflow: WorkflowName, task: TaskNode): { kind: ReasonKind; text: string; hint: string } | null {
-  const text = transparentSizeError(model, workflow, resolveSize(model.workflows[workflow].size_rule, task.size_spec));
+  const text = transparentSizeError(model, workflow, resolveSize(sizeRuleOf(model, workflow), task.size_spec));
   return text ? { kind: "transparentUnsupported", text, hint: text } : null;
 }
 
@@ -358,7 +358,7 @@ function slotImageLabel(board: Board, slot: PortSlot): string {
 
 function previewSize(board: Board, model: ModelCapability, task: TaskNode): { width: number; height: number } | null {
   if (isFlashShape(model) && task.layer_decomposition) return { width: 1024, height: 1024 };
-  return resolveSize(model.workflows[workflowOf(board, task.id)].size_rule, task.size_spec);
+  return resolveSize(sizeRuleOf(model, workflowOf(board, task.id)), task.size_spec);
 }
 
 function buildPreviewBody(
@@ -439,7 +439,7 @@ function availabilityReasons(table: CapabilityTable, discovery: Discovery, model
   if (unshelved) out.push(unshelved);
   const unavailable = modelAvailabilityIssue(table, discovery, model.model_id);
   if (unavailable) out.push(reason("modelNotFromGateway", unavailable));
-  if (!isRequestShapeImplemented(model) && !videoProtocols.has(model.request_shape)) {
+  if (!isRequestShapeImplemented(model) && !videoProtocols.has(protocolShapeOf(model))) {
     out.push(reason("requestShapeMissing", `模型 ${model.display_name} 的请求形态尚未接入`));
   }
   return out;
@@ -464,7 +464,7 @@ export function sourceStateReasons(prefix: string, model: ModelCapability, state
   if (!state.keyConfigured) out.push(reason("sourceKeyMissing", `${prefix} 未配置 API 密钥`));
   const discovery = sourceDiscoveryIssue(prefix, model, state);
   if (discovery) out.push(discovery);
-  if (!supportsRequestShape(state.source, model.request_shape)) {
+  if (!supportsRequestShape(state.source, protocolShapeOf(model))) {
     out.push(reason("sourceProtocolIncompatible", `来源 ${prefix} 的协议不支持该模型请求形态`));
   }
   return out;
@@ -479,7 +479,7 @@ function sourceAvailabilityReasons(task: TaskNode, model: ModelCapability, sourc
   const state = ownRecordValue(sources, prefix);
   if (!state) out.push(reason("sourceMissing", `模型来源 ${prefix} 已不存在`));
   else out.push(...sourceStateReasons(prefix, model, state));
-  if (!isRequestShapeImplemented(model) && !videoProtocols.has(model.request_shape)) {
+  if (!isRequestShapeImplemented(model) && !videoProtocols.has(protocolShapeOf(model))) {
     out.push(reason("requestShapeMissing", `模型 ${model.display_name} 的请求形态尚未接入`));
   }
   return out;
@@ -496,7 +496,7 @@ function sourceUnavailableLabel(model: ModelCapability, prefix: string, state: S
       : `${model.display_name} · ${prefix}（模型列表尚未就绪）`;
   }
   if (!state.discovery.ids.includes(model.model_id)) return `${model.display_name} · ${prefix}（来源未提供）`;
-  if (!supportsRequestShape(state.source, model.request_shape)) return `${model.display_name} · ${prefix}（协议不兼容）`;
+  if (!supportsRequestShape(state.source, protocolShapeOf(model))) return `${model.display_name} · ${prefix}（协议不兼容）`;
   return null;
 }
 
@@ -559,13 +559,14 @@ function videoModelReasons(board: Board, model: ModelCapability & { video: Video
 function modelReasons(board: Board, model: ModelCapability, task: TaskNode): UnrunnableReason[] {
   if (isVideoModel(model)) return videoModelReasons(board, model, task);
   const edges = imageEdges(board, task.id);
-  const wf = model.workflows[workflowOf(board, task.id)];
+  const workflow = workflowOf(board, task.id);
+  const wf = model.workflows[workflow];
   return [
     ...(keyframeEdges(board, task.id).length > 0 ? [reason("videoPortsConflict", "当前模型不支持首尾帧端口，请先断开首尾帧连线")] : []),
     ...referenceCountReasons(edges, model),
     ...regionReasons(edges, model),
     ...(hasEdge(board, task.id, "negative") && !acceptsNegativePrompt(wf) ? [reason("negativeUnsupported", "模型不支持负向提示词")] : []),
-    ...generationSizeReasons(model, task, wf.size_rule),
+    ...generationSizeReasons(model, task, sizeRuleOf(model, workflow)),
   ];
 }
 

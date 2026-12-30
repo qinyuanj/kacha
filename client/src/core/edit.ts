@@ -6,7 +6,7 @@ import { DEFAULT_OUTPUT_OPTIONS, GPT_IMAGE_COMPLEXITIES, GPT_IMAGE_QUALITIES, de
 import { isDefaultPromptOptions, resolvePromptOptions, type PromptOptions } from "./sendPlan";
 import { syncAutoRatios } from "./autoRatio";
 import { isVideoResult, taskCount, type Board, type BoardEdge, type PortRef, type PromptNode, type Region, type TaskNode, type VideoParams } from "./board";
-import { findModel, isSupported, isVideoModel, transparentRuleOf, type CapabilityTable, type ModelCapability, type WorkflowName } from "./capabilities";
+import { findModel, isSupported, isVideoModel, sizeRuleOf, transparentRuleOf, type CapabilityTable, type ModelCapability, type WorkflowName } from "./capabilities";
 import { defaultVideoParams, normalizeVideoParams } from "./video";
 import { modelSwitchConflict, videoModeSwitchConflict } from "./videoSwitch";
 import { attachReferences, newTask } from "./dragCreate";
@@ -184,8 +184,9 @@ const sameRef = (e: BoardEdge, r: EdgeRef) => e.from[0] === r.from[0] && e.from[
 const fromOutcome = (board: Board, r: Outcome, step: UserChange, selection?: string[]): Draft =>
   r.ok ? { board: r.board, step, selection } : { board, hint: r.reason };
 
-function sizeRuleOf(board: Board, table: CapabilityTable, task: TaskNode) {
-  return findModel(table, task.model)?.workflows[workflowOf(board, task.id)].size_rule;
+function taskSizeRuleOf(board: Board, table: CapabilityTable, task: TaskNode) {
+  const model = findModel(table, task.model);
+  return model ? sizeRuleOf(model, workflowOf(board, task.id)) : undefined;
 }
 
 // ---- 变更处理：一个种类一项，按类别分组 ----
@@ -363,7 +364,7 @@ function sizeDraft(board: Board, change: ChangeOf<"setTier" | "setRatio">, env: 
     case "setTier":
       return {
         board: mapTask(board, change.taskId, (t) => {
-          const rule = sizeRuleOf(board, env.table, t);
+          const rule = taskSizeRuleOf(board, env.table, t);
           return rule ? { ...t, size_spec: withSizeTier(rule, t.size_spec, change.tier) } : t;
         }),
         step: { label: "修改尺寸" },
@@ -372,7 +373,7 @@ function sizeDraft(board: Board, change: ChangeOf<"setTier" | "setRatio">, env: 
       return {
         board: mapTask(board, change.taskId, (t) => {
           if (change.ratio !== null) return { ...t, size_spec: manualSizeSpec(t.size_spec, change.ratio) };
-          const rule = sizeRuleOf(board, env.table, t);
+          const rule = taskSizeRuleOf(board, env.table, t);
           // 先标为自动，具体值由后置管线在同一次变更里按参考图算好。
           return rule ? { ...t, size_spec: autoSizeSpec(rule, t.size_spec.tier, null, null, t.size_spec) } : t;
         }),

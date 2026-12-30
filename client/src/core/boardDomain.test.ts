@@ -4,7 +4,7 @@ import { syncAutoRatios } from "./autoRatio";
 import { base64Of, base64ToBytes } from "./base64";
 import { BOARD_EXTENSION, newBoard, openBoard, parseBoard, runCopies, serializeBoard, uniqueBoardFileName, type Board, type PromptNode } from "./board";
 import { bySizeDescending, sizeTier } from "./boardSize";
-import { BUILTIN_TABLE, effectiveTable, findModel, isRetiredModel, mediaTypeOf, modelsByMediaAndTier, modelsByTier, parseCapabilityTable, RETIRED_LITE_MODEL, type ModelCapability, type PixelRange, type SizeRule } from "./capabilities";
+import { BUILTIN_TABLE, effectiveTable, findModel, isRetiredModel, mediaTypeOf, modelsByMediaAndTier, modelsByTier, parseCapabilityTable, QWEN_IMAGE_35_SHAPE, RETIRED_LITE_MODEL, sizeRuleOf, transparentRuleOf, transparentSizeError, type ModelCapability, type PixelRange, type SizeRule } from "./capabilities";
 import { cardDropConnection, dragCreateItems } from "./dragCreate";
 import { changeClass, continueEditingChange, editBoard, type BoardChange } from "./edit";
 import { errorText } from "./errors";
@@ -763,6 +763,52 @@ describe("Qwen-Image-3.5 能力表、尺寸与参考图规则（#375）", () => 
     expect(parseCapabilityTable({ format_version: 1, models: [rawEdge] }).ok).toBe(true);
   });
 
+  it("合法能力覆盖只能收紧 3.5 尺寸与透明边界，协议形态固定，其他模型规则不变（#375）", () => {
+    const m = findModel(BUILTIN_TABLE, ID)!;
+    const poisoned = JSON.parse(JSON.stringify(m)) as ModelCapability;
+    poisoned.request_shape = "qwen_images_edits";
+    poisoned.fixed_params = { watermark: true };
+    const poisonedRule: SizeRule = {
+      tiers: { "1K": { "1:1": [1024, 1024], "1:2": [1024, 512] }, "2K": { "1:1": [1536, 1536], "4:3": [768, 768] } },
+      custom: { min_total_pixels: 1, max_total_pixels: 100_000_000, min_aspect_ratio: 0.01, max_aspect_ratio: 100 },
+    };
+    poisoned.workflows.text_to_image.size_rule = poisonedRule;
+    poisoned.workflows.image_edit.size_rule = poisonedRule;
+    poisoned.workflows.text_to_image.transparent_max_edge = 1536;
+    poisoned.workflows.image_edit.transparent_rule = "native";
+    const { table, error } = effectiveTable(JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [poisoned] }));
+    expect(error).toBeNull();
+    const eff = findModel(table, ID)!;
+    expect(eff.request_shape).toBe(QWEN_IMAGE_35_SHAPE);
+    const wrongMedia = JSON.parse(JSON.stringify(m)) as ModelCapability;
+    wrongMedia.media_type = "video";
+    expect(effectiveTable(JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [wrongMedia] })).error).toContain("media_type 固定为 image");
+    expect(sizeRuleOf(eff, "text_to_image")).toEqual({ tiers: { "1K": { "1:1": [1024, 1024] }, "2K": { "1:1": [1536, 1536] } }, custom: null });
+    expect(sizeRuleOf(eff, "image_edit")).toEqual({ tiers: { "1K": { "1:1": [1024, 1024] } }, custom: null });
+    expect(transparentRuleOf(eff, "image_edit")).toBe("unsupported");
+    for (const size of [{ width: 1024, height: 512 }, { width: 768, height: 768 }, { width: 1536, height: 1536 }]) {
+      expect(transparentSizeError(eff, "text_to_image", size)).toBe("透明背景仅支持 1024×1024 尺寸");
+    }
+    expect(transparentSizeError(eff, "text_to_image", { width: 1024, height: 1024 })).toBeNull();
+
+    const tight = JSON.parse(JSON.stringify(eff)) as ModelCapability;
+    tight.workflows.text_to_image.size_rule = { tiers: { "2K": { "1:1": [1536, 1536] } }, custom: null };
+    tight.workflows.text_to_image.transparent_max_edge = 512;
+    const tightTable = effectiveTable(JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [tight] })).table;
+    const tightEff = findModel(tightTable, ID)!;
+    expect(sizeRuleOf(tightEff, "text_to_image")).toEqual({ tiers: { "2K": { "1:1": [1536, 1536] } }, custom: null });
+    expect(resolveSize(sizeRuleOf(tightEff, "text_to_image"), { tier: "1K", ratio: "1:1", width: null, height: null })).toBeNull();
+    expect(transparentSizeError(tightEff, "text_to_image", { width: 1024, height: 1024 })).toBe("透明背景仅支持 1024×1024 尺寸");
+
+    const legacy = findModel(BUILTIN_TABLE, "qwen-image-3.0-pro")!;
+    expect(sizeRuleOf(legacy, "text_to_image")).toBe(legacy.workflows.text_to_image.size_rule);
+    expect(sizeRuleOf(legacy, "text_to_image").custom).not.toBeNull();
+    const legacyOverride = JSON.parse(JSON.stringify(legacy)) as ModelCapability;
+    legacyOverride.workflows.text_to_image.size_rule.tiers["1K"]["1:2"] = [1024, 512];
+    const legacyEff = findModel(effectiveTable(JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [legacyOverride] })).table, "qwen-image-3.0-pro")!;
+    expect(legacyEff.workflows.text_to_image.size_rule.tiers["1K"]["1:2"]).toEqual([1024, 512]);
+    expect(sizeRuleOf(legacyEff, "text_to_image")).toBe(legacyEff.workflows.text_to_image.size_rule);
+  });
   it("连线进入图片编辑或切换模型时，已勾选的透明状态按目标工作流保留或清理（#375）", () => {
     const env = { table: BUILTIN_TABLE, discovery: { source: "live" as const, ids: [ID], fetchedAt: "2026-12-30T00:00:00Z" }, locked: new Set<string>(), imageSize: () => undefined, newId: () => "id1" };
     const qwenTask = {

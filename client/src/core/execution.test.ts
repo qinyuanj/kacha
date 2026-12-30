@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { newBoard, type Board, type BoardEdge, type TaskNode } from "./board";
 import { BUILTIN_TABLE, effectiveTable, findModel, inputImageRuleOf, QWEN_IMAGE_35_SHAPE } from "./capabilities";
 import { encodeWithin, inputImageAdvice, JPEG_QUALITIES, planFit, type ImageCodec } from "./fitImage";
-import { buildGenerationRequest, categoryForStatus, defaultOutputOptions, effectiveOutputOptions, GatewayError, generate, isLayerSize, isQwenImage35Shape, isRequestShapeImplemented, LAYER_SIZES, outputOptions, type GenerationInput } from "./gateway";
+import { buildGenerationRequest, categoryForStatus, defaultOutputOptions, effectiveOutputOptions, GatewayError, generate, isLayerSize, isQwenImage35Shape, isRequestShapeImplemented, LAYER_SIZES, outputOptions, supportsWatermarkParam, type GenerationInput } from "./gateway";
 import { imageRuleViolations, taskPorts } from "./graph";
 import { applyHighlightOverlay, denormalizeRect, REGION_COLORS } from "./overlay";
 import { effectiveRegionRender, expandImageEdges, setEdgeRegion } from "./region";
@@ -1185,6 +1185,8 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     const model = findModel(BUILTIN_TABLE, "qwen-image-3.5")!;
     const override = {
       ...model,
+      request_shape: "qwen_images_edits",
+      fixed_params: { watermark: true },
       workflows: {
         text_to_image: { ...model.workflows.text_to_image, transparent_max_edge: 1536 },
         image_edit: { ...model.workflows.image_edit, transparent_rule: "native" },
@@ -1193,9 +1195,12 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     const { table, error } = effectiveTable(JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [override] }));
     expect(error).toBeNull();
     const overridden = findModel(table, model.model_id)!;
+    expect(overridden.request_shape).toBe(QWEN_IMAGE_35_SHAPE);
+    expect(supportsWatermarkParam(overridden)).toBe(false);
+    expect(buildGenerationRequest(qwen35Input(overridden)).body).toMatchObject({ model: "qwen-image-3.5", size: "1024x1024", watermark: false });
     const ref = { mediaType: "image/png", bytes: PNG_1X1_OPAQUE };
     expect(() => buildGenerationRequest(qwen35Input(overridden, { references: [ref], transparentBackground: true }))).toThrowError(/当前工作流不支持透明背景/);
-    expect(() => buildGenerationRequest(qwen35Input(overridden, { size: { width: 1536, height: 1536 }, transparentBackground: true }))).toThrowError(/透明背景仅支持单边不超过 1024 px 的尺寸/);
+    expect(() => buildGenerationRequest(qwen35Input(overridden, { size: { width: 1536, height: 1536 }, transparentBackground: true }))).toThrowError(/透明背景仅支持 1024×1024 尺寸/);
 
     const editBoard = qwen35Board(["ref.png"], true);
     const editFacts = {
@@ -1233,10 +1238,10 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     largeTask.size_spec = { tier: "2K", ratio: "1:1", width: null, height: null };
     const largeView = taskView(largeBoard, table, "t1", textFacts)!;
     expect(largeView.size).toEqual({ width: 1536, height: 1536 });
-    expect(largeView.reasons).toContainEqual(expect.objectContaining({ kind: "transparentUnsupported", text: "透明背景仅支持单边不超过 1024 px 的尺寸" }));
+    expect(largeView.reasons).toContainEqual(expect.objectContaining({ kind: "transparentUnsupported", text: "透明背景仅支持 1024×1024 尺寸" }));
 
     await expect(prepareJob(editDeps, { board: largeBoard, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" }))
-      .rejects.toThrow("透明背景仅支持单边不超过 1024 px 的尺寸");
+      .rejects.toThrow("透明背景仅支持 1024×1024 尺寸");
 
     const transparentCase = (downloadBytes: Uint8Array) => {
       const files = new Map<string, Uint8Array>();
@@ -1278,6 +1283,104 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     }
   });
 
+  it("qwen-image-3.5 合法覆盖只能收紧尺寸：1024×512、768×768、自定义与编辑 1536 在视图、提交、重跑、构造器均被拦（#375）", async () => {
+    const model = findModel(BUILTIN_TABLE, "qwen-image-3.5")!;
+    const poisonedRule = {
+      tiers: { "1K": { "1:1": [1024, 1024] as [number, number], "1:2": [1024, 512] as [number, number], "3:4": [768, 768] as [number, number] }, "2K": { "1:1": [1536, 1536] as [number, number] } },
+      custom: { min_total_pixels: 1, max_total_pixels: 100_000_000, min_aspect_ratio: 0.01, max_aspect_ratio: 100 },
+    };
+    const override = {
+      ...model,
+      request_shape: "qwen_images_edits",
+      workflows: {
+        text_to_image: { ...model.workflows.text_to_image, size_rule: poisonedRule },
+        image_edit: { ...model.workflows.image_edit, size_rule: poisonedRule },
+      },
+    };
+    const { table, error } = effectiveTable(JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [override] }));
+    expect(error).toBeNull();
+    const overridden = findModel(table, model.model_id)!;
+    expect(overridden.request_shape).toBe(QWEN_IMAGE_35_SHAPE);
+    const ref = { mediaType: "image/png", bytes: PNG_1X1_OPAQUE };
+    const textFacts = {
+      discovery: { source: "live" as const, ids: ["qwen-image-3.5"], fetchedAt: "2026-12-30T00:00:00Z" },
+      missingNodes: new Set<string>(), alphaByNode: new Map<string, boolean>(), concurrency: 3,
+    };
+    const makeDeps = (files: Map<string, Uint8Array>) => ({
+      readFile: async (p: string) => { const v = files.get(p); if (!v) throw new Error("ENOENT"); return v; },
+      writeNewFile: async (p: string, data: Uint8Array) => { files.set(p, data); },
+      isFile: async (p: string) => files.has(p), imageCodec: realTestImageCodec,
+      fetch: vi.fn(async () => jsonFetchResponse(200, {})),
+      now: () => new Date("2026-12-30T08:00:00Z"),
+      schedule: (ms: number, fn: () => void) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
+    });
+    const textSizes = [
+      { spec: { tier: "1K", ratio: "1:2", width: null, height: null }, size: { width: 1024, height: 512 } },
+      { spec: { tier: "1K", ratio: "3:4", width: null, height: null }, size: { width: 768, height: 768 } },
+      { spec: { tier: null, ratio: null, width: 768, height: 768 }, size: { width: 768, height: 768 } },
+    ];
+    const emptyFiles = new Map<string, Uint8Array>();
+    const textDeps = makeDeps(emptyFiles);
+    for (const c of textSizes) {
+      const board = qwen35Board([], false);
+      const task = board.nodes.find((n): n is TaskNode => n.type === "task" && n.id === "t1")!;
+      task.size_spec = c.spec;
+      const view = taskView(board, table, "t1", textFacts)!;
+      expect(view.size).toBeNull();
+      expect(view.reasons).toContainEqual(expect.objectContaining({ kind: "sizeUnsupported" }));
+      await expect(prepareJob(textDeps, { board, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" })).rejects.toThrow("生成尺寸不在模型尺寸表内");
+      expect(() => buildGenerationRequest(qwen35Input(overridden, { size: c.size }))).toThrowError(`Qwen-Image-3.5 当前工作流不支持尺寸 ${c.size.width}x${c.size.height}`);
+      task.transparent_background = true;
+      const transparentView = taskView(board, table, "t1", textFacts)!;
+      expect(transparentView.size).toBeNull();
+      expect(transparentView.toggles.transparentBackground.canEnable).toBe(false);
+      expect(transparentView.reasons).toContainEqual(expect.objectContaining({ kind: "transparentUnsupported", text: "透明背景仅支持 1024×1024 尺寸" }));
+      await expect(prepareJob(textDeps, { board, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" })).rejects.toThrow("透明背景仅支持 1024×1024 尺寸");
+      expect(() => buildGenerationRequest(qwen35Input(overridden, { size: c.size, transparentBackground: true }))).toThrowError(/透明背景仅支持 1024×1024 尺寸/);
+    }
+    expect(textDeps.fetch).not.toHaveBeenCalled();
+
+    const textFiles = new Map<string, Uint8Array>();
+    const textDeps2 = makeDeps(textFiles);
+    const textBoard = qwen35Board([], false);
+    const textPrepared = await prepareJob(textDeps2, { board: textBoard, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" });
+    const textWritten = await writeJob(textDeps2, "/root", textPrepared.job);
+    const textTaskKey = [...textFiles.keys()].find((k) => k.endsWith("/task.json"))!;
+    const textRaw = JSON.parse(new TextDecoder().decode(textFiles.get(textTaskKey)!));
+    for (const c of textSizes.slice(0, 2)) {
+      textFiles.set(textTaskKey, new TextEncoder().encode(JSON.stringify({ ...textRaw, size: c.size, transparent_background: false })));
+      await expect(prepareRegenerate(textDeps2, { board: textBoard, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root", fromTaskId: textWritten.taskId }))
+        .rejects.toThrow(`Qwen-Image-3.5 当前工作流不支持尺寸 ${c.size.width}x${c.size.height}`);
+      textFiles.set(textTaskKey, new TextEncoder().encode(JSON.stringify({ ...textRaw, size: c.size, transparent_background: true })));
+      await expect(prepareRegenerate(textDeps2, { board: textBoard, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root", fromTaskId: textWritten.taskId }))
+        .rejects.toThrow("透明背景仅支持 1024×1024 尺寸");
+    }
+
+    const editFiles = new Map<string, Uint8Array>([["/root/ref.png", PNG_1X1_OPAQUE]]);
+    const editDeps = makeDeps(editFiles);
+    const editBoard = qwen35Board(["ref.png"], false);
+    const editTask = editBoard.nodes.find((n): n is TaskNode => n.type === "task" && n.id === "t1")!;
+    editTask.size_spec = { tier: "2K", ratio: "1:1", width: null, height: null };
+    const editView = taskView(editBoard, table, "t1", { ...textFacts, alphaByNode: new Map([["r1", false]]) })!;
+    expect(editView.size).toBeNull();
+    expect(editView.reasons).toContainEqual(expect.objectContaining({ kind: "sizeUnsupported" }));
+    await expect(prepareJob(editDeps, { board: editBoard, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" })).rejects.toThrow("生成尺寸不在模型尺寸表内");
+    expect(() => buildGenerationRequest(qwen35Input(overridden, { references: [ref], size: { width: 1536, height: 1536 } })))
+      .toThrowError("Qwen-Image-3.5 当前工作流不支持尺寸 1536x1536");
+    editTask.size_spec = { tier: "1K", ratio: "1:1", width: null, height: null };
+    const editPrepared = await prepareJob(editDeps, { board: editBoard, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" });
+    const editWritten = await writeJob(editDeps, "/root", editPrepared.job);
+    const editTaskKey = [...editFiles.keys()].find((k) => k.endsWith("/task.json"))!;
+    const editRaw = JSON.parse(new TextDecoder().decode(editFiles.get(editTaskKey)!));
+    editFiles.set(editTaskKey, new TextEncoder().encode(JSON.stringify({ ...editRaw, size: { width: 1536, height: 1536 } })));
+    await expect(prepareRegenerate(editDeps, { board: editBoard, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root", fromTaskId: editWritten.taskId }))
+      .rejects.toThrow("Qwen-Image-3.5 当前工作流不支持尺寸 1536x1536");
+
+    const legacy = findModel(BUILTIN_TABLE, "qwen-image-3.0-pro")!;
+    expect(legacy.workflows.text_to_image.size_rule.custom).not.toBeNull();
+    expect(buildGenerationRequest(qwen35Input(legacy, { size: { width: 1024, height: 512 } })).body)
+      .toMatchObject({ model: "qwen-image-3.0-pro", size: "1024x512" });
+  });
   it("qwen-image-3.5 参考图实际发送字节：转码失败回退与快照重跑按真实解码拒绝不合规字节（#375）", async () => {
     const failingEncodeCodec: ImageCodec = {
       async decode(bytes) {
@@ -1344,7 +1447,7 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     textRaw.size = { width: 1536, height: 1536 };
     textFiles.set(textTaskKey, new TextEncoder().encode(JSON.stringify(textRaw)));
     await expect(prepareRegenerate(textDeps, { board: textBoard, table: BUILTIN_TABLE, tableSha256: "d", taskNodeId: "t1", userRoot: "/root", fromTaskId: textWritten.taskId }))
-      .rejects.toThrow("透明背景仅支持单边不超过 1024 px 的尺寸");
+      .rejects.toThrow("透明背景仅支持 1024×1024 尺寸");
   });
 
   it("qwen-image-3.5 参考图转码成功产出合规 PNG：实际 POST 字节与任务快照一致（#375）", async () => {

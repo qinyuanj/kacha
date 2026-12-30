@@ -252,22 +252,61 @@ export function textRecognitionSupported(model: ModelCapability, workflow: Workf
   return isSupported(model.workflows[workflow].text_recognition ?? "unsupported");
 }
 
+export const QWEN_IMAGE_35_MODEL_ID = "qwen-image-3.5";
 export const QWEN_IMAGE_35_SHAPE = "qwen_image_35_generations";
+
+/** 模型 ID 或请求形态任一命中 3.5 都按 3.5 约束，覆盖文件不能把它降级成旧形态。 */
+export function isQwenImage35Protocol(model: Pick<ModelCapability, "model_id" | "request_shape"> | null | undefined): boolean {
+  return !!model && (model.model_id === QWEN_IMAGE_35_MODEL_ID || model.request_shape === QWEN_IMAGE_35_SHAPE);
+}
+
+/** 内置 Qwen 3.5 的协议形态固定，避免覆盖文件改用旧请求形态绕过水印、透明与下载重试边界。 */
+export function protocolShapeOf(model: Pick<ModelCapability, "model_id" | "request_shape">): string {
+  return model.model_id === QWEN_IMAGE_35_MODEL_ID ? QWEN_IMAGE_35_SHAPE : model.request_shape;
+}
+
+/** 3.5 已实测尺寸：覆盖只能收紧，不能新增比例、档位、边长或自定义范围。 */
+const QWEN_IMAGE_35_SIZE_RULES: Record<WorkflowName, SizeRule> = {
+  text_to_image: { tiers: { "1K": { "1:1": [1024, 1024] }, "2K": { "1:1": [1536, 1536] } }, custom: null },
+  image_edit: { tiers: { "1K": { "1:1": [1024, 1024] } }, custom: null },
+};
+
+/** 当前工作流实际可用的尺寸规则；Qwen 3.5 始终收敛到已批准实测点，其他模型原样返回。 */
+export function sizeRuleOf(model: ModelCapability, workflow: WorkflowName): SizeRule {
+  const declared = model.workflows[workflow].size_rule;
+  if (!isQwenImage35Protocol(model)) return declared;
+  const approved = QWEN_IMAGE_35_SIZE_RULES[workflow];
+  const tiers: SizeRule["tiers"] = {};
+  for (const [tier, ratios] of Object.entries(approved.tiers)) {
+    const declaredRatios = declared.tiers[tier];
+    if (!declaredRatios) continue;
+    const kept: Record<string, [number, number]> = {};
+    for (const [ratio, [width, height]] of Object.entries(ratios)) {
+      const actual = declaredRatios[ratio];
+      if (actual && actual[0] === width && actual[1] === height) kept[ratio] = [width, height];
+    }
+    if (Object.keys(kept).length > 0) tiers[tier] = kept;
+  }
+  return { tiers, custom: null };
+}
 
 /** 该工作流下透明背景怎么落地；未声明按 alpha_reference（既有行为）。 */
 export function transparentRuleOf(model: ModelCapability, workflow: WorkflowName): TransparentRule {
-  if (model.request_shape === QWEN_IMAGE_35_SHAPE && workflow === "image_edit") return "unsupported";
+  if (isQwenImage35Protocol(model) && workflow === "image_edit") return "unsupported";
   return model.workflows[workflow].transparent_rule ?? "alpha_reference";
 }
 
-/** 透明尺寸遵守工作流上限，Qwen 3.5 的实测上限也适用于覆盖文件。 */
-function transparentMaxEdge(model: ModelCapability, workflow: WorkflowName): number | null {
-  const declared = model.workflows[workflow].transparent_max_edge ?? null;
-  if (model.request_shape === QWEN_IMAGE_35_SHAPE) return Math.min(declared ?? 1024, 1024);
-  return declared;
+/** 透明尺寸遵守工作流上限；Qwen 3.5 精确限定文生图 1024×1024，覆盖只能收紧。 */
+function qwenImage35TransparentSizeError(model: ModelCapability, workflow: WorkflowName, size: { width: number; height: number } | null): string | null {
+  if (workflow !== "text_to_image") return "当前工作流不支持透明背景";
+  const maxEdge = Math.min(model.workflows[workflow].transparent_max_edge ?? 1024, 1024);
+  const exact = size !== null && size.width === 1024 && size.height === 1024;
+  return exact && maxEdge >= 1024 ? null : "透明背景仅支持 1024×1024 尺寸";
 }
+
 export function transparentSizeError(model: ModelCapability, workflow: WorkflowName, size: { width: number; height: number } | null): string | null {
-  const maxEdge = transparentMaxEdge(model, workflow);
+  if (isQwenImage35Protocol(model)) return qwenImage35TransparentSizeError(model, workflow, size);
+  const maxEdge = model.workflows[workflow].transparent_max_edge ?? null;
   if (maxEdge === null || !size) return null;
   return size.width > maxEdge || size.height > maxEdge ? `透明背景仅支持单边不超过 ${maxEdge} px 的尺寸` : null;
 }
@@ -366,10 +405,12 @@ export function untestedCapabilities(model: ModelCapability): string[] {
 
 /** 覆盖文件按模型合并：同 model_id 整条替换内置（未声明 pricing 时继承同类型内置计费），新模型追加。 */
 export function mergeOverride(builtin: CapabilityTable, override: CapabilityTable): CapabilityTable {
-  const byId = new Map(override.models.map((m) => [m.model_id, m]));
+  const pinIdentity = (m: ModelCapability): ModelCapability =>
+    m.model_id === QWEN_IMAGE_35_MODEL_ID ? { ...m, request_shape: QWEN_IMAGE_35_SHAPE } : m;
+  const byId = new Map(override.models.map((m) => [m.model_id, pinIdentity(m)]));
   const models = builtin.models.map((m) => mergeModelPricing(m, byId.get(m.model_id)));
   const known = new Set(builtin.models.map((m) => m.model_id));
-  models.push(...override.models.filter((m) => !known.has(m.model_id)));
+  models.push(...override.models.filter((m) => !known.has(m.model_id)).map(pinIdentity));
   return { format_version: builtin.format_version, models: models.filter((m) => !isRetiredModel(m.model_id)) };
 }
 
@@ -573,6 +614,9 @@ function checkModel(value: unknown, path: string, errors: string[]): void {
   if (!isObject(value)) return void errors.push(`${path} 必须是对象`);
   checkModelIdentity(value, path, errors);
   checkModelShape(value, path, errors);
+  if (value.model_id === QWEN_IMAGE_35_MODEL_ID && value.media_type !== undefined && value.media_type !== "image") {
+    errors.push(`${path}.media_type 固定为 image（Qwen-Image-3.5 内置身份）`);
+  }
   const mediaType = checkMediaType(value.media_type, path, errors);
   if (mediaType === "video") checkVideoModelFields(value, path, errors);
   else if (mediaType === "image") checkImageModelFields(value, path, errors);
@@ -609,9 +653,14 @@ export function parseCapabilityTable(raw: unknown): ParseResult {
   if (errors.length) return { ok: false, errors };
   const models = envelope.models.map((m) => {
     const obj = m as Record<string, unknown>;
-    return obj.media_type === "video" ? normalizeVideoModel(obj) : (m as ModelCapability);
+    return obj.media_type === "video" ? normalizeVideoModel(obj) : pinBuiltinProtocolIdentity(m as ModelCapability);
   });
   return { ok: true, table: { format_version: envelope.version, models } };
+}
+
+/** 内置 Qwen 3.5 的协议身份在解析与合并入口都固定，覆盖文件不能把它降级成旧请求形态。 */
+function pinBuiltinProtocolIdentity(model: ModelCapability): ModelCapability {
+  return model.model_id === QWEN_IMAGE_35_MODEL_ID ? { ...model, request_shape: QWEN_IMAGE_35_SHAPE } : model;
 }
 
 function loadBuiltin(): CapabilityTable {
