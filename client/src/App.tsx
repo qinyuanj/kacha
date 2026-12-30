@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { type Board } from "./core/board";
+import { newBoard, type Board } from "./core/board";
 import { BUILTIN_TABLE, type CapabilityTable } from "./core/capabilities";
 import type { BoardChange } from "./core/edit";
 import type { Runner, RunTarget } from "./core/runner";
@@ -16,19 +16,21 @@ import { useAppTheme } from "./ui/useTheme";
 import { useBoardPack } from "./ui/useBoardPack";
 import { useResumeVideoTasks, useRunCallbacks } from "./ui/appRunHooks";
 import { useBoardSessions, type Session } from "./ui/useBoardSessions";
+import { samePath } from "./ui/boardSessions";
 import { errorText } from "./core/errors";
 import { useShell } from "./ui/shell";
 import { useUpdate } from "./ui/useUpdate";
 import { useUpdateAutoInstall } from "./ui/useUpdateAutoInstall";
 import { useFeedbackReceipts } from "./ui/useFeedbackReceipts";
 import { updateStatusView } from "./ui/updateView";
-import { applyFavoriteTogglesToUi, modalOpenOf, persistUiState } from "./ui/appHelpers";
-import { parseUiState, type UiState } from "./core/uiState";
+import { modalOpenOf } from "./ui/appHelpers";
+import type { UiState } from "./core/uiState";
 import { AppOverlays } from "./ui/appDialogs";
 import { createDataRootActions } from "./ui/dataRootMove";
 import { AppShell } from "./ui/appShell";
 import { renameBlockedNotice } from "./ui/tabView";
-import { useAppState, useRestoreTabs, useStartupReads, useToastTimer, useUiStateWriter, useVersionNotice, type AppStore } from "./ui/useAppState";
+import { createUiStateCoordinator, type UiStateCoordinator } from "./shell/uiStateCoordinator";
+import { useAppState, useRestoreTabs, useStartupReads, useToastTimer, useVersionNotice, type AppStore } from "./ui/useAppState";
 import {
   appView,
   archivedAction,
@@ -160,18 +162,6 @@ interface UiPersistenceSnapshot {
   favoriteModels: readonly string[];
 }
 
-async function readUiForRepair(
-  readUiState: () => Promise<string | null>,
-  toast: (message: string) => void,
-): Promise<{ ok: true; raw: string | null } | { ok: false }> {
-  try {
-    return { ok: true, raw: await readUiState() };
-  } catch (e) {
-    toast(`读取界面偏好失败，收藏暂未保存：${errorText(e)}`);
-    return { ok: false };
-  }
-}
-
 async function persistRepairedUi(persistUi: () => Promise<void>, toast: (message: string) => void): Promise<void> {
   try {
     await persistUi();
@@ -180,46 +170,117 @@ async function persistRepairedUi(persistUi: () => Promise<void>, toast: (message
   }
 }
 
-interface UiRepairDeps {
-  readUiState: () => Promise<string | null>;
-  persistUi: () => Promise<void>;
-  toast: (message: string) => void;
-  initialUiRef: { current: UiState | null };
-  uiReadFailedRef: { current: boolean };
-  uiRef: { current: UiPersistenceSnapshot };
-  pendingFavoriteToggles: { current: string[] };
-  store: Pick<AppStore, "setFavoriteModels" | "setLastSeenVersion">;
+function isPristineNewBoard(session: Session): boolean {
+  return session.status === "ok" && JSON.stringify(session.board) === JSON.stringify(newBoard());
 }
 
-async function repairUiFavorites(deps: UiRepairDeps): Promise<void> {
-  while (deps.uiReadFailedRef.current && deps.pendingFavoriteToggles.current.length > 0) {
-    const loaded = await readUiForRepair(deps.readUiState, deps.toast);
-    if (!loaded.ok) return;
-    const toggles = [...deps.pendingFavoriteToggles.current];
-    const merged = applyFavoriteTogglesToUi(parseUiState(loaded.raw), toggles);
-    deps.pendingFavoriteToggles.current = deps.pendingFavoriteToggles.current.slice(toggles.length);
-    const favorites = merged.favorite_models ?? [];
-    deps.initialUiRef.current = merged;
-    deps.uiReadFailedRef.current = false;
-    deps.uiRef.current = {
-      ...deps.uiRef.current,
-      favoriteModels: favorites,
-      lastSeenVersion: merged.last_seen_version ?? deps.uiRef.current.lastSeenVersion,
-    };
-    deps.store.setFavoriteModels(favorites);
-    deps.store.setLastSeenVersion(merged.last_seen_version);
-    await persistRepairedUi(deps.persistUi, deps.toast);
+function sameFavorites(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((id, index) => id === b[index]);
+}
+
+type UiPersistenceBoards = {
+  snapshot(): { sessions: Session[]; activeKey: string | null };
+  openPath(path: string, activate?: boolean): Promise<boolean>;
+  dropSession(key: string): void;
+  setActiveKey(next: string | null | ((prev: string | null) => string | null)): void;
+  keyOf(path: string): string | null;
+};
+
+interface WorkbenchRecoveryDeps {
+  coordinator: UiStateCoordinator;
+  boards: UiPersistenceBoards;
+  store: Pick<AppStore, "setLastSeenVersion">;
+  toast: (message: string) => void;
+  fallbackPathRef: { current: string | null };
+  initialUiRef: { current: UiState | null };
+  uiRef: { current: UiPersistenceSnapshot };
+}
+
+function dropFallbackAfterRestore(
+  boards: UiPersistenceBoards,
+  fallbackPathRef: { current: string | null },
+  openedAny: boolean,
+): void {
+  const fallbackPath = fallbackPathRef.current;
+  if (!fallbackPath) return;
+  const fallback = boards.snapshot().sessions.find((s) => samePath(s.path, fallbackPath));
+  if (fallback && openedAny && isPristineNewBoard(fallback)) boards.dropSession(fallback.key);
+  fallbackPathRef.current = null;
+}
+
+function focusRecoveredBoard(boards: UiPersistenceBoards, activeBoard: string | null): void {
+  if (!activeBoard) return;
+  const activeKey = boards.keyOf(activeBoard);
+  if (activeKey) boards.setActiveKey(activeKey);
+}
+
+async function restoreRecoveredWorkbench(deps: WorkbenchRecoveryDeps): Promise<boolean> {
+  const latest = await deps.coordinator.workbench.read();
+  if (latest.readFailed) return false;
+  let openedAny = false;
+  for (const path of latest.state.open_boards) {
+    try {
+      if (await deps.boards.openPath(path, false)) openedAny = true;
+    } catch (e) {
+      deps.toast(errorText(e));
+    }
+  }
+  dropFallbackAfterRestore(deps.boards, deps.fallbackPathRef, openedAny);
+  focusRecoveredBoard(deps.boards, latest.state.active_board);
+  deps.initialUiRef.current = latest.state;
+  deps.uiRef.current = { ...deps.uiRef.current, lastSeenVersion: latest.state.last_seen_version };
+  deps.store.setLastSeenVersion(latest.state.last_seen_version);
+  return true;
+}
+
+interface FavoriteDrainDeps {
+  coordinator: UiStateCoordinator;
+  persistUi: () => Promise<void>;
+  toast: (message: string) => void;
+  pendingFavoriteToggles: { current: string[] };
+  workbenchRecovered: { current: boolean };
+  uiReadFailedRef: { current: boolean };
+  publishFavorites(confirmed: readonly string[]): void;
+  restoreWorkbench(): Promise<boolean>;
+}
+
+async function finishWorkbenchRecovery(deps: FavoriteDrainDeps): Promise<boolean> {
+  if (!deps.workbenchRecovered.current || deps.pendingFavoriteToggles.current.length > 0 || !deps.uiReadFailedRef.current) return false;
+  deps.uiReadFailedRef.current = false;
+  await persistRepairedUi(deps.persistUi, deps.toast);
+  return true;
+}
+
+async function drainFavoriteToggles(deps: FavoriteDrainDeps): Promise<void> {
+  while (true) {
+    while (deps.pendingFavoriteToggles.current.length > 0) {
+      const favoriteId = deps.pendingFavoriteToggles.current[0];
+      const result = await deps.coordinator.favorites.toggle(favoriteId);
+      if (!result.ok && result.reason === "read") {
+        deps.toast(`读取界面偏好失败，收藏暂未保存：${errorText(result.error)}`);
+        break;
+      }
+      deps.pendingFavoriteToggles.current.shift();
+      if (!result.ok) deps.toast(`界面偏好保存失败：${errorText(result.error)}`);
+      if (deps.uiReadFailedRef.current && !deps.workbenchRecovered.current) {
+        deps.workbenchRecovered.current = await deps.restoreWorkbench();
+      }
+      deps.publishFavorites(result.favorites);
+    }
+    const recovered = await finishWorkbenchRecovery(deps);
+    if (!recovered || deps.pendingFavoriteToggles.current.length === 0) break;
   }
 }
 
 interface UiPersistenceDeps {
-  meta: { readUiState(): Promise<string | null>; writeUiState(text: string): Promise<void> };
-  boards: { snapshot(): { sessions: { key: string; path: string }[]; activeKey: string | null } };
+  coordinator: UiStateCoordinator;
+  boards: UiPersistenceBoards;
   store: AppStore;
   toast: (message: string) => void;
+  fallbackPathRef: { current: string | null };
 }
 
-function useUiPersistence({ meta, boards, store, toast }: UiPersistenceDeps) {
+function useUiPersistence({ coordinator, boards, store, toast, fallbackPathRef }: UiPersistenceDeps) {
   const { state, initialUi: initialUiRef, uiReadFailedRef } = store;
   const boardsRef = useRef(boards);
   boardsRef.current = boards;
@@ -235,48 +296,63 @@ function useUiPersistence({ meta, boards, store, toast }: UiPersistenceDeps) {
   };
   const writeUi = useCallback(() => {
     const ui = uiRef.current;
-    // 从已解析的 ui-state 读取未知顶层字段；实际写回时把它们和本次收藏一起保留。
-    const extra = ui.metadataReady ? initialUiRef.current?.extra : undefined;
-    return persistUiState(
-      (text) => meta.writeUiState(text),
-      boardsRef.current.snapshot(),
-      ui.lastSeenVersion,
-      ui.favoriteModels,
-      extra,
-      uiReadFailedRef.current,
-    );
-  }, [meta, initialUiRef, uiReadFailedRef]);
-  const persistUi = useUiStateWriter(writeUi);
+    if (!ui.metadataReady || uiReadFailedRef.current) return Promise.resolve();
+    const snapshot = boardsRef.current.snapshot();
+    const active = snapshot.sessions.find((s) => s.key === snapshot.activeKey);
+    return coordinator.workbench.write({
+      openBoards: snapshot.sessions.map((s) => s.path),
+      activeBoard: active?.path ?? null,
+      lastSeenVersion: ui.lastSeenVersion,
+    }).then(() => undefined);
+  }, [coordinator, uiReadFailedRef]);
+  const persistUi = writeUi;
   const pendingFavoriteToggles = useRef<string[]>([]);
-  const repairingUi = useRef(false);
-  const syncUiAfterReadFailure = useCallback(async () => {
-    if (repairingUi.current) return;
-    repairingUi.current = true;
-    try {
-      await repairUiFavorites({
-        readUiState: () => meta.readUiState(),
-        persistUi,
-        toast,
-        initialUiRef,
-        uiReadFailedRef,
-        uiRef,
-        pendingFavoriteToggles,
-        store,
-      });
-    } finally {
-      repairingUi.current = false;
-    }
-  }, [initialUiRef, meta, persistUi, store, toast, uiReadFailedRef]);
-  const toggleFavorite = useCallback(
-    (favoriteId: string) => {
-      store.setFavoriteModels((previous) => toggleFavoriteModel(previous, favoriteId));
-      if (uiReadFailedRef.current) {
-        pendingFavoriteToggles.current.push(favoriteId);
-        void syncUiAfterReadFailure();
-      }
-    },
-    [store, uiReadFailedRef, syncUiAfterReadFailure],
+  const favoriteDrain = useRef<Promise<void> | null>(null);
+  const workbenchRecovered = useRef(false);
+
+  const publishFavorites = useCallback((confirmed: readonly string[]) => {
+    store.setFavoriteModels((previous) => {
+      const next = pendingFavoriteToggles.current.reduce((current, id) => toggleFavoriteModel(current, id), confirmed);
+      return sameFavorites(previous, next) ? previous : next;
+    });
+  }, [store]);
+
+  const restoreWorkbench = useCallback(
+    () => restoreRecoveredWorkbench({
+      coordinator,
+      boards: boardsRef.current,
+      store,
+      toast,
+      fallbackPathRef,
+      initialUiRef,
+      uiRef,
+    }),
+    [coordinator, fallbackPathRef, initialUiRef, store, toast],
   );
+
+  const startFavoriteDrain = useCallback(() => {
+    if (favoriteDrain.current) return;
+    const run = drainFavoriteToggles({
+      coordinator,
+      persistUi,
+      toast,
+      pendingFavoriteToggles,
+      workbenchRecovered,
+      uiReadFailedRef,
+      publishFavorites,
+      restoreWorkbench,
+    });
+    favoriteDrain.current = run;
+    void run.catch((e) => toast(`界面偏好保存失败：${errorText(e)}`)).finally(() => {
+      if (favoriteDrain.current === run) favoriteDrain.current = null;
+    });
+  }, [coordinator, persistUi, publishFavorites, restoreWorkbench, toast, uiReadFailedRef]);
+
+  const toggleFavorite = useCallback((favoriteId: string) => {
+    store.setFavoriteModels((previous) => toggleFavoriteModel(previous, favoriteId));
+    pendingFavoriteToggles.current.push(favoriteId);
+    startFavoriteDrain();
+  }, [startFavoriteDrain, store]);
   return { persistUi, toggleFavorite };
 }
 
@@ -286,6 +362,7 @@ export interface AppProps {
 
 export function App({ version }: AppProps) {
   const port = useShell();
+  const uiState = useMemo(() => createUiStateCoordinator(port.meta), [port.meta]);
   const userRoot = port.userRoot;
   const feedbackReceipts = useFeedbackReceipts(port);
   const store = useAppState();
@@ -313,6 +390,7 @@ export function App({ version }: AppProps) {
     useCallback((key: string) => ({ ...envRef.current, locked: runnerRef.current!.getSnapshot().board(key).locked }), []),
   );
   const { sessions, activeKey, openPath, createBoard } = boards;
+  const startupFallbackPathRef = useRef<string | null>(null);
 
   const { apply, check, undoBoard, redoBoard } = boards;
   const applyOne = useCallback(
@@ -338,13 +416,14 @@ export function App({ version }: AppProps) {
         setSubmissionGuard: (guard) => runner.setSubmissionGuard(guard),
         toast,
         reload: () => window.location.reload(),
+        rebaseUiState: (fromRoot, toRoot) => uiState.workbench.remapDataRoot(fromRoot, toRoot),
       }),
-    [boards, packBusy, runner, toast],
+    [boards, packBusy, runner, toast, uiState],
   );
 
   useToastTimer(state.toastText, store.setToastText);
   useStartupReads(
-    { capabilityOverride: () => port.meta.readCapabilityOverride(), uiState: () => port.meta.readUiState() },
+    { capabilityOverride: () => port.meta.readCapabilityOverride(), uiState: () => uiState.workbench.read() },
     store,
     setTable,
   );
@@ -498,8 +577,10 @@ export function App({ version }: AppProps) {
       openPath,
       createBoardOrExplain: createOne,
       toast,
+      snapshot: boards.snapshot,
     },
     store,
+    startupFallbackPathRef,
   );
 
   const openChangelog = useCallback(() => {
@@ -507,7 +588,13 @@ export function App({ version }: AppProps) {
     store.setChangelogOpen(true);
   }, [version, store]);
 
-  const { persistUi, toggleFavorite } = useUiPersistence({ meta: port.meta, boards, store, toast });
+  const { persistUi, toggleFavorite } = useUiPersistence({
+    coordinator: uiState,
+    boards,
+    store,
+    toast,
+    fallbackPathRef: startupFallbackPathRef,
+  });
 
   const updateDeps = useMemo<UpdatePreparationPorts>(
     () => ({
@@ -536,7 +623,7 @@ export function App({ version }: AppProps) {
   const autoInstall = useUpdateAutoInstall({ snapshot: update.snapshot, loaded: update.loaded, idle: updateIdle, install: update.install });
   const updateStatus = updateStatusView({ snapshot: update.snapshot, auto: autoInstall.view });
 
-  const uiSignature = JSON.stringify([sessions.map((s) => s.path), activePathOf(sessions, activeKey), state.lastSeenVersion, state.favoriteModels]);
+  const uiSignature = JSON.stringify([sessions.map((s) => s.path), activePathOf(sessions, activeKey), state.lastSeenVersion]);
   const persistRef = useRef(persistUi);
   persistRef.current = persistUi;
   const ready = state.ready;

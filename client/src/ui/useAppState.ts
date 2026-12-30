@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
+import { useEffect, useRef, useState, type SetStateAction } from "react";
 import type { SizeTier } from "../core/boardSize";
 import type { UiState } from "../core/uiState";
 import type { ConfirmItem } from "../core/submission";
-import { readStartup, restorePlan, shouldRecordVersion } from "./appHelpers";
+import { readStartup, restorePlan, shouldRecordVersion, type StartupReads } from "./appHelpers";
 
 export interface AppState {
   settingsOpen: boolean;
@@ -105,7 +105,7 @@ export function useAppState(): AppStore {
 }
 
 export function useStartupReads(
-  reads: { capabilityOverride(): Promise<string | null>; uiState(): Promise<string | null> },
+  reads: StartupReads,
   store: Pick<AppStore, "setTableError" | "setLastSeenVersion" | "setFavoriteModels" | "setMetadataReady" | "setFatal" | "initialUi" | "uiReadFailedRef">,
   setTable: (table: import("../core/capabilities").CapabilityTable) => void,
 ): void {
@@ -142,37 +142,55 @@ async function finishRestore(
   }
 }
 
+interface RestoreTabsDeps {
+  metadataReady: boolean;
+  settingsLoaded: boolean;
+  openPath(path: string, activate: boolean): Promise<boolean>;
+  createBoardOrExplain(): Promise<void>;
+  toast(message: string): void;
+  snapshot(): { sessions: { key: string; path: string }[] };
+}
+
+type RestoreTabsStore = Pick<AppStore, "initialUi" | "setReady" | "uiReadFailedRef">;
+
+async function runRestoreTabs(
+  deps: RestoreTabsDeps,
+  store: RestoreTabsStore,
+  fallbackPathRef?: { current: string | null },
+): Promise<void> {
+  const ui = store.initialUi.current!;
+  const readFailed = store.uiReadFailedRef.current;
+  const before = new Set(deps.snapshot().sessions.map((s) => s.key));
+  const opened: string[] = [];
+  const failed: string[] = [];
+  for (const p of ui.open_boards) {
+    try {
+      if (await deps.openPath(p, false)) opened.push(p);
+    } catch (e) {
+      failed.push(p);
+      deps.toast(errorMessage(e));
+    }
+  }
+  const plan = restorePlan(ui, opened, failed);
+  for (const notice of plan.notices) deps.toast(notice);
+  await finishRestore(plan.activate, deps, store.setReady);
+  if (readFailed && fallbackPathRef) {
+    const created = deps.snapshot().sessions.find((s) => !before.has(s.key));
+    fallbackPathRef.current = created?.path ?? null;
+  }
+}
+
 export function useRestoreTabs(
-  deps: {
-    metadataReady: boolean;
-    settingsLoaded: boolean;
-    openPath(path: string, activate: boolean): Promise<boolean>;
-    createBoardOrExplain(): Promise<void>;
-    toast(message: string): void;
-  },
-  store: Pick<AppStore, "initialUi" | "setReady">,
+  deps: RestoreTabsDeps,
+  store: RestoreTabsStore,
+  fallbackPathRef?: { current: string | null },
 ): void {
   const started = useRef(false);
   useEffect(() => {
     if (!deps.metadataReady || !deps.settingsLoaded || started.current) return;
     started.current = true;
-    void (async () => {
-      const ui = store.initialUi.current!;
-      const opened: string[] = [];
-      const failed: string[] = [];
-      for (const p of ui.open_boards) {
-        try {
-          if (await deps.openPath(p, false)) opened.push(p);
-        } catch (e) {
-          failed.push(p);
-          deps.toast(errorMessage(e));
-        }
-      }
-      const plan = restorePlan(ui, opened, failed);
-      for (const notice of plan.notices) deps.toast(notice);
-      await finishRestore(plan.activate, deps, store.setReady);
-    })();
-  }, [deps.metadataReady, deps.settingsLoaded, deps.openPath, deps.createBoardOrExplain, deps.toast]);
+    void runRestoreTabs(deps, store, fallbackPathRef);
+  }, [deps.metadataReady, deps.settingsLoaded, deps.openPath, deps.createBoardOrExplain, deps.toast, deps.snapshot]);
 }
 
 export function useVersionNotice(
@@ -206,15 +224,6 @@ export function useUpdateNoticeTimer(updateNotice: string | null, onClose: () =>
     const timer = setTimeout(() => onCloseRef.current(), UPDATE_NOTICE_AUTO_CLOSE_MS);
     return () => clearTimeout(timer);
   }, [updateNotice, paused]);
-}
-
-export function useUiStateWriter(write: () => Promise<void>): () => Promise<void> {
-  const chain = useRef(Promise.resolve());
-  return useCallback(() => {
-    const next = chain.current.then(() => write());
-    chain.current = next.catch(() => undefined);
-    return next;
-  }, [write]);
 }
 
 const errorMessage = (e: unknown): string => (e instanceof Error ? e.message : String(e));

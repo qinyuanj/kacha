@@ -94,7 +94,7 @@ describe("设置、诊断、数据根与用量界面", () => {
       cache: { version: 2, sources: {} }, anyApiKeyConfigured: true,
       save, testSource, clearApiKey, setTheme: vi.fn(),
     };
-    const dataRoot = { guard: () => ({ pending: 0, packBusy: false, moving: false }), prepare: async () => undefined, finish: vi.fn() };
+    const dataRoot = { guard: () => ({ pending: 0, packBusy: false, moving: false }), prepare: async () => undefined, finish: vi.fn(), rebaseUiState: async () => undefined };
     await renderIn(port, createElement(SettingsPanel, { settings: settings as never, onClose, dataRoot }));
 
     const clickBtn = async (text: string) => {
@@ -168,7 +168,7 @@ describe("设置、诊断、数据根与用量界面", () => {
     port.usage.restore = restore;
     port.usage.purgeExpired = purge;
 
-    await renderIn(port, createElement(DataRootSection, { actions: { guard: () => ({ pending: 0, packBusy: false, moving: false }), prepare: async () => undefined, finish: vi.fn() } }));
+    await renderIn(port, createElement(DataRootSection, { actions: { guard: () => ({ pending: 0, packBusy: false, moving: false }), prepare: async () => undefined, finish: vi.fn(), rebaseUiState: async () => undefined } }));
     await act(async () => container.querySelector("button")!.click());
     expect(container.textContent).toContain("D:/moved");
 

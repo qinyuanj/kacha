@@ -1,7 +1,6 @@
 // 迁移本机数据位置的一步（#161）：拦下 → 选目标 → 确认 → 准备 → 迁移 → 重映射界面状态 → 收尾。
 // 搬字节与校验在 Go 侧（internal/storage + internal/moveroot）；这里只管顺序与页面状态。
-import { moveBlockedReason, moveMessageOf, remapUiState, type MoveGuard } from "../core/dataRoot";
-import { parseUiState, serializeUiState } from "../core/uiState";
+import { moveBlockedReason, moveMessageOf, type MoveGuard } from "../core/dataRoot";
 import { portFailureOf, type ShellPort } from "../shell/port";
 
 /** 迁移前后的准备与收尾由工作台给：落盘、拦新提交、重新载入。 */
@@ -12,6 +11,8 @@ export interface DataRootActions {
 	finish(moved: boolean): void;
 	/** 现在能不能开始迁移。 */
 	guard(): MoveGuard;
+	/** 迁移成功后把界面状态里的数据根路径从旧位置换到新位置。 */
+	rebaseUiState(fromRoot: string, toRoot: string): Promise<void>;
 }
 
 const CANCELLED = moveMessageOf({ kind: "cancelled" });
@@ -20,17 +21,10 @@ export function confirmTextOf(target: string): string {
 	return `把本机数据迁到 ${target}？\n\n数据会完整复制到新位置，确认无误后再切换；旧位置会保留不动。`;
 }
 
-/** 界面状态里存的是绝对路径：换根之后它们要跟着搬到新位置，否则重启恢复会找不到画板。 */
-async function rebaseUiState(port: ShellPort, from: string, to: string): Promise<void> {
-	const text = await port.meta.readUiState();
-	if (text === null) return;
-	await port.meta.writeUiState(serializeUiState(remapUiState(parseUiState(text), from, to)));
-}
-
 /** 迁移并报告结局；失败时抛出去，由调用方决定怎么说。 */
-async function moveAndRebase(port: ShellPort, target: string, from: string): Promise<string> {
+async function moveAndRebase(port: ShellPort, actions: DataRootActions, target: string, from: string): Promise<string> {
 	const result = await port.dataRoot.move(target);
-	await rebaseUiState(port, from, result.root);
+	await actions.rebaseUiState(from, result.root);
 	return moveMessageOf({ kind: "moved", root: result.root, files: result.files });
 }
 
@@ -44,6 +38,7 @@ export function createDataRootActions(input: {
 	setSubmissionGuard(guard: (() => void) | null): void;
 	toast(message: string): void;
 	reload(): void;
+	rebaseUiState(fromRoot: string, toRoot: string): Promise<void>;
 }): DataRootActions {
 	const release = () => {
 		if (!input.movingRef.current) return;
@@ -69,6 +64,7 @@ export function createDataRootActions(input: {
 			packBusy: input.packBusy,
 			moving: input.movingRef.current,
 		}),
+		rebaseUiState: input.rebaseUiState,
 	};
 }
 
@@ -76,7 +72,7 @@ export function createDataRootActions(input: {
 async function runPrepared(port: ShellPort, actions: DataRootActions, target: string, from: string, report: (message: string) => void): Promise<void> {
 	try {
 		await actions.prepare();
-		report(await moveAndRebase(port, target, from));
+		report(await moveAndRebase(port, actions, target, from));
 		actions.finish(true);
 	} catch (e) {
 		// 失败时数据根没动：解除准备期的阻止，让用户接着干活。
