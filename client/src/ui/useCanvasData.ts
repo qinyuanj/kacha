@@ -5,9 +5,11 @@ import { isVideoResult, type Board } from "../core/board";
 import type { CapabilityTable } from "../core/capabilities";
 import type { BoardChange, EditResult } from "../core/edit";
 import { nodeImages, type NodeImage } from "../core/graph";
+import { isSourceEnabled } from "../core/modelSources";
 import { resolveFromRoot } from "../core/paths";
 import type { TaskStatus } from "../core/run";
 import { nodeStatus, type NodeRunState } from "../core/runner";
+import type { SourceState } from "../core/settings";
 import type { AwaitingResumePredicate } from "../core/submission";
 import type { ImageInfo } from "../shell/port";
 import { useImageInfos, useMissingFiles, useMissingImages, useStoredStatuses } from "./context";
@@ -32,6 +34,7 @@ interface Options {
   runNodes: ReadonlyMap<string, NodeRunState>;
   apiKeyConfigured?: boolean;
   awaitingResume?: AwaitingResumePredicate;
+  sources?: readonly SourceState[];
   applyChange: (change: BoardChange) => EditResult | null;
 }
 
@@ -47,7 +50,7 @@ export interface CanvasData {
   statusOf: (taskId: string) => TaskStatus | null;
 }
 
-export function useCanvasData({ board, boardFile, userRoot, table, locked, handled, runNodes, apiKeyConfigured = true, awaitingResume, applyChange }: Options): CanvasData {
+export function useCanvasData({ board, boardFile, userRoot, table, locked, handled, runNodes, apiKeyConfigured = true, awaitingResume, sources, applyChange }: Options): CanvasData {
   // 每个图片源节点的透明通道（导入 / 定位时已有缓存，未读的批量补读）；视频结果按 isFile 旁路 inspectImage。
   const images = useMemo(() => board.nodes.flatMap((n) => nodeImages(n, userRoot)), [board.nodes, userRoot]);
   const videoFiles = useMemo(
@@ -72,7 +75,18 @@ export function useCanvasData({ board, boardFile, userRoot, table, locked, handl
     [missingImages, missingVideos],
   );
 
-  const stored = useStoredStatuses(board, boardFile, userRoot, handled, apiKeyConfigured, awaitingResume);
+  const resumeConfigSignature = useMemo(
+    () => JSON.stringify(sources?.map((state) => [
+      state.source.prefix,
+      state.source.base_url,
+      state.source.protocol,
+      isSourceEnabled(state.source),
+      state.keyConfigured,
+      state.credentialRevision ?? "",
+    ]) ?? null),
+    [sources],
+  );
+  const stored = useStoredStatuses(board, boardFile, userRoot, handled, apiKeyConfigured, awaitingResume, resumeConfigSignature);
   // 本次运行经手过的以运行器为准；否则按任务目录推导（重开后），两者同形、同样按节点聚合。
   const runStateOf = useCallback((taskId: string): NodeRunState | undefined => runNodes.get(taskId) ?? stored.get(taskId), [runNodes, stored]);
   const statusOf = useCallback((taskId: string): TaskStatus | null => nodeStatus(runStateOf(taskId)), [runStateOf]);
