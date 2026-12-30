@@ -19,6 +19,7 @@ export type BoardAction =
   | "redo"
   | "preview"
   | "copy"
+  | "copyPromptParams"
   | "saveAs"
   | "openTaskDir"
   | "relocate"
@@ -118,7 +119,7 @@ function nodeMenuItems(nodeId: string, facts: MenuFacts): MenuItem[] {
       }
       return grouped(
         [...regionItems, item("continueEditing", "以此继续编辑")],
-        [item("copy", "复制"), ...generateVariantIfApplicable(board, node.id, locked)],
+        [item("copy", "复制"), item("copyPromptParams", "复制提示词与参数"), ...generateVariantIfApplicable(board, node.id, locked)],
         [item("preview", "放大预览"), item("saveAs", "另存为…")],
         [item("delete", "删除")],
       );

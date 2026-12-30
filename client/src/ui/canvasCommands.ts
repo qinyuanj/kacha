@@ -54,6 +54,8 @@ export interface CanvasCommandDeps {
   openTaskDir: (nodeId: string) => void | Promise<void>;
   /** 复制选中的节点或单张图片（与 Ctrl+C 同一套语义）。 */
   onCopy: (selectedIds: string[]) => void;
+  /** 从图片结果节点的历史结果记录复制完整提示词与参数。 */
+  onCopyPromptParams: (nodeId: string) => void | Promise<void>;
   /** 从剪贴板粘贴图片或节点（at = 落点画布坐标，缺省 = 视口中央）。 */
   onPaste: (at?: { x: number; y: number }) => void;
   /** 任务节点参数的原地展开切换：画布侧 = setExpandOverrides((o) => toggleExpanded(o, selectedRef.current, nodeId))。 */
@@ -107,6 +109,7 @@ const redoCommand: CommandFactory = (deps) => () => deps.onRedo();
 
 const previewCommand: CommandFactory = (deps) => onNode(deps, (d, id) => d.actions.previewNode(id));
 const copyCommand: CommandFactory = (deps) => onSelection(deps, (d, ids) => d.onCopy(ids));
+const copyPromptParamsCommand: CommandFactory = (deps) => onNode(deps, (d, id) => void d.onCopyPromptParams(id));
 const saveAsCommand: CommandFactory = (deps) => onNode(deps, (d, id) => void d.saveNodeAs(id));
 const openTaskDirCommand: CommandFactory = (deps) => onNode(deps, (d, id) => void d.openTaskDir(id));
 const relocateCommand: CommandFactory = (deps) => onNode(deps, (d, id) => d.actions.relocate(id, "search"));
@@ -145,6 +148,7 @@ export function canvasCommands(deps: CanvasCommandDeps): CanvasCommandTable {
     redo: entry("redo", redoCommand),
     preview: entry("preview", previewCommand),
     copy: entry("copy", copyCommand),
+    copyPromptParams: entry("copyPromptParams", copyPromptParamsCommand),
     saveAs: entry("saveAs", saveAsCommand),
     openTaskDir: entry("openTaskDir", openTaskDirCommand),
     relocate: entry("relocate", relocateCommand),

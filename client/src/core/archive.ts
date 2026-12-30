@@ -13,8 +13,8 @@ const norm = (p: string) => p.replace(/\\/g, "/").toLowerCase();
 /** 该画板文件在归档子目录里（归档画板只读）。 */
 export const isArchivedPath = (userRoot: string, path: string) => norm(dirname(path)) === norm(archiveDir(userRoot));
 
-/** 归档画板上仍可用的动作：预览、复制、另存结果与打开所在任务目录。 */
-const READ_ONLY_ACTIONS: ReadonlySet<BoardAction> = new Set(["preview", "copy", "saveAs", "openTaskDir"]);
+/** 归档画板上仍可用的动作：预览、复制、复制提示词与参数、另存结果与打开所在任务目录。 */
+const READ_ONLY_ACTIONS: ReadonlySet<BoardAction> = new Set(["preview", "copy", "copyPromptParams", "saveAs", "openTaskDir"]);
 
 export const isReadOnlyAction = (action: BoardAction) => READ_ONLY_ACTIONS.has(action);
 
