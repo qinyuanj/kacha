@@ -8,6 +8,7 @@ import type { SettingsPorts } from "../core/settings";
 import type { ImageProbe } from "../core/submission";
 import type { TaskFs } from "../core/taskDir";
 import type { ClipboardContent } from "../core/clipboardDispatch";
+import type { FeedbackStatusCode } from "../core/feedback";
 
 export type { ClipboardContent } from "../core/clipboardDispatch";
 export type UpdateStatus = import("../core/update").UpdateSnapshot;
@@ -18,6 +19,7 @@ export type LogKind =
 
 export interface ShellFeatures {
   readonly update: boolean;
+  readonly feedback: boolean;
 }
 
 export type PortFailureKind =
@@ -149,6 +151,20 @@ export type FeedbackKind = "ok" | "duplicate" | "unreachable" | "unauthorized" |
 export interface FeedbackOutcome { ok: boolean; kind: FeedbackKind; message: string; number?: number; url?: string }
 export interface FeedbackAuthStatus { authorized: boolean; pending: boolean; message: string; user_id?: number; user_name?: string }
 export interface FeedbackAuthStart { ok: boolean; url: string; message: string }
+export interface FeedbackSummary {
+  number: number; title: string; status: FeedbackStatusCode | string; status_label: string;
+  comments: number; updated_at: string; created_at: string; html_url: string; unread: boolean;
+}
+export interface FeedbackListOutcome {
+  ok: boolean; kind: string; message: string; identity_ready: boolean; from_cache: boolean; degraded: boolean;
+  items: FeedbackSummary[]; unread_count: number; needs_info_count: number;
+}
+export interface FeedbackComment { id: number; body: string; author: string; created_at: string; updated_at: string }
+export interface FeedbackThreadOutcome {
+  ok: boolean; kind: string; message: string; number: number; title: string; body: string; html_url: string;
+  status: FeedbackStatusCode | string; status_label: string; created_at: string; updated_at: string; comments: FeedbackComment[];
+}
+export interface FeedbackReadSpec { number: number; updated_at: string; status: FeedbackStatusCode; last_comment_id?: number }
 
 export interface FeedbackPort {
   send(spec: FeedbackSpec): Promise<FeedbackOutcome>;
@@ -156,6 +172,9 @@ export interface FeedbackPort {
   authStart(): Promise<FeedbackAuthStart>;
   authReset(): Promise<void>;
   contributors(): Promise<string[]>;
+  listMine(options?: { force?: boolean }): Promise<FeedbackListOutcome>;
+  thread(number: number): Promise<FeedbackThreadOutcome>;
+  markRead(spec: FeedbackReadSpec): Promise<void>;
 }
 
 export type DiagnosticsOutcome =

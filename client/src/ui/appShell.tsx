@@ -17,6 +17,7 @@ import { useUpdateNoticeTimer } from "./useAppState";
 import type { Session } from "./useBoardSessions";
 import type { ThemeControl } from "./useTheme";
 import type { UpdateControl } from "./useUpdate";
+import { feedbackUnreadBadgeTitle } from "../core/feedbackReceipts";
 
 function AppTopBar(props: {
   sessions: Session[]; activeKey: string | null; userRoot: string | null;
@@ -73,6 +74,7 @@ function AppToolbar(props: {
   boardListOpen: boolean; onTogglePackMenu(at: { x: number; y: number }): void; onOpenList(trigger: HTMLElement): void;
   version: string | null; onOpenChangelog(): void; settingsLoaded: boolean; onOpenSettings(): void;
   onOpenFeedback(): void; update: UpdateControl; theme: ThemeControl;
+  feedbackUnread?: number; feedbackNeedsInfo?: number;
 }) {
   return (
     <div className="board-toolbar">
@@ -84,7 +86,10 @@ function AppToolbar(props: {
           画板包 <ChevronDownIcon />
         </button>
         {props.version && <UpdateToolbarControl {...props.update} version={props.version} onOpenChangelog={props.onOpenChangelog} />}
-        <button className="topbar-button" onClick={props.onOpenFeedback} aria-haspopup="dialog" title="提交反馈">反馈</button>
+        <button className="topbar-button feedback-entry" onClick={props.onOpenFeedback} aria-haspopup="dialog" title={feedbackUnreadBadgeTitle(props.feedbackUnread ?? 0, props.feedbackNeedsInfo ?? 0)}>
+          反馈
+          {(props.feedbackUnread ?? 0) > 0 && <span className={`topbar-badge${(props.feedbackNeedsInfo ?? 0) > 0 ? " needs-info" : ""}`} aria-label={`${props.feedbackUnread} 条未读反馈回执`}>{props.feedbackUnread}</span>}
+        </button>
         <ThemeSwitch choice={props.theme.choice} onChoose={props.theme.choose} />
         <button type="button" className="icon-button" aria-label="高级设置" title="高级设置" aria-haspopup="dialog" onClick={props.onOpenSettings} disabled={!props.settingsLoaded}><SettingsIcon /></button>
       </div>
@@ -134,6 +139,7 @@ export function AppShell(props: {
   view: AppView; sessions: Session[]; activeKey: string | null; userRoot: string | null; ready: boolean;
   renameRequest?: { key: string; nonce: number } | null;
   version: string | null; updateNotice: string | null; packMenu: { x: number; y: number } | null;
+  feedbackUnread?: number; feedbackNeedsInfo?: number;
   boardListOpen: boolean; manageBoards: boolean; settingsLoaded: boolean;
   runIndicator: ComponentProps<typeof RunIndicator>; updateStatus: UpdateStatusView; update: UpdateControl; theme: ThemeControl;
   onDeferUpdate(): void; tableError: string | null; settingsFileProblem: string | null; settingsOpen: boolean;
@@ -194,7 +200,7 @@ export function AppShell(props: {
         onOpenChangelog={props.onOpenChangelog}
         onCloseUpdateNotice={props.onCloseUpdateNotice}
       />
-      <AppToolbar setToolbarSlot={props.onToolbarSlot} canvasReady={view.openState === "ok"} runIndicator={props.runIndicator} packMenuOpen={props.packMenu !== null} packMenuDisabled={!userRoot} boardListOpen={props.boardListOpen} onTogglePackMenu={props.onTogglePackMenu} onOpenList={(t) => openBoardListAt(t, false)} version={props.version} onOpenChangelog={props.onOpenChangelog} onOpenFeedback={props.onOpenFeedback} settingsLoaded={props.settingsLoaded} onOpenSettings={props.onOpenSettings} update={props.update} theme={props.theme} />
+      <AppToolbar setToolbarSlot={props.onToolbarSlot} canvasReady={view.openState === "ok"} runIndicator={props.runIndicator} packMenuOpen={props.packMenu !== null} packMenuDisabled={!userRoot} boardListOpen={props.boardListOpen} onTogglePackMenu={props.onTogglePackMenu} onOpenList={(t) => openBoardListAt(t, false)} version={props.version} onOpenChangelog={props.onOpenChangelog} onOpenFeedback={props.onOpenFeedback} settingsLoaded={props.settingsLoaded} onOpenSettings={props.onOpenSettings} update={props.update} theme={props.theme} feedbackUnread={props.feedbackUnread} feedbackNeedsInfo={props.feedbackNeedsInfo} />
       {props.boardListOpen && userRoot && (
         <BoardListDialog openPaths={sessions.map((s) => s.path)} manage={props.manageBoards} at={boardListAnchor} trigger={boardListTrigger.current} onOpen={props.onOpenListItem} onDelete={props.onDeleteBoard} onRename={props.onRenameBoard} onArchive={props.onArchiveBoard} onUnarchive={props.onUnarchiveBoard} onCopy={props.onCopyBoard} onExport={props.onExportBoard} onClose={closeBoardList} />
       )}

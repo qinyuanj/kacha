@@ -742,4 +742,60 @@ describe("App 工作台集成", () => {
     expect(paidRequests).toEqual([]);
     expect(port.calls.writeNewFile ?? []).toEqual([]);
   });
+
+  it("顶栏反馈角标展示未读回执，打开详情标已读后同步消失", async () => {
+    vi.useFakeTimers();
+    try {
+      let read = false;
+      const port = createFakePort({
+        feedbackAuthStatus: { authorized: true, pending: false, message: "已授权" },
+        feedbackList: () => ({
+          ok: true, kind: "ok", message: "", identity_ready: true, from_cache: false, degraded: false,
+          items: [{
+            number: 17, title: "画板打开失败", status: "promoted", status_label: "已转入研发", comments: 1,
+            updated_at: "2026-12-30T07:50:00Z", created_at: "2026-12-29T01:00:00Z",
+            html_url: "https://gitea.test/kacha-feedback/issues/17", unread: !read,
+          }],
+          unread_count: read ? 0 : 1, needs_info_count: 0,
+        }),
+        feedbackThread: {
+          ok: true, kind: "ok", message: "", number: 17, title: "画板打开失败", body: "启动后点不开最近画板",
+          html_url: "https://gitea.test/kacha-feedback/issues/17", status: "promoted", status_label: "已转入研发",
+          created_at: "2026-12-29T01:00:00Z", updated_at: "2026-12-30T07:50:00Z",
+          comments: [{ id: 88, body: "已转入研发", author: "维护者", created_at: "2026-12-30T07:50:00Z", updated_at: "2026-12-30T07:50:00Z" }],
+        },
+        feedbackMarkRead: () => { read = true; },
+      });
+      port.board.list = async () => listing();
+      await renderApp(port);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      const entry = container.querySelector<HTMLButtonElement>("button.feedback-entry")!;
+      expect(entry.querySelector(".topbar-badge")?.textContent).toBe("1");
+      await act(async () => entry.click());
+      expect(container.querySelector(".feedback-list-item")).not.toBeNull();
+      await act(async () => {
+        (container.querySelector(".feedback-list-item") as HTMLButtonElement).click();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(port.calls.feedbackMarkRead).toHaveLength(1);
+      expect(container.querySelector(".topbar-badge")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("反馈特性关闭时后台不轮询回执且顶栏不显示未读角标", async () => {
+    vi.useFakeTimers();
+    try {
+      const port = createFakePort({ feedbackDisabled: true });
+      port.board.list = async () => listing();
+      await renderApp(port);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(port.calls.feedbackList).toHaveLength(0);
+      expect(container.querySelector("button.feedback-entry")).not.toBeNull();
+      expect(container.querySelector("button.feedback-entry .topbar-badge")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

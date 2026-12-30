@@ -1,9 +1,9 @@
-import { createDesktopPort, type DesktopLocalBridge } from "../desktop";
+import { createDesktopPort, type DesktopFeedbackBridge, type DesktopLocalBridge } from "../desktop";
 import { sha256Hex } from "../../core/sha256";
 import { createFakePort } from "./fakePort";
-import { boardStoreContract, downloadToFileContract, fileStoreContract, makeBridge } from "./portContracts";
-import { FEEDBACK_CONTRIBUTORS, feedbackPortContract } from "./feedbackContract";
-import type { FeedbackOutcome, FeedbackSpec } from "../port";
+import { boardStoreContract, downloadToFileContract, fileStoreContract, makeBridge, TEST_INFO } from "./portContracts";
+import { FEEDBACK_CONTRIBUTORS, FEEDBACK_LIST, FEEDBACK_THREAD, feedbackPortContract, markFeedbackListRead } from "./feedbackContract";
+import type { FeedbackListOutcome, FeedbackOutcome, FeedbackReadSpec, FeedbackSpec, FeedbackThreadOutcome } from "../port";
 
 const BOARD_PATH = "C:/data/画板/共享.ugcboard.json";
 const FILE_PATH = "C:/data/画板/任务/result.png";
@@ -86,8 +86,11 @@ feedbackPortContract("桌面壳", async (outcome: FeedbackOutcome, contributors:
   let sent: FeedbackSpec | undefined;
   let contributorsFailed = false;
   let authResetHandler: () => Promise<void> = async () => undefined;
-  const { port } = await createDesktopPort(makeBridge({
-    feedback: {
+  let listOutcome: FeedbackListOutcome = { ...FEEDBACK_LIST, items: [], unread_count: 0 };
+  let threadOutcome: FeedbackThreadOutcome = FEEDBACK_THREAD;
+  let lastForce: boolean | undefined;
+  let lastMarkRead: FeedbackReadSpec | undefined;
+  const feedbackBridge: DesktopFeedbackBridge = {
       send: async (s) => { sent = s; return outcome; },
       authStatus: async () => ({ authorized: true, pending: false, message: "" }),
       authStart: async () => ({ ok: true, url: "", message: "" }),
@@ -96,30 +99,56 @@ feedbackPortContract("桌面壳", async (outcome: FeedbackOutcome, contributors:
         if (contributorsFailed) throw new Error("offline");
         return contributors;
       },
-    },
-  }));
+      listMine: async (force) => { lastForce = force; return listOutcome; },
+      thread: async () => threadOutcome,
+      markRead: async (spec) => { lastMarkRead = spec; listOutcome = markFeedbackListRead(listOutcome, spec); },
+  };
+  const buildPort = async (feedbackEnabled: boolean) => (await createDesktopPort(makeBridge({
+    info: async () => ({ ...TEST_INFO, features: { ...TEST_INFO.features, feedback: feedbackEnabled } }),
+    feedback: feedbackBridge,
+  }))).port;
+  const port = await buildPort(true);
   return {
     port,
     lastSpec: () => sent,
     failContributors: () => { contributorsFailed = true; },
     setAuthReset: (handler) => { authResetHandler = handler; },
+    lastListForce: () => lastForce,
+    lastMarkRead: () => lastMarkRead,
+    setListOutcome: (next) => { listOutcome = next; },
+    setThreadOutcome: (next) => { threadOutcome = next; },
+    setFeedbackEnabled: (enabled) => buildPort(enabled),
   };
 });
 feedbackPortContract("内存替身", (outcome: FeedbackOutcome, contributors: string[] = [...FEEDBACK_CONTRIBUTORS]) => {
   let contributorsFailed = false;
   let authResetHandler: () => Promise<void> = async () => undefined;
-  const port = createFakePort({
+  let listOutcome: FeedbackListOutcome = { ...FEEDBACK_LIST, items: [], unread_count: 0 };
+  let threadOutcome: FeedbackThreadOutcome = FEEDBACK_THREAD;
+  let lastForce: boolean | undefined;
+  let lastMarkRead: FeedbackReadSpec | undefined;
+  const buildPort = (feedbackEnabled: boolean) => createFakePort({
+    feedbackDisabled: !feedbackEnabled,
     feedbackOutcome: outcome,
     feedbackAuthReset: () => authResetHandler(),
     feedbackContributors: async () => {
       if (contributorsFailed) throw new Error("offline");
       return contributors;
     },
+    feedbackList: (force) => { lastForce = force; return listOutcome; },
+    feedbackThread: () => threadOutcome,
+    feedbackMarkRead: (spec) => { lastMarkRead = spec; listOutcome = markFeedbackListRead(listOutcome, spec); },
   });
+  const port = buildPort(true);
   return {
     port,
     lastSpec: () => port.calls.feedback.at(-1),
     failContributors: () => { contributorsFailed = true; },
     setAuthReset: (handler) => { authResetHandler = handler; },
+    lastListForce: () => lastForce,
+    lastMarkRead: () => lastMarkRead,
+    setListOutcome: (next) => { listOutcome = next; },
+    setThreadOutcome: (next) => { threadOutcome = next; },
+    setFeedbackEnabled: async (enabled) => buildPort(enabled),
   };
 });

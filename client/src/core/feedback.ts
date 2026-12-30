@@ -35,3 +35,22 @@ export const FEEDBACK_AUTH_REQUIRED = "请先完成 Gitea 一键授权再预览�
 /** 预览里说明 token 的权限范围：只说用途，不展开实现（#216 项3）。 */
 export const FEEDBACK_TOKEN_SCOPE = "权限限于读取本人账号 ID 与名称，以及对 kacha-feedback 建 issue、评论、打标签与上传附件";
 
+/** 反馈回执状态的稳定 code 与中文文案；与 Go feedbackservice 的状态常量由同步测试机械核对。 */
+export const FEEDBACK_STATUS_LABELS = {
+  queued: "排队处理中",
+  needs_info: "待补充信息",
+  promoted: "已转入研发",
+  released: "已发布",
+  wontfix: "暂不处理",
+  closed: "已关闭",
+} as const;
+
+export type FeedbackStatusCode = keyof typeof FEEDBACK_STATUS_LABELS;
+
+export function feedbackStatusLabel(code: string): string {
+  return FEEDBACK_STATUS_LABELS[code as FeedbackStatusCode] ?? FEEDBACK_STATUS_LABELS.queued;
+}
+
+/** 回执读取失败时的温和提示；与 Go MessageReadFailed 逐字一致。 */
+export const FEEDBACK_READ_FAILED = "反馈回执暂时无法加载，请稍后重试";
+export const FEEDBACK_NOT_FOUND = "反馈不存在或已不可见";

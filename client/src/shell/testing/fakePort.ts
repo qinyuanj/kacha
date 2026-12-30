@@ -3,6 +3,7 @@ import type { ImportOptions, ImportResult } from "../../core/boardPack";
 import type { DownloadToFileLike, DownloadToFileRequest, DownloadToFileResult } from "../../core/run";
 import type { VideoPosterExtractor } from "../../core/videoPoster";
 import { sha256Hex } from "../../core/sha256";
+import { FEEDBACK_FAILURE_MESSAGES } from "../../core/feedback";
 import type { ThemeChoice } from "../../core/theme";
 import { emptySnapshot, type UpdateSnapshot } from "../../core/update";
 import { DEFAULT_SOURCE_PREFIX, isModelSourceProtocol, validateSourceBaseUrl, validateSourcePrefix } from "../../core/modelSources";
@@ -10,7 +11,8 @@ import {
   PortError, type BoardListing, type BoardStore, type BoardTexts, type BoardWriteOptions,
   type BrowserOptions, type ClipboardContent, type CorePorts, type DataRootMoveResult,
   type DataRootStatus, type DataRootStore, type DiagnosticsOutcome, type DiagnosticsPackOutcome,
-  type FeedbackAuthStart, type FeedbackAuthStatus, type FeedbackOutcome, type FeedbackSpec,
+  type FeedbackAuthStart, type FeedbackAuthStatus, type FeedbackListOutcome, type FeedbackOutcome,
+  type FeedbackReadSpec, type FeedbackSpec, type FeedbackThreadOutcome,
   type FileStore, type ImageCopyResult, type ImageInfo, type MediaStore, type MetaStore,
   type PackStore, type PickedVideo, type PortFailureKind, type ShellPort, type UiStore, type UpdatePort, type UsagePort,
 } from "../port";
@@ -38,6 +40,7 @@ export interface FakePortOptions {
   writeFailures?: Map<string, PortFailureKind>;
   renameFailures?: Map<string, PortFailureKind>;
   updateDisabled?: boolean;
+  feedbackDisabled?: boolean;
   nativeThemeFailure?: true;
   slots?: { used: number; total: number };
   files?: Record<string, Uint8Array>;
@@ -55,6 +58,9 @@ export interface FakePortOptions {
   feedbackAuthReset?: () => Promise<void> | void;
   feedbackSend?: (spec: FeedbackSpec) => Promise<FeedbackOutcome> | FeedbackOutcome;
   feedbackContributors?: string[] | (() => Promise<string[]> | string[]);
+  feedbackList?: FeedbackListOutcome | ((force?: boolean) => Promise<FeedbackListOutcome> | FeedbackListOutcome);
+  feedbackThread?: FeedbackThreadOutcome | ((number: number) => Promise<FeedbackThreadOutcome> | FeedbackThreadOutcome);
+  feedbackMarkRead?: (spec: FeedbackReadSpec) => Promise<void> | void;
   diagnosticsPackOutcome?: DiagnosticsPackOutcome;
   downloadToFile?: DownloadToFileLike;
   extractVideoPoster?: VideoPosterExtractor;
@@ -94,6 +100,9 @@ export interface FakeCalls {
   feedbackAuthStart?: number;
   feedbackAuthReset?: number;
   feedback: FeedbackSpec[];
+  feedbackList: { force: boolean }[];
+  feedbackThread: number[];
+  feedbackMarkRead: FeedbackReadSpec[];
   diagnosticsPack: number;
   moveTargets?: string[];
   dataRootRoot?: string;
@@ -334,7 +343,7 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
     write: [], read: [], rename: [], renameText: [], remove: [], archive: [], unarchive: [], import: [],
     updateCheck: 0, updateInstall: 0, copyImage: [], copyText: [], pickImages: [], pickVideo: [], pickPackFile: [],
     saveCopyAs: [], openTaskDir: [], log: [], uploadReference: [], inspectImage: [], list: 0, uiStateWrites: [],
-    exportDiagnostics: 0, feedback: [], diagnosticsPack: 0, nativeTheme: [], downloadToFile: [],
+    exportDiagnostics: 0, feedback: [], feedbackList: [], feedbackThread: [], feedbackMarkRead: [], diagnosticsPack: 0, nativeTheme: [], downloadToFile: [],
     hasApiKey: [], credentialRevision: [], writeApiKeyForSource: [], deleteApiKeyForSource: [],
   };
   const configuredKeys = new Set(options.configuredSources ?? []);
@@ -630,7 +639,7 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
 
   return {
     userRoot: options.userRoot ?? "/~",
-    features: { update: !options.updateDisabled },
+    features: { update: !options.updateDisabled, feedback: options.feedbackDisabled !== true },
     board, files, meta, media, pack, ui, usage, update, dataRoot, core, calls,
     feedback: {
       send: async (spec) => { calls.feedback.push(spec); return options.feedbackSend ? options.feedbackSend(spec) : (options.feedbackOutcome ?? DEFAULT_FEEDBACK); },
@@ -648,6 +657,37 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
         } catch {
           return [];
         }
+      },
+      listMine: async (opts) => {
+        const force = opts?.force === true;
+        if (options.feedbackDisabled === true) {
+          return { ok: false, kind: "unavailable", message: FEEDBACK_FAILURE_MESSAGES.unavailable, identity_ready: false, from_cache: false, degraded: true, items: [], unread_count: 0, needs_info_count: 0 };
+        }
+        calls.feedbackList.push({ force });
+        try {
+          const source = options.feedbackList;
+          if (typeof source === "function") return await source(force);
+          return source ?? { ok: true, kind: "ok", message: "", identity_ready: true, from_cache: false, degraded: false, items: [], unread_count: 0, needs_info_count: 0 };
+        } catch {
+          return { ok: false, kind: "unreachable", message: "反馈回执暂时无法加载，请稍后重试", identity_ready: true, from_cache: false, degraded: true, items: [], unread_count: 0, needs_info_count: 0 };
+        }
+      },
+      thread: async (number) => {
+        if (options.feedbackDisabled === true) {
+          return { ok: false, kind: "unavailable", message: FEEDBACK_FAILURE_MESSAGES.unavailable, number, title: "", body: "", html_url: "", status: "queued", status_label: "", created_at: "", updated_at: "", comments: [] };
+        }
+        calls.feedbackThread.push(number);
+        try {
+          const source = options.feedbackThread;
+          if (typeof source === "function") return await source(number);
+          return source ?? { ok: true, kind: "ok", message: "", number, title: "", body: "", html_url: "", status: "queued", status_label: "排队处理中", created_at: "", updated_at: "", comments: [] };
+        } catch {
+          return { ok: false, kind: "unreachable", message: "反馈回执暂时无法加载，请稍后重试", number, title: "", body: "", html_url: "", status: "queued", status_label: "", created_at: "", updated_at: "", comments: [] };
+        }
+      },
+      markRead: async (spec) => {
+        calls.feedbackMarkRead.push(spec);
+        await options.feedbackMarkRead?.(spec);
       },
     },
   };

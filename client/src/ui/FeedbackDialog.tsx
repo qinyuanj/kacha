@@ -1,9 +1,11 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { DiagnosticsPackOutcome, FeedbackAttachment, FeedbackAuthStatus, FeedbackKind, FeedbackOutcome, FeedbackSpec } from '../shell/port';
 import { FEEDBACK_AUTH_REQUIRED, FEEDBACK_CATEGORIES, FEEDBACK_FAILURE_MESSAGES as FEEDBACK_MESSAGES, FEEDBACK_MAX_SCREENSHOT_BYTES as MAX_SCREENSHOT_BYTES, FEEDBACK_MAX_SCREENSHOTS as MAX_SCREENSHOTS, FEEDBACK_TOKEN_NOTICE, FEEDBACK_TOKEN_SCOPE, feedbackCategoryLabel } from '../core/feedback';
 import { useShell } from './shell';
 import { CloseIcon } from './icons';
 import { useFeedbackAuth } from './useFeedbackAuth';
+import { useFeedbackReceipts, type FeedbackReceiptsControl } from './useFeedbackReceipts';
+import { FeedbackMineView } from './FeedbackMineView';
 import { closeOnBackdrop, useModalFocus } from './useModalFocus';
 
 const IMAGE_TYPES = ['image/png', 'image/jpeg'];
@@ -491,6 +493,8 @@ export interface FeedbackDialogProps {
   build: string;
   boardName: string;
   onClose(): void;
+  /** 工作台共享的回执状态；省略时弹窗自行建立本地状态。 */
+  receipts?: FeedbackReceiptsControl;
 }
 
 type FeedbackStep = 'form' | 'preview' | 'receipt';
@@ -576,13 +580,15 @@ async function toggleDiagnostics(port: ReturnType<typeof useShell>, pressed: boo
   setAttachmentError('');
 }
 
-async function sendFeedback(port: ReturnType<typeof useShell>, request: FeedbackSpec, sending: boolean, setSending: Setter<boolean>, setOutcome: Setter<FeedbackOutcome | null>, setStep: Setter<FeedbackStep>, setSubmittedSpec: Setter<FeedbackSpec | null>): Promise<void> {
+async function sendFeedback(port: ReturnType<typeof useShell>, request: FeedbackSpec, sending: boolean, setSending: Setter<boolean>, setOutcome: Setter<FeedbackOutcome | null>, setStep: Setter<FeedbackStep>, setSubmittedSpec: Setter<FeedbackSpec | null>, onSent?: (outcome: FeedbackOutcome) => void): Promise<void> {
   if (sending) return;
   setSending(true);
   setSubmittedSpec(request);
   try {
-    setOutcome(await port.feedback.send(request));
+    const result = await port.feedback.send(request);
+    setOutcome(result);
     setStep('receipt');
+    onSent?.(result);
   } finally {
     setSending(false);
   }
@@ -767,8 +773,89 @@ function FeedbackReceipt(props: FeedbackReceiptProps) {
   return <FeedbackSuccess outcome={props.outcome} onClose={props.onClose} />;
 }
 
-export function FeedbackDialog({ version, build, boardName, onClose }: FeedbackDialogProps) {
+
+type FeedbackTab = 'submit' | 'mine';
+
+function feedbackAttachmentSummary(screenshots: FeedbackAttachment[], diagnosticsPack: FeedbackAttachment | null): string {
+  const shotSummary = screenshots.length ? `截图 ${screenshots.length} 张（${screenshots.map((a) => a.name).join('、')}）` : '截图 0 张（无）';
+  return [shotSummary, `诊断包 ${diagnosticsPack?.name ?? '未附带'}`].join('；');
+}
+
+function feedbackModalClass(tab: FeedbackTab): string {
+  return tab === 'mine' ? 'modal feedback-modal-wide' : 'modal';
+}
+
+function feedbackDismiss(sending: boolean, onClose: () => void): (() => void) | undefined {
+  return sending ? undefined : onClose;
+}
+
+function refreshAfterSend(result: FeedbackOutcome, activate: () => void, refresh: (force?: boolean) => Promise<void>): void {
+  if (result.ok) {
+    activate();
+    void refresh(true);
+  }
+}
+
+function useFeedbackDialogTab(initialUnread: number, authorized: boolean, sending: boolean, activate: () => void, refresh: (force?: boolean) => Promise<void>) {
+  const [tab, setTab] = useState<FeedbackTab>(() => initialUnread > 0 ? 'mine' : 'submit');
+  const [touched, setTouched] = useState(false);
+  const wasAuthorized = useRef(authorized);
+  useEffect(() => {
+    if (authorized && !wasAuthorized.current) {
+      activate();
+      void refresh(false);
+    }
+    wasAuthorized.current = authorized;
+  }, [authorized, activate, refresh]);
+  useEffect(() => {
+    if (!touched && initialUnread > 0) setTab('mine');
+  }, [initialUnread, touched]);
+  const select = (next: FeedbackTab) => {
+    if (sending) return;
+    setTouched(true);
+    setTab(next);
+    if (next === 'mine') activate();
+  };
+  return { tab, select };
+}
+
+function FeedbackDialogTabs({ tab, unreadCount, sending, showMine, onSelect }: { tab: FeedbackTab; unreadCount: number; sending: boolean; showMine: boolean; onSelect(next: FeedbackTab): void }) {
+  return (
+    <div className='feedback-tabs' role='tablist' aria-label='反馈视图'>
+      <button type='button' role='tab' aria-selected={tab === 'submit'} className={tab === 'submit' ? 'is-active' : ''} disabled={sending} onClick={() => onSelect('submit')}>提交反馈</button>
+      {showMine && (
+        <button type='button' role='tab' aria-selected={tab === 'mine'} className={tab === 'mine' ? 'is-active' : ''} disabled={sending} onClick={() => onSelect('mine')}>
+          我的反馈{unreadCount > 0 && <span className='feedback-tab-badge' aria-label={`${unreadCount} 条未读`}>{unreadCount}</span>}
+        </button>
+      )}
+    </div>
+  );
+}
+
+interface FeedbackSubmitPanelsProps {
+  step: FeedbackStep; outcome: FeedbackOutcome | null; copied: boolean; sending: boolean;
+  title: string; setTitle: Setter<string>; category: string; setCategory: Setter<string>; body: string; setBody: Setter<string>;
+  screenshots: FeedbackAttachment[]; setScreenshots: Setter<FeedbackAttachment[]>; diagnosticsPack: FeedbackAttachment | null; attachmentError: string;
+  auth: FeedbackAuthStatus; authBusy: boolean; authUrl: string; authMessage: string; onAuthStart(): void;
+  spec: FeedbackSpec; submitter: string; attachmentSummary: string; submittedSpec: FeedbackSpec | null;
+  onPick(): void; onToggleDiagnostics(pressed: boolean): void; onClose(): void; setStep: Setter<FeedbackStep>;
+  onSend(request: FeedbackSpec): void; onEditAgain(): void; onCopy(): void; onReauth(): void;
+}
+
+function FeedbackSubmitPanels(props: FeedbackSubmitPanelsProps) {
+  return (
+    <>
+      {props.step === 'form' && <FeedbackForm title={props.title} setTitle={props.setTitle} category={props.category} setCategory={props.setCategory} body={props.body} setBody={props.setBody} screenshots={props.screenshots} setScreenshots={props.setScreenshots} diagnosticsPack={props.diagnosticsPack} attachmentError={props.attachmentError} onPick={props.onPick} onToggleDiagnostics={props.onToggleDiagnostics} auth={props.auth} authBusy={props.authBusy} authUrl={props.authUrl} authMessage={props.authMessage} onAuthStart={props.onAuthStart} onClose={props.onClose} onPreview={() => props.setStep('preview')} />}
+      {props.step === 'preview' && <FeedbackPreview title={props.title} setTitle={props.setTitle} category={props.category} setCategory={props.setCategory} body={props.body} setBody={props.setBody} spec={props.spec} submitter={props.submitter} attachmentSummary={props.attachmentSummary} sending={props.sending} onBack={() => props.setStep('form')} onClose={props.onClose} onSend={() => props.onSend(props.spec)} />}
+      {props.step === 'receipt' && props.outcome && <FeedbackReceipt outcome={props.outcome} copied={props.copied} sending={props.sending} onClose={props.onClose} onEditAgain={props.onEditAgain} onCopy={props.onCopy} onRetry={() => props.onSend(props.submittedSpec ?? props.spec)} onReauth={props.onReauth} />}
+    </>
+  );
+}
+
+export function FeedbackDialog({ version, build, boardName, onClose, receipts: sharedReceipts }: FeedbackDialogProps) {
   const port = useShell();
+  const localReceipts = useFeedbackReceipts(port, { auto: false });
+  const receipts = sharedReceipts ?? localReceipts;
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<string>(FEEDBACK_CATEGORIES[0].code);
   const [body, setBody] = useState('');
@@ -782,34 +869,36 @@ export function FeedbackDialog({ version, build, boardName, onClose }: FeedbackD
   const [submittedSpec, setSubmittedSpec] = useState<FeedbackSpec | null>(null);
   const [copied, setCopied] = useState(false);
   const closeRef = useRef<HTMLButtonElement>(null);
-  const dismiss = sending ? undefined : onClose;
+  const dismiss = feedbackDismiss(sending, onClose);
   const modalProps = useModalFocus({ onClose: dismiss, initialFocusRef: closeRef });
-
+  const activateReceipts = receipts.activate;
+  const refreshReceipts = receipts.refresh;
+  const clearReceipts = receipts.clear;
+  const feedbackEnabled = port.features.feedback === true;
+  const { tab, select: selectTab } = useFeedbackDialogTab(feedbackEnabled ? receipts.unreadCount : 0, authView.auth.authorized, sending, activateReceipts, refreshReceipts);
   const spec = feedbackSpecOf({ title, category, body, version, build, boardName, screenshots, diagnosticsPack });
   const submitter = feedbackSubmitterLabel(authView.auth);
-  const attachmentSummary = [
-    screenshots.length ? `截图 ${screenshots.length} 张（${screenshots.map((a) => a.name).join('、')}）` : '截图 0 张（无）',
-    `诊断包 ${diagnosticsPack?.name ?? '未附带'}`,
-  ].join('；');
+  const attachmentSummary = feedbackAttachmentSummary(screenshots, diagnosticsPack);
   const add = (files: File[]) => addScreenshots(files, screenshots, setScreenshots, setAttachmentError);
   const pick = () => pickScreenshots(port, add, setAttachmentError);
   const paste = (event: React.ClipboardEvent) => pasteScreenshots(event, add);
   const toggle = (pressed: boolean) => toggleDiagnostics(port, pressed, setDiagnosticsPack, setAttachmentError);
-  const send = (request: FeedbackSpec) => sendFeedback(port, request, sending, setSending, setOutcome, setStep, setSubmittedSpec);
+  const send = (request: FeedbackSpec) => sendFeedback(port, request, sending, setSending, setOutcome, setStep, setSubmittedSpec, (result) => refreshAfterSend(result, activateReceipts, refreshReceipts));
   const editAgain = () => { setOutcome(null); setCopied(false); setStep('form'); };
-  const reauth = () => { authView.restart(); editAgain(); };
-  const copyContent = async () => { await port.media.copyText(feedbackClipboardText(submittedSpec ?? spec, submitter)); setCopied(true); };
+  const reauth = () => { clearReceipts(); authView.restart(); editAgain(); };
+  const copyContent = () => { void port.media.copyText(feedbackClipboardText(submittedSpec ?? spec, submitter)).then(() => setCopied(true)); };
 
   return (
     <div className='modal-backdrop' onMouseDown={(event) => closeOnBackdrop(event, dismiss)}>
-      <div {...modalProps} className='modal' aria-labelledby='feedback-title' onPaste={(event) => void paste(event)}>
+      <div {...modalProps} className={feedbackModalClass(tab)} aria-labelledby='feedback-title' onPaste={(event) => void paste(event)}>
         <div className='modal-head'>
           <h2 id='feedback-title'>反馈</h2>
           <button ref={closeRef} className='icon-button' aria-label='关闭反馈' disabled={sending} onClick={onClose}><CloseIcon /></button>
         </div>
-        {step === 'form' && <FeedbackForm title={title} setTitle={setTitle} category={category} setCategory={setCategory} body={body} setBody={setBody} screenshots={screenshots} setScreenshots={setScreenshots} diagnosticsPack={diagnosticsPack} attachmentError={attachmentError} onPick={() => void pick()} onToggleDiagnostics={(pressed) => void toggle(pressed)} auth={authView.auth} authBusy={authView.busy} authUrl={authView.url} authMessage={authView.message} onAuthStart={authView.start} onClose={onClose} onPreview={() => setStep('preview')} />}
-        {step === 'preview' && <FeedbackPreview title={title} setTitle={setTitle} category={category} setCategory={setCategory} body={body} setBody={setBody} spec={spec} submitter={submitter} attachmentSummary={attachmentSummary} sending={sending} onBack={() => setStep('form')} onClose={onClose} onSend={() => void send(spec)} />}
-        {step === 'receipt' && outcome && <FeedbackReceipt outcome={outcome} copied={copied} sending={sending} onClose={onClose} onEditAgain={editAgain} onCopy={() => void copyContent()} onRetry={() => void send(submittedSpec ?? spec)} onReauth={reauth} />}
+        <FeedbackDialogTabs tab={tab} unreadCount={receipts.unreadCount} sending={sending} showMine={feedbackEnabled} onSelect={selectTab} />
+        {tab === 'mine' && feedbackEnabled
+          ? <FeedbackMineView receipts={receipts} version={version} onGoSubmit={() => selectTab('submit')} />
+          : <FeedbackSubmitPanels step={step} outcome={outcome} copied={copied} sending={sending} title={title} setTitle={setTitle} category={category} setCategory={setCategory} body={body} setBody={setBody} screenshots={screenshots} setScreenshots={setScreenshots} diagnosticsPack={diagnosticsPack} attachmentError={attachmentError} auth={authView.auth} authBusy={authView.busy} authUrl={authView.url} authMessage={authView.message} onAuthStart={authView.start} spec={spec} submitter={submitter} attachmentSummary={attachmentSummary} submittedSpec={submittedSpec} onPick={() => void pick()} onToggleDiagnostics={(pressed) => void toggle(pressed)} onClose={onClose} setStep={setStep} onSend={(request) => void send(request)} onEditAgain={editAgain} onCopy={copyContent} onReauth={reauth} />}
       </div>
     </div>
   );

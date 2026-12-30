@@ -125,6 +125,31 @@ class FeedbackContractSyncTest(unittest.TestCase):
         for capability in ("建 issue", "评论", "打标签", "上传附件"):
             self.assertIn(capability, scope)
 
+    def test_feedback_receipt_statuses_and_messages_match_service(self) -> None:
+        ui = text(CLIENT)
+        service = text(SERVICE)
+        block = re.search(r"FEEDBACK_STATUS_LABELS = \{(.*?)\} as const;", ui, re.S)
+        self.assertIsNotNone(block, "缺少 FEEDBACK_STATUS_LABELS")
+        ui_labels = dict(re.findall(r'(\w+):\s*"([^"]+)"', block.group(1)))
+        expected = {
+            "queued": ("StatusQueued", "StatusLabelQueued"),
+            "needs_info": ("StatusNeedsInfo", "StatusLabelNeedsInfo"),
+            "promoted": ("StatusPromoted", "StatusLabelPromoted"),
+            "released": ("StatusReleased", "StatusLabelReleased"),
+            "wontfix": ("StatusWontfix", "StatusLabelWontfix"),
+            "closed": ("StatusClosed", "StatusLabelClosed"),
+        }
+        self.assertEqual(list(ui_labels), list(expected))
+        for code, (code_name, label_name) in expected.items():
+            self.assertEqual(go_string(service, code_name), code)
+            self.assertEqual(ui_labels[code], go_string(service, label_name))
+        read_failed = re.search(r'FEEDBACK_READ_FAILED\s*=\s*"([^"]+)"', ui)
+        self.assertIsNotNone(read_failed)
+        self.assertEqual(read_failed.group(1), go_string(service, "MessageReadFailed"))
+        not_found = re.search(r'FEEDBACK_NOT_FOUND\s*=\s*"([^"]+)"', ui)
+        self.assertIsNotNone(not_found)
+        self.assertEqual(not_found.group(1), go_string(service, "MessageNotFound"))
+
 
 if __name__ == "__main__":
     unittest.main()

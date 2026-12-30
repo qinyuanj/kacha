@@ -1,7 +1,8 @@
 import {
   PortError, portFailureOf, type BrowserOptions, type ClipboardContent, type DiagnosticsOutcome,
   type DiagnosticsPackOutcome, type FeedbackAuthStart, type FeedbackAuthStatus, type FeedbackOutcome,
-  type FeedbackSpec, type ImageCopyFailure, type ImageCopyResult, type ImageInfo, type LogKind,
+  type FeedbackListOutcome, type FeedbackReadSpec, type FeedbackSpec, type FeedbackThreadOutcome,
+  type ImageCopyFailure, type ImageCopyResult, type ImageInfo, type LogKind,
   type MediaStore, type PickedVideo, type RecycleEntry, type SaveCopyOutcome, type ShellFeatures, type ShellPort,
   type UpdatePort, type UsageCandidate,
 } from "./port";
@@ -24,6 +25,7 @@ import { composeOverlay } from "./overlay";
 import { createDesktopVideoPosterExtractor } from "./videoPoster";
 import { createGatewayPorts } from "./desktopGateway";
 import { DEFAULT_SETTINGS } from "../core/settings";
+import { FEEDBACK_FAILURE_MESSAGES, FEEDBACK_READ_FAILED } from "../core/feedback";
 
 export interface DesktopOutcome { ok: boolean; kind: string; message: string; version: string }
 export interface DesktopBoardListing {
@@ -33,7 +35,7 @@ export interface DesktopBoardListing {
 }
 export interface DesktopInfo {
   version: string; user_data_root: string; board_root: string;
-  features: { update?: boolean };
+  features: { update?: boolean; feedback?: boolean };
 }
 export interface DesktopPickedImage { name: string; data: string }
 export interface DesktopPickedVideoOutcome extends DesktopOutcome { path: string; name: string; sha256: string }
@@ -194,6 +196,9 @@ export interface DesktopFeedbackBridge {
   authStart(): Promise<FeedbackAuthStart>;
   authReset(): Promise<void>;
   contributors(): Promise<string[]>;
+  listMine(force: boolean): Promise<FeedbackListOutcome>;
+  thread(number: number): Promise<FeedbackThreadOutcome>;
+  markRead(spec: FeedbackReadSpec): Promise<void>;
 }
 export interface DesktopBridge {
   info(): Promise<DesktopInfo>;
@@ -273,20 +278,83 @@ function diagnosticsOutcomeOf(o: DesktopDiagnosticsOutcome): DiagnosticsOutcome 
   return { kind: "failed", message: o.message || "导出诊断包失败" };
 }
 
-function desktopFeedback(bridge: DesktopFeedbackBridge): ShellPort["feedback"] {
+function degradedFeedbackList(): FeedbackListOutcome {
+  return {
+    ok: false, kind: "unreachable", message: FEEDBACK_READ_FAILED, identity_ready: false,
+    from_cache: false, degraded: true, items: [], unread_count: 0, needs_info_count: 0,
+  };
+}
+
+function unavailableFeedbackList(): FeedbackListOutcome {
+  return {
+    ok: false, kind: "unavailable", message: FEEDBACK_FAILURE_MESSAGES.unavailable, identity_ready: false,
+    from_cache: false, degraded: true, items: [], unread_count: 0, needs_info_count: 0,
+  };
+}
+
+function unavailableFeedbackThread(number: number): FeedbackThreadOutcome {
+  return {
+    ok: false, kind: "unavailable", message: FEEDBACK_FAILURE_MESSAGES.unavailable, number, title: "", body: "",
+    html_url: "", status: "queued", status_label: "", created_at: "", updated_at: "", comments: [],
+  };
+}
+
+function degradedFeedbackThread(number: number): FeedbackThreadOutcome {
+  return {
+    ok: false, kind: "unreachable", message: FEEDBACK_READ_FAILED, number, title: "", body: "",
+    html_url: "", status: "queued", status_label: "", created_at: "", updated_at: "", comments: [],
+  };
+}
+
+function normalizeMineOutcome(result: FeedbackListOutcome | null | undefined): FeedbackListOutcome {
+  if (!result || typeof result !== "object") return degradedFeedbackList();
+  return { ...degradedFeedbackList(), ...result, items: Array.isArray(result.items) ? result.items : [] };
+}
+
+function normalizeThreadOutcome(number: number, result: FeedbackThreadOutcome | null | undefined): FeedbackThreadOutcome {
+  if (!result || typeof result !== "object") return degradedFeedbackThread(number);
+  return { ...degradedFeedbackThread(number), ...result, comments: Array.isArray(result.comments) ? result.comments : [] };
+}
+
+async function readFeedbackList(bridge: DesktopFeedbackBridge, force: boolean): Promise<FeedbackListOutcome> {
+  try { return normalizeMineOutcome(await bridge.listMine(force)); } catch { return degradedFeedbackList(); }
+}
+
+async function readFeedbackThread(bridge: DesktopFeedbackBridge, number: number): Promise<FeedbackThreadOutcome> {
+  try { return normalizeThreadOutcome(number, await bridge.thread(number)); } catch { return degradedFeedbackThread(number); }
+}
+
+async function readContributors(bridge: DesktopFeedbackBridge): Promise<string[]> {
+  try {
+    const names = await bridge.contributors();
+    return Array.isArray(names) ? names.filter((name): name is string => typeof name === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function desktopFeedback(bridge: DesktopFeedbackBridge, enabled: boolean): ShellPort["feedback"] {
+  if (!enabled) {
+    return {
+      send: async () => ({ ok: false, kind: "unavailable", message: FEEDBACK_FAILURE_MESSAGES.unavailable }),
+      authStatus: () => bridge.authStatus(),
+      authStart: () => bridge.authStart(),
+      authReset: () => bridge.authReset(),
+      contributors: async () => [],
+      listMine: async () => unavailableFeedbackList(),
+      thread: async (number) => unavailableFeedbackThread(number),
+      markRead: async () => undefined,
+    };
+  }
   return {
     send: (spec) => bridge.send(spec),
     authStatus: () => bridge.authStatus(),
     authStart: () => bridge.authStart(),
     authReset: () => bridge.authReset(),
-    contributors: async () => {
-      try {
-        const names = await bridge.contributors();
-        return Array.isArray(names) ? names.filter((name): name is string => typeof name === "string") : [];
-      } catch {
-        return [];
-      }
-    },
+    contributors: () => readContributors(bridge),
+    listMine: (options) => readFeedbackList(bridge, options?.force === true),
+    thread: (number) => readFeedbackThread(bridge, number),
+    markRead: (spec) => bridge.markRead(spec),
   };
 }
 
@@ -313,7 +381,10 @@ function desktopUi(bridge: DesktopBridge, info: DesktopInfo, desktopPack: Return
 export async function createDesktopPort(bridge: DesktopBridge): Promise<DesktopShell> {
   const info = await bridge.info();
   const { local, clipboard } = bridge;
-  const features: ShellFeatures = { update: bridge.update !== undefined && (info.features.update ?? false) };
+  const features: ShellFeatures = {
+    update: bridge.update !== undefined && (info.features.update ?? false),
+    feedback: bridge.feedback !== undefined && (info.features.feedback ?? false),
+  };
   const files = desktopFileStore(local);
   const meta = desktopMetaStore(local);
   const desktopPack = createDesktopPack(bridge);
@@ -346,7 +417,7 @@ export async function createDesktopPort(bridge: DesktopBridge): Promise<DesktopS
     usage: desktopUsageStore(bridge.usage),
     update,
     dataRoot: desktopDataRootStore(bridge.dataRoot),
-    feedback: desktopFeedback(bridge.feedback),
+    feedback: desktopFeedback(bridge.feedback, features.feedback),
     core: {
       taskFs: { writeNewFile: files.writeNewFile, readFile: files.readFile },
       runDeps: {
