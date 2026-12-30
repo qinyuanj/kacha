@@ -244,28 +244,32 @@ interface FavoriteDrainDeps {
   restoreWorkbench(): Promise<boolean>;
 }
 
-async function finishWorkbenchRecovery(deps: FavoriteDrainDeps): Promise<void> {
-  if (!deps.workbenchRecovered.current || deps.pendingFavoriteToggles.current.length > 0 || !deps.uiReadFailedRef.current) return;
+async function finishWorkbenchRecovery(deps: FavoriteDrainDeps): Promise<boolean> {
+  if (!deps.workbenchRecovered.current || deps.pendingFavoriteToggles.current.length > 0 || !deps.uiReadFailedRef.current) return false;
   deps.uiReadFailedRef.current = false;
   await persistRepairedUi(deps.persistUi, deps.toast);
+  return true;
 }
 
 async function drainFavoriteToggles(deps: FavoriteDrainDeps): Promise<void> {
-  while (deps.pendingFavoriteToggles.current.length > 0) {
-    const favoriteId = deps.pendingFavoriteToggles.current[0];
-    const result = await deps.coordinator.favorites.toggle(favoriteId);
-    if (!result.ok && result.reason === "read") {
-      deps.toast(`读取界面偏好失败，收藏暂未保存：${errorText(result.error)}`);
-      break;
+  while (true) {
+    while (deps.pendingFavoriteToggles.current.length > 0) {
+      const favoriteId = deps.pendingFavoriteToggles.current[0];
+      const result = await deps.coordinator.favorites.toggle(favoriteId);
+      if (!result.ok && result.reason === "read") {
+        deps.toast(`读取界面偏好失败，收藏暂未保存：${errorText(result.error)}`);
+        break;
+      }
+      deps.pendingFavoriteToggles.current.shift();
+      if (!result.ok) deps.toast(`界面偏好保存失败：${errorText(result.error)}`);
+      if (deps.uiReadFailedRef.current && !deps.workbenchRecovered.current) {
+        deps.workbenchRecovered.current = await deps.restoreWorkbench();
+      }
+      deps.publishFavorites(result.favorites);
     }
-    deps.pendingFavoriteToggles.current.shift();
-    if (!result.ok) deps.toast(`界面偏好保存失败：${errorText(result.error)}`);
-    if (deps.uiReadFailedRef.current && !deps.workbenchRecovered.current) {
-      deps.workbenchRecovered.current = await deps.restoreWorkbench();
-    }
-    deps.publishFavorites(result.favorites);
+    const recovered = await finishWorkbenchRecovery(deps);
+    if (!recovered || deps.pendingFavoriteToggles.current.length === 0) break;
   }
-  await finishWorkbenchRecovery(deps);
 }
 
 interface UiPersistenceDeps {

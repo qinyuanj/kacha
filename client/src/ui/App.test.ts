@@ -334,6 +334,51 @@ describe("App 工作台集成", () => {
     });
   });
 
+  it("恢复收尾的工作台写盘期间入队的收藏会在写盘完成后自动落盘", async () => {
+    const bPath = "/~/画板/恢复收尾.ugcboard.json";
+    const gpt = "openai/gpt-image-2.6-sunburst";
+    const qwen = "lzxsvn/qwen-image-3.0-pro";
+    const flash = "lzxsvn/doubao-seedream-5-0-flash-260915";
+    let diskText = JSON.stringify({ open_boards: [bPath], active_board: bPath, favorite_models: [qwen] });
+    let failRead = true;
+    const port = createFakePort({
+      boards: [{ path: bPath, main: serializeBoard(newBoard("恢复收尾")), version: "v1" }],
+    });
+    port.meta.readUiState = async () => {
+      if (failRead) throw new PortError({ kind: "failed", code: "local", message: "拒绝访问", status: 0 });
+      return diskText;
+    };
+    const baseWrite = port.meta.writeUiState;
+    const gates: (() => void)[] = [];
+    let writes = 0;
+    port.meta.writeUiState = async (text) => {
+      writes += 1;
+      if (writes === 2) await new Promise<void>((resolve) => gates.push(resolve));
+      diskText = text;
+      await baseWrite(text);
+    };
+    port.board.list = async () => listing([{ name: "恢复收尾.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
+    await renderApp(port);
+    await act(async () => { await Promise.resolve(); });
+    expect(port.calls.uiStateWrites).toEqual([]);
+    const toggle = canvas.props?.onToggleFavoriteModel as (id: string) => void;
+
+    failRead = false;
+    await act(async () => { toggle(gpt); await Promise.resolve(); });
+    await vi.waitFor(() => expect(gates).toHaveLength(1));
+    await act(async () => { toggle(flash); });
+    expect(canvas.props?.favoriteModels).toEqual([qwen, gpt, flash]);
+
+    await act(async () => { gates.shift()!(); await Promise.resolve(); });
+    await vi.waitFor(() => expect(JSON.parse(diskText).favorite_models).toEqual([qwen, gpt, flash]));
+    expect(canvas.props?.favoriteModels).toEqual([qwen, gpt, flash]);
+    expect(JSON.parse(diskText)).toMatchObject({
+      open_boards: [bPath],
+      active_board: bPath,
+      favorite_models: [qwen, gpt, flash],
+    });
+  });
+
   it("界面偏好写入失败保留乐观收藏并显示提示，恢复后下次写入持久化", async () => {
     const bPath = "/~/画板/写入失败.ugcboard.json";
     const qwen = "lzxsvn/qwen-image-3.0-pro";
