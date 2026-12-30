@@ -1,7 +1,9 @@
 // 模型来源切片的无头控制器：设置载入与保护、两阶段提交、独立清钥、主题持久化、刷新纪元与串行缓存写盘。
 // 工作台只通过这个控制器读取同步已提交快照与待冻结来源目标，不再手工拼装投影、凭据修订或运行字段。
 import { errorText } from "../../core/errors";
+import { normalizeFavoriteModels, toggleFavoriteModel } from "../../core/modelFavorites";
 import {
+  canonicalSourceModel,
   DEFAULT_SOURCE_PREFIX,
   isSourceEnabled,
   normalizeSourceBaseUrl,
@@ -33,11 +35,15 @@ import {
   type SourceState,
 } from "../../core/settings";
 import type { ThemeChoice } from "../../core/theme";
-import type { DiscoveryProbeInput, DiscoveryProbeResult, ModelSourceCredentialFact, ModelSourcesPort } from "./index";
+import type { DiscoveryProbeInput, DiscoveryProbeResult, FavoritesCommitResult, ModelSourceCredentialFact, ModelSourcesPort } from "./index";
 
 export type ConnectionResult =
   | { ok: true; count: number; discoveredIds?: string[] }
   | { ok: false; message: string };
+
+export type FavoritesToggleResult =
+  | { ok: true }
+  | { ok: false; reason: "read" | "write"; message: string };
 
 export interface ModelSourcesRunTarget {
   baseUrl: string;
@@ -59,6 +65,10 @@ export interface ModelSourcesSnapshot {
   builtinDiscovery: Discovery;
   anyApiKeyConfigured: boolean;
   runTarget: ModelSourcesRunTarget;
+  /** 模型收藏的当前乐观状态：已确认收藏折叠上尚未落盘的切换。 */
+  favorites: readonly string[];
+  /** 界面状态初读失败且尚未在收藏提交中恢复时为 true。 */
+  favoritesReadFailed: boolean;
 }
 
 export function settingsFileProblem(kind: LoadedSettings["kind"], _version?: number, reason?: string): string | null {
@@ -152,6 +162,8 @@ function buildSnapshot(
   settings: Settings,
   sources: SourceState[],
   cache: ModelsCacheBook,
+  favorites: readonly string[],
+  favoritesReadFailed: boolean,
 ): ModelSourcesSnapshot {
   return {
     loaded,
@@ -164,6 +176,8 @@ function buildSnapshot(
     builtinDiscovery: sources.find((state) => state.source.prefix === DEFAULT_SOURCE_PREFIX)?.discovery ?? { source: "none" },
     anyApiKeyConfigured: sources.some((state) => state.keyConfigured),
     runTarget: buildRunTarget(settings, sources),
+    favorites: [...favorites],
+    favoritesReadFailed,
   };
 }
 
@@ -171,7 +185,7 @@ export function initialModelSourcesSnapshot(): ModelSourcesSnapshot {
   const sources: SourceState[] = DEFAULT_SETTINGS.model_sources.map((source) => ({
     source, keyConfigured: false, credentialRevision: "", discovery: { source: "none" },
   }));
-  return buildSnapshot(false, "ok", null, DEFAULT_SETTINGS, sources, emptyModelsCaches());
+  return buildSnapshot(false, "ok", null, DEFAULT_SETTINGS, sources, emptyModelsCaches(), [], false);
 }
 
 function sameSourceState(stateSource: ModelSource, source: ModelSource): boolean {
@@ -217,6 +231,11 @@ export class ModelSourcesController {
   private readonly epochs = new Map<string, number>();
   private readonly listeners = new Set<() => void>();
   private cacheWriteChain: Promise<void> = Promise.resolve();
+  private favoritesConfirmed: string[] = [];
+  private pendingFavoriteToggles: string[] = [];
+  private favoritesLoaded = false;
+  private favoritesReadFailed = false;
+  private favoriteChain: Promise<unknown> = Promise.resolve();
   private loadPromise: Promise<void> | null = null;
   private loadedOnce = false;
   private credentialReload: Promise<void> | null = null;
@@ -283,7 +302,80 @@ export class ModelSourcesController {
       return { ...state, credentialRevision };
     });
     if (!changed) return;
-    this.publish(buildSnapshot(current.loaded, current.file, current.fileProblem, current.settings, sources, current.cache));
+    this.publish(buildSnapshot(current.loaded, current.file, current.fileProblem, current.settings, sources, current.cache, this.favoritesDisplay(), this.favoritesReadFailed));
+  }
+
+  // 模型收藏由切片独占：已确认收藏 + 未落盘切换构成当前乐观列表，切换先改内存再经窄端口落盘。
+  private favoritesDisplay(): string[] {
+    return this.pendingFavoriteToggles.reduce((current, id) => toggleFavoriteModel(current, id), this.favoritesConfirmed);
+  }
+
+  private publishFavorites(): void {
+    const current = this.state;
+    this.publish(buildSnapshot(
+      current.loaded, current.file, current.fileProblem, current.settings, current.sources, current.cache,
+      this.favoritesDisplay(), this.favoritesReadFailed,
+    ));
+  }
+
+  private async readFavorites(): Promise<void> {
+    try {
+      const snapshot = await this.port.favoritesStore.readFavorites();
+      this.favoritesConfirmed = normalizeFavoriteModels(snapshot.favorites);
+      this.pendingFavoriteToggles = [];
+      this.favoritesLoaded = !snapshot.readFailed;
+      this.favoritesReadFailed = snapshot.readFailed;
+    } catch {
+      this.favoritesLoaded = false;
+      this.favoritesReadFailed = true;
+    }
+  }
+
+  toggleFavorite = (modelId: string): Promise<FavoritesToggleResult> => {
+    let id: string;
+    try {
+      id = canonicalSourceModel(modelId);
+    } catch {
+      return Promise.resolve({ ok: true });
+    }
+    this.pendingFavoriteToggles.push(id);
+    this.publishFavorites();
+    return this.enqueueFavoriteFlush();
+  };
+
+  private enqueueFavoriteFlush(): Promise<FavoritesToggleResult> {
+    const run = this.favoriteChain.then(() => this.flushFavorites(), () => this.flushFavorites());
+    this.favoriteChain = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  private async flushFavorites(): Promise<FavoritesToggleResult> {
+    if (this.pendingFavoriteToggles.length === 0) return { ok: true };
+    const pending = [...this.pendingFavoriteToggles];
+    let result: FavoritesCommitResult;
+    try {
+      result = await this.port.favoritesStore.commitFavorites(
+        this.favoritesLoaded
+          ? { kind: "write-list", favorites: this.favoritesDisplay() }
+          : { kind: "toggle-merge", modelIds: pending },
+      );
+    } catch (error) {
+      this.publishFavorites();
+      return { ok: false, reason: this.favoritesLoaded ? "write" : "read", message: errorText(error) };
+    }
+    if (!result.ok && result.reason === "read") {
+      // 初读失败期间不写盘：保留乐观列表与排队切换，下一次切换或重试再增量合并。
+      this.favoritesReadFailed = true;
+      this.publishFavorites();
+      return { ok: false, reason: "read", message: result.message };
+    }
+    this.favoritesLoaded = true;
+    this.favoritesReadFailed = false;
+    this.favoritesConfirmed = normalizeFavoriteModels(result.favorites);
+    this.pendingFavoriteToggles = this.pendingFavoriteToggles.slice(pending.length);
+    this.publishFavorites();
+    if (!result.ok) return { ok: false, reason: "write", message: result.message };
+    return { ok: true };
   }
 
   private nextEpoch(prefix: string): number {
@@ -339,7 +431,8 @@ export class ModelSourcesController {
       };
     });
     this.currentCache = cache;
-    this.publish(buildSnapshot(true, file.kind, fileProblemOf(file), file.settings, sources, cache));
+    await this.readFavorites();
+    this.publish(buildSnapshot(true, file.kind, fileProblemOf(file), file.settings, sources, cache, this.favoritesDisplay(), this.favoritesReadFailed));
     for (const state of sources) {
       if (state.keyConfigured && isSourceEnabled(state.source)) void this.refreshFormal(state.source);
     }
@@ -348,7 +441,7 @@ export class ModelSourcesController {
   private publishRefreshed(source: ModelSource, discovery: SourceState["discovery"]): void {
     if (!this.state.sources.some((state) => sameSourceState(state.source, source))) return;
     const sources = this.state.sources.map((state) => sameSourceState(state.source, source) ? { ...state, discovery } : state);
-    this.publish(buildSnapshot(this.state.loaded, this.state.file, this.state.fileProblem, this.state.settings, sources, this.currentCache));
+    this.publish(buildSnapshot(this.state.loaded, this.state.file, this.state.fileProblem, this.state.settings, sources, this.currentCache, this.favoritesDisplay(), this.favoritesReadFailed));
   }
 
   private fallbackDiscovery(source: ModelSource): SourceState["discovery"] {
@@ -466,6 +559,8 @@ export class ModelSourcesController {
       applied,
       sourceStates,
       cache,
+      this.favoritesDisplay(),
+      this.favoritesReadFailed,
     ));
     if (result.settingsWritten) await this.enqueueCacheWrite();
     for (const source of refreshableSources(applied, sourceStates, invalidated)) void this.refreshFormal(source);
@@ -477,7 +572,7 @@ export class ModelSourcesController {
   setTheme = async (choice: ThemeChoice): Promise<void> => {
     const next: Settings = { ...this.state.settings, theme: choice };
     const current = this.state;
-    this.publish(buildSnapshot(current.loaded, current.file, current.fileProblem, next, current.sources, current.cache));
+    this.publish(buildSnapshot(current.loaded, current.file, current.fileProblem, next, current.sources, current.cache, this.favoritesDisplay(), this.favoritesReadFailed));
     if (!current.loaded || !mayOverwriteSettings(current.file)) return;
     try {
       await this.port.vault.commit({

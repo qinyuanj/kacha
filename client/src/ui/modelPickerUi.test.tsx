@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // 模型选择浮层的唯一 UI 主 owner：ARIA/键盘/焦点、来源隔离、行内信息、收藏与 switchModel 接线。
-// 候选排序、搜索/筛选与偏好持久化的纯逻辑由 core/modelPicker.test.ts 与 core/modelFavorites.test.ts 证明。
+// 候选排序、搜索/筛选与偏好持久化的纯逻辑由 core/modelPicker.test.ts 与 slices/modelSources/controller.test.ts 证明。
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

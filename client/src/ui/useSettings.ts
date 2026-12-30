@@ -28,5 +28,6 @@ export function useSettings() {
     refreshSource: controller.refreshSource,
     reloadMissingCredentialRevisions: controller.reloadMissingCredentialRevisions,
     needsSourceKeyForResume: controller.needsSourceKeyForResume,
+    toggleFavorite: controller.toggleFavorite,
   };
 }
