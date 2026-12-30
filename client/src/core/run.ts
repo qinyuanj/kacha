@@ -193,6 +193,11 @@ function rejectQwen35NegativePrompt(model: ModelCapability, negativePrompt: stri
   if (isQwenImage35Protocol(model) && negativePrompt.trim()) throw new LocalError("Qwen-Image-3.5 不支持负向提示词");
 }
 
+/** 3.5 未实测图层拆分：覆盖或历史任务里的开关都不能进入发送链。 */
+function rejectQwen35LayerDecomposition(model: ModelCapability, layerDecomposition: boolean): void {
+  if (isQwenImage35Protocol(model) && layerDecomposition) throw new LocalError("Qwen-Image-3.5 不支持图层拆分");
+}
+
 function layerSend(send: ReturnType<typeof planSend>, layers: boolean, prompt: string, negative: string): ReturnType<typeof planSend> {
   return layers && !prompt.trim() && !negative.trim() ? { ...send, text: "" } : send;
 }
@@ -362,6 +367,7 @@ export async function prepareJob(
   const send = planSend(model, slots, snapshot.prompt, snapshot.negative_prompt, { chained, promptOptions: task.prompt_options });
   validateSubmissionInputs(board, table, taskNodeId, sources.length, slots.length, flashLayers);
   rejectQwen35NegativePrompt(model, snapshot.negative_prompt);
+  rejectQwen35LayerDecomposition(model, snapshot.layer_decomposition);
   const sourceBytes = await readSourceImages(deps, sources, model, flashLayers);
   const references = await prepareReferences(deps, slots, snapshot, sourceBytes, model);
   // 同一次提交按份数展开的各份共用提交时刻，任务记录除任务编号外相同。
@@ -482,6 +488,9 @@ async function validateQwen35RegeneratedReferences(deps: RunDeps, model: ModelCa
   const workflow = workflowFor(references.length);
   const maxRefs = maxReferencesOf(model, workflow);
   if (references.length > maxRefs) throw new LocalError(`${model.display_name} 参考图最多 ${maxRefs} 张`);
+  if (references.some((ref) => ref.region !== undefined || ref.source.kind === "overlay")) {
+    throw new LocalError("Qwen-Image-3.5 不支持区域提示");
+  }
   const rule = inputImageRuleOf(model, "image_edit");
   for (const ref of references) await validateStrictReference(deps, ref.bytes, rule, "Qwen-Image-3.5");
 }
@@ -664,6 +673,7 @@ export async function prepareRegenerate(
   const unshelved = unshelvedModelReason(model);
   if (unshelved) throw new LocalError(unshelved.text);
   rejectQwen35NegativePrompt(model, previous.negative_prompt);
+  rejectQwen35LayerDecomposition(model, previous.layer_decomposition);
   if (isVideoModel(model)) {
     return prepareVideoRegenerate(deps, { table: args.table, tableSha256: args.tableSha256, taskNodeId, last, fromTaskId: args.fromTaskId, model, previous, snapshots, submittedAt: args.submittedAt });
   }

@@ -195,11 +195,6 @@ export function isSupported(value: TriState): boolean {
   return value === "supported";
 }
 
-/** 该工作流是否允许接入负向提示词：原生字段支持，或显式声明支持通过发送计划内联。 */
-export function acceptsNegativePrompt(workflow: WorkflowCapability): boolean {
-  return isSupported(workflow.supports_negative_prompt) || workflow.inline_negative_prompt === true;
-}
-
 /** 负向提示词实际发送方式；Qwen 3.5 无论覆盖怎么写都不允许原生或内联。 */
 export type NegativePromptMode = "native" | "inline" | "unsupported";
 
@@ -210,8 +205,9 @@ export function negativePromptModeOf(model: ModelCapability, workflow: WorkflowN
 
 /** 该模型的实际工作流是否允许负向提示词端口；其他模型沿用原判定。 */
 export function acceptsNegativePromptFor(model: ModelCapability, workflow: WorkflowName): boolean {
-  if (isQwenImage35Protocol(model)) return false;
-  return acceptsNegativePrompt(model.workflows[workflow]);
+  const mode = negativePromptModeOf(model, workflow);
+  if (mode === "native") return true;
+  return mode === "inline" && model.workflows[workflow].inline_negative_prompt === true;
 }
 
 /** 模型的产出媒体类型；旧条目省略时兼容为 image。 */
@@ -260,11 +256,19 @@ export function modelReferenceLimit(model: ModelCapability): number {
 
 /** 该工作流下拆分图层的张数约束；未声明返回 null（请求里不发 max_images）。 */
 export function layerMaxImagesRuleOf(model: ModelCapability, workflow: WorkflowName): LayerMaxImagesRule | null {
+  if (isQwenImage35Protocol(model)) return trustedQwen35().workflows[workflow].layer_max_images ?? null;
   return model.workflows[workflow].layer_max_images ?? null;
+}
+
+/** 该工作流能否拆分图层；Qwen 3.5 内置 unsupported，覆盖不能启用。 */
+export function layerDecompositionSupportedOf(model: ModelCapability, workflow: WorkflowName): boolean {
+  if (isQwenImage35Protocol(model)) return isSupported(trustedQwen35().workflows[workflow].layer_decomposition);
+  return isSupported(model.workflows[workflow].layer_decomposition);
 }
 
 /** 该工作流拆分图层时能否要回富文本 OCR；没声明 = 不支持（#178）。 */
 export function textRecognitionSupported(model: ModelCapability, workflow: WorkflowName): boolean {
+  if (isQwenImage35Protocol(model)) return isSupported(trustedQwen35().workflows[workflow].text_recognition ?? "unsupported");
   return isSupported(model.workflows[workflow].text_recognition ?? "unsupported");
 }
 
@@ -281,6 +285,13 @@ function trustedQwen35(): ModelCapability {
   const trusted = findModel(BUILTIN_TABLE, QWEN_IMAGE_35_MODEL_ID);
   if (!trusted) throw new Error("内置能力表缺少 Qwen-Image-3.5");
   return trusted;
+}
+
+/** 区域提示能力：Qwen 3.5 内置均为未实测/未支持，覆盖只能收紧，不能启用；其他模型原样返回。 */
+export function regionHintOf(model: ModelCapability, kind: RegionRender): TriState {
+  if (!isQwenImage35Protocol(model)) return model.region_hint[kind];
+  const trusted = trustedQwen35().region_hint[kind];
+  return model.region_hint[kind] === "unsupported" ? "unsupported" : trusted;
 }
 
 function bound(values: readonly (number | null | undefined)[], pick: (...numbers: number[]) => number): number | null {
@@ -444,7 +455,7 @@ export function untestedCapabilities(model: ModelCapability): string[] {
   const out: string[] = [];
   if (model.reference_phrasing.en_verified === "untested") out.push("英文序号措辞");
   for (const kind of Object.keys(REGION_LABELS) as RegionRender[]) {
-    if (model.region_hint[kind] === "untested") out.push(REGION_LABELS[kind]);
+    if (regionHintOf(model, kind) === "untested") out.push(REGION_LABELS[kind]);
   }
   if (model.native_mask === "untested") out.push("原生蒙版");
   if (model.transparent_background === "untested") out.push("透明背景");

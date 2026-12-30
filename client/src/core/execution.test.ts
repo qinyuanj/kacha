@@ -3,12 +3,12 @@ import { resolve } from "node:path";
 import { deflateSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import { newBoard, type Board, type BoardEdge, type TaskNode } from "./board";
-import { BUILTIN_TABLE, effectiveTable, findModel, inputImageRuleOf, QWEN_IMAGE_35_SHAPE } from "./capabilities";
+import { BUILTIN_TABLE, effectiveTable, findModel, inputImageRuleOf, layerDecompositionSupportedOf, layerMaxImagesRuleOf, QWEN_IMAGE_35_SHAPE, textRecognitionSupported } from "./capabilities";
 import { encodeWithin, inputImageAdvice, JPEG_QUALITIES, planFit, type ImageCodec } from "./fitImage";
 import { buildGenerationRequest, categoryForStatus, defaultOutputOptions, effectiveOutputOptions, GatewayError, generate, isLayerSize, isQwenImage35Shape, isRequestShapeImplemented, LAYER_SIZES, outputOptions, supportsWatermarkParam, type GenerationInput } from "./gateway";
-import { imageRuleViolations, taskPorts } from "./graph";
+import { imageEdges, imageRuleViolations, taskPorts } from "./graph";
 import { applyHighlightOverlay, denormalizeRect, REGION_COLORS } from "./overlay";
-import { effectiveRegionRender, expandImageEdges, setEdgeRegion } from "./region";
+import { coordinateRegionAvailable, effectiveRegionRender, expandImageEdges, setEdgeRegion } from "./region";
 import { executeJob, failureLabel, prepareJob, prepareRegenerate, writeJob } from "./run";
 import { createRunner, nodeCopyDetail, nodeStatus, nodeSummary, summaryTone } from "./runner";
 import { planSend } from "./sendPlan";
@@ -1006,6 +1006,11 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
       wf.supports_negative_prompt = "supported";
       wf.inline_negative_prompt = true;
     }
+    poisoned.region_hint = { highlight_overlay: "supported", marked_image: "supported", bbox_tag: "supported" };
+    poisoned.region_hint_phrasing.highlight_overlay = { zh: "区域提示", en: "region hint" };
+    poisoned.workflows.image_edit.layer_decomposition = "supported";
+    poisoned.workflows.text_to_image.layer_decomposition = "supported";
+    poisoned.workflows.image_edit.text_recognition = "supported";
     const looseRule = {
       ...model.input_image_rule, formats: ["png", "jpeg"], max_bytes: 20_000_000,
       max_total_pixels: 100_000_000, min_aspect_ratio: 0.01, max_aspect_ratio: 20, max_edge: 9000,
@@ -1476,6 +1481,72 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     expect(planSend(legacy, [], "猫", "不要红色").nativeNegativePrompt).toBe("不要红色");
   });
 
+  it("qwen-image-3.5 恶化覆盖不能启用未实测区域提示或图层拆分：视图、提交、快照与构造器拒绝（#375）", async () => {
+    const table = poisonedQwen35Table();
+    const overridden = findModel(table, "qwen-image-3.5")!;
+    expect(effectiveRegionRender(overridden)).toBeNull();
+    expect(coordinateRegionAvailable(overridden)).toBe(false);
+    expect(layerDecompositionSupportedOf(overridden, "image_edit")).toBe(false);
+    expect(layerDecompositionSupportedOf(overridden, "text_to_image")).toBe(false);
+    expect(layerMaxImagesRuleOf(overridden, "image_edit")).toBeNull();
+    expect(textRecognitionSupported(overridden, "image_edit")).toBe(false);
+    const facts = {
+      discovery: { source: "live" as const, ids: ["qwen-image-3.5"], fetchedAt: "2026-12-30T00:00:00Z" },
+      missingNodes: new Set<string>(), alphaByNode: new Map<string, boolean>(), concurrency: 3,
+    };
+    const base = qwen35Board(["ref.png"]);
+    const regionBoard: Board = {
+      ...base,
+      edges: base.edges.map((e) => e.to[1] === "image:0"
+        ? { ...e, region: { rects: [[0.1, 0.1, 0.3, 0.3]] as [number, number, number, number][], render: "highlight_overlay" as const } }
+        : e),
+    };
+    expect(expandImageEdges(imageEdges(regionBoard, "t1"), overridden)).toHaveLength(1);
+    const regionView = taskView(regionBoard, table, "t1", facts)!;
+    expect(regionView.reasons).toContainEqual(expect.objectContaining({ kind: "regionUnsupported", text: "模型不支持框选修改区域" }));
+    expect(regionView.toggles.layerDecomposition.canEnable).toBe(false);
+    const files = new Map<string, Uint8Array>([["/root/ref.png", PNG_1X1_OPAQUE]]);
+    const composeOverlay = vi.fn(async () => PNG_1X1_OPAQUE);
+    const deps = {
+      readFile: async (p: string) => { const v = files.get(p); if (!v) throw new Error("ENOENT"); return v; },
+      writeNewFile: async (p: string, data: Uint8Array) => { files.set(p, data); },
+      isFile: async (p: string) => files.has(p), imageCodec: realTestImageCodec, composeOverlay,
+      fetch: vi.fn(async () => jsonFetchResponse(200, {})),
+      now: () => new Date("2026-12-30T08:00:00Z"),
+      schedule: (ms: number, fn: () => void) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
+    };
+    await expect(prepareJob(deps, { board: regionBoard, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" })).rejects.toThrow("模型不支持框选修改区域");
+    expect(composeOverlay).not.toHaveBeenCalled();
+    expect(deps.fetch).not.toHaveBeenCalled();
+    const regionPlan = planSend(overridden, [{ kind: "overlay", port: 2, userPort: 1, sourcePort: 1, regionCount: 1 }], "猫", "");
+    expect(regionPlan.text).not.toContain("区域提示");
+    expect(regionPlan.text).not.toContain("区域指示");
+    const layerBoard: Board = {
+      ...base,
+      nodes: base.nodes.map((n) => n.type === "task" && n.id === "t1" ? { ...n, layer_decomposition: true } : n),
+    };
+    const layerView = taskView(layerBoard, table, "t1", facts)!;
+    expect(layerView.reasons).toContainEqual(expect.objectContaining({ kind: "layerUnsupported", text: "模型不支持拆分图层" }));
+    expect(layerView.toggles.layerDecomposition.canEnable).toBe(false);
+    expect(taskPorts(base, table, "t1").layerDecomposition).toBe(false);
+    expect(taskPorts(layerBoard, table, "t1").layerDecomposition).toBe(true);
+    await expect(prepareJob(deps, { board: layerBoard, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" })).rejects.toThrow("Qwen-Image-3.5 不支持图层拆分");
+    expect(deps.fetch).not.toHaveBeenCalled();
+    expect(() => buildGenerationRequest(qwen35Input(overridden, { references: [{ mediaType: "image/png", bytes: PNG_1X1_OPAQUE }], layerDecomposition: true }))).toThrow("Qwen-Image-3.5 不支持图层拆分");
+    expect(requestPreviewOf(layerBoard, table, "t1")?.error).toBe("Qwen-Image-3.5 不支持图层拆分");
+    const prepared = await prepareJob(deps, { board: base, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" });
+    const written = await writeJob(deps, "/root", prepared.job);
+    const taskKey = [...files.keys()].find((k) => k.endsWith("/task.json"))!;
+    const taskDir = taskKey.slice(0, -"/task.json".length);
+    const raw = JSON.parse(new TextDecoder().decode(files.get(taskKey)!));
+    files.set(taskKey, new TextEncoder().encode(JSON.stringify({ ...raw, layer_decomposition: true })));
+    await expect(prepareRegenerate(deps, { board: base, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root", fromTaskId: written.taskId })).rejects.toThrow("Qwen-Image-3.5 不支持图层拆分");
+    const overlayRef = { ...raw.references[0], file: "reference-2.png", source: { kind: "overlay", of: 1 }, region: { rects: [[0.1, 0.1, 0.3, 0.3]], render: "highlight_overlay", source_port: 1 } };
+    files.set(taskDir + "/reference-2.png", PNG_1X1_OPAQUE);
+    files.set(taskKey, new TextEncoder().encode(JSON.stringify({ ...raw, references: [raw.references[0], overlayRef] })));
+    await expect(prepareRegenerate(deps, { board: base, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root", fromTaskId: written.taskId })).rejects.toThrow("Qwen-Image-3.5 不支持区域提示");
+  });
+
   it("qwen-image-3.5 合法恶化覆盖下实际发送字节仍收紧：真实 JPEG 转 PNG、8001px 缩至 8000×999，失败与篡改快照拒绝（#375）", async () => {
     const table = poisonedQwen35Table();
     const overridden = findModel(table, "qwen-image-3.5")!;
@@ -1538,22 +1609,28 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
         };
       },
     };
-    const makeDeps = (files: Map<string, Uint8Array>, codec: ImageCodec) => ({
+    const makeDeps = (files: Map<string, Uint8Array>, codec: ImageCodec, fetchImpl: Parameters<typeof executeJob>[0]["fetch"] = vi.fn(async () => jsonFetchResponse(200, {}))) => ({
       readFile: async (p: string) => { const v = files.get(p); if (!v) throw new Error("ENOENT"); return v; },
       writeNewFile: async (p: string, data: Uint8Array) => { files.set(p, data); },
       isFile: async (p: string) => files.has(p), imageCodec: codec,
-      fetch: vi.fn(async () => jsonFetchResponse(200, {})),
+      fetch: fetchImpl,
       now: () => new Date("2026-12-30T08:00:00Z"),
       schedule: (ms: number, fn: () => void) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
     });
     const files = new Map<string, Uint8Array>([["/root/a.jpg", JPEG_1X1], ["/root/b.png", OVERSIZED_EDGE_PNG]]);
-    const deps = makeDeps(files, pngCodec);
+    const httpFetch = vi.fn(async (_url: string, init: { method: string; body?: string }) => {
+      if (init.method === "POST") return jsonFetchResponse(200, { data: [{ url: "https://cdn.example.test/out.png" }] });
+      return { status: 200, headers: { get: () => "image/png" }, text: async () => "", arrayBuffer: async () => PNG_1X1_OPAQUE.slice().buffer };
+    });
+    const deps = makeDeps(files, pngCodec, httpFetch);
     const board = qwen35Board(["a.jpg", "b.png"]);
     const prepared = await prepareJob(deps, { board, table, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" });
     const written = await writeJob(deps, "/root", prepared.job);
     expect(encodeCalls).toEqual([{ width: 1, height: 1, format: "png" }, { width: 8000, height: 999, format: "png" }]);
-    const request = buildGenerationRequest(written.input);
-    const imageUrls = request.body.image as string[];
+    const executed = await executeJob(deps, { job: written, userRoot: "/root", baseUrl: "https://gw.test", apiKey: "sk-qwen-test" });
+    expect(executed.file).toBe("result.png");
+    const post = httpFetch.mock.calls.find(([, init]) => init.method === "POST");
+    const { image: imageUrls } = JSON.parse(post![1].body!) as { image: string[] };
     expect(imageUrls).toHaveLength(2);
     const sentBytes = imageUrls.map((url) => {
       expect(url).toMatch(/^data:image\/png;base64,/);
@@ -1572,7 +1649,8 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     expect(snapshotKeys).toHaveLength(2);
     expect(files.get(snapshotKeys[0])).toEqual(sentBytes[0]);
     expect(files.get(snapshotKeys[1])).toEqual(sentBytes[1]);
-    expect(deps.fetch).not.toHaveBeenCalled();
+    expect(httpFetch.mock.calls.filter((c) => c[1].method === "POST")).toHaveLength(1);
+    expect(httpFetch.mock.calls.filter((c) => c[1].method === "GET")).toHaveLength(1);
 
     const invalid = [
       { bytes: JPEG_1X1, message: /格式 JPEG 不受支持/ },
@@ -1601,51 +1679,22 @@ describe("任务执行、网关、提交、运行器与设置契约", () => {
     expect(() => buildGenerationRequest(qwen35Input(overridden, { references: [{ mediaType: "image/png", bytes: TOO_LARGE_PNG }] }))).toThrowError(/超过上限 10.0 MB/);
   });
 
-  it("qwen-image-3.5 参考图实际发送字节：转码失败回退与快照重跑按真实解码拒绝不合规字节（#375）", async () => {
-    const failingEncodeCodec: ImageCodec = {
-      async decode(bytes) {
-        const decoded = await realTestImageCodec.decode(bytes);
-        return {
-          width: decoded.width,
-          height: decoded.height,
-          hasAlpha: () => decoded.hasAlpha(),
-          encode: async () => { throw new Error("模拟转码失败"); },
-          close: () => decoded.close(),
-        };
-      },
-    };
-    const makeDeps = (files: Map<string, Uint8Array>, imageCodec: ImageCodec = realTestImageCodec) => ({
+  it("qwen-image-3.5 参考图实际发送字节：有效快照重跑与尺寸/透明篡改快照拒绝（#375）", async () => {
+    const makeDeps = (files: Map<string, Uint8Array>) => ({
       readFile: async (p: string) => { const v = files.get(p); if (!v) throw new Error("ENOENT"); return v; },
       writeNewFile: async (p: string, data: Uint8Array) => { files.set(p, data); },
       isFile: async (p: string) => files.has(p),
-      imageCodec,
+      imageCodec: realTestImageCodec,
       fetch: vi.fn(async () => jsonFetchResponse(200, {})),
       now: () => new Date("2026-12-30T08:00:00Z"),
       schedule: (ms: number, fn: () => void) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
     });
-    const invalid: { bytes: Uint8Array; message: RegExp }[] = [
-      { bytes: JPEG_1X1, message: /格式 JPEG 不受支持/ },
-      { bytes: PNG_11X1_RATIO, message: /宽高比/ },
-      { bytes: OVERSIZED_EDGE_PNG, message: /最长边 8001 px 超过上限 8000 px/ },
-      { bytes: TOO_LARGE_PNG, message: /超过上限 10.0 MB/ },
-    ];
-    // 显式模拟转码失败：encode 抛错后 fitImage 回退原字节，实际发送字节校验必须拒绝；11:1 比例不可由 fitImage 修复。
-    for (const c of invalid) {
-      const files = new Map<string, Uint8Array>([["/root/ref.png", c.bytes]]);
-      const deps = makeDeps(files, failingEncodeCodec);
-      await expect(prepareJob(deps, { board: qwen35Board(["ref.png"]), table: BUILTIN_TABLE, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" })).rejects.toThrow(c.message);
-      expect(deps.fetch).not.toHaveBeenCalled();
-    }
     const files = new Map<string, Uint8Array>([["/root/ref.png", PNG_1X1_OPAQUE]]);
     const deps = makeDeps(files);
     const board = qwen35Board(["ref.png"]);
     const prepared = await prepareJob(deps, { board, table: BUILTIN_TABLE, tableSha256: "d", taskNodeId: "t1", userRoot: "/root" });
     const written = await writeJob(deps, "/root", prepared.job);
     const snapKey = [...files.keys()].find((k) => k.endsWith("/reference-1.png"))!;
-    for (const c of invalid) {
-      files.set(snapKey, c.bytes);
-      await expect(prepareRegenerate(deps, { board, table: BUILTIN_TABLE, tableSha256: "d", taskNodeId: "t1", userRoot: "/root", fromTaskId: written.taskId })).rejects.toThrow(c.message);
-    }
     files.set(snapKey, PNG_1X1_OPAQUE);
     const regen = await prepareRegenerate(deps, { board, table: BUILTIN_TABLE, tableSha256: "d", taskNodeId: "t1", userRoot: "/root", fromTaskId: written.taskId });
     expect(regen.job.plan.references[0].bytes).toEqual(PNG_1X1_OPAQUE);

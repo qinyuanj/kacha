@@ -4,7 +4,7 @@ import { syncAutoRatios } from "./autoRatio";
 import { base64Of, base64ToBytes } from "./base64";
 import { BOARD_EXTENSION, newBoard, openBoard, parseBoard, runCopies, serializeBoard, uniqueBoardFileName, type Board, type PromptNode } from "./board";
 import { bySizeDescending, sizeTier } from "./boardSize";
-import { acceptsNegativePromptFor, BUILTIN_TABLE, effectiveTable, findModel, inputImageRuleOf, isRetiredModel, maxReferencesOf, mediaTypeOf, modelsByMediaAndTier, modelsByTier, negativePromptModeOf, parseCapabilityTable, QWEN_IMAGE_35_SHAPE, RETIRED_LITE_MODEL, sizeRuleOf, transparentRuleOf, transparentSizeError, type ModelCapability, type PixelRange, type SizeRule } from "./capabilities";
+import { acceptsNegativePromptFor, BUILTIN_TABLE, effectiveTable, findModel, inputImageRuleOf, isRetiredModel, layerDecompositionSupportedOf, layerMaxImagesRuleOf, maxReferencesOf, mediaTypeOf, modelsByMediaAndTier, modelsByTier, negativePromptModeOf, parseCapabilityTable, QWEN_IMAGE_35_SHAPE, RETIRED_LITE_MODEL, sizeRuleOf, textRecognitionSupported, transparentRuleOf, transparentSizeError, type ModelCapability, type PixelRange, type SizeRule } from "./capabilities";
 import { cardDropConnection, dragCreateItems } from "./dragCreate";
 import { changeClass, continueEditingChange, editBoard, type BoardChange } from "./edit";
 import { errorText } from "./errors";
@@ -20,7 +20,7 @@ import { connectablePorts, edgeClassName, portDragClassName } from "./ports";
 import { findReferenceFile, findResultFile } from "./relocate";
 import { applySelection, duplicateNodes, isTrackpadPan, nudgeDelta, nudgeNodes, settleAltDrag } from "./selection";
 import { sha256Hex } from "./sha256";
-import { effectiveRegionRender } from "./region";
+import { coordinateRegionAvailable, effectiveRegionRender } from "./region";
 import { availableModels } from "./settings";
 import { autoRatioLabel, autoSizeSpec, commitRatioInput, defaultSizeSpec, inferRatio, manualSizeSpec, resolveSize, ratioText, withSizeTier, withinPixelRange, type SizeSpec } from "./size";
 import { parseUiState, serializeUiState } from "./uiState";
@@ -789,6 +789,11 @@ describe("Qwen-Image-3.5 能力表、尺寸与参考图规则（#375）", () => 
       wf.supports_negative_prompt = "supported";
       wf.inline_negative_prompt = true;
     }
+    poisoned.region_hint = { highlight_overlay: "supported", marked_image: "supported", bbox_tag: "supported" };
+    poisoned.region_hint_phrasing.highlight_overlay = { zh: "区域提示", en: "region hint" };
+    poisoned.workflows.image_edit.layer_decomposition = "supported";
+    poisoned.workflows.text_to_image.layer_decomposition = "supported";
+    poisoned.workflows.image_edit.text_recognition = "supported";
     const { table, error } = effectiveTable(JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [poisoned] }));
     expect(error).toBeNull();
     const eff = findModel(table, ID)!;
@@ -802,7 +807,12 @@ describe("Qwen-Image-3.5 能力表、尺寸与参考图规则（#375）", () => 
     for (const workflow of ["text_to_image", "image_edit"] as const) {
       expect(acceptsNegativePromptFor(eff, workflow)).toBe(false);
       expect(negativePromptModeOf(eff, workflow)).toBe("unsupported");
+      expect(layerDecompositionSupportedOf(eff, workflow)).toBe(false);
     }
+    expect(effectiveRegionRender(eff)).toBeNull();
+    expect(coordinateRegionAvailable(eff)).toBe(false);
+    expect(layerMaxImagesRuleOf(eff, "image_edit")).toBeNull();
+    expect(textRecognitionSupported(eff, "image_edit")).toBe(false);
     const wrongMedia = JSON.parse(JSON.stringify(m)) as ModelCapability;
     wrongMedia.media_type = "video";
     expect(effectiveTable(JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [wrongMedia] })).error).toContain("media_type 固定为 image");
@@ -845,6 +855,10 @@ describe("Qwen-Image-3.5 能力表、尺寸与参考图规则（#375）", () => 
     expect(inputImageRuleOf(legacyEff, "image_edit")).toMatchObject({ formats: ["png", "jpeg"], max_edge: 9000 });
     expect(acceptsNegativePromptFor(legacyEff, "image_edit")).toBe(true);
     expect(negativePromptModeOf(legacyEff, "image_edit")).toBe("native");
+    expect(effectiveRegionRender(legacyEff)).toBe("highlight_overlay");
+    const flashEff = findModel(table, "doubao-seedream-5-0-flash-260915")!;
+    expect(effectiveRegionRender(flashEff)).toBe("highlight_overlay");
+    expect(layerDecompositionSupportedOf(flashEff, "image_edit")).toBe(true);
   });
   it("连线进入图片编辑或切换模型时，已勾选的透明状态按目标工作流保留或清理（#375）", () => {
     const env = { table: BUILTIN_TABLE, discovery: { source: "live" as const, ids: [ID], fetchedAt: "2026-12-30T00:00:00Z" }, locked: new Set<string>(), imageSize: () => undefined, newId: () => "id1" };

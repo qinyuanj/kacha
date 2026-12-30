@@ -447,6 +447,7 @@ const buildQwenImage35Generations: RequestShape["build"] = (input) => {
   const { model, text, size, references } = input;
   const workflow = workflowFor(references.length);
   assertQwenImage35References(model, workflow, references);
+  if (input.layerDecomposition) throw new GatewayError("config", "Qwen-Image-3.5 不支持图层拆分");
   if (input.nativeNegativePrompt) throw new GatewayError("config", "Qwen-Image-3.5 不支持原生负向提示词字段");
   const options = effectiveOutputOptions(model, input.outputOptions);
   if (input.transparentBackground) {
@@ -773,6 +774,12 @@ function requestShapeOf(model: ModelCapability): RequestShape {
   return shape;
 }
 
+/**
+ * 同步纯构造入口：不做异步图片解码或拟合，调用方须传入已验证/已拟合的引用。
+ * 这里只能校验协议字段、参考图张数、媒体类型与字节上限；实际宽高、比例、透明像素等事实
+ * 只能在 prepareJob / prepareRegenerate 的 imageCodec 拟合与严格解码之后校验，或由已验证快照提供。
+ * UI 预览传入的 1 字节 placeholder 不是可发送引用。
+ */
 export function buildGenerationRequest(input: GenerationInput): { path: string; body: Record<string, unknown> } {
   return requestShapeOf(input.model).build(input);
 }

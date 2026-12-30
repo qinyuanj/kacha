@@ -7,6 +7,7 @@ import {
   inputImageRuleOf,
   isSupported,
   isVideoModel,
+  layerDecompositionSupportedOf,
   maxReferencesOf,
   transparentRuleOf,
   workflowFor,
@@ -417,7 +418,6 @@ function videoTaskPorts(task: TaskNode, model: ModelCapability & { video: VideoC
 
 function imageTaskPorts(board: Board, table: CapabilityTable, task: TaskNode, model: ModelCapability, count: number, hasKeyframes: boolean, hasNegativeEdge: boolean): TaskPorts {
   const workflow = workflowOf(board, task.id);
-  const wf = model.workflows[workflow];
   // 名额按场景取（#176）：拆分开关打开就是拆分场景，只给声明里的那一张留空位。
   const maxReferences = referencePolicy(board, table, task.id)?.maxReferences ?? 0;
   const expanded = expandImageEdges(imageEdges(board, task.id), model).length;
@@ -428,7 +428,7 @@ function imageTaskPorts(board: Board, table: CapabilityTable, task: TaskNode, mo
     maxReferences,
     videoMode: null,
     keyframePorts: hasKeyframes,
-    layerDecomposition: isSupported(wf.layer_decomposition) || task.layer_decomposition,
+    layerDecomposition: layerDecompositionSupportedOf(model, workflow) || task.layer_decomposition,
     transparentBackground: (isSupported(model.transparent_background) && transparentRuleOf(model, workflow) !== "unsupported") || task.transparent_background,
   };
 }

@@ -6,7 +6,7 @@ import { DEFAULT_OUTPUT_OPTIONS, GPT_IMAGE_COMPLEXITIES, GPT_IMAGE_QUALITIES, de
 import { isDefaultPromptOptions, resolvePromptOptions, type PromptOptions } from "./sendPlan";
 import { syncAutoRatios } from "./autoRatio";
 import { isVideoResult, taskCount, type Board, type BoardEdge, type PortRef, type PromptNode, type Region, type TaskNode, type VideoParams } from "./board";
-import { findModel, isSupported, isVideoModel, sizeRuleOf, transparentRuleOf, type CapabilityTable, type ModelCapability, type WorkflowName } from "./capabilities";
+import { findModel, isSupported, isVideoModel, layerDecompositionSupportedOf, sizeRuleOf, transparentRuleOf, type CapabilityTable, type ModelCapability, type WorkflowName } from "./capabilities";
 import { defaultVideoParams, normalizeVideoParams } from "./video";
 import { modelSwitchConflict, videoModeSwitchConflict } from "./videoSwitch";
 import { attachReferences, newTask } from "./dragCreate";
@@ -533,7 +533,7 @@ function stripImageOnlyFields(task: TaskNode): TaskNode {
 }
 
 function supportsAnyLayerSplit(model: ModelCapability): boolean {
-  return isSupported(model.workflows.text_to_image.layer_decomposition) || isSupported(model.workflows.image_edit.layer_decomposition);
+  return layerDecompositionSupportedOf(model, "text_to_image") || layerDecompositionSupportedOf(model, "image_edit");
 }
 
 function cleanedLayerFields(task: TaskNode, nextModel: ModelCapability): TaskNode {

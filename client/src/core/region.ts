@@ -3,7 +3,7 @@
 // 两套序号：用户序号（「图N」，只数用户图片连线，不受区域影响）与发送序号（叠加图紧随原图的实际发送顺序）。
 // 区域编号是槽的属性：成像（叠加图上色、画板给框上色）与发送计划各自从同一份槽读 firstRegionOf。文本部分在发送计划（sendPlan.ts）。
 import type { Board, BoardEdge, PortRef, Region, RegionRender } from "./board";
-import { isSupported, isVideoModel, maxReferencesOf, type CapabilityTable, type ModelCapability } from "./capabilities";
+import { isSupported, isVideoModel, maxReferencesOf, regionHintOf, type CapabilityTable, type ModelCapability } from "./capabilities";
 import { isFlashShape } from "./gateway";
 import { availableModels, type Discovery } from "./settings";
 
@@ -17,7 +17,7 @@ export const RENDER_PRIORITY: RegionRender[] = ["highlight_overlay"];
 /** 模型当前生效的区域渲染方式；全部不支持 / 待测为 null。 */
 export function effectiveRegionRender(model: ModelCapability | undefined): RegionRender | null {
   if (!model) return null;
-  return RENDER_PRIORITY.find((kind) => isSupported(model.region_hint[kind])) ?? null;
+  return RENDER_PRIORITY.find((kind) => isSupported(regionHintOf(model, kind))) ?? null;
 }
 
 /**
@@ -25,7 +25,7 @@ export function effectiveRegionRender(model: ModelCapability | undefined): Regio
  * 要求有可用渲染方式、Flash 请求形态且支持 bbox_tag。
  */
 export function coordinateRegionAvailable(model: ModelCapability | undefined): boolean {
-  return effectiveRegionRender(model) !== null && isFlashShape(model) && isSupported(model.region_hint.bbox_tag);
+  return effectiveRegionRender(model) !== null && isFlashShape(model) && isSupported(regionHintOf(model, "bbox_tag"));
 }
 
 /** 支持图片编辑与区域指示的模型：优先已发现可用清单，其次上架清单；没有则为 null。 */

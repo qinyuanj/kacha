@@ -3,7 +3,7 @@
 // 两套序号：用户序号（「图N」，只数用户图片连线）与发送序号（叠加图紧随原图的实际发送顺序）；发送文本里一律是发送序号。
 // 文本改写与引用校验共用同一正则、同一组固定句、同一张用户序号 → 发送序号换算表。
 import type { VideoInputMode } from "./board";
-import { isSupported, isVideoModel, negativePromptModeOf, workflowFor, type ModelCapability, type VideoCapability, type VideoWorkflow, type WorkflowName } from "./capabilities";
+import { isQwenImage35Protocol, isSupported, isVideoModel, negativePromptModeOf, workflowFor, type ModelCapability, type VideoCapability, type VideoWorkflow, type WorkflowName } from "./capabilities";
 import { isFlashShape } from "./gateway";
 import { REGION_COLORS } from "./overlay";
 import { firstRegionOf, type SlotRef } from "./region";
@@ -315,6 +315,7 @@ const colorName = (index: number, language: PromptLanguage) => REGION_COLORS[ind
  * 占位符：{overlay} 叠加图序号、{source} 原图序号、{colors} 该图各区域的颜色名。
  */
 function overlayPhrases(model: ModelCapability, slots: SlotRef[], language: PromptLanguage): string[] {
+  if (isQwenImage35Protocol(model)) return [];
   const template = model.region_hint_phrasing.highlight_overlay?.[language];
   if (!template) return [];
   const first = firstRegionOf(slots);

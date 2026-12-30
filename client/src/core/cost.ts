@@ -4,6 +4,7 @@ import {
   findModel,
   isSupported,
   isVideoModel,
+  layerDecompositionSupportedOf,
   layerMaxImagesRuleOf,
   sizeRuleOf,
   type CapabilityTable,
@@ -55,7 +56,7 @@ function imagePricingLines(model: ModelCapability, pricing: ImageModelPricing): 
       ? `参考图输入：+${formatCny(pricing.input_per_image)}/张（含叠加图）`
       : "参考图输入：免费";
   const lines = [outputLine, inputLine];
-  if (isSupported(model.workflows.image_edit.layer_decomposition) || isSupported(model.workflows.text_to_image.layer_decomposition)) {
+  if (layerDecompositionSupportedOf(model, "image_edit") || layerDecompositionSupportedOf(model, "text_to_image")) {
     lines.push("图层拆分：按实拆张数（底图 + 图层）逐张计费");
   }
   return lines;
@@ -348,7 +349,7 @@ export function estimateTaskCost(input: EstimateTaskCostInput): TaskCostEstimate
     return estimateVideoCost(task, model.video, model.pricing, copies);
   }
   if (model.pricing.kind !== "image") return null;
-  if (task.layer_decomposition && isFlashShape(model) && isSupported(model.workflows[workflow].layer_decomposition)) {
+  if (task.layer_decomposition && isFlashShape(model) && layerDecompositionSupportedOf(model, workflow)) {
     return estimateLayerSplitCost(task, model, workflow, model.pricing, sentImageCount, copies);
   }
   return estimateStandardImageCost(task, model, workflow, model.pricing, size, sentImageCount, copies);

@@ -2,7 +2,7 @@
 // 生成任务节点与二次确认（buildConfirmItems）消费同一份，「节点标红 ≡ 运行被拦」由构造保证。
 // 换模型绝不自动删线或改设置，只报告原因。
 import { findTask, runCopies, type Board, type BoardEdge, type TaskNode } from "./board";
-import { acceptsNegativePromptFor, findModel, isRetiredModel, isSupported, isVideoModel, layerMaxImagesRuleOf, LITE_RETIRED_HINT, maxReferencesOf, protocolShapeOf, sizeRuleOf, textRecognitionSupported, transparentRuleOf, transparentSizeError, workflowFor, type CapabilityTable, type LayerMaxImagesRule, type ModelCapability, type SizeRule, type VideoCapability, type WorkflowName } from "./capabilities";
+import { acceptsNegativePromptFor, findModel, isRetiredModel, isSupported, isVideoModel, layerDecompositionSupportedOf, layerMaxImagesRuleOf, LITE_RETIRED_HINT, maxReferencesOf, protocolShapeOf, sizeRuleOf, textRecognitionSupported, transparentRuleOf, transparentSizeError, workflowFor, type CapabilityTable, type LayerMaxImagesRule, type ModelCapability, type SizeRule, type VideoCapability, type WorkflowName } from "./capabilities";
 import { videoModeLabel, videoModeOf, videoParamIssues } from "./video";
 import { buildGenerationRequest, isFlashShape, isGptImageShape, isLayerSize, isRequestShapeImplemented, isSeedreamShape, LAYER_SIZES_TEXT, TEXT_TO_IMAGE_PATH } from "./gateway";
 import { videoProtocols } from "./videoGateway";
@@ -199,7 +199,7 @@ function taskModelReasons(board: Board, table: CapabilityTable, task: TaskNode, 
 }
 
 function layerBlock(board: Board, model: ModelCapability | undefined, taskId: string): string | null {
-  return model && !isSupported(model.workflows[workflowOf(board, taskId)].layer_decomposition) ? "模型不支持拆分图层" : null;
+  return model && !layerDecompositionSupportedOf(model, workflowOf(board, taskId)) ? "模型不支持拆分图层" : null;
 }
 
 function enabledToggleReasons(task: TaskNode, layer: string | null, transparent: ReturnType<typeof transparentBlock>): UnrunnableReason[] {
@@ -369,6 +369,7 @@ function buildPreviewBody(
   size: { width: number; height: number },
   slots: PortSlot[],
 ): RequestPreview {
+  // 同步预览只用 1 字节 placeholder 代替已拟合引用；真实发送链必须先经拟合与严格解码。
   const placeholder = { mediaType: "image/png", bytes: new Uint8Array([0]), ...(task.transparent_background ? { hasAlpha: true } : {}) };
   try {
     const req = buildGenerationRequest({
