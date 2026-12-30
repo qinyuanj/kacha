@@ -678,7 +678,7 @@ class RunnerImpl implements Runner {
     this.ports.apply(job.target.boardKey, { kind: "runResult", result });
   }
 
-  /** 取消 / 已取消的错误不算失败；仅生成请求 429（非结果下载失败）且未创建远端异步任务且非 Flash 时退避重试，其余直接失败。 */
+  /** 取消 / 已取消的错误不算失败；可重试的 429 在未创建远端异步任务且非 Flash 时退避重试，其余直接失败。 */
   private handleError(job: Job, e: unknown) {
     if (this.aborted(job) || e instanceof CancelledError) return;
     if (e instanceof GatewayError && e.category === "rate_limited" && e.retryable && !job.remoteTask && !isFlashShape(job.prepared?.input.model)) {

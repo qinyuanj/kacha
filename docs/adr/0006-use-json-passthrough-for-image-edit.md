@@ -7,7 +7,7 @@ Qwen 3.0 系列文生图与图片编辑统一使用 `POST /v1/images/generations
 - **原生负向例外**：3.5 官方不支持 `negative_prompt`；客户端构造器拒绝发送该字段，能力表不声明 `inline_negative_prompt`（不新增负向内联入口），3.0 系列保持原生负向行为。
 - **响应只读 `data[0].url`**：3.5 严格只读顶层 `data` 恰好一项的 `url`，要求规范 `http(s)` URL 且带 hostname；200 响应顶层与 `data[0]` 存在自有 `error` / `b64_json` 属性（含 `null`/`false`/`0`/`""`）、空、多项、畸形、base64 与非法 URL 均显式 `invalid_response`。`metadata` 中的图片不参与解析，也不能掩盖 `data` 的错误。
 - **固定水印**：网关只证明 `watermark: false`；3.5 请求固定发送 `false`，即使覆盖文件写入 `fixed_params.watermark` 也不开放界面水印开关或写回 `watermark: true`；其他模型保持原有行为。
-- **透明范围**：仅文生图 `1024×1024` 经 `force_rgba: true` 实测 RGBA 输出；文生图透明限定单边上限 `1024` px（`transparent_max_edge: 1024`，`1536×1536` 透明被拦），图片编辑关闭透明（`transparent_rule: unsupported`）。
+- **透明范围**：仅文生图 `1024×1024` 经 `force_rgba: true` 实测 RGBA 输出；文生图透明限定单边上限 `1024` px（`transparent_max_edge: 1024`，`1536×1536` 透明被拦），图片编辑关闭透明（`transparent_rule: unsupported`）。能力覆盖可以收紧透明范围，编辑禁用与单边 1024 px 上限始终生效。
 - **尺寸范围**：只开放实测点：文生图 `1024×1024` 与 `1536×1536`，图片编辑 `1024×1024`；不开放自定义尺寸（官方输出面积边界见契约）。
 - **参考图**：按序进入顶层 `image`，编辑 1–10 张；客户端只开放网关实测的 PNG 输入，官方输入边界（每边 1–8000、≤10MB、长短边 ≤10:1）以独立规则约束，常规提交与快照重跑均解码校验实际发送字节。
 - **结果下载不重发**：仅生成 `POST` 429 保留退避重试；结果图 `GET` 失败（含 429）标记为不可重试，绝不触发二次付费 `POST`。

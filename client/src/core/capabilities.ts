@@ -252,14 +252,22 @@ export function textRecognitionSupported(model: ModelCapability, workflow: Workf
   return isSupported(model.workflows[workflow].text_recognition ?? "unsupported");
 }
 
+export const QWEN_IMAGE_35_SHAPE = "qwen_image_35_generations";
+
 /** 该工作流下透明背景怎么落地；未声明按 alpha_reference（既有行为）。 */
 export function transparentRuleOf(model: ModelCapability, workflow: WorkflowName): TransparentRule {
+  if (model.request_shape === QWEN_IMAGE_35_SHAPE && workflow === "image_edit") return "unsupported";
   return model.workflows[workflow].transparent_rule ?? "alpha_reference";
 }
 
-/** 该工作流开启透明背景时的单边像素上限校验；未声明上限时返回 null。 */
+/** 透明尺寸遵守工作流上限，Qwen 3.5 的实测上限也适用于覆盖文件。 */
+function transparentMaxEdge(model: ModelCapability, workflow: WorkflowName): number | null {
+  const declared = model.workflows[workflow].transparent_max_edge ?? null;
+  if (model.request_shape === QWEN_IMAGE_35_SHAPE) return Math.min(declared ?? 1024, 1024);
+  return declared;
+}
 export function transparentSizeError(model: ModelCapability, workflow: WorkflowName, size: { width: number; height: number } | null): string | null {
-  const maxEdge = model.workflows[workflow].transparent_max_edge ?? null;
+  const maxEdge = transparentMaxEdge(model, workflow);
   if (maxEdge === null || !size) return null;
   return size.width > maxEdge || size.height > maxEdge ? `透明背景仅支持单边不超过 ${maxEdge} px 的尺寸` : null;
 }

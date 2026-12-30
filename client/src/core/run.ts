@@ -771,7 +771,8 @@ async function downloadResults(deps: RunDeps, job: WrittenJob, images: Awaited<R
   let baseSize: { width: number; height: number } | undefined;
   try {
     for (const image of images) {
-      const bytes = await fetchResultImage(deps.fetch, image);
+      // 仅 Qwen-Image-3.5 的结果下载错误不可重试（避免 GET 429 触发二次付费 POST）；其他模型保留既有行为。
+      const bytes = await fetchResultImage(deps.fetch, image, !isQwenImage35Shape(job.input.model));
       if (signal?.aborted) throw new CancelledError();
       baseSize = await validateDownloadedImage(deps, job, image, bytes, baseSize);
       fetched.push({ bytes, layer: image.layer });

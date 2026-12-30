@@ -3,7 +3,7 @@
 // HTTP 由调用方注入（壳里是浏览器原生 fetch，测试里是夹具回放）。
 // 发什么由发送计划（sendPlan.ts）决定；这里只把发送文本与原生负向放进请求体。
 import { PIXEL_STEP, resolveSize, withinPixelRange } from "./size";
-import { inputImageRuleOf, isSupported, layerMaxImagesRuleOf, maxReferencesOf, textRecognitionSupported, transparentRuleOf, transparentSizeError, workflowFor, type ModelCapability, type WorkflowName } from "./capabilities";
+import { inputImageRuleOf, isSupported, layerMaxImagesRuleOf, maxReferencesOf, QWEN_IMAGE_35_SHAPE, textRecognitionSupported, transparentRuleOf, transparentSizeError, workflowFor, type ModelCapability, type WorkflowName } from "./capabilities";
 import { redactSourceAddress } from "./modelSources";
 import { errorText } from "./errors";
 import { imageRuleViolations } from "./imageRule";
@@ -416,8 +416,6 @@ const buildQwenImagesGenerations: RequestShape["build"] = (input) => {
   if (references.length) body.image = references.map(dataUrl);
   return { path: TEXT_TO_IMAGE_PATH, body };
 };
-
-export const QWEN_IMAGE_35_SHAPE = "qwen_image_35_generations";
 
 export function qwenImage35SizeError(model: ModelCapability, workflow: WorkflowName, size: { width: number; height: number }): string | null {
   const sizeRule = model.workflows[workflow].size_rule;
@@ -1165,19 +1163,19 @@ export async function generate(config: GatewayConfig, input: GenerationInput): P
 }
 
 /** 取结果图字节；临时地址下载不带网关鉴权头。 */
-export async function fetchResultImage(fetch: FetchLike, image: GeneratedImage): Promise<Uint8Array> {
+export async function fetchResultImage(fetch: FetchLike, image: GeneratedImage, retryable = true): Promise<Uint8Array> {
   if (image.kind === "bytes") return image.bytes;
   let response: FetchResponse;
   try {
     response = await fetch(image.url, { method: "GET", headers: { Accept: "image/*" } });
   } catch (e) {
     // 不带原始错误：可能含临时签名地址。
-    throw new GatewayError("network", "下载结果图失败：网络不可达", null, null, false);
+    throw new GatewayError("network", "下载结果图失败：网络不可达", null, null, retryable);
   }
-  if (response.status >= 400) throw new GatewayError(categoryForStatus(response.status), `下载结果图失败：HTTP ${response.status}`, response.status, null, false);
+  if (response.status >= 400) throw new GatewayError(categoryForStatus(response.status), `下载结果图失败：HTTP ${response.status}`, response.status, null, retryable);
   let bytes: Uint8Array;
   try { bytes = new Uint8Array(await response.arrayBuffer()); }
-  catch { throw new GatewayError("network", "下载结果图失败：无法读取响应", null, null, false); }
-  if (!bytes.length) throw new GatewayError("invalid_response", "下载结果图为空", null, null, false);
+  catch { throw new GatewayError("network", "下载结果图失败：无法读取响应", null, null, retryable); }
+  if (!bytes.length) throw new GatewayError("invalid_response", "下载结果图为空", null, null, retryable);
   return bytes;
 }
