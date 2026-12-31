@@ -106,10 +106,8 @@ describe("App 工作台集成", () => {
   });
 
   it("主题切换同步文档根、首帧镜像、原生壳与设置文件，旧 system 迁为浅色", async () => {
-    const writes: string[] = [];
     const port = createFakePort();
-    port.core.settingsPorts.readSettings = async () => JSON.stringify({ format_version: 1, base_url: "https://gw.test", concurrency: 3, theme: "system" });
-    port.core.settingsPorts.writeSettings = async (t) => { writes.push(t); };
+    port.modelSourcesTest.seedSettings(JSON.stringify({ format_version: 1, base_url: "https://gw.test", concurrency: 3, theme: "system" }));
     port.board.list = async () => listing();
 
     await renderApp(port);
@@ -120,7 +118,7 @@ describe("App 工作台集成", () => {
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(localStorage.getItem(THEME_MIRROR_KEY)).toBe("dark");
     expect(port.calls.nativeTheme.at(-1)).toBe("dark");
-    expect(writes.some((w) => w.includes('"dark"'))).toBe(true);
+    await vi.waitFor(() => expect(JSON.parse(port.modelSourcesTest.settingsText() ?? "{}").theme).toBe("dark"));
   });
 
   it("更新横幅 8 秒自动消失并把当前版本持久化到 uiState，同版本重新挂载不再弹出", async () => {
@@ -341,10 +339,10 @@ describe("App 工作台集成", () => {
       if (uiReads === 1) throw new PortError({ kind: "failed", code: "local", message: "临时读取失败", status: 0 });
       return diskUi;
     };
-    const hasApiKey = port.core.settingsPorts.hasApiKey!;
-    port.core.settingsPorts.hasApiKey = async (prefix) => {
+    const credentialFacts = port.core.modelSources.vault.credentialFacts;
+    port.core.modelSources.vault.credentialFacts = async (prefixes) => {
       await credentialGate;
-      return hasApiKey(prefix);
+      return credentialFacts(prefixes);
     };
     const baseWrite = port.board.write;
     let createWrites = 0;
@@ -602,9 +600,9 @@ describe("App 工作台集成", () => {
     port.meta.readUiState = async () => JSON.stringify({ open_boards: [bPath], active_board: bPath });
     port.board.list = async () => listing([{ name: "视频续查.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
     port.meta.readCapabilityOverride = async () => JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [makeTestVideoModelRaw()] });
-    port.core.settingsPorts.readSettings = async () => JSON.stringify({ format_version: 1, base_url: "https://gw.test", concurrency: 2, theme: "light" });
-    port.core.settingsPorts.readModelsCache = async () => JSON.stringify({ version: 2, sources: { lzxsvn: { prefix: "lzxsvn", base_url: "https://gw.test", fetched_at: "2026-04-16T08:00:00.000Z", model_ids: [TEST_VIDEO_MODEL_ID] } } });
-    port.core.settingsPorts.hasApiKey = async (prefix) => prefix === "lzxsvn";
+    port.modelSourcesTest.seedSettings(JSON.stringify({ format_version: 1, base_url: "https://gw.test", concurrency: 2, theme: "light" }));
+    port.modelSourcesTest.seedCache(JSON.stringify({ version: 2, sources: { lzxsvn: { prefix: "lzxsvn", base_url: "https://gw.test", fetched_at: "2026-04-16T08:00:00.000Z", model_ids: [TEST_VIDEO_MODEL_ID] } } }));
+    port.modelSourcesTest.queueProbe({ ok: true, ids: [TEST_VIDEO_MODEL_ID] });
     port.core.runDeps.now = () => new Date("2026-04-16T08:05:00.000Z");
     port.core.runDeps.videoPollPolicy = { initialIntervalMs: 1, maxIntervalMs: 5, transientBackoffMs: [1], maxWaitMs: 10_000 };
     port.core.runDeps.fetch = async (url, init) => {
@@ -717,8 +715,7 @@ describe("App 工作台集成", () => {
       port.meta.readUiState = async () => JSON.stringify({ open_boards: [bPath], active_board: bPath });
       port.board.list = async () => listing([{ name: "视频缺密钥.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
       port.meta.readCapabilityOverride = async () => JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [makeTestVideoModelRaw()] });
-      port.core.settingsPorts.readSettings = async () => JSON.stringify({ format_version: 1, base_url: "https://gw.test", concurrency: 2, theme: "light" });
-      port.core.settingsPorts.hasApiKey = async () => false;
+      port.modelSourcesTest.seedSettings(JSON.stringify({ format_version: 1, base_url: "https://gw.test", concurrency: 2, theme: "light" }));
 
       await renderApp(port);
       await vi.waitFor(() => {
@@ -776,7 +773,7 @@ describe("App 工作台集成", () => {
       port.board.list = async () => listing([{ name: "视频来源已删除.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
       port.meta.readCapabilityOverride = async () => JSON.stringify({ format_version: BUILTIN_TABLE.format_version, models: [makeTestVideoModelRaw()] });
       // 自带来源及其密钥都已删除，只剩未配置密钥的内置来源：全局 anyApiKeyConfigured 为 false。
-      port.core.settingsPorts.readSettings = async () => JSON.stringify({ format_version: 1, base_url: "http://lzxsvn:3001", concurrency: 2, theme: "light" });
+      port.modelSourcesTest.seedSettings(JSON.stringify({ format_version: 1, base_url: "http://lzxsvn:3001", concurrency: 2, theme: "light" }));
       let fetchCalls = 0;
       port.core.runDeps.fetch = async () => { fetchCalls++; return new Response(null, { status: 500 }); };
 
@@ -887,15 +884,9 @@ describe("App 工作台集成", () => {
     port.meta.readUiState = async () => JSON.stringify({ open_boards: [boardPath], active_board: boardPath });
     port.board.list = async () => listing([{ name: "停用返工.ugcboard.json", path: boardPath, archived: false, bytes: 10 }]);
     const configured = { ...DEFAULT_SETTINGS, model_sources: [...DEFAULT_SETTINGS.model_sources, source] };
-    const settingsWrites: string[] = [];
-    port.core.settingsPorts.readSettings = async () => serializeSettings(configured);
-    port.core.settingsPorts.writeSettings = async (text) => { settingsWrites.push(text); };
-    const discoveryResponse = {
-      status: 200, headers: { get: () => "application/json" },
-      text: async () => JSON.stringify({ data: [{ id: MODEL }] }),
-      arrayBuffer: async () => new ArrayBuffer(0),
-    };
-    port.core.settingsPorts.fetch = async () => discoveryResponse;
+    port.modelSourcesTest.seedSettings(serializeSettings(configured));
+    port.modelSourcesTest.queueProbe({ ok: true, ids: [MODEL] });
+    port.modelSourcesTest.queueProbe({ ok: true, ids: [MODEL] });
     const paidRequests: Array<{ url: string; init: Parameters<typeof port.core.runDeps.fetch>[1] }> = [];
     port.core.runDeps.fetch = async (url, init) => {
       paidRequests.push({ url, init });
@@ -934,9 +925,11 @@ describe("App 工作台集成", () => {
     // 此时画布尚未收到下一次渲染的停用态，精确覆盖“保存已发布、下一次渲染前”的窗口。
     let signalSaved!: () => void;
     const savedPublished = new Promise<void>((resolve) => { signalSaved = resolve; });
-    port.core.settingsPorts.writeModelsCache = async () => {
+    const writeModelsCache = port.core.modelSources.cacheStore.writeModelsCache;
+    port.core.modelSources.cacheStore.writeModelsCache = async (text) => {
       signalSaved();
       releaseProbe();
+      return writeModelsCache(text);
     };
     await act(async () => {
       (container.querySelector(".settings-dialog .modal-foot button.primary") as HTMLButtonElement).click();
@@ -948,7 +941,7 @@ describe("App 工作台集成", () => {
       expect(paidRequests).toEqual([]);
       expect(port.calls.writeNewFile ?? []).toEqual([]);
     });
-    expect(settingsWrites.some((text) => JSON.parse(text).model_sources.some((item: { prefix: string; enabled: boolean }) => item.prefix === "openai" && item.enabled === false))).toBe(true);
+    await vi.waitFor(() => expect(JSON.parse(port.modelSourcesTest.settingsText() ?? "{}").model_sources.some((item: { prefix: string; enabled: boolean }) => item.prefix === "openai" && item.enabled === false)).toBe(true));
     await vi.waitFor(() => {
       const sources = canvas.props?.sources as SourceState[] | undefined;
       expect(sources?.find((state) => state.source.prefix === "openai")?.source.enabled).toBe(false);

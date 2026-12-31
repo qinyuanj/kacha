@@ -27,6 +27,8 @@ export interface FakeModelSourcesOptions {
   readonly settingsText?: string | null;
   readonly cacheText?: string | null;
   readonly uiStateText?: string | null;
+  /** 预置已配置凭据的来源前缀（仅测试初始化；密钥仍只留在闭包内）。 */
+  readonly configuredSources?: readonly string[];
   readonly now?: () => Date;
   readonly defaultTeamGatewayBaseUrl?: string;
   readonly logConnection?: (fields: Record<string, unknown>) => void;
@@ -164,6 +166,7 @@ export function createFakeModelSourcesPort(options: FakeModelSourcesOptions = {}
   }
 
   async function credentialFacts(prefixes: readonly string[]): Promise<Record<string, ModelSourceCredentialFact>> {
+    await seedTail;
     const facts: Record<string, ModelSourceCredentialFact> = {};
     for (const prefix of new Set(prefixes)) facts[prefix] = credentialFact(prefix);
     return facts;
@@ -272,7 +275,8 @@ export function createFakeModelSourcesPort(options: FakeModelSourcesOptions = {}
   }
 
   function commit(request: SettingsCommitRequest): Promise<SettingsCommitResult> {
-    const run = commitTail.then(() => commitUnlocked(request));
+    const previous = commitTail;
+    const run = seedTail.then(() => previous).then(() => commitUnlocked(request));
     commitTail = run.then(() => undefined, () => undefined);
     return run;
   }
@@ -302,6 +306,7 @@ export function createFakeModelSourcesPort(options: FakeModelSourcesOptions = {}
   }
 
   async function verifiedStoredCredential(prefix: string): Promise<CredentialEntry | null> {
+    await seedTail;
     const entry = credentials.get(prefix);
     if (!entry || !entry.key) return null;
     const expected = await sha256Hex(new TextEncoder().encode(`${prefix}\u0000${entry.key}\u0000${entry.seq}`));
@@ -354,6 +359,13 @@ export function createFakeModelSourcesPort(options: FakeModelSourcesOptions = {}
     record({ stage: "list_models", ok: true, source: prefix, models: ids.length });
     return { ok: true, ids, fetchedAt: now().toISOString() };
   }
+
+  // 预置已配置来源在初始化微任务里写入闭包凭据；读取凭据事实、提交与探测前均等待它落定。
+  const seedTail: Promise<void> = (async () => {
+    for (const prefix of options.configuredSources ?? []) {
+      await applyCredentialChange({ prefix, action: "replace", key: `sk-${prefix}` });
+    }
+  })();
 
   const port: ModelSourcesPort = {
     vault: {

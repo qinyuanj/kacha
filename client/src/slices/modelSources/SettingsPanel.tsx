@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { BUILTIN_TABLE, type CapabilityTable } from "../core/capabilities";
+// 模型来源切片的高级设置弹窗：来源总览/详情、预设目录、校验、测连、保存与并发上限由切片自包含；
+// 数据根迁移、排障诊断与存储用量等非模型来源分区只通过具名插槽注入，切片不反向依赖界面层。
+import { useEffect, useMemo, useRef, useState, type Dispatch, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject, type SetStateAction } from "react";
+import { BUILTIN_TABLE, type CapabilityTable } from "../../core/capabilities";
 import {
   DEFAULT_SETTINGS,
   MAX_CONCURRENCY,
@@ -17,12 +19,8 @@ import {
   type SourceKeyChange,
   type SourceModelsProjection,
   type SourceState,
-} from "../core/settings";
-import { DEFAULT_SOURCE_PREFIX, ownRecordValue } from "../core/modelSources";
-import { DataRootSection } from "./DataRootSection";
-import type { DataRootActions } from "./dataRootMove";
-import { DiagnosticsSection } from "./DiagnosticsSection";
-import { CloseIcon } from "./icons";
+} from "../../core/settings";
+import { DEFAULT_SOURCE_PREFIX, ownRecordValue } from "../../core/modelSources";
 import { OPENAI_OFFICIAL_BASE_URL, filterSourcePresets, sourceDisplayName, sourcePresetAdded, type SourcePreset } from "./modelSourcePresets";
 import {
   SOURCE_PROTOCOL_OPTIONS,
@@ -36,12 +34,83 @@ import {
   sourcesDraftValid,
   type SourceDraft,
 } from "./settingsPanelView";
-import { useShell } from "./shell";
-import { UsageSection } from "./UsageSection";
-import { closeOnBackdrop, useModalFocus } from "./useModalFocus";
-import type { ConnectionResult, useSettings } from "./useSettings";
+import { useModelSourcesView } from "./context";
+import type { ConnectionResult, ModelSourcesController, ModelSourcesSnapshot } from "./controller";
 
-interface Props { settings: ReturnType<typeof useSettings>; onClose: () => void; dataRoot?: DataRootActions; table?: CapabilityTable }
+/** 非模型来源分区（数据根迁移、排障诊断、存储用量）的具名插槽。 */
+export interface SettingsPanelSlots {
+  readonly dataRoot?: ReactNode;
+  readonly diagnostics?: ReactNode;
+  readonly usage?: ReactNode;
+}
+
+export interface SettingsPanelProps {
+  onClose: () => void;
+  /** 标题栏展示的客户端版本；省略时不显示版本。 */
+  version?: string | null;
+  /** 非模型来源分区由工作台按名称注入。 */
+  slots?: SettingsPanelSlots;
+  table?: CapabilityTable;
+}
+
+interface PanelSettings extends ModelSourcesSnapshot {
+  save: ModelSourcesController["save"];
+  testSource: ModelSourcesController["testSource"];
+  clearApiKey: ModelSourcesController["clearApiKey"];
+}
+
+function usePanelSettings(): PanelSettings {
+  const { controller, snapshot } = useModelSourcesView();
+  return useMemo(() => ({
+    ...snapshot,
+    save: controller.save,
+    testSource: controller.testSource,
+    clearApiKey: controller.clearApiKey,
+  }), [controller, snapshot]);
+}
+
+function PanelCloseIcon() {
+  return (
+    <svg className="ui-icon" width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <path d="M4 4l8 8M12 4l-8 8" />
+    </svg>
+  );
+}
+
+interface PanelModalProps {
+  ref: RefObject<HTMLDivElement | null>;
+  role: "dialog";
+  "aria-modal": true;
+  tabIndex: -1;
+}
+
+/** 模态焦点约束：挂载移入、关闭归还，Esc 在可关闭时触发关闭（保存中屏蔽）。 */
+function usePanelModalFocus(input: { onClose?: () => void; initialFocusRef?: RefObject<HTMLElement | null> }): PanelModalProps {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const { onClose, initialFocusRef } = input;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    const previous = document.activeElement;
+    (initialFocusRef?.current ?? dialogRef.current)?.focus();
+    return () => { if (previous instanceof HTMLElement) previous.focus(); };
+  }, [initialFocusRef]);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || !onCloseRef.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onCloseRef.current?.();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+  return { ref: dialogRef, role: "dialog", "aria-modal": true, tabIndex: -1 };
+}
+
+function closeOnBackdrop(event: ReactMouseEvent, onClose?: () => void): void {
+  if (event.target === event.currentTarget) onClose?.();
+}
 
 let draftSeq = 0;
 const nextKey = () => `source-draft-${++draftSeq}`;
@@ -205,7 +274,7 @@ interface TestingStore {
   forget(key: string): void;
 }
 
-function useSourceTesting(settings: ReturnType<typeof useSettings>): TestingStore {
+function useSourceTesting(settings: PanelSettings): TestingStore {
   const [testingKey, setTestingKey] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, ConnectionResult | null>>({});
   const versions = useRef<Map<string, number>>(new Map());
@@ -244,7 +313,7 @@ interface SavingStore {
 }
 
 function useSourceSaving(
-  settings: ReturnType<typeof useSettings>,
+  settings: PanelSettings,
   drafts: SourceDraft[],
   setDrafts: Dispatch<SetStateAction<SourceDraft[]>>,
   concurrencyDraft: string,
@@ -684,7 +753,7 @@ function SettingsPanelHeader(input: { version: string | null; fileProblem: strin
       <div className="modal-head">
         <h2>高级设置</h2>
         {version && <span className="muted small">版本 {version}</span>}
-        <button ref={closeRef} className="icon-button" aria-label="关闭" disabled={saving} onClick={onClose}><CloseIcon /></button>
+        <button ref={closeRef} className="icon-button" aria-label="关闭" disabled={saving} onClick={onClose}><PanelCloseIcon /></button>
       </div>
       {fileProblem && <div className="notice notice-warn">{fileProblem}</div>}
     </>
@@ -705,12 +774,12 @@ function ModelSourcesHeading(input: { readOnly: boolean; saving: boolean; onAdd(
 }
 
 function GeneralSettingsSections(input: {
-  dataRoot?: DataRootActions;
+  slots?: SettingsPanelSlots;
   concurrencyDraft: string;
   savedConcurrency: number;
   setConcurrencyDraft(value: string): void;
 }) {
-  const { dataRoot, concurrencyDraft, savedConcurrency, setConcurrencyDraft } = input;
+  const { slots, concurrencyDraft, savedConcurrency, setConcurrencyDraft } = input;
   return (
     <>
       <div className="settings-section">
@@ -720,9 +789,9 @@ function GeneralSettingsSections(input: {
           <span className="form-row-hint">1～{MAX_CONCURRENCY}，默认 {DEFAULT_SETTINGS.concurrency}</span>
         </label>
       </div>
-      {dataRoot && <div className="settings-section"><DataRootSection actions={dataRoot} /></div>}
-      <div className="settings-section"><DiagnosticsSection /></div>
-      <div className="settings-section"><UsageSection /></div>
+      {slots?.dataRoot && <div className="settings-section">{slots.dataRoot}</div>}
+      {slots?.diagnostics && <div className="settings-section">{slots.diagnostics}</div>}
+      {slots?.usage && <div className="settings-section">{slots.usage}</div>}
     </>
   );
 }
@@ -827,19 +896,17 @@ function useSourcePanelActions(input: {
   return { patch, add, edit, remove, toggle, backToList, clear };
 }
 
-export function SettingsPanel({ settings, onClose, dataRoot, table = BUILTIN_TABLE }: Props) {
-  const port = useShell();
+export function SettingsPanel({ onClose, version = null, slots, table = BUILTIN_TABLE }: SettingsPanelProps) {
+  const settings = usePanelSettings();
   const draftStore = usePanelDrafts(settings.sources, settings.settings.model_sources);
   const { drafts, setDrafts } = draftStore;
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [concurrencyDraft, setConcurrencyDraft] = useState(String(settings.settings.concurrency));
-  const [version, setVersion] = useState<string | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const readOnly = !mayOverwriteSettings(settings.file);
   const saveStore = useSourceSaving(settings, drafts, setDrafts, concurrencyDraft, readOnly, onClose);
   const testingStore = useSourceTesting(settings);
-  const modalProps = useModalFocus({ onClose: saveStore.saving ? undefined : onClose, initialFocusRef: closeRef });
-  useEffect(() => { void port.ui.version().then(setVersion, () => undefined); }, []);
+  const modalProps = usePanelModalFocus({ onClose: saveStore.saving ? undefined : onClose, initialFocusRef: closeRef });
 
   const sources = useMemo(() => settings.sources.map((state) => state.source), [settings.sources]);
   const keyConfigured = useMemo(() => Object.fromEntries(settings.sources.map((state) => [state.source.prefix, state.keyConfigured])), [settings.sources]);
@@ -877,7 +944,7 @@ export function SettingsPanel({ settings, onClose, dataRoot, table = BUILTIN_TAB
             <SourceOverview drafts={drafts} states={settings.sources} table={table} readOnly={readOnly} saving={saveStore.saving} onEdit={actions.edit} onToggle={actions.toggle} onRemove={actions.remove} />
           </>
         )}
-        <GeneralSettingsSections dataRoot={dataRoot} concurrencyDraft={concurrencyDraft} savedConcurrency={settings.settings.concurrency} setConcurrencyDraft={setConcurrencyDraft} />
+        <GeneralSettingsSections slots={slots} concurrencyDraft={concurrencyDraft} savedConcurrency={settings.settings.concurrency} setConcurrencyDraft={setConcurrencyDraft} />
         <SettingsPanelFooter error={saveStore.error} saving={saveStore.saving} allValid={allValid} onClose={onClose} onSubmit={() => void saveStore.submit()} />
       </div>
     </div>

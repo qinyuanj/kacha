@@ -4,7 +4,6 @@ import type { ThemeChoice } from "../core/theme";
 import type { ImportOptions, ImportResult, PackEntryFact, PackExportSpec, PackFs, PackIo } from "../core/boardPack";
 import type { DirEntry, RelocateFs } from "../core/relocate";
 import type { DownloadToFileLike, RunDeps } from "../core/run";
-import type { SettingsPorts } from "../core/settings";
 import type { ModelSourcesPort } from "../slices/modelSources";
 import type { UiStateCoordinator } from "./uiStateCoordinator";
 import type { ImageProbe } from "../core/submission";
@@ -212,7 +211,6 @@ export interface CorePorts {
   relocateFs: RelocateFs;
   packFs: PackFs;
   imageProbe: ImageProbe;
-  settingsPorts: SettingsPorts;
   modelSources: ModelSourcesPort;
 }
 

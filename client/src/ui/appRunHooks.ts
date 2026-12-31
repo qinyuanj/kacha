@@ -48,9 +48,8 @@ export interface RunSnapshot {
 export function useRunCallbacks(options: {
   activeKey: string | null;
   userRoot: string | null;
-  /** 旧调用方可传明文占位；生产只传 hasApiKey 布尔，不再把密钥交给界面层。 */
-  apiKey?: string;
-  hasApiKey?: boolean;
+  /** 判断是否任一来源已配置；界面层从不接触任何明文密钥。 */
+  hasApiKey: boolean;
   boards: { getBoard(key: string): Board | null; boardFileName(key: string): string | null };
   runner: Runner;
   runState: RunSnapshot;
@@ -66,10 +65,8 @@ export function useRunCallbacks(options: {
   const targetOfRef = useRef(targetOf);
   targetOfRef.current = targetOf;
   const latestTargetOf = useCallback((boardKey: string) => targetOfRef.current(boardKey), []);
-  // 内部下游只判断“是否任一来源已配置”；生产路径没有任何明文密钥可传。
-  const apiKey = (options.hasApiKey ?? Boolean(options.apiKey)) ? "configured" : "";
   const run = useRunSubmit({ userRoot, runner, ctx, targetOf: latestTargetOf, toast, setConfirm });
-  const actions = useRunActions({ activeKey, userRoot, apiKey, boards, runner, runState, ctx, targetOf: latestTargetOf, toast, openSettings, setConfirm, setSendText, runNow: run.runNow });
+  const actions = useRunActions({ activeKey, userRoot, hasApiKey: options.hasApiKey, boards, runner, runState, ctx, targetOf: latestTargetOf, toast, openSettings, setConfirm, setSendText, runNow: run.runNow });
   return { ...actions, runState, runNow: run.runNow };
 }
 
@@ -107,7 +104,7 @@ function useRunSubmit(options: {
 function useOpenRun(options: {
   activeKey: string | null;
   userRoot: string | null;
-  apiKey: string;
+  hasApiKey: boolean;
   boards: { getBoard(key: string): Board | null };
   runner: Runner;
   runState: RunSnapshot;
@@ -117,14 +114,14 @@ function useOpenRun(options: {
   setConfirm(confirm: { boardKey: string; board: Board; items: ConfirmItem[]; scope: "selection" | "board" } | null): void;
   runNow(boardKey: string, board: Board, taskIds: string[]): Promise<void>;
 }): { openRun(selectedIds: string[]): Promise<void> } {
-  const { activeKey, userRoot, apiKey, boards, runState, ctx, toast, openSettings, setConfirm, runNow } = options;
+  const { activeKey, userRoot, hasApiKey, boards, runState, ctx, toast, openSettings, setConfirm, runNow } = options;
   // 单个干净任务直接提交，单个标红 / 没有任务只提示；其余弹二次确认（分派规则见 runDispatch）。
   const openRun = useCallback(
     async (selectedIds: string[]) => {
       await openRunConfirm({
         activeKey,
         userRoot,
-        hasApiKey: !!apiKey,
+        hasApiKey,
         board: activeKey ? boards.getBoard(activeKey) : null,
         locked: runState.board(activeKey ?? "").locked,
         selectedIds,
@@ -135,7 +132,7 @@ function useOpenRun(options: {
         confirm: (boardKey, board, items, scope) => setConfirm({ boardKey, board, items, scope }),
       });
     },
-    [activeKey, userRoot, apiKey, boards, runState, ctx, runNow, toast, openSettings, setConfirm],
+    [activeKey, userRoot, hasApiKey, boards, runState, ctx, runNow, toast, openSettings, setConfirm],
   );
   return { openRun };
 }
@@ -185,7 +182,7 @@ function useTextActions(options: {
 function useRegenerateActions(options: {
   activeKey: string | null;
   userRoot: string | null;
-  apiKey: string;
+  hasApiKey: boolean;
   boards: { getBoard(key: string): Board | null };
   runner: Runner;
   ctx: RunContext;
@@ -193,7 +190,7 @@ function useRegenerateActions(options: {
   toast(message: string): void;
   openSettings(): void;
 }): { doRegenerate(taskNodeId: string, fromTaskId?: string): Promise<void> } {
-  const { activeKey, userRoot, apiKey, boards, runner, ctx, targetOf, toast, openSettings } = options;
+  const { activeKey, userRoot, hasApiKey, boards, runner, ctx, targetOf, toast, openSettings } = options;
   const port = useShell();
   const doRegenerate = useCallback(
     async (taskNodeId: string, fromTaskId?: string) => {
@@ -201,7 +198,7 @@ function useRegenerateActions(options: {
         {
           activeKey,
           userRoot,
-          hasApiKey: !!apiKey,
+          hasApiKey,
           board: activeKey ? boards.getBoard(activeKey) : null,
           ctx,
           ask: (text, o) => port.ui.ask(text, o),
@@ -214,7 +211,7 @@ function useRegenerateActions(options: {
         fromTaskId,
       );
     },
-    [activeKey, userRoot, apiKey, boards, ctx, runner, targetOf, toast, openSettings],
+    [activeKey, userRoot, hasApiKey, boards, ctx, runner, targetOf, toast, openSettings],
   );
   return { doRegenerate };
 }
@@ -223,7 +220,7 @@ function useRegenerateActions(options: {
 function useRunActions(options: {
   activeKey: string | null;
   userRoot: string | null;
-  apiKey: string;
+  hasApiKey: boolean;
   boards: { getBoard(key: string): Board | null; boardFileName(key: string): string | null };
   runner: Runner;
   runState: RunSnapshot;
@@ -235,10 +232,10 @@ function useRunActions(options: {
   setSendText(item: ConfirmItem): void;
   runNow(boardKey: string, board: Board, taskIds: string[]): Promise<void>;
 }): Omit<RunCallbacks, "runState" | "runNow"> {
-  const { activeKey, userRoot, apiKey, boards, runner, runState, ctx, targetOf, toast, openSettings, setConfirm, setSendText, runNow } = options;
-  const open = useOpenRun({ activeKey, userRoot, apiKey, boards, runner, runState, ctx, toast, openSettings, setConfirm, runNow });
+  const { activeKey, userRoot, hasApiKey, boards, runner, runState, ctx, targetOf, toast, openSettings, setConfirm, setSendText, runNow } = options;
+  const open = useOpenRun({ activeKey, userRoot, hasApiKey, boards, runner, runState, ctx, toast, openSettings, setConfirm, runNow });
   const text = useTextActions({ activeKey, userRoot, boards, ctx, toast, setSendText });
-  const regen = useRegenerateActions({ activeKey, userRoot, apiKey, boards, runner, ctx, targetOf, toast, openSettings });
+  const regen = useRegenerateActions({ activeKey, userRoot, hasApiKey, boards, runner, ctx, targetOf, toast, openSettings });
   return { openRun: open.openRun, viewSendText: text.viewSendText, copyText: text.copyText, doRegenerate: regen.doRegenerate };
 }
 

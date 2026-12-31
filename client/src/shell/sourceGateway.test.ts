@@ -91,38 +91,11 @@ describe("来源感知网关桥接", () => {
     expect(bridge.gateway.request).toHaveBeenCalledWith("https://cdn.test/result.png", "GET", {}, "");
   });
 
-  it("downloadToFile 透传 source_prefix，密钥状态方法经 localRun 包装", async () => {
+  it("downloadToFile 透传 source_prefix，模型来源端口经桌面桥的 localRun 包装", async () => {
     const bridge = makeBridge();
     vi.mocked(bridge.gateway.hasApiKey).mockResolvedValueOnce(true);
     const { port } = await createDesktopPort(bridge);
-    expect(await port.core.settingsPorts.hasApiKey?.("openai")).toBe(true);
-    await port.core.settingsPorts.writeApiKeyForSource?.("openai", "sk-new");
-    await port.core.settingsPorts.deleteApiKeyForSource?.("openai");
-    expect(bridge.gateway.writeApiKeyForSource).toHaveBeenCalledWith("openai", "sk-new");
-    expect(bridge.gateway.deleteApiKeyForSource).toHaveBeenCalledWith("openai");
-    vi.mocked(bridge.gateway.applySourceSettings).mockResolvedValueOnce({
-      settings_written: true,
-      configured: { lzxsvn: true, openai: true },
-      revisions: { lzxsvn: "rev-lzxsvn", openai: "rev-openai" },
-    });
-    const committed = await port.core.settingsPorts.applySourceSettings?.({
-      writeSettings: true,
-      settingsText: '{"format_version":1}',
-      changes: [{ prefix: "openai", action: "replace", key: "sk-new" }, { prefix: "gone", action: "delete" }],
-      prefixes: ["lzxsvn", "openai"],
-    });
-    expect(committed).toEqual({
-      settingsWritten: true,
-      configured: { lzxsvn: true, openai: true },
-      revisions: { lzxsvn: "rev-lzxsvn", openai: "rev-openai" },
-    });
-    expect(bridge.gateway.applySourceSettings).toHaveBeenCalledWith({
-      write_settings: true,
-      settings_text: '{"format_version":1}',
-      changes: [{ prefix: "openai", action: "replace", key: "sk-new" }, { prefix: "gone", action: "delete" }],
-      prefixes: ["lzxsvn", "openai"],
-    });
-
+    expect((await port.core.modelSources.vault.credentialFacts(["openai"])).openai.configured).toBe(true);
     await (port.core.runDeps.downloadToFile as unknown as (req: Record<string, unknown>) => Promise<unknown>)({
       url: "https://api.openai.com/v1/videos/t1/content",
       targetPath: "C:/data/2026-12-26/t/result.mp4",
@@ -137,7 +110,5 @@ describe("来源感知网关桥接", () => {
         expected_credential_revision: "rev-openai-1",
       }),
     );
-    vi.mocked(bridge.gateway.hasApiKey).mockRejectedValueOnce(new Error("rpc fail"));
-    await expect(port.core.settingsPorts.hasApiKey?.("openai")).rejects.toMatchObject({ kind: "failed", message: "rpc fail" });
   });
 });

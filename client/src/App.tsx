@@ -7,7 +7,6 @@ import type { UpdatePreparationPorts } from "./core/updatePreparation";
 import { shouldShowUpdateNotice } from "./core/changelog";
 import { useUsageLimit } from "./ui/useUsageLimit";
 import { useRunner } from "./ui/useRunner";
-import { useSettings } from "./ui/useSettings";
 import { useAppTheme } from "./ui/useTheme";
 import { useBoardPack } from "./ui/useBoardPack";
 import { useResumeVideoTasks, useRunCallbacks } from "./ui/appRunHooks";
@@ -24,7 +23,7 @@ import { AppOverlays } from "./ui/appDialogs";
 import { createDataRootActions } from "./ui/dataRootMove";
 import type { UiStateCoordinator } from "./shell/uiStateCoordinator";
 import { AppShell } from "./ui/appShell";
-import { ModelSourcesProvider } from "./slices/modelSources/context";
+import { ModelSourcesProvider, useModelSourcesView } from "./slices/modelSources/context";
 import { renameBlockedNotice } from "./ui/tabView";
 import { isPristineNewBoard, useAppState, useRestoreTabs, useStartupReads, useToastTimer, useVersionNotice, type AppStore } from "./ui/useAppState";
 import {
@@ -312,10 +311,13 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
   const userRoot = port.userRoot;
   const feedbackReceipts = useFeedbackReceipts(port);
   const { state } = store;
-  const settings = useSettings();
-  const settingsRef = useRef(settings);
-  settingsRef.current = settings;
-  const theme = useAppTheme({ settings, ui: port.ui });
+  const modelSources = useModelSourcesView();
+  const settings = modelSources.snapshot;
+  const settingsController = modelSources.controller;
+  const theme = useAppTheme({
+    settings: { loaded: settings.loaded, settings: settings.settings, setTheme: (choice) => { void settingsController.setTheme(choice); } },
+    ui: port.ui,
+  });
   const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [tabMenuOpen, setTabMenuOpen] = useState(false);
@@ -366,7 +368,7 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
     {
       capabilityOverride: () => port.meta.readCapabilityOverride(),
       uiState: () => uiState.workbench.read(),
-      syncFavorites: () => settingsRef.current.reloadFavorites(),
+      syncFavorites: () => settingsController.reloadFavorites(),
     },
     store,
     setTable,
@@ -378,7 +380,7 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
     [table, builtinDiscovery, sourcesRecord, settings.settings.concurrency],
   );
 
-  const currentSettings = settings.currentState;
+  const currentSettings = settingsController.currentState;
   const targetOf = useCallback(
     (boardKey: string): RunTarget => {
       // 探测/确认可能跨过保存并发生在下一次 React 渲染前；提交目标必须同步读取最新已发布设置。
@@ -410,7 +412,7 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
     runner,
     targetOf,
     onNeedsApiKey: (n) => toast(`有 ${n} 个视频任务待续查，请先配置 API 密钥，配置后将自动续查`),
-    onCredentialRevisionMissing: settings.reloadMissingCredentialRevisions,
+    onCredentialRevisionMissing: settingsController.reloadMissingCredentialRevisions,
   });
 
   const cancelTask = useCallback((taskNodeId: string) => cancelTaskOn(runner, activeKey, taskNodeId), [runner, activeKey]);
@@ -644,7 +646,7 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
         theme={theme} onToolbarSlot={setToolbarSlot}
       />
       <AppOverlays
-        settings={settings} settingsOpen={state.settingsOpen} onSettingsClose={() => store.setSettingsOpen(false)}
+        settingsOpen={state.settingsOpen} onSettingsClose={() => store.setSettingsOpen(false)}
         changelogOpen={state.changelogOpen} version={versionOrEmpty(version)} onChangelogClose={() => store.setChangelogOpen(false)}
         build={versionOrEmpty(version)} feedbackOpen={feedbackOpen} onFeedbackClose={() => setFeedbackOpen(false)}
         feedbackReceipts={feedbackReceipts}

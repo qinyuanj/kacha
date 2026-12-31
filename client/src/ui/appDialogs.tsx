@@ -6,10 +6,13 @@ import { ChangelogDialog } from "./ChangelogDialog";
 import { FeedbackDialog } from "./FeedbackDialog";
 import { RunConfirmDialog } from "./RunConfirmDialog";
 import { SendTextDialog } from "./SendTextDialog";
+import { useModelSourcesView } from "../slices/modelSources/context";
+import { SettingsPanel } from "../slices/modelSources/SettingsPanel";
 import type { DataRootActions } from "./dataRootMove";
-import { SettingsPanel } from "./SettingsPanel";
-import type { useSettings } from "./useSettings";
+import { DataRootSection } from "./DataRootSection";
+import { DiagnosticsSection } from "./DiagnosticsSection";
 import type { FeedbackReceiptsControl } from "./useFeedbackReceipts";
+import { UsageSection } from "./UsageSection";
 
 /** 一次性的提示（底部浮出的那句话）。 */
 function AppToast({ text }: { text: string }) {
@@ -18,7 +21,6 @@ function AppToast({ text }: { text: string }) {
 
 /** 工作台的全部浮层与对话框：开着哪个就渲染哪个。 */
 export function AppOverlays({
-  settings,
   settingsOpen,
   onSettingsClose,
   changelogOpen,
@@ -40,7 +42,6 @@ export function AppOverlays({
   dataRoot,
   table,
 }: {
-  settings: ReturnType<typeof useSettings>;
   settingsOpen: boolean;
   onSettingsClose(): void;
   changelogOpen: boolean;
@@ -64,9 +65,21 @@ export function AppOverlays({
   /** 来源详情按当前能力表计算可用模型；省略时使用内置能力表。 */
   table?: CapabilityTable;
 }) {
+  const { snapshot } = useModelSourcesView();
   return (
     <>
-      {settingsOpen && settings.loaded && <SettingsPanel settings={settings} onClose={onSettingsClose} dataRoot={dataRoot} table={table} />}
+      {settingsOpen && snapshot.loaded && (
+        <SettingsPanel
+          onClose={onSettingsClose}
+          version={version}
+          table={table}
+          slots={{
+            dataRoot: dataRoot ? <DataRootSection actions={dataRoot} /> : undefined,
+            diagnostics: <DiagnosticsSection />,
+            usage: <UsageSection />,
+          }}
+        />
+      )}
       {changelogOpen && <ChangelogDialog currentVersion={version} onClose={onChangelogClose} />}
       {feedbackOpen && <FeedbackDialog version={version} build={build} boardName={feedbackBoardName} onClose={onFeedbackClose} receipts={feedbackReceipts} />}
       {confirm && (
