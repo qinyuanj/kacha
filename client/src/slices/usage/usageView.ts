@@ -1,17 +1,25 @@
-import type { SizeTier } from "../core/boardSize";
-import { errorText } from "../core/errors";
-import { formatBytes } from "./boardText";
-import type { Usage, UsageCandidate } from "../shell/port";
+import type { SizeTier } from "../../core/boardSize";
+import { errorText } from "../../core/errors";
+import { formatBytes } from "../../core/formatBytes";
+import type { Usage, UsageCandidate, UsagePort } from "./ports";
 
 const MIB = 1024 * 1024;
 
 export interface UsageLimitNotice { level: SizeTier; total: number; limit: number }
 export type ParsedLimit = { ok: true; bytes: number } | { ok: false; error: string };
-export interface CleanPort { usage: { cleanupUnreferenced(dirs: string[]): Promise<{ moved: { dir: string; bytes: number; last_write: number }[]; skipped: string[] }> } }
 export type CleanResult = { kind: "done"; note: string } | { kind: "failed"; error: string };
 
 export const usageNoticeOf = (usage: Usage): UsageLimitNotice | null =>
   !usage.limit_level || usage.limit_bytes === null ? null : { level: usage.limit_level, total: usage.total_bytes, limit: usage.limit_bytes };
+
+/** 忽略过 warn 后更高一级 alert 仍要出现；忽略过 alert 后本会话不再提醒。 */
+export const usageNoticeVisible = (level: SizeTier | null, dismissed: SizeTier | null): boolean =>
+  !!level && !(dismissed === "alert" || dismissed === level);
+
+export const usageLimitText = (level: "warn" | "alert", total: number, limit: number) =>
+  level === "alert"
+    ? `用量已满（${formatBytes(total)} / 上限 ${formatBytes(limit)}），生成不受影响。`
+    : `用量接近上限（${formatBytes(total)} / 上限 ${formatBytes(limit)}），生成不受影响。`;
 
 export const limitDraftOf = (bytes: number | null): string =>
   bytes === null ? "" : String(Math.round((bytes / MIB) * 100) / 100);
@@ -42,10 +50,10 @@ export const usageBreakdown = (usage: Usage): string =>
 export const usageByDate = (usage: Usage): string =>
   usage.by_date.length === 0 ? "还没有任务目录" : usage.by_date.map((d) => `${d.date}：${formatBytes(d.bytes)}`).join("；");
 
-export async function cleanUnreferenced(port: CleanPort, usage: Usage | null): Promise<CleanResult> {
+export async function cleanUnreferenced(port: Pick<UsagePort, "cleanupUnreferenced">, usage: Usage | null): Promise<CleanResult> {
   if (!usage?.unreferenced) return { kind: "done", note: "" };
   try {
-    return { kind: "done", note: cleanupNote(await port.usage.cleanupUnreferenced(usage.unreferenced.map((d) => d.dir))) };
+    return { kind: "done", note: cleanupNote(await port.cleanupUnreferenced(usage.unreferenced.map((d) => d.dir))) };
   } catch (e) {
     return { kind: "failed", error: errorText(e) };
   }

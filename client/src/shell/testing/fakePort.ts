@@ -12,12 +12,13 @@ import {
   type FeedbackAuthStart, type FeedbackAuthStatus, type FeedbackListOutcome, type FeedbackOutcome,
   type FeedbackReadSpec, type FeedbackSpec, type FeedbackThreadOutcome,
   type FileStore, type ImageCopyResult, type ImageInfo, type MediaStore, type MetaStore,
-  type PackStore, type PickedVideo, type PortFailureKind, type ShellPort, type UiStore, type UsagePort,
+  type PackStore, type PickedVideo, type PortFailureKind, type ShellPort, type UiStore,
 } from "../port";
 import { createUiStateCoordinator } from "../uiStateCoordinator";
 import type { ModelSourcesPort } from "../../slices/modelSources";
 import { createFakeModelSourcesPort, type ModelSourcesTestHarness } from "../../slices/modelSources/testing/fakeModelSourcesPort";
 import { createFakeUpdateShellPort, type UpdatePortHarness } from "../../slices/update/testing/fakeUpdatePort";
+import { createFakeUsagePort } from "../../slices/usage/testing/fakeUsagePort";
 import { errorText } from "../../core/errors";
 
 export interface FakeBoard { path: string; main: string | null; bak?: string | null; version: string | null; archived?: boolean; bytes?: number | null }
@@ -300,11 +301,7 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
   const updateTest = createFakeUpdateShellPort();
   const update = updateTest.port;
 
-  const usage: UsagePort = {
-    usage: async () => ({ total_bytes: 0, boards_bytes: 0, meta_bytes: 0, last_access: 0, by_date: [], unreferenced: null, unreadable_board: null, limit_bytes: null, limit_level: null }),
-    setLimit: async () => undefined, recycle: async () => [], restore: async () => undefined, purgeExpired: async () => undefined,
-    cleanupUnreferenced: async () => ({ ok: true, kind: "", message: "", moved: [], skipped: [], failed: [] }),
-  };
+  const usage = createFakeUsagePort().port;
 
   const dataRoot: DataRootStore = {
     status: async (): Promise<DataRootStatus> => ({ root: calls.dataRootRoot ?? options.userRoot ?? "/~", moving: false, done: 0, total: 0 }),

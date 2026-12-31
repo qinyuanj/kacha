@@ -1,8 +1,9 @@
 import {
   PortError, type BoardListing, type BoardStore, type BoardTexts, type BoardWriteOptions,
   type DataRootMoveResult, type DataRootStatus, type DataRootStore, type FileStore,
-  type ImageInfo, type MediaStore, type MetaStore, type RecycleEntry, type Usage, type UsagePort,
+  type ImageInfo, type MediaStore, type MetaStore,
 } from "./port";
+import type { RecycleEntry, Usage, UsagePort } from "../slices/usage/ports";
 import { base64Of, base64ToBytes } from "../core/base64";
 import { joinPath } from "../core/paths";
 import type { DirEntry } from "../core/relocate";

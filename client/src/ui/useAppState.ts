@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type SetStateAction } from "react";
 import { newBoard } from "../core/board";
-import type { SizeTier } from "../core/boardSize";
 import type { UiState } from "../core/uiState";
 import type { ConfirmItem } from "../core/submission";
 import { readStartup, restorePlan, type StartupReads } from "./appHelpers";
@@ -10,7 +9,6 @@ export interface AppState {
   settingsOpen: boolean;
   boardListOpen: boolean;
   manageBoards: boolean;
-  usageDismissed: SizeTier | null;
   packMenu: { x: number; y: number } | null;
   confirm: { boardKey: string; board: import("../core/board").Board; items: ConfirmItem[]; scope: "selection" | "board" } | null;
   sendText: ConfirmItem | null;
@@ -27,7 +25,6 @@ export interface AppStore {
   setSettingsOpen(open: boolean): void;
   setBoardListOpen(open: boolean): void;
   setManageBoards(manage: boolean): void;
-  setUsageDismissed(level: SetStateAction<SizeTier | null>): void;
   setPackMenu(menu: { x: number; y: number } | null): void;
   setConfirm(confirm: AppState["confirm"]): void;
   setSendText(item: ConfirmItem | null): void;
@@ -45,7 +42,6 @@ export function useAppState(): AppStore {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [boardListOpen, setBoardListOpen] = useState(false);
   const [manageBoards, setManageBoards] = useState(false);
-  const [usageDismissed, setUsageDismissed] = useState<SizeTier | null>(null);
   const [packMenu, setPackMenu] = useState<{ x: number; y: number } | null>(null);
   const [confirm, setConfirm] = useState<AppState["confirm"]>(null);
   const [sendText, setSendText] = useState<ConfirmItem | null>(null);
@@ -62,7 +58,6 @@ export function useAppState(): AppStore {
       settingsOpen,
       boardListOpen,
       manageBoards,
-      usageDismissed,
       packMenu,
       confirm,
       sendText,
@@ -76,7 +71,6 @@ export function useAppState(): AppStore {
     setSettingsOpen,
     setBoardListOpen,
     setManageBoards,
-    setUsageDismissed,
     setPackMenu,
     setConfirm,
     setSendText,

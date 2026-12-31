@@ -1,8 +1,7 @@
 import type { Board } from "../core/board";
-import type { SizeTier } from "../core/boardSize";
 import { errorText } from "../core/errors";
 import type { Session } from "./useBoardSessions";
-import { packExportDisabled, usageNoticeVisible } from "./appHelpers";
+import { packExportDisabled } from "./appHelpers";
 import { activeSession, archivedPath, boardNoticeText, boardOpenState, boardTitleOf, failingSessions, historyLabels, type FailingSession } from "./appCallbacks";
 
 export interface AppView {
@@ -38,11 +37,6 @@ export function appView(input: {
     exportDisabled: packExportDisabled(active),
     titleOf: (key: string) => boardTitleOf(input.sessions, key),
   };
-}
-
-export function usageNoticeOf(notice: { level: SizeTier; total: number; limit: number } | null, dismissed: SizeTier | null): { level: SizeTier; total: number; limit: number } | null {
-  if (!notice) return null;
-  return usageNoticeVisible(notice.level, dismissed) ? notice : null;
 }
 
 export function createBoardOrExplain(
@@ -82,8 +76,6 @@ export const versionOrUndefined = (version: string | null | undefined): string |
 export const versionOrEmpty = (version: string | null | undefined): string => orEmpty(version);
 
 export const settingsEnabled = (loaded: boolean, userRoot: string | null): boolean => loaded && !!userRoot;
-
-export const usageEnabled = (metadataReady: boolean, userRoot: string | null): boolean => metadataReady && !!userRoot;
 
 export function dismissBoardNotice(session: Session | undefined, dismiss: (key: string) => void): void {
   if (session?.status !== "ok") return;

@@ -1,12 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
-import type { Usage } from "../shell/port";
-import { errorText } from "../core/errors";
-import { useShell } from "./shell";
-import { formatBytes } from "./boardText";
-import { canClean, unreadableNotice, unreferencedSummary, usageBreakdown, usageByDate } from "./usageView";
-import { cleanUnreferenced } from "./usageView";
+import { useEffect } from "react";
+import { formatBytes } from "../../core/formatBytes";
+import { useUsageView } from "./context";
+import type { Usage } from "./ports";
 import { UsageLimitRow } from "./UsageLimitRow";
 import { UsageRecycle } from "./UsageRecycle";
+import { canClean, unreadableNotice, unreferencedSummary, usageBreakdown, usageByDate } from "./usageView";
 
 function UsageSummary({ usage }: { usage: Usage }) {
   return (
@@ -74,58 +72,30 @@ function CleanConfirm({ usage, busy, onConfirm, onCancel }: { usage: Usage; busy
   );
 }
 
-function useUsageRead() {
-  const port = useShell();
-  const [usage, setUsage] = useState<Usage | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const load = useCallback(async () => {
-    setError(null);
-    try {
-      setUsage(await port.usage.usage());
-    } catch (e) {
-      setError(errorText(e));
-    }
-  }, []);
-  useEffect(() => {
-    void load();
-  }, [load]);
-  return { port, usage, setUsage, error, setError, load };
-}
-
 export function UsageSection() {
-  const { port, usage, error, setError, load } = useUsageRead();
-  const [confirm, setConfirm] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<string | null>(null);
-
-  const clean = async () => {
-    setBusy(true);
-    setError(null);
-    const result = await cleanUnreferenced(port, usage);
-    if (result.kind === "failed") {
-      setError(result.error);
-    } else {
-      setNote(result.note);
-      setConfirm(false);
-      await load();
-    }
-    setBusy(false);
-  };
+  const usage = useUsageView();
+  useEffect(() => {
+    void usage.controller.refresh();
+    void usage.controller.loadRecycle(true);
+  }, [usage.controller]);
+  const current = usage.usage;
 
   return (
     <div className="usage-section">
-      <UsageTotal usage={usage} />
-      <UsageLimitRow limitBytes={usage?.limit_bytes ?? null} onSaved={() => void load()} />
-      {usage && (
+      <UsageTotal usage={current} />
+      <UsageLimitRow />
+      {current && (
         <>
-          <UsageSummary usage={usage} />
-          <UnreferencedRow usage={usage} busy={busy} onClean={() => setConfirm(true)} />
-          <UsageRecycle onChanged={() => void load()} />
+          <UsageSummary usage={current} />
+          <UnreferencedRow usage={current} busy={usage.cleanupBusy} onClean={usage.requestCleanup} />
+          <UsageRecycle />
         </>
       )}
-      {note && <div className="muted small form-hint">{note}</div>}
-      {error && <div className="form-error">{error}</div>}
-      {confirm && usage && <CleanConfirm usage={usage} busy={busy} onConfirm={() => void clean()} onCancel={() => setConfirm(false)} />}
+      {usage.cleanupNote && <div className="muted small form-hint">{usage.cleanupNote}</div>}
+      {usage.error && <div className="form-error">{usage.error}</div>}
+      {usage.cleanupConfirmOpen && current && (
+        <CleanConfirm usage={current} busy={usage.cleanupBusy} onConfirm={() => void usage.confirmCleanup()} onCancel={usage.cancelCleanup} />
+      )}
     </div>
   );
 }

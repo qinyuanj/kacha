@@ -1,8 +1,8 @@
 import type { Board } from "../core/board";
-import type { SizeTier } from "../core/boardSize";
 import { saveFailureNotice } from "./appHelpers";
-import { ARCHIVE_TEXT, MANAGE_BOARDS_TEXT, usageLimitText } from "./boardText";
+import { ARCHIVE_TEXT } from "./boardText";
 import { UpdateStatusBar } from "../slices/update/UpdateBars";
+import { UsageLimitBar } from "../slices/usage/UsageLimitBar";
 
 export interface SaveFailure { key: string; board: Board; saveError: string; missing: boolean; conflicted: boolean }
 
@@ -11,13 +11,11 @@ export interface AppNoticesProps {
   tableError: string | null;
   settingsFileProblem: string | null;
   settingsOpen: boolean;
-  usageNotice: { level: SizeTier; total: number; limit: number } | null;
   activeArchived: boolean;
   boardNotice: string | null;
   onDismissTableError(): void;
   onOpenSettings(): void;
   onManageBoards(trigger: HTMLElement): void;
-  onDismissUsage(): void;
   onUnarchive(): void;
   onCopyArchived(): void;
   onDismissBoardNotice(): void;
@@ -43,17 +41,6 @@ export function SaveFailureBar({ board, saveError, missing, conflicted, onReload
   );
 }
 
-export function UsageLimitBar({ level, total, limit, onManage, onDismiss }: {
-  level: SizeTier; total: number; limit: number; onManage(trigger: HTMLElement): void; onDismiss(): void;
-}) {
-  return (
-    <div className={`bar ${level === "alert" ? "bar-alert" : "bar-warn"} usage-limit-notice`} role="status" data-usage-level={level}>
-      <span>{usageLimitText(level, total, limit)}</span>
-      <button onClick={(e) => onManage(e.currentTarget)}>{MANAGE_BOARDS_TEXT}</button>
-      <button className="link" aria-label="关闭用量提醒" onClick={onDismiss}>关闭</button>
-    </div>
-  );
-}
 
 export function ArchivedBar({ onUnarchive, onCopy }: { onUnarchive(): void; onCopy(): void }) {
   return (
@@ -102,12 +89,7 @@ export function AppNotices(props: AppNoticesProps) {
         tableError={props.tableError} settingsFileProblem={props.settingsFileProblem} settingsOpen={props.settingsOpen}
         onDismissTableError={props.onDismissTableError} onOpenSettings={props.onOpenSettings}
       />
-      {props.usageNotice && (
-        <UsageLimitBar
-          level={props.usageNotice.level} total={props.usageNotice.total} limit={props.usageNotice.limit}
-          onManage={props.onManageBoards} onDismiss={props.onDismissUsage}
-        />
-      )}
+      <UsageLimitBar onManage={props.onManageBoards} />
       {props.activeArchived && <ArchivedBar onUnarchive={props.onUnarchive} onCopy={props.onCopyArchived} />}
       {props.boardNotice && (
         <div className="bar bar-warn">
