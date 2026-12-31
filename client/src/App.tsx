@@ -552,10 +552,11 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
   });
   const renameRequest = useF2Rename(view.active, view.activeArchived, modalOpen, port.ui.isEditableTarget, toast);
 
+  const feedbackMedia = useMemo(() => ({ pickImages: port.media.pickImages, copyText: port.media.copyText }), [port.media]);
+
   if (state.fatal) return <div className="fatal">启动失败：{state.fatal}</div>;
 
   const activeRun = runState.board(orEmpty(activeKey));
-  const feedbackMedia = useMemo(() => ({ pickImages: port.media.pickImages, copyText: port.media.copyText }), [port.media]);
   return (
     <FeedbackProvider
       feedback={port.feedback}

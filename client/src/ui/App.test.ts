@@ -381,6 +381,18 @@ describe("App 工作台集成", () => {
     expect(container.querySelector(".tab.tab-active")?.textContent).toContain("恢复二");
   });
 
+  it("启动读取抛出未降级异常进入 fatal 时仍显示启动失败提示且不触发 Hooks 数量错误", async () => {
+    const port = createFakePort();
+    port.meta.readCapabilityOverride = () => { throw new Error("capability store offline"); };
+
+    await renderApp(port);
+
+    const fatalEl = container.querySelector(".fatal");
+    expect(fatalEl).not.toBeNull();
+    expect(fatalEl?.textContent).toContain("启动失败");
+    expect(fatalEl?.textContent).toContain("capability store offline");
+  });
+
   it("恢复期间连续收藏切换按写盘顺序刷新界面，最终星标与文件一致", async () => {
     const bPath = "/~/画板/恢复并发.ugcboard.json";
     const gpt = "openai/gpt-image-2.6-sunburst";
