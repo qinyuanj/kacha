@@ -1,4 +1,4 @@
-import type { FeedbackComment, FeedbackSummary } from "../shell/port";
+import type { FeedbackComment, FeedbackSummary } from "../slices/feedback/ports";
 import { FEEDBACK_STATUS_LABELS, type FeedbackStatusCode } from "./feedback";
 
 export interface FeedbackTextPart { kind: "text" | "link"; text: string; url?: string }

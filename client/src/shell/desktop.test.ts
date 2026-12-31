@@ -11,7 +11,8 @@ import { mygoBridge } from "./desktopBridge";
 import { clipboardContentOf, extensionOf } from "./desktopClipboard";
 import { servedFileUrl } from "./desktopStores";
 import { updateSnapshotOf } from "./desktopUpdate";
-import { PortError, portFailureOf, type FeedbackAuthStart, type FeedbackAuthStatus } from "./port";
+import { PortError, portFailureOf } from "./port";
+import type { FeedbackAuthStart, FeedbackAuthStatus } from "../slices/feedback/ports";
 import { createFakePort } from "./testing/fakePort";
 import { makeBridge, TEST_INFO as INFO } from "./testing/portContracts";
 
@@ -349,14 +350,14 @@ describe("desktopStores / desktopClipboard / createDesktopPort", () => {
     expect(await port.ui.version()).toBe("1.8.6");
     port.ui.log("system", { msg: "ok" });
     await port.ui.setNativeTheme("dark");
-    expect(await port.ui.exportDiagnostics()).toEqual({ kind: "saved", bytes: 42 });
+    expect(await port.diagnostics.exportDiagnostics()).toEqual({ kind: "saved", bytes: 42 });
     vi.mocked(bridge.diagnostics.export).mockResolvedValueOnce({ ok: false, kind: "cancelled", message: "", bytes: 0 });
-    expect(await port.ui.exportDiagnostics()).toEqual({ kind: "cancelled" });
+    expect(await port.diagnostics.exportDiagnostics()).toEqual({ kind: "cancelled" });
     vi.mocked(bridge.diagnostics.export).mockResolvedValueOnce({ ok: false, kind: "failed", message: "", bytes: 0 });
-    expect(await port.ui.exportDiagnostics()).toEqual({ kind: "failed", message: "导出诊断包失败" });
-    expect(await port.ui.diagnosticsPack()).toMatchObject({ kind: "saved", name: "diag.zip" });
+    expect(await port.diagnostics.exportDiagnostics()).toEqual({ kind: "failed", message: "导出诊断包失败" });
+    expect(await port.diagnostics.diagnosticsPack()).toMatchObject({ kind: "saved", name: "diag.zip" });
     vi.mocked(bridge.diagnostics.pack).mockResolvedValueOnce({ ok: false, kind: "failed", message: "bad", name: "", data: "", bytes: 0 });
-    expect(await port.ui.diagnosticsPack()).toEqual({ kind: "failed", message: "bad" });
+    expect(await port.diagnostics.diagnosticsPack()).toEqual({ kind: "failed", message: "bad" });
 
     // localRun 包装原生异常 & update 关闭分支
     vi.mocked(bridge.local.isFile).mockRejectedValueOnce(new Error("rpc fail"));

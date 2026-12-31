@@ -1,7 +1,9 @@
 {
   "version": 1,
   "standardTools": {
-    "sourceRoots": ["client/src"],
+    "sourceRoots": [
+      "client/src"
+    ],
     "exclude": [
       "client/src/**/*.test.ts",
       "client/src/**/*.test.tsx",
@@ -12,6 +14,7 @@
       "client/src/slices/update/testing",
       "client/src/slices/dataRoot/testing",
       "client/src/slices/boardPack/testing",
+      "client/src/slices/feedback/testing",
       "client/src/mygo.ts"
     ]
   }

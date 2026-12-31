@@ -7,7 +7,7 @@ import { BUILTIN_TABLE } from "../core/capabilities";
 import type { Usage } from "../slices/usage";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
 import { DataRootProvider } from "../slices/dataRoot/context";
-import { diagnosticsMessageOf } from "./DiagnosticsSection";
+import { FeedbackProvider } from "../slices/feedback/context";
 import { AppOverlays } from "./appDialogs";
 import { ShellProvider } from "./shell";
 import { ModelSourcesProvider, useModelSourcesView, type ModelSourcesController, type ModelSourcesSnapshot } from "../slices/modelSources";
@@ -45,7 +45,15 @@ const renderIn = (port: FakePort, el: ReturnType<typeof createElement>) => {
       children: createElement(UsageProvider, {
         host: port.usage,
         enabled: true,
-        children: createElement(ModelSourcesProvider, { port: port.core.modelSources, table: BUILTIN_TABLE, children: el }),
+        children: createElement(ModelSourcesProvider, {
+        port: port.core.modelSources, table: BUILTIN_TABLE,
+        children: createElement(FeedbackProvider, {
+          feedback: port.feedback, diagnostics: port.diagnostics,
+          media: { pickImages: port.media.pickImages, copyText: port.media.copyText },
+          openExternal: port.ui.openExternal, enabled: port.features.feedback,
+          version: '9.9.9', build: '9.9.9', boardName: '', children: el,
+        }),
+      }),
       }),
     }),
     }),
@@ -72,8 +80,7 @@ describe("设置、诊断、数据根与用量界面", () => {
       latestRef.current = { controller, snapshot };
       return createElement(AppOverlays, {
         settingsOpen: true, onSettingsClose: onClose,
-        version: "9.9.9", build: "",
-        feedbackOpen: false, onFeedbackClose: vi.fn(), feedbackBoardName: "",
+        version: "9.9.9",
         confirm: null, onConfirmCancel: vi.fn(), onConfirm: vi.fn(),
         sendText: null, onCopyText: vi.fn(), onSendTextClose: vi.fn(),
         toastText: null,
@@ -120,8 +127,6 @@ describe("设置、诊断、数据根与用量界面", () => {
     const saved = JSON.parse(port.modelSourcesTest.settingsText() ?? "{}");
     expect(saved.concurrency).toBe(7);
     expect(saved.model_sources.map((source: { prefix: string }) => source.prefix)).toEqual(["lzxsvn", "openai"]);
-    expect(diagnosticsMessageOf({ kind: "cancelled" })).toContain("取消");
-    expect(diagnosticsMessageOf({ kind: "failed", message: "bad" })).toBe("bad");
   });
 
   it.each([

@@ -3,14 +3,13 @@ import type { ConfirmItem } from "../core/submission";
 import type { CapabilityTable } from "../core/capabilities";
 import { BoardPackOverlay } from "../slices/boardPack/BoardPackOverlay";
 import { UpdateChangelogDialog } from "../slices/update/ChangelogDialog";
-import { FeedbackDialog } from "./FeedbackDialog";
+import { FeedbackOverlay } from "../slices/feedback/FeedbackOverlay";
 import { RunConfirmDialog } from "./RunConfirmDialog";
 import { SendTextDialog } from "./SendTextDialog";
 import { useModelSourcesView } from "../slices/modelSources/context";
 import { SettingsPanel } from "../slices/modelSources/SettingsPanel";
 import { DataRootSection } from "../slices/dataRoot/DataRootSection";
-import { DiagnosticsSection } from "./DiagnosticsSection";
-import type { FeedbackReceiptsControl } from "./useFeedbackReceipts";
+import { DiagnosticsSection } from "../slices/feedback/DiagnosticsSection";
 import { UsageSection } from "../slices/usage/UsageSection";
 
 /** 一次性的提示（底部浮出的那句话）。 */
@@ -23,11 +22,6 @@ export function AppOverlays({
   settingsOpen,
   onSettingsClose,
   version,
-  build,
-  feedbackOpen,
-  onFeedbackClose,
-  feedbackBoardName,
-  feedbackReceipts,
   confirm,
   onConfirmCancel,
   onConfirm,
@@ -40,11 +34,6 @@ export function AppOverlays({
   settingsOpen: boolean;
   onSettingsClose(): void;
   version: string;
-  build: string;
-  feedbackOpen: boolean;
-  onFeedbackClose(): void;
-  feedbackBoardName: string;
-  feedbackReceipts?: FeedbackReceiptsControl;
   confirm: { items: ConfirmItem[]; scope: "selection" | "board"; boardKey: string; board: import("../core/board").Board } | null;
   onConfirmCancel(): void;
   onConfirm(ids: string[]): void;
@@ -71,7 +60,7 @@ export function AppOverlays({
         />
       )}
       <UpdateChangelogDialog />
-      {feedbackOpen && <FeedbackDialog version={version} build={build} boardName={feedbackBoardName} onClose={onFeedbackClose} receipts={feedbackReceipts} />}
+      <FeedbackOverlay />
       {confirm && (
         <RunConfirmDialog
           items={confirm.items}

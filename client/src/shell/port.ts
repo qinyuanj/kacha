@@ -8,12 +8,12 @@ import type { ModelSourcesPort } from "../slices/modelSources";
 import type { UpdateShellPort } from "../slices/update/ports";
 import type { UsagePort } from "../slices/usage/ports";
 import type { DataRootStore } from "../slices/dataRoot/ports";
+import type { FeedbackDiagnosticsPort, FeedbackPort } from "../slices/feedback/ports";
 export type { UsageCandidate, RecycleEntry, UsagePort } from "../slices/usage/ports";
 import type { UiStateCoordinator } from "./uiStateCoordinator";
 import type { ImageProbe } from "../core/submission";
 import type { TaskFs } from "../core/taskDir";
 import type { ClipboardContent } from "../core/clipboardDispatch";
-import type { FeedbackStatusCode } from "../core/feedback";
 
 export type { ClipboardContent } from "../core/clipboardDispatch";
 export type LogKind =
@@ -114,57 +114,12 @@ export interface MediaStore {
   openTaskDir(absPath: string): Promise<void>;
 }
 
-export interface FeedbackAttachment { name: string; content_type: string; data: string }
-export type DiagnosticsPackOutcome =
-  | { kind: "saved"; name: string; contentType: string; data: string }
-  | { kind: "failed"; message: string };
-
-export interface FeedbackSpec {
-  title: string; category: string; body: string; version: string; build: string; os: string;
-  board_name: string; screenshots?: FeedbackAttachment[]; diagnostics_pack?: FeedbackAttachment;
-}
-export type FeedbackKind = "ok" | "duplicate" | "unreachable" | "unauthorized" | "rejected" | "invalid" | "too_large" | "unavailable";
-export interface FeedbackOutcome { ok: boolean; kind: FeedbackKind; message: string; number?: number; url?: string }
-export interface FeedbackAuthStatus { authorized: boolean; pending: boolean; message: string; user_id?: number; user_name?: string }
-export interface FeedbackAuthStart { ok: boolean; url: string; message: string }
-export interface FeedbackSummary {
-  number: number; title: string; status: FeedbackStatusCode | string; status_label: string;
-  comments: number; updated_at: string; created_at: string; html_url: string; unread: boolean;
-}
-export interface FeedbackListOutcome {
-  ok: boolean; kind: string; message: string; identity_ready: boolean; from_cache: boolean; degraded: boolean;
-  items: FeedbackSummary[]; unread_count: number; needs_info_count: number;
-}
-export interface FeedbackComment { id: number; body: string; author: string; created_at: string; updated_at: string }
-export interface FeedbackThreadOutcome {
-  ok: boolean; kind: string; message: string; number: number; title: string; body: string; html_url: string;
-  status: FeedbackStatusCode | string; status_label: string; created_at: string; updated_at: string; comments: FeedbackComment[];
-}
-export interface FeedbackReadSpec { number: number; updated_at: string; status: FeedbackStatusCode; last_comment_id?: number }
-
-export interface FeedbackPort {
-  send(spec: FeedbackSpec): Promise<FeedbackOutcome>;
-  authStatus(): Promise<FeedbackAuthStatus>;
-  authStart(): Promise<FeedbackAuthStart>;
-  authReset(): Promise<void>;
-  listMine(options?: { force?: boolean }): Promise<FeedbackListOutcome>;
-  thread(number: number): Promise<FeedbackThreadOutcome>;
-  markRead(spec: FeedbackReadSpec): Promise<void>;
-}
-
-export type DiagnosticsOutcome =
-  | { kind: "saved"; bytes: number }
-  | { kind: "cancelled" }
-  | { kind: "failed"; message: string };
-
 export interface UiStore {
   ask(message: string, options?: BrowserOptions): Promise<boolean>;
   message(text: string, options?: BrowserOptions): Promise<void>;
   openExternal(url: string): void;
   version(): Promise<string>;
   log(kind: LogKind, fields: Record<string, unknown>): void;
-  exportDiagnostics(): Promise<DiagnosticsOutcome>;
-  diagnosticsPack(): Promise<DiagnosticsPackOutcome>;
   isEditableTarget(target: EventTarget | null): boolean;
   installInputTakeover(): () => void;
   setNativeTheme(choice: ThemeChoice): Promise<void>;
@@ -193,4 +148,5 @@ export interface ShellPort {
   readonly uiState: UiStateCoordinator;
   readonly dataRoot: DataRootStore;
   readonly feedback: FeedbackPort;
+  readonly diagnostics: FeedbackDiagnosticsPort;
 }

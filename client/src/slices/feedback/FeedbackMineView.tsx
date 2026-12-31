@@ -1,24 +1,16 @@
 import { useCallback, useRef, useState } from "react";
 
-import { FEEDBACK_NOT_FOUND, FEEDBACK_READ_FAILED, feedbackStatusLabel } from "../core/feedback";
+import { FEEDBACK_NOT_FOUND, FEEDBACK_READ_FAILED, feedbackStatusLabel } from "../../core/feedback";
 import {
   cleanFeedbackComment, currentVersionOlder, extractReleaseVersionFromComments, feedbackTextParts,
   formatFeedbackTime, latestCommentId,
-} from "../core/feedbackReceipts";
-import type { FeedbackComment, FeedbackListOutcome, FeedbackSummary, FeedbackThreadOutcome, ShellPort } from "../shell/port";
-import { useShell } from "./shell";
-import { useOptionalUpdateView } from "../slices/update/context";
-import type { UpdateTrigger } from "../slices/update/ports";
+} from "../../core/feedbackReceipts";
+import type { FeedbackComment, FeedbackListOutcome, FeedbackPort, FeedbackSummary, FeedbackThreadOutcome } from "./ports";
+import { useFeedbackView } from "./context";
+import { useOptionalUpdateView } from "../update/context";
+import type { UpdateTrigger } from "../update/ports";
 import type { FeedbackReceiptsControl } from "./useFeedbackReceipts";
-
-function isSafeHttpUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return (url.protocol === "http:" || url.protocol === "https:") && Boolean(url.hostname);
-  } catch {
-    return false;
-  }
-}
+import { isSafeHttpUrl } from "./view";
 
 function SafeFeedbackText({ text, onOpenUrl, className }: { text: string; onOpenUrl(url: string): void; className?: string }) {
   const parts = feedbackTextParts(text);
@@ -199,7 +191,7 @@ async function markOpenedThread(item: FeedbackSummary, result: FeedbackThreadOut
   }
 }
 
-function useThreadSelection(port: ShellPort, markRead: FeedbackReceiptsControl["markRead"], setActionError: (message: string) => void): ThreadSelection {
+function useThreadSelection(port: Pick<FeedbackPort, "thread">, markRead: FeedbackReceiptsControl["markRead"], setActionError: (message: string) => void): ThreadSelection {
   const [selected, setSelected] = useState<FeedbackSummary | null>(null);
   const [thread, setThread] = useState<FeedbackThreadOutcome | null>(null);
   const [loading, setLoading] = useState(false);
@@ -209,7 +201,7 @@ function useThreadSelection(port: ShellPort, markRead: FeedbackReceiptsControl["
     const seq = ++requestSeq.current;
     setSelected(item); setThread(null); setError(""); setActionError(""); setLoading(true);
     try {
-      const result = await port.feedback.thread(item.number);
+      const result = await port.thread(item.number);
       if (seq !== requestSeq.current) return;
       setThread(result);
       if (!result.ok) {
@@ -257,12 +249,13 @@ function useMineActions(receipts: FeedbackReceiptsControl, trigger: UpdateTrigge
 interface FeedbackMineViewProps { receipts: FeedbackReceiptsControl; version: string; onGoSubmit(): void }
 
 export function FeedbackMineView({ receipts, version, onGoSubmit }: FeedbackMineViewProps) {
-  const port = useShell();
+  const view = useFeedbackView();
+  const port = view.feedback;
   const update = useOptionalUpdateView();
   const [actionError, setActionError] = useState("");
   const selection = useThreadSelection(port, receipts.markRead, setActionError);
   const actions = useMineActions(receipts, update?.trigger ?? null, setActionError);
-  const openUrl = (url: string) => { if (isSafeHttpUrl(url)) port.ui.openExternal(url); };
+  const openUrl = (url: string) => { if (isSafeHttpUrl(url)) view.openExternal(url); };
   if (selection.selected) {
     return (
       <div className="feedback-mine feedback-thread">

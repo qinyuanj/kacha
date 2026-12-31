@@ -9,7 +9,7 @@ import { useResumeVideoTasks, useRunCallbacks } from "./ui/appRunHooks";
 import { useBoardSessions, type Session } from "./ui/useBoardSessions";
 import { errorText } from "./core/errors";
 import { useShell } from "./ui/shell";
-import { useFeedbackReceipts } from "./ui/useFeedbackReceipts";
+import { FeedbackProvider } from "./slices/feedback/context";
 import { modalOpenOf } from "./ui/appHelpers";
 import type { UiState } from "./core/uiState";
 import { AppOverlays } from "./ui/appDialogs";
@@ -293,7 +293,6 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
   const port = useShell();
   const uiState = port.uiState;
   const userRoot = port.userRoot;
-  const feedbackReceipts = useFeedbackReceipts(port);
   const { state } = store;
   const usage = useOptionalUsageView();
   const modelSources = useModelSourcesView();
@@ -304,7 +303,6 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
     ui: port.ui,
   });
   const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
-  const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [tabMenuOpen, setTabMenuOpen] = useState(false);
   // 来源投影由切片快照统一提供：旧编辑/成本辅助读内置发现，多来源任务视图直接用按前缀索引。
   const builtinDiscovery = settings.builtinDiscovery;
@@ -542,7 +540,7 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
   const modalOpen = modalOpenOf({
     settingsOpen: state.settingsOpen, boardListOpen: state.boardListOpen,
     confirmOpen: state.confirm !== null, sendTextOpen: state.sendText !== null, packDialogOpen: packView.dialog !== null,
-    packMenuOpen: packView.menu !== null, tabMenuOpen, feedbackOpen,
+    packMenuOpen: packView.menu !== null, tabMenuOpen,
   });
   const { closeOtherTabs, copyTab, archiveTab, unarchiveTab } = useTabActions({
     sessions,
@@ -557,7 +555,18 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
   if (state.fatal) return <div className="fatal">启动失败：{state.fatal}</div>;
 
   const activeRun = runState.board(orEmpty(activeKey));
+  const feedbackMedia = useMemo(() => ({ pickImages: port.media.pickImages, copyText: port.media.copyText }), [port.media]);
   return (
+    <FeedbackProvider
+      feedback={port.feedback}
+      diagnostics={port.diagnostics}
+      media={feedbackMedia}
+      openExternal={port.ui.openExternal}
+      enabled={port.features.feedback}
+      version={versionOrEmpty(version)}
+      build={versionOrEmpty(version)}
+      boardName={activeKey ? view.titleOf(activeKey) : ""}
+    >
     <BoardPackProvider controller={packController}>
     <DataRootProvider
       host={port.dataRoot}
@@ -574,7 +583,6 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
         boardListOpen={state.boardListOpen} manageBoards={state.manageBoards}
         settingsLoaded={settingsEnabled(settings.loaded, userRoot)} tableError={state.tableError}
         settingsFileProblem={settings.fileProblem} settingsOpen={state.settingsOpen}
-        feedbackUnread={feedbackReceipts.unreadCount} feedbackNeedsInfo={feedbackReceipts.needsInfoCount}
         runIndicator={{
           active: runState.active, activity: runState.activity, titleOf: view.titleOf,
           onJump: (t) => jumpToTask(boards.setActiveKey, store.setFocus, state.focus, t),
@@ -608,15 +616,11 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
         onDismissBoardNotice={() => dismissBoardNotice(view.active, boards.dismissNotice)}
         onReload={(key) => void boards.reload(key)} onRetrySave={(key) => void boards.retrySave(key)}
         onCloseMissing={(key) => void discardMissingBoard(key)}
-        onOpenFeedback={() => { setFeedbackOpen(true); feedbackReceipts.activate(); }}
         theme={theme} onToolbarSlot={setToolbarSlot}
       />
       <AppOverlays
         settingsOpen={state.settingsOpen} onSettingsClose={() => store.setSettingsOpen(false)}
         version={versionOrEmpty(version)}
-        build={versionOrEmpty(version)} feedbackOpen={feedbackOpen} onFeedbackClose={() => setFeedbackOpen(false)}
-        feedbackReceipts={feedbackReceipts}
-        feedbackBoardName={activeKey ? view.titleOf(activeKey) : ""}
         confirm={state.confirm}
         onConfirmCancel={() => store.setConfirm(null)}
         onConfirm={(ids) => void runNow(state.confirm!.boardKey, state.confirm!.board, ids)}
@@ -629,6 +633,7 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
     </UpdateProvider>
     </DataRootProvider>
     </BoardPackProvider>
+    </FeedbackProvider>
 
   );
 }

@@ -1,22 +1,18 @@
 import { useState } from "react";
-import { useShell } from "./shell";
-import { portFailureOf } from "../shell/port";
+import { portFailureOf } from "../../shell/port";
+import { useFeedbackView } from "./context";
+import { diagnosticsMessageOf } from "./view";
 
-export function diagnosticsMessageOf(outcome: { kind: "saved"; bytes: number } | { kind: "cancelled" } | { kind: "failed"; message: string }): string {
-  if (outcome.kind === "saved") return `诊断包已保存（${outcome.bytes} 字节）`;
-  if (outcome.kind === "cancelled") return "已取消导出诊断包";
-  return outcome.message;
-}
-
+/** 高级设置的排障诊断分区：只消费切片诊断窄端口，不经 UiStore 或整棵 ShellPort。 */
 export function DiagnosticsSection() {
-  const port = useShell();
+  const { diagnostics } = useFeedbackView();
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const exportDiagnostics = async () => {
     setBusy(true);
     try {
-      setMessage(diagnosticsMessageOf(await port.ui.exportDiagnostics()));
+      setMessage(diagnosticsMessageOf(await diagnostics.exportDiagnostics()));
     } catch (e) {
       setMessage(portFailureOf(e).message || "导出诊断包失败");
     } finally {

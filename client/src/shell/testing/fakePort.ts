@@ -3,14 +3,10 @@ import type { BoardPackPort, ImportOptions } from "../../slices/boardPack/ports"
 import type { DownloadToFileLike, DownloadToFileRequest, DownloadToFileResult } from "../../core/run";
 import type { VideoPosterExtractor } from "../../core/videoPoster";
 import { sha256Hex } from "../../core/sha256";
-import { FEEDBACK_FAILURE_MESSAGES } from "../../core/feedback";
 import type { ThemeChoice } from "../../core/theme";
 import {
   PortError, type BoardListing, type BoardStore, type BoardTexts, type BoardWriteOptions,
   type BrowserOptions, type ClipboardContent, type CorePorts,
-  type DiagnosticsOutcome, type DiagnosticsPackOutcome,
-  type FeedbackAuthStart, type FeedbackAuthStatus, type FeedbackListOutcome, type FeedbackOutcome,
-  type FeedbackReadSpec, type FeedbackSpec, type FeedbackThreadOutcome,
   type FileStore, type ImageCopyResult, type ImageInfo, type MediaStore, type MetaStore,
   type PickedVideo, type PortFailureKind, type ShellPort, type UiStore,
 } from "../port";
@@ -23,6 +19,8 @@ import { createFakeDataRootStore } from "../../slices/dataRoot/testing/fakeDataR
 import type { DataRootStore } from "../../slices/dataRoot/ports";
 import { createFakeBoardPackPort, type FakeImportOutcome } from "../../slices/boardPack/testing/fakeBoardPackPort";
 import { errorText } from "../../core/errors";
+import type { DiagnosticsOutcome, DiagnosticsPackOutcome, FeedbackAuthStart, FeedbackAuthStatus, FeedbackListOutcome, FeedbackOutcome, FeedbackReadSpec, FeedbackSpec, FeedbackThreadOutcome } from "../../slices/feedback/ports";
+import { FakeFeedbackDiagnostics, FakeFeedbackPort } from "../../slices/feedback/testing/fakeFeedbackPort";
 
 export interface FakeBoard { path: string; main: string | null; bak?: string | null; version: string | null; archived?: boolean; bytes?: number | null }
 
@@ -108,7 +106,6 @@ export interface FakeCalls {
 
 export type FakePort = ShellPort & { calls: FakeCalls; modelSourcesTest: ModelSourcesTestHarness; updateTest: UpdatePortHarness };
 
-const DEFAULT_FEEDBACK: FeedbackOutcome = { ok: true, kind: "ok", message: "已提交 #17", number: 17, url: "https://gitea.test/kacha-feedback/issues/17" };
 const fakeErr = (kind: PortFailureKind, message: string = kind) => new PortError({ kind, code: kind, message, status: kind === "conflict" ? 409 : 0 });
 const normPath = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
 
@@ -286,8 +283,6 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
     openExternal: (url) => { calls.openExternal = [...(calls.openExternal ?? []), url]; },
     version: async () => "9.9.9",
     log: (kind, fields) => { calls.log.push({ kind, fields }); },
-    exportDiagnostics: async () => { calls.exportDiagnostics += 1; return options.diagnosticsOutcome ?? { kind: "saved", bytes: 0 }; },
-    diagnosticsPack: async () => { calls.diagnosticsPack += 1; return options.diagnosticsPackOutcome ?? { kind: "saved", name: "diagnostics.zip", contentType: "application/zip", data: "UEsDBA==" }; },
     isEditableTarget: (target) => target instanceof Element && target.closest("input, textarea, select, [contenteditable='true']") !== null,
     installInputTakeover: () => () => undefined,
     setNativeTheme: async (choice: ThemeChoice) => { calls.nativeTheme.push(choice); if (options.nativeThemeFailure) throw new Error("原生主题同步失败"); },
@@ -397,49 +392,35 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
 
   core = { ...coreBase, modelSources };
 
+  const feedbackFake = new FakeFeedbackPort({
+    enabled: options.feedbackDisabled !== true,
+    outcome: options.feedbackOutcome,
+    send: options.feedbackSend,
+    authStatus: options.feedbackAuthStatus,
+    authStart: options.feedbackAuthStart,
+    authReset: options.feedbackAuthReset,
+    list: options.feedbackList,
+    thread: options.feedbackThread,
+    markRead: options.feedbackMarkRead,
+  });
+  const diagnosticsFake = new FakeFeedbackDiagnostics({
+    exportOutcome: options.diagnosticsOutcome,
+    packOutcome: options.diagnosticsPackOutcome,
+  });
+  calls.feedback = feedbackFake.sentSpecs;
+  calls.feedbackList = feedbackFake.listCalls;
+  calls.feedbackThread = feedbackFake.threadCalls;
+  calls.feedbackMarkRead = feedbackFake.markReadCalls;
+  Object.defineProperty(calls, "feedbackAuthStart", { get: () => feedbackFake.authStartCount });
+  Object.defineProperty(calls, "feedbackAuthReset", { get: () => feedbackFake.authResetCount });
+  Object.defineProperty(calls, "exportDiagnostics", { get: () => diagnosticsFake.exportCallCount });
+  Object.defineProperty(calls, "diagnosticsPack", { get: () => diagnosticsFake.packCallCount });
+
   return {
     userRoot: options.userRoot ?? "/~",
     features: { feedback: options.feedbackDisabled !== true },
     board, files, meta, media, pack, ui, usage, update, dataRoot, core, uiState, calls, modelSourcesTest: modelSourcesFake, updateTest,
-    feedback: {
-      send: async (spec) => { calls.feedback.push(spec); return options.feedbackSend ? options.feedbackSend(spec) : (options.feedbackOutcome ?? DEFAULT_FEEDBACK); },
-      authStatus: async () => options.feedbackAuthStatus ?? { authorized: true, pending: false, message: "已授权" },
-      authStart: async () => { calls.feedbackAuthStart = (calls.feedbackAuthStart ?? 0) + 1; return options.feedbackAuthStart ?? { ok: true, url: "", message: "已开始授权" }; },
-      authReset: async () => {
-        calls.feedbackAuthReset = (calls.feedbackAuthReset ?? 0) + 1;
-        await options.feedbackAuthReset?.();
-      },
-      listMine: async (opts) => {
-        const force = opts?.force === true;
-        if (options.feedbackDisabled === true) {
-          return { ok: false, kind: "unavailable", message: FEEDBACK_FAILURE_MESSAGES.unavailable, identity_ready: false, from_cache: false, degraded: true, items: [], unread_count: 0, needs_info_count: 0 };
-        }
-        calls.feedbackList.push({ force });
-        try {
-          const source = options.feedbackList;
-          if (typeof source === "function") return await source(force);
-          return source ?? { ok: true, kind: "ok", message: "", identity_ready: true, from_cache: false, degraded: false, items: [], unread_count: 0, needs_info_count: 0 };
-        } catch {
-          return { ok: false, kind: "unreachable", message: "反馈回执暂时无法加载，请稍后重试", identity_ready: true, from_cache: false, degraded: true, items: [], unread_count: 0, needs_info_count: 0 };
-        }
-      },
-      thread: async (number) => {
-        if (options.feedbackDisabled === true) {
-          return { ok: false, kind: "unavailable", message: FEEDBACK_FAILURE_MESSAGES.unavailable, number, title: "", body: "", html_url: "", status: "queued", status_label: "", created_at: "", updated_at: "", comments: [] };
-        }
-        calls.feedbackThread.push(number);
-        try {
-          const source = options.feedbackThread;
-          if (typeof source === "function") return await source(number);
-          return source ?? { ok: true, kind: "ok", message: "", number, title: "", body: "", html_url: "", status: "queued", status_label: "排队处理中", created_at: "", updated_at: "", comments: [] };
-        } catch {
-          return { ok: false, kind: "unreachable", message: "反馈回执暂时无法加载，请稍后重试", number, title: "", body: "", html_url: "", status: "queued", status_label: "", created_at: "", updated_at: "", comments: [] };
-        }
-      },
-      markRead: async (spec) => {
-        calls.feedbackMarkRead.push(spec);
-        await options.feedbackMarkRead?.(spec);
-      },
-    },
+    feedback: feedbackFake,
+    diagnostics: diagnosticsFake,
   };
 }
