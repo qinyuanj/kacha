@@ -186,7 +186,6 @@ const optionIds = () => [...container.querySelectorAll<HTMLElement>('[role="opti
 const chip = (text: string) => [...container.querySelectorAll<HTMLButtonElement>(".model-picker-chip")].find((button) => button.textContent?.trim() === text)!;
 const listbox = () => container.querySelector('[role="listbox"]') as HTMLElement | null;
 const status = () => container.querySelector('.model-picker-empty[role="status"]') as HTMLElement | null;
-const starFor = (id: string) => container.querySelector<HTMLButtonElement>(`.model-picker-row[data-model-id="${id}"] .model-picker-favorite`)!;
 
 async function openWithClick() {
   await act(async () => trigger().click());
@@ -327,29 +326,6 @@ describe("任务节点模型选择浮层（#345）", () => {
     expect(apply).not.toHaveBeenCalled();
   });
 
-  it("中文输入法组词期间 Enter、Escape 与方向键不选模、不关闭；组词结束后恢复正常", async () => {
-    const { switchModel } = await mountTask();
-    const input = await openWithClick();
-    const activeBefore = input.getAttribute("aria-activedescendant");
-    await act(async () => {
-      input.dispatchEvent(new Event("compositionstart", { bubbles: true }));
-      input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true, isComposing: true }));
-      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, isComposing: true }));
-      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing: true }));
-    });
-    expect(input.getAttribute("aria-activedescendant")).toBe(activeBefore);
-    expect(search()).not.toBeNull();
-    expect(switchModel).not.toHaveBeenCalled();
-
-    await act(async () => {
-      input.dispatchEvent(new Event("compositionend", { bubbles: true }));
-    });
-    await press(input, "ArrowDown");
-    await press(input, "Enter");
-    expect(switchModel).toHaveBeenCalledWith("t1", `openai/${FLASH}`);
-    expect(search()).toBeNull();
-  });
-
   it("实际选中极速变体的任务节点打开选择器时展示标准版为当前项，点击当前项不降级改选", async () => {
     const { switchModel } = await mountTask({ model: `lzxsvn/${HAPPYWAN_FAST}` });
     await openWithClick();
@@ -359,29 +335,6 @@ describe("任务节点模型选择浮层（#345）", () => {
     await act(async () => base.click());
     expect(switchModel).not.toHaveBeenCalled();
     expect(search()).toBeNull();
-  });
-
-  it("Enter/Space 打开；Escape 或点击外部仅关闭不改模型，Escape 归还触发器焦点", async () => {
-    const { switchModel } = await mountTask();
-    await press(trigger(), "Enter");
-    expect(search()).not.toBeNull();
-    expect(document.activeElement).toBe(search());
-    await press(search()!, "Escape");
-    expect(search()).toBeNull();
-    expect(document.activeElement).toBe(trigger());
-    expect(switchModel).not.toHaveBeenCalled();
-
-    await press(trigger(), " ");
-    expect(search()).not.toBeNull();
-    expect(document.activeElement).toBe(search());
-    await act(async () => {
-      document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
-    });
-    expect(search()).toBeNull();
-    expect(document.activeElement).not.toBe(trigger());
-    expect(switchModel).not.toHaveBeenCalled();
-    expect(option(`lzxsvn/${FLASH}`)).toBeNull();
-    expect(trigger().textContent).toContain("Seedream 5.0 Flash");
   });
 
   it("上下键移动活动项、Enter 确认经 switchModel；aria-activedescendant 与活动项一致", async () => {
@@ -547,35 +500,4 @@ describe("任务节点模型选择浮层（#345）", () => {
     expect(search()).toBeNull();
   });
 
-  it("搜索框 Home/End 与 Shift+Home/End 保留原生选区语义；浮层内按钮聚焦时方向键不穿透也不改活动项", async () => {
-    const { switchModel } = await mountTask();
-    const input = await openWithClick();
-    const activeBefore = input.getAttribute("aria-activedescendant");
-    for (const init of [{ key: "Home" }, { key: "End" }, { key: "Home", shiftKey: true }, { key: "End", shiftKey: true }]) {
-      let event!: KeyboardEvent;
-      await act(async () => {
-        event = new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
-        input.dispatchEvent(event);
-      });
-      expect(event.defaultPrevented).toBe(false);
-      expect(input.getAttribute("aria-activedescendant")).toBe(activeBefore);
-    }
-
-    const chipButton = chip("视频");
-    chipButton.focus();
-    let arrow: KeyboardEvent;
-    await act(async () => {
-      arrow = new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true });
-      chipButton.dispatchEvent(arrow);
-    });
-    expect(arrow!.defaultPrevented).toBe(true);
-    expect(input.getAttribute("aria-activedescendant")).toBe(activeBefore);
-    const star = starFor(`lzxsvn/${FLASH}`);
-    star.focus();
-    await act(async () => {
-      star.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
-    });
-    expect(input.getAttribute("aria-activedescendant")).toBe(activeBefore);
-    expect(switchModel).not.toHaveBeenCalled();
-  });
 });

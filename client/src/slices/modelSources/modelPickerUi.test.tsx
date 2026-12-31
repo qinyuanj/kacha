@@ -5,7 +5,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BUILTIN_TABLE } from "../../core/capabilities";
+import { BUILTIN_TABLE, type CapabilityTable } from "../../core/capabilities";
 import { DEFAULT_SETTINGS, type ModelSource } from "../../core/settings";
 import { ModelPicker } from "./ModelPicker";
 import { VideoSpeedField, useVideoSpeedSelection } from "./VideoSpeedField";
@@ -315,6 +315,9 @@ describe("同来源视频标准 / 极速分段切换", () => {
     expect(fastBtn.title).toContain("¥1.80/秒");
     expect(fastBtn.title).toContain("标准 ¥1.20/秒");
     expect(fastBtn.querySelector(".video-speed-mult")?.textContent).toBe("1.5×");
+    expect(fastBtn.disabled).toBe(false);
+    await act(async () => fastBtn.click());
+    expect(onSelect).toHaveBeenCalledWith(`lzxsvn/${HAPPYWAN_FAST}`);
     await act(async () => root.render(
       createElement(ModelSourcesProvider, {
         controller: both.controller,
@@ -323,5 +326,40 @@ describe("同来源视频标准 / 极速分段切换", () => {
       }),
     ));
     expect(container.querySelector('[aria-label="生成速度"]')).toBeNull();
+  });
+
+  it("目标变体缺少当前 1080P 档能力时置灰且点击不回调；切到 720P 恢复可选与报价", async () => {
+    const tableWithoutFast1080: CapabilityTable = {
+      ...BUILTIN_TABLE,
+      models: BUILTIN_TABLE.models.map((model) =>
+        model.model_id === HAPPYWAN_FAST && model.video
+          ? { ...model, video: { ...model.video, resolutions: model.video.resolutions.filter((entry) => entry !== "1080P") } }
+          : model,
+      ),
+    };
+    const both = await teamFixture([`happywan`, HAPPYWAN_FAST]);
+    const onSelect = vi.fn();
+    const renderSpeed = (resolution: string) => act(async () => root.render(
+      createElement(ModelSourcesProvider, {
+        controller: both.controller,
+        table: tableWithoutFast1080,
+        children: createElement(SpeedHarness, { modelId: `lzxsvn/${HAPPYWAN}`, resolution, onSelect }),
+      }),
+    ));
+
+    await renderSpeed("1080P");
+    const [, blockedFast] = [...container.querySelectorAll('[role="group"][aria-label="生成速度"] button')] as HTMLButtonElement[];
+    expect(blockedFast.disabled).toBe(true);
+    expect(blockedFast.title).toContain("1080P");
+    await act(async () => blockedFast.click());
+    expect(onSelect).not.toHaveBeenCalled();
+
+    await renderSpeed("720P");
+    const [, fast720] = [...container.querySelectorAll('[role="group"][aria-label="生成速度"] button')] as HTMLButtonElement[];
+    expect(fast720.disabled).toBe(false);
+    expect(fast720.title).toContain("¥0.90/秒");
+    expect(fast720.title).toContain("标准 ¥0.60/秒");
+    await act(async () => fast720.click());
+    expect(onSelect).toHaveBeenCalledWith(`lzxsvn/${HAPPYWAN_FAST}`);
   });
 });
