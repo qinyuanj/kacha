@@ -1,4 +1,5 @@
 import { dispatchClipboardPaste, type ClipboardContent, type ClipboardNotice, type ClipboardPasteAction } from "../core/clipboardDispatch";
+import type { BoardChange } from "../core/edit";
 import type { Clip } from "../core/iterate";
 import type { PasteAction, PastePos, PasteRefusal } from "../core/pageInput";
 
@@ -18,6 +19,7 @@ export type PasteEffect =
   | { kind: "toast"; text: string }
   | { kind: "importImages"; files: File[]; at: [number, number] }
   | { kind: "pasteNodes"; clip: Clip }
+  | { kind: "pastePromptParams"; text: string; at: [number, number] }
   | { kind: "swallow" };
 
 export function pasteEffect(
@@ -31,6 +33,7 @@ export function pasteEffect(
     const files = deps.images();
     return files.length ? { kind: "importImages", files, at: action.at } : { kind: "swallow" };
   }
+  if (action.kind === "pastePromptParams") return { kind: "pastePromptParams", text: action.text, at: action.at };
   const clip = deps.readClipboard();
   return clip?.nodes.length ? { kind: "pasteNodes", clip } : { kind: "swallow" };
 }
@@ -38,7 +41,7 @@ export function pasteEffect(
 export interface PasteSinks {
   toast: (message: string) => void;
   importPastedImages: (files: File[], at: { x: number; y: number }) => void;
-  apply: (change: { kind: "paste"; clip: Clip }) => void;
+  apply: (change: BoardChange) => void;
   writeClipboard: (clip: Clip) => void;
 }
 
@@ -46,6 +49,7 @@ export function applyPasteEffect(effect: PasteEffect, sinks: PasteSinks): boolea
   if (effect.kind === "pass") return false;
   if (effect.kind === "toast") sinks.toast(effect.text);
   else if (effect.kind === "importImages") sinks.importPastedImages(effect.files, { x: effect.at[0], y: effect.at[1] });
+  else if (effect.kind === "pastePromptParams") sinks.apply({ kind: "pastePromptParams", text: effect.text, at: effect.at });
   else if (effect.kind === "pasteNodes") {
     sinks.apply({ kind: "paste", clip: effect.clip });
     sinks.writeClipboard(effect.clip);

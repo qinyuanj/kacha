@@ -1,7 +1,8 @@
 // 系统剪贴板的分派（#129）：桌面壳从系统剪贴板读到的快照，决定一个 Ctrl+V 落在哪条路上。
 // 纯逻辑：不碰 DOM、不起 MyGo runtime、不发请求——读取由壳端口的 media.readClipboard 负责，
 // 这里只按快照的类别与界面状态给出意图（与 #96 的 dispatchPaste 同一套语义，只是输入更具体）。
-import { isNodeMarker, markerPaste, type PasteContext, type PasteRefusal } from "./pageInput";
+import { isPromptParamsCopyText } from "./clipboardPromptParams";
+import { isNodeMarker, markerPaste, promptParamsPaste, type PasteContext, type PasteRefusal } from "./pageInput";
 
 /**
  * 剪贴板快照的类别：与 Go 侧 desktop/internal/clipboard 的 Kind 一一对应。
@@ -29,11 +30,12 @@ export interface ClipboardContent {
 /** 读不出东西时给用户的提示：空、格式不支持、超限、剪贴板被占用（可重试）。 */
 export type ClipboardNotice = "empty" | "unsupported" | "tooLarge" | "busy";
 
-/** 一次粘贴的意图：放行 / 粘节点 / 落成参考图 / 拒绝 / 吞掉并提示。 */
+/** 一次粘贴的意图：放行 / 粘节点 / 落成参考图 / 还原提示词与参数 / 拒绝 / 吞掉并提示。 */
 export type ClipboardPasteAction =
   | { kind: "pass" }
   | { kind: "pasteNodes" }
   | { kind: "importImages"; at: [number, number] }
+  | { kind: "pastePromptParams"; text: string; at: [number, number] }
   | { kind: "refuse"; reason: PasteRefusal }
   | { kind: "notice"; notice: ClipboardNotice };
 
@@ -68,8 +70,9 @@ export function dispatchClipboardPaste(content: ClipboardContent, context: Paste
   // 输入框里粘文本照旧：只有「没有文本」（纯图片或文件）时才轮到下面的分支。
   if (context.textFocus && content.text !== null) return { kind: "pass" };
   if (content.images.length > 0) return imagePaste(context);
-  // 普通文本放行（画布上的文字仍能自己粘）。
-  return content.kind === "text" ? { kind: "pass" } : noticeOf(content);
+  if (content.kind !== "text") return noticeOf(content);
+  // 图片之后看文本：「复制提示词与参数」格式还原节点，其余普通文本照旧放行（画布上的文字仍能自己粘）。
+  return isPromptParamsCopyText(content.text) ? promptParamsPaste(content.text, context) : { kind: "pass" };
 }
 
 /** 剪贴板里是图片：只读拒绝，否则落成参考图。 */

@@ -57,13 +57,24 @@ export interface PasteContext {
 
 export type PasteRefusal = "readOnly" | "staleNodeClip" | "filesNotReadable";
 
-/** 粘贴的分派结果：放行给浏览器 / 粘节点 / 把图片落成参考图 / 吞掉并提示。 */
-export type PasteAction = { kind: "pass" } | { kind: "pasteNodes" } | { kind: "importImages"; at: PastePos } | { kind: "refuse"; reason: PasteRefusal };
+/** 粘贴的分派结果：放行给浏览器 / 粘节点 / 把图片落成参考图 / 还原提示词与参数 / 吞掉并提示。 */
+export type PasteAction =
+  | { kind: "pass" }
+  | { kind: "pasteNodes" }
+  | { kind: "importImages"; at: PastePos }
+  | { kind: "pastePromptParams"; text: string; at: PastePos }
+  | { kind: "refuse"; reason: PasteRefusal };
 
 /** 剪贴板里是本应用的节点标记：只读画板先拒绝；内存剪贴板空了就是刷新过页面或来自另一个标签页，只能提示重新复制。 */
 export function markerPaste(context: PasteContext): PasteAction {
   if (context.readOnly) return { kind: "refuse", reason: "readOnly" };
   return context.hasNodeClip ? { kind: "pasteNodes" } : { kind: "refuse", reason: "staleNodeClip" };
+}
+
+/** 剪贴板里是「复制提示词与参数」文本：只读画板拒绝，否则在落点还原提示词与生成任务节点。 */
+export function promptParamsPaste(text: string, context: PasteContext): PasteAction {
+  if (context.readOnly) return { kind: "refuse", reason: "readOnly" };
+  return { kind: "pastePromptParams", text, at: context.at };
 }
 
 const pad2 = (n: number): string => String(n).padStart(2, "0");
