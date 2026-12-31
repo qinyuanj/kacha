@@ -540,8 +540,15 @@ describe("高级设置来源管理纵切交互", () => {
     const cancel = [...container.querySelectorAll(".modal-foot button")].find((b) => b.textContent === "取消") as HTMLButtonElement;
     expect(cancel.disabled).toBe(true);
     expect((container.querySelector('.settings-dialog button[aria-label="关闭"]') as HTMLButtonElement).disabled).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      const backdrop = container.querySelector(".modal-backdrop") as HTMLElement;
+      backdrop.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
     await act(async () => { releaseCommit(); });
-    await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
 
   it("未提供插槽时不渲染任何非模型来源分区", async () => {
