@@ -17,7 +17,8 @@ import { UpdateToolbarControl } from "../slices/update/UpdateToolbarControl";
 import { useOptionalUpdateView } from "../slices/update/context";
 import type { Session } from "./useBoardSessions";
 import type { ThemeControl } from "./useTheme";
-import { feedbackUnreadBadgeTitle } from "../core/feedbackReceipts";
+import { FeedbackToolbarControl } from "../slices/feedback/FeedbackToolbarControl";
+import { useOptionalFeedbackView } from "../slices/feedback/context";
 
 function AppTopBar(props: {
   sessions: Session[]; activeKey: string | null; userRoot: string | null;
@@ -58,8 +59,7 @@ function AppToolbar(props: {
   runIndicator: ComponentProps<typeof RunIndicator>; activeKey: string | null; exportDisabledReason: string | null;
   boardListOpen: boolean; onOpenList(trigger: HTMLElement): void;
   settingsLoaded: boolean; onOpenSettings(): void;
-  onOpenFeedback(): void; theme: ThemeControl;
-  feedbackUnread?: number; feedbackNeedsInfo?: number;
+  theme: ThemeControl;
 }) {
   return (
     <div className="board-toolbar">
@@ -69,10 +69,7 @@ function AppToolbar(props: {
         <RunIndicator {...props.runIndicator} />
         <BoardPackToolbarControl activeKey={props.activeKey} exportDisabledReason={props.exportDisabledReason} />
         <UpdateToolbarControl />
-        <button className="topbar-button feedback-entry" onClick={props.onOpenFeedback} aria-haspopup="dialog" title={feedbackUnreadBadgeTitle(props.feedbackUnread ?? 0, props.feedbackNeedsInfo ?? 0)}>
-          反馈
-          {(props.feedbackUnread ?? 0) > 0 && <span className={`topbar-badge${(props.feedbackNeedsInfo ?? 0) > 0 ? " needs-info" : ""}`} aria-label={`${props.feedbackUnread} 条未读反馈回执`}>{props.feedbackUnread}</span>}
-        </button>
+        <FeedbackToolbarControl />
         <ThemeSwitch choice={props.theme.choice} onChoose={props.theme.choose} />
         <button type="button" className="icon-button" aria-label="高级设置" title="高级设置" aria-haspopup="dialog" onClick={props.onOpenSettings} disabled={!props.settingsLoaded}><SettingsIcon /></button>
       </div>
@@ -107,7 +104,6 @@ export function AppWorkspace({ active, userRoot, ready, onCreate, canvasProps }:
 export function AppShell(props: {
   view: AppView; sessions: Session[]; activeKey: string | null; userRoot: string | null; ready: boolean;
   renameRequest?: { key: string; nonce: number } | null;
-  feedbackUnread?: number; feedbackNeedsInfo?: number;
   boardListOpen: boolean; manageBoards: boolean; settingsLoaded: boolean;
   runIndicator: ComponentProps<typeof RunIndicator>; theme: ThemeControl;
   tableError: string | null; settingsFileProblem: string | null; settingsOpen: boolean;
@@ -117,7 +113,7 @@ export function AppShell(props: {
   onCreate(): void; onOpenList(): void;
   onCopyTab?(key: string): void; onArchiveTab?(key: string): void; onUnarchiveTab?(key: string): void; onNotify?(message: string): void;
   onTabMenuOpenChange?(open: boolean): void;
-  onOpenFeedback(): void; onOpenListItem(path: string): void; onCloseBoardList(): void;
+  onOpenListItem(path: string): void; onCloseBoardList(): void;
   onDeleteBoard(path: string): Promise<void>; onRenameBoard?(path: string, title: string): Promise<string | null>; onArchiveBoard(path: string): Promise<void>;
   onUnarchiveBoard(path: string): Promise<string | null>; onCopyBoard(path: string): Promise<string | null>;
   onExportBoard(path: string): void;
@@ -128,6 +124,7 @@ export function AppShell(props: {
 }) {
   const { view, sessions, activeKey, userRoot, ready } = props;
   const update = useOptionalUpdateView();
+  const feedback = useOptionalFeedbackView();
   const [boardListAnchor, setBoardListAnchor] = useState<{ x: number; y: number } | null>(null);
   const boardListTrigger = useRef<HTMLElement | null>(null);
   const openBoardListAt = useCallback((trigger: HTMLElement, manage: boolean) => {
@@ -162,12 +159,12 @@ export function AppShell(props: {
         onNotify={(m) => props.onNotify?.(m)}
         onTabMenuOpenChange={props.onTabMenuOpenChange}
       />
-      <AppToolbar setToolbarSlot={props.onToolbarSlot} canvasReady={view.openState === "ok"} runIndicator={props.runIndicator} activeKey={activeKey} exportDisabledReason={view.exportDisabled} boardListOpen={props.boardListOpen} onOpenList={(t) => openBoardListAt(t, false)} onOpenFeedback={props.onOpenFeedback} settingsLoaded={props.settingsLoaded} onOpenSettings={props.onOpenSettings} theme={props.theme} feedbackUnread={props.feedbackUnread} feedbackNeedsInfo={props.feedbackNeedsInfo} />
+      <AppToolbar setToolbarSlot={props.onToolbarSlot} canvasReady={view.openState === "ok"} runIndicator={props.runIndicator} activeKey={activeKey} exportDisabledReason={view.exportDisabled} boardListOpen={props.boardListOpen} onOpenList={(t) => openBoardListAt(t, false)} settingsLoaded={props.settingsLoaded} onOpenSettings={props.onOpenSettings} theme={props.theme} />
       {props.boardListOpen && userRoot && (
         <BoardListDialog openPaths={sessions.map((s) => s.path)} manage={props.manageBoards} at={boardListAnchor} trigger={boardListTrigger.current} onOpen={props.onOpenListItem} onDelete={props.onDeleteBoard} onRename={props.onRenameBoard} onArchive={props.onArchiveBoard} onUnarchive={props.onUnarchiveBoard} onCopy={props.onCopyBoard} onExport={props.onExportBoard} onClose={closeBoardList} />
       )}
       <AppNotices failures={view.failures} tableError={props.tableError} settingsFileProblem={props.settingsFileProblem} settingsOpen={props.settingsOpen} activeArchived={view.activeArchived} boardNotice={view.boardNotice} onDismissTableError={props.onDismissTableError} onOpenSettings={props.onOpenSettings} onManageBoards={(t) => openBoardListAt(t, true)} onUnarchive={props.onUnarchive} onCopyArchived={props.onCopyArchived} onDismissBoardNotice={props.onDismissBoardNotice} onReload={props.onReload} onRetrySave={props.onRetrySave} onCloseMissing={props.onCloseMissing} />
-      <main className="workspace"><AppWorkspace active={view.active} userRoot={userRoot} ready={ready} onCreate={props.onCreate} canvasProps={{ ...props.canvasProps, modalOpen: props.canvasProps.modalOpen || (update?.changelogOpen ?? false) }} /></main>
+      <main className="workspace"><AppWorkspace active={view.active} userRoot={userRoot} ready={ready} onCreate={props.onCreate} canvasProps={{ ...props.canvasProps, modalOpen: props.canvasProps.modalOpen || (update?.changelogOpen ?? false) || (feedback?.open ?? false) }} /></main>
     </div>
   );
 }

@@ -5,6 +5,7 @@ import type { UpdateContributorsPort, UpdateLocalPort, UpdateShellPort } from ".
 import type { DesktopFeedbackBridge, DesktopUpdateBridge } from "./desktop";
 import { PortError } from "./port";
 import { localRun } from "./desktopStores";
+import { readFeedbackContributors } from "./desktopFeedback";
 
 const UPDATE_PHASES = new Set<UpdatePhase>(["disabled", "idle", "checking", "up_to_date", "available", "downloading", "ready", "installing", "error"]);
 
@@ -36,17 +37,8 @@ export function desktopUpdateLocalPort(update: DesktopUpdateBridge, openExternal
   };
 }
 
-async function readContributors(bridge: DesktopFeedbackBridge): Promise<string[]> {
-  try {
-    const names = await bridge.contributors();
-    return Array.isArray(names) ? names.filter((name): name is string => typeof name === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
 export function desktopContributorsPort(bridge: DesktopFeedbackBridge, enabled: boolean): UpdateContributorsPort {
-  return { contributors: enabled ? () => readContributors(bridge) : async () => [] };
+  return { contributors: enabled ? () => readFeedbackContributors(bridge) : async () => [] };
 }
 
 export function desktopUpdateShellPort(input: {

@@ -1,11 +1,12 @@
 import {
-  PortError, portFailureOf, type BrowserOptions, type ClipboardContent, type DiagnosticsOutcome,
-  type DiagnosticsPackOutcome, type FeedbackAuthStart, type FeedbackAuthStatus, type FeedbackOutcome,
-  type FeedbackListOutcome, type FeedbackReadSpec, type FeedbackSpec, type FeedbackThreadOutcome,
+  PortError, portFailureOf, type BrowserOptions, type ClipboardContent,
   type ImageCopyFailure, type ImageCopyResult, type ImageInfo, type LogKind,
   type MediaStore, type PickedVideo, type RecycleEntry, type SaveCopyOutcome, type ShellFeatures, type ShellPort,
   type UsageCandidate,
 } from "./port";
+import type {
+  FeedbackAuthStart, FeedbackAuthStatus, FeedbackListOutcome, FeedbackOutcome, FeedbackReadSpec, FeedbackSpec, FeedbackThreadOutcome,
+} from "../slices/feedback/ports";
 import type { PackEntryFact, PackExportSpec } from "../core/boardPack";
 import type { ThemeChoice } from "../core/theme";
 import { installPageInputTakeover, isEditableTarget } from "./pageInput";
@@ -26,8 +27,8 @@ import { createDesktopVideoPosterExtractor } from "./videoPoster";
 import { createGatewayPorts } from "./desktopGateway";
 import { createDesktopModelSourcesPort } from "./desktopModelSources";
 import { desktopUpdateShellPort } from "./desktopUpdate";
+import { desktopFeedbackDiagnosticsPort, desktopFeedbackPort } from "./desktopFeedback";
 import { createUiStateCoordinator } from "./uiStateCoordinator";
-import { FEEDBACK_FAILURE_MESSAGES, FEEDBACK_READ_FAILED } from "../core/feedback";
 
 export interface DesktopOutcome { ok: boolean; kind: string; message: string; version: string }
 export interface DesktopBoardListing {
@@ -274,81 +275,6 @@ function logFields(fields: Record<string, unknown>): Record<string, string> {
   return out;
 }
 
-function diagnosticsOutcomeOf(o: DesktopDiagnosticsOutcome): DiagnosticsOutcome {
-  if (o.ok) return { kind: "saved", bytes: o.bytes };
-  if (o.kind === "cancelled") return { kind: "cancelled" };
-  return { kind: "failed", message: o.message || "导出诊断包失败" };
-}
-
-function degradedFeedbackList(): FeedbackListOutcome {
-  return {
-    ok: false, kind: "unreachable", message: FEEDBACK_READ_FAILED, identity_ready: false,
-    from_cache: false, degraded: true, items: [], unread_count: 0, needs_info_count: 0,
-  };
-}
-
-function unavailableFeedbackList(): FeedbackListOutcome {
-  return {
-    ok: false, kind: "unavailable", message: FEEDBACK_FAILURE_MESSAGES.unavailable, identity_ready: false,
-    from_cache: false, degraded: true, items: [], unread_count: 0, needs_info_count: 0,
-  };
-}
-
-function unavailableFeedbackThread(number: number): FeedbackThreadOutcome {
-  return {
-    ok: false, kind: "unavailable", message: FEEDBACK_FAILURE_MESSAGES.unavailable, number, title: "", body: "",
-    html_url: "", status: "queued", status_label: "", created_at: "", updated_at: "", comments: [],
-  };
-}
-
-function degradedFeedbackThread(number: number): FeedbackThreadOutcome {
-  return {
-    ok: false, kind: "unreachable", message: FEEDBACK_READ_FAILED, number, title: "", body: "",
-    html_url: "", status: "queued", status_label: "", created_at: "", updated_at: "", comments: [],
-  };
-}
-
-function normalizeMineOutcome(result: FeedbackListOutcome | null | undefined): FeedbackListOutcome {
-  if (!result || typeof result !== "object") return degradedFeedbackList();
-  return { ...degradedFeedbackList(), ...result, items: Array.isArray(result.items) ? result.items : [] };
-}
-
-function normalizeThreadOutcome(number: number, result: FeedbackThreadOutcome | null | undefined): FeedbackThreadOutcome {
-  if (!result || typeof result !== "object") return degradedFeedbackThread(number);
-  return { ...degradedFeedbackThread(number), ...result, comments: Array.isArray(result.comments) ? result.comments : [] };
-}
-
-async function readFeedbackList(bridge: DesktopFeedbackBridge, force: boolean): Promise<FeedbackListOutcome> {
-  try { return normalizeMineOutcome(await bridge.listMine(force)); } catch { return degradedFeedbackList(); }
-}
-
-async function readFeedbackThread(bridge: DesktopFeedbackBridge, number: number): Promise<FeedbackThreadOutcome> {
-  try { return normalizeThreadOutcome(number, await bridge.thread(number)); } catch { return degradedFeedbackThread(number); }
-}
-
-function desktopFeedback(bridge: DesktopFeedbackBridge, enabled: boolean): ShellPort["feedback"] {
-  if (!enabled) {
-    return {
-      send: async () => ({ ok: false, kind: "unavailable", message: FEEDBACK_FAILURE_MESSAGES.unavailable }),
-      authStatus: () => bridge.authStatus(),
-      authStart: () => bridge.authStart(),
-      authReset: () => bridge.authReset(),
-      listMine: async () => unavailableFeedbackList(),
-      thread: async (number) => unavailableFeedbackThread(number),
-      markRead: async () => undefined,
-    };
-  }
-  return {
-    send: (spec) => bridge.send(spec),
-    authStatus: () => bridge.authStatus(),
-    authStart: () => bridge.authStart(),
-    authReset: () => bridge.authReset(),
-    listMine: (options) => readFeedbackList(bridge, options?.force === true),
-    thread: (number) => readFeedbackThread(bridge, number),
-    markRead: (spec) => bridge.markRead(spec),
-  };
-}
-
 function desktopUi(bridge: DesktopBridge, info: DesktopInfo): ShellPort["ui"] {
   return {
     ask: (message, _options?: BrowserOptions) => Promise.resolve(window.confirm(message)),
@@ -356,12 +282,6 @@ function desktopUi(bridge: DesktopBridge, info: DesktopInfo): ShellPort["ui"] {
     openExternal: (url) => { window.open(url, "_blank", "noopener"); },
     version: () => Promise.resolve(info.version),
     log: (kind: LogKind, fields) => bridge.diagnostics.log(kind, logFields(fields)),
-    exportDiagnostics: () => bridge.diagnostics.export().then(diagnosticsOutcomeOf),
-    diagnosticsPack: async (): Promise<DiagnosticsPackOutcome> => {
-      const r = await bridge.diagnostics.pack();
-      if (!r.ok || r.kind !== "saved" || !r.data) return { kind: "failed", message: r.message || "诊断包生成失败，请重试" };
-      return { kind: "saved", name: r.name || "diagnostics.zip", contentType: "application/zip", data: r.data };
-    },
     isEditableTarget,
     installInputTakeover: installPageInputTakeover,
     setNativeTheme: async (choice: ThemeChoice) => { await bridge.setTheme?.(choice); },
@@ -429,7 +349,8 @@ export async function createDesktopPort(bridge: DesktopBridge): Promise<DesktopS
     usage: desktopUsageStore(bridge.usage),
     update,
     dataRoot: desktopDataRootStore(bridge.dataRoot),
-    feedback: desktopFeedback(bridge.feedback, features.feedback),
+    feedback: desktopFeedbackPort(bridge.feedback, features.feedback),
+    diagnostics: desktopFeedbackDiagnosticsPort(bridge.diagnostics),
     uiState,
     core: {
       taskFs: { writeNewFile: files.writeNewFile, readFile: files.readFile },

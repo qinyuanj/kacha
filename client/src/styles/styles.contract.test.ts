@@ -70,7 +70,7 @@ describe("样式契约", () => {
   });
 
   it("弹窗标题栏使用 <h2> 而非 <strong>", () => {
-    const dialogs = ["BoardPackDialog.tsx", "ChangelogDialog.tsx", "RunConfirmDialog.tsx", "SendTextDialog.tsx", "FeedbackDialog.tsx", "BoardListDialog.tsx", "UsageSection.tsx", "previewViews.tsx"];
+    const dialogs = ["BoardPackDialog.tsx", "ChangelogDialog.tsx", "RunConfirmDialog.tsx", "SendTextDialog.tsx", "../slices/feedback/FeedbackDialog.tsx", "BoardListDialog.tsx", "UsageSection.tsx", "previewViews.tsx"];
     for (const name of dialogs) {
       const relative = name === "BoardPackDialog.tsx" ? `../slices/boardPack/${name}` : name === "ChangelogDialog.tsx" ? `../slices/update/${name}` : name === "UsageSection.tsx" ? `../slices/usage/${name}` : `../ui/${name}`;
       const blocks = [...read(relative).matchAll(/modal-head[^>]*>([\s\S]*?)<\/div>/g)].map((m) => m[1]);

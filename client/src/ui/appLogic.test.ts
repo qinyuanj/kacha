@@ -164,7 +164,6 @@ describe("工作台动作、回调、视图、外壳与上下文", () => {
       tableError: "tErr", settingsFileProblem: "sErr", settingsOpen: false,
       canvasProps: { board: s.board } as never,
       onActivate: vi.fn(), onCloseTab: vi.fn(), onRename: vi.fn(), onCreate: vi.fn(), onOpenList: vi.fn(),
-      onOpenFeedback: vi.fn(),
       onOpenListItem: vi.fn(), onCloseBoardList: vi.fn(), onDeleteBoard: vi.fn(), onArchiveBoard: vi.fn(),
       onUnarchiveBoard: vi.fn(), onCopyBoard: vi.fn(), onExportBoard: vi.fn(),
       onDismissTableError: vi.fn(), onOpenSettings: vi.fn(),

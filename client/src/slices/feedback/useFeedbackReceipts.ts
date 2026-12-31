@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { FEEDBACK_READ_FAILED, type FeedbackStatusCode } from "../core/feedback";
-import { feedbackStatusKnown, sortFeedbackItems } from "../core/feedbackReceipts";
-import type { FeedbackListOutcome, FeedbackReadSpec, FeedbackSummary, ShellPort } from "../shell/port";
+import { FEEDBACK_READ_FAILED, type FeedbackStatusCode } from "../../core/feedback";
+import { feedbackStatusKnown, sortFeedbackItems } from "../../core/feedbackReceipts";
+import type { FeedbackListOutcome, FeedbackReadSpec, FeedbackReceiptsPort, FeedbackSummary } from "./ports";
 
 const INITIAL_DELAY_MS = 5000;
 const POLL_MS = 10 * 60 * 1000;
@@ -62,9 +62,9 @@ function isStructuredEmptyFailure(next: FeedbackListOutcome): boolean {
   return !next.ok && next.items.length === 0 && next.kind !== "no_identity";
 }
 
-async function fetchListOutcome(port: ShellPort, force: boolean, previous: FeedbackListOutcome | null): Promise<FeedbackListOutcome> {
+async function fetchListOutcome(port: FeedbackReceiptsPort, force: boolean, previous: FeedbackListOutcome | null): Promise<FeedbackListOutcome> {
   try {
-    const next = normalizeList(await port.feedback.listMine({ force }));
+    const next = normalizeList(await port.listMine({ force }));
     if (hasPreviousItems(previous) && isStructuredEmptyFailure(next)) {
       return withItems({
         ...previous, ok: false, kind: next.kind, message: next.message || previous.message,
@@ -77,7 +77,7 @@ async function fetchListOutcome(port: ShellPort, force: boolean, previous: Feedb
   }
 }
 
-function useFeedbackReceiptState(port: ShellPort) {
+function useFeedbackReceiptState(port: FeedbackReceiptsPort, enabled: boolean) {
   const [list, setList] = useState<FeedbackListOutcome | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const aliveRef = useRef(true);
@@ -94,7 +94,7 @@ function useFeedbackReceiptState(port: ShellPort) {
   }, []);
 
   const fetchNow = useCallback((force: boolean, explicit: boolean) => {
-    if (port.features.feedback !== true) return Promise.resolve();
+    if (!enabled) return Promise.resolve();
     const generation = generationRef.current;
     const run = async () => {
       if (generation !== generationRef.current) return;
@@ -110,7 +110,7 @@ function useFeedbackReceiptState(port: ShellPort) {
     const next = queueRef.current.then(run, run);
     queueRef.current = next.catch(() => undefined);
     return next;
-  }, [port]);
+  }, [port, enabled]);
 
   const silentRefresh = useCallback(() => fetchNow(false, false), [fetchNow]);
   const refresh = useCallback((force = false) => {
@@ -137,7 +137,7 @@ function useFeedbackReceiptState(port: ShellPort) {
 }
 
 function useFeedbackMarkRead(
-  port: ShellPort,
+  port: FeedbackReceiptsPort,
   aliveRef: { current: boolean },
   listRef: { current: FeedbackListOutcome | null },
   generationRef: { current: number },
@@ -146,7 +146,7 @@ function useFeedbackMarkRead(
   return useCallback(async (item: FeedbackSummary, lastCommentId?: number) => {
     const spec = readSpecOf(item, lastCommentId);
     const generation = generationRef.current;
-    await port.feedback.markRead(spec);
+    await port.markRead(spec);
     if (!aliveRef.current || generation !== generationRef.current) return;
     setList((previous) => {
       if (!previous) return previous;
@@ -160,7 +160,7 @@ function useFeedbackMarkRead(
 }
 
 function useFeedbackMarkAllRead(
-  port: ShellPort,
+  port: FeedbackReceiptsPort,
   aliveRef: { current: boolean },
   listRef: { current: FeedbackListOutcome | null },
   generationRef: { current: number },
@@ -174,7 +174,7 @@ function useFeedbackMarkAllRead(
     const read = new Set<number>();
     for (const item of unread) {
       if (generation !== generationRef.current) return;
-      await port.feedback.markRead(readSpecOf(item));
+      await port.markRead(readSpecOf(item));
       read.add(item.number);
     }
     if (!aliveRef.current || generation !== generationRef.current) return;
@@ -214,11 +214,11 @@ function useFeedbackAutoPoll(
 }
 
 /** 工作台共享的回执状态：低频静默轮询，顶栏角标与弹窗列表读写同一份数据。 */
-export function useFeedbackReceipts(port: ShellPort, options: { auto?: boolean } = {}): FeedbackReceiptsControl {
-  const state = useFeedbackReceiptState(port);
+export function useFeedbackReceipts(port: FeedbackReceiptsPort, options: { enabled: boolean; auto?: boolean }): FeedbackReceiptsControl {
+  const state = useFeedbackReceiptState(port, options.enabled);
   const markRead = useFeedbackMarkRead(port, state.aliveRef, state.listRef, state.generationRef, state.setList);
   const markAllRead = useFeedbackMarkAllRead(port, state.aliveRef, state.listRef, state.generationRef, state.setList);
-  useFeedbackAutoPoll(state.silentRefresh, state.activeRef, state.lastCheckedRef, port.features.feedback === true && options.auto !== false);
+  useFeedbackAutoPoll(state.silentRefresh, state.activeRef, state.lastCheckedRef, options.enabled && options.auto !== false);
   const effective = state.list ?? EMPTY_LIST;
   return {
     list: state.list, loading: state.list === null, refreshing: state.refreshing,
