@@ -1,6 +1,7 @@
 // 画板包导出规划、内容去重与规格构建（ADR 0013；从 core/boardPack.ts 迁入切片）。
 import { copyTaskIds, serializeBoard, type Board, type BoardNode, type ReferenceNode, type ResultNode } from "../../core/board";
 import { errorText } from "../../core/errors";
+import { PortError } from "../../shell/port";
 import { BOARDS_DIR_NAME, basename, resolveFromRoot, toRootRelative } from "../../core/paths";
 import { taskDirOfRelPath, taskDirOfTaskId } from "../../core/taskDir";
 import {
@@ -33,7 +34,8 @@ export async function runCancellable<T>(io: PackIo, onStage: (stage: "progress")
   try { return { ok: true, value: await run() }; }
   catch (e) {
     const error = errorText(e);
-    return { ok: false, result: error === PACK_CANCELLED ? "cancelled" : "failed", error };
+    const cancelled = error === PACK_CANCELLED || (e instanceof PortError && e.kind === "cancelled");
+    return { ok: false, result: cancelled ? "cancelled" : "failed", error };
   }
 }
 

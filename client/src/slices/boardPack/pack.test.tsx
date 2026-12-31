@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { newBoard, type Board, type ResultNode, type ResultRecord } from "../../core/board";
 import { IMPORTED_REFERENCES_DIR, PACK_FORMAT_VERSION, PACK_MANIFEST, type PackEntryFact } from "../../core/boardPack";
 import { slotsRefusal } from "../../ui/boardText";
+import { PortError } from "../../shell/port";
 import { DataRootController } from "../dataRoot/controller";
 import { createFakeDataRootStore } from "../dataRoot/testing/fakeDataRootStore";
 import { BoardPackDialog } from "./BoardPackDialog";
@@ -18,11 +19,22 @@ import {
 } from "./plan";
 import type { BoardPackBoards, PackSlots } from "./ports";
 import { createFakeBoardPackPort } from "./testing/fakeBoardPackPort";
-import type { ImportResult } from "./ports";
 import { dismissible, estimateText, exportButtonLabel, exportSummary, progressMax, progressText, type PackDialogState } from "./view";
 import { importOutcome, IMPORT_PHASES, packImportOutcome } from "./ops";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+const withTimeout = async <T,>(promise: Promise<T>, ms = 3000): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("活动操作未在取消后收敛")), ms); }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+};
+
 let container: HTMLDivElement;
 let root: Root;
 beforeEach(() => { container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container); });
@@ -60,6 +72,9 @@ describe("画板包导出规划、去重与规格", () => {
     const onStage = vi.fn();
     expect(await runCancellable({ cancel }, onStage, async () => 42)).toEqual({ ok: true, value: 42 });
     expect(await runCancellable({ cancel }, onStage, async () => { throw new Error(PACK_CANCELLED); })).toEqual({ ok: false, result: "cancelled", error: PACK_CANCELLED });
+    // 桌面导出取消按同形 PortError(kind=cancelled, message="已取消导出") 拒绝，必须归入取消而非失败
+    expect(await runCancellable({ cancel }, onStage, async () => { throw new PortError({ kind: "cancelled", code: "cancelled", message: "已取消导出", status: 0 }); }))
+      .toEqual({ ok: false, result: "cancelled", error: "已取消导出" });
     expect(await runCancellable({ cancel }, onStage, async () => { throw new Error("io"); })).toEqual({ ok: false, result: "failed", error: "io" });
     expect(cancel).toHaveBeenCalledWith(false);
     expect(onStage).toHaveBeenCalledWith("progress");
@@ -244,21 +259,64 @@ describe("画板包切片控制器、编排与界面", () => {
     expect(h.controller.getView().notice).toBe("导出画板包失败：io");
   });
 
-  it("导入进度忙碌态、完成提示与取消按钮", async () => {
+  it("导入进度忙碌态：从取消入口触发后活动导入落到取消提示、关闭进度弹窗并恢复 packBusy", async () => {
     const h = harness();
     h.port.queuePick("a.ugcpack");
-    let release!: (value: ImportResult) => void;
-    const gate = new Promise<ImportResult>((resolve) => { release = resolve; });
-    h.port.store.import = (_file, options) => { options.onStage("progress"); return gate; };
+    h.port.queueImport({ kind: "done", summary: { imported: 1, skipped: 0, conflicts: [], message: "导入完成" }, written: ["a.ugcboard.json"], writeError: null }, ["/root/画板/a.ugcboard.json"], ["extract", "boards"], true);
     const running = h.controller.importPack();
-    await vi.waitFor(() => expect(h.controller.getView().packBusy).toBe(true));
+    await vi.waitFor(() => { expect(h.controller.getView().packBusy).toBe(true); expect(h.port.calls().imports).toBe(1); });
     expect(h.controller.getView().dialog?.stage).toBe("progress");
     h.controller.cancelProgress();
+    await withTimeout(running);
     expect(h.port.calls().cancel).toBe(1);
-    release({ kind: "done", summary: { imported: 1, skipped: 0, conflicts: [], message: "导入完成" }, written: [], writeError: null });
-    await running;
+    expect(h.controller.getView().dialog).toBeNull();
     expect(h.controller.getView().packBusy).toBe(false);
-    expect(h.controller.getView().notice).toBe("导入完成");
+    expect(h.controller.getView().notice).toBe("已取消导入；已移入的任务目录保留");
+    expect(h.boards.openImportedBoard).not.toHaveBeenCalled();
+
+    // 取消不会残留到下一次导入：再次导入正常完成
+    h.port.queuePick("b.ugcpack");
+    h.port.queueImport({ kind: "done", summary: { imported: 1, skipped: 0, conflicts: [], message: "再次导入完成" }, written: ["b.ugcboard.json"], writeError: null }, ["/root/画板/b.ugcboard.json"]);
+    await h.controller.importPack();
+    expect(h.controller.getView().notice).toBe("再次导入完成");
+    expect(h.boards.openImportedBoard).toHaveBeenCalledWith("/root/画板/b.ugcboard.json");
+  });
+
+  it("切片弹窗取消按钮端到端：活动导入与活动导出取消后落到取消提示、关闭弹窗且 packBusy=false", async () => {
+    const hImport = harness();
+    hImport.port.queuePick("a.ugcpack");
+    hImport.port.queueImport({ kind: "done", summary: { imported: 1, skipped: 0, conflicts: [], message: "导入完成" }, written: ["a.ugcboard.json"], writeError: null }, ["/root/画板/a.ugcboard.json"], undefined, true);
+    await act(async () => root.render(createElement(BoardPackProvider, { controller: hImport.controller, children: createElement(BoardPackOverlay) })));
+    const importRun = hImport.controller.importPack();
+    await act(async () => { await vi.waitFor(() => expect(hImport.controller.getView().packBusy).toBe(true)); });
+    expect(container.querySelector(".modal")).not.toBeNull();
+    const importCancelBtn = [...container.querySelectorAll("button")].find((b) => b.textContent === "取消")!;
+    expect(importCancelBtn).toBeTruthy();
+    await act(async () => { importCancelBtn.click(); await withTimeout(importRun); });
+    expect(hImport.port.calls().cancel).toBe(1);
+    expect(hImport.controller.getView().dialog).toBeNull();
+    expect(hImport.controller.getView().packBusy).toBe(false);
+    expect(container.querySelector(".modal")).toBeNull();
+    expect(container.textContent).toContain("已取消导入；已移入的任务目录保留");
+    expect(hImport.boards.openImportedBoard).not.toHaveBeenCalled();
+
+    const hExport = harness();
+    hExport.port.queueFacts([]);
+    await hExport.controller.prepareExport("k1");
+    expect(hExport.controller.getView().dialog?.stage).toBe("confirmExport");
+    hExport.port.queueExport({ task_dirs: 0, bytes: 10, target: "/out.ugcpack" }, true);
+    await act(async () => root.render(createElement(BoardPackProvider, { controller: hExport.controller, children: createElement(BoardPackOverlay) })));
+    const exportRun = hExport.controller.confirmExport();
+    await act(async () => { await vi.waitFor(() => { expect(hExport.controller.getView().packBusy).toBe(true); expect(hExport.port.calls().exports).toBe(1); }); });
+    const exportCancelBtn = [...container.querySelectorAll("button")].find((b) => b.textContent === "取消")!;
+    expect(exportCancelBtn).toBeTruthy();
+    await act(async () => { exportCancelBtn.click(); await withTimeout(exportRun); });
+    expect(hExport.port.calls().cancel).toBe(1);
+    expect(hExport.controller.getView().dialog).toBeNull();
+    expect(hExport.controller.getView().packBusy).toBe(false);
+    expect(container.querySelector(".modal")).toBeNull();
+    expect(container.textContent).toContain("已取消导出画板包");
+    expect(hExport.port.logs()).toContainEqual(expect.objectContaining({ action: "export", result: "cancelled" }));
   });
 
   it("导入结局：冲突弹窗、更高版本阻塞提示、损坏/取消/槽位满与失败提示", async () => {

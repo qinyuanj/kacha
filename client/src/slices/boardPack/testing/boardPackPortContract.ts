@@ -1,11 +1,12 @@
 // 画板包切片 BoardPackPort 的唯一双端主契约：同一套断言驱动桌面适配器与内存同形适配器。
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { PortError } from "../../../shell/port";
 import type { PackEntryFact } from "../../../core/boardPack";
 import type { BoardPackPort, ImportOptions, ImportResult, PackSlots } from "../ports";
 
 export type NonDoneImportResult = Exclude<ImportResult, { kind: "done" }>;
 export interface BoardPackPortCalls {
-  pick: number; slots: number; imports: number; facts: number; exports: number; cancel: number; log: number; message: number;
+  pick: number; slots: number; imports: number; facts: number; exports: number; cancel: number; cancelExport: number; log: number; message: number;
 }
 export interface BoardPackPortHarness {
   readonly port: BoardPackPort;
@@ -24,12 +25,29 @@ export interface BoardPackPortHarness {
   queueExportMissingOutcome(): void;
   queueExportFailed(message: string): void;
   queueExportMissingResult(): void;
+  /** 挂起下一次导入，直到 io.cancel(true) 取消或 releaseHeldImport 释放，用于验证活动取消而非预置结局。 */
+  holdNextImport(summary: { imported: number; skipped: number; conflicts: string[]; message: string }, written: string[]): void;
+  releaseHeldImport(): void;
+  /** 挂起下一次导出，直到 io.cancel(true) 取消或 releaseHeldExport 释放。 */
+  holdNextExport(result: { task_dirs: number; bytes: number; target: string }): void;
+  releaseHeldExport(): void;
   calls(): BoardPackPortCalls;
   logs(): readonly Record<string, unknown>[];
   messages(): readonly string[];
 }
 
 const EXPORT_SPEC = { texts: [], task_dirs: [], files: [], omitted: [] };
+const withTimeout = async <T>(promise: Promise<T>, ms = 3000): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("活动操作未在取消/释放后收敛")), ms); }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+};
 const options = (file: File, extra: Partial<ImportOptions> = {}): ImportOptions => ({
   file, onStage: () => undefined, openBoard: async () => undefined, log: () => undefined, ...extra,
 });
@@ -125,8 +143,10 @@ export function boardPackPortContract(name: string, createHarness: () => BoardPa
       unsub();
       await h.port.store.io.cancel(false);
       expect(h.calls().cancel).toBe(0);
+      expect(h.calls().cancelExport).toBe(0);
       await h.port.store.io.cancel(true);
       expect(h.calls().cancel).toBe(1);
+      expect(h.calls().cancelExport).toBe(1);
       h.queueExportPickCancelled();
       await expect(h.port.store.exportPack("a.ugcpack", EXPORT_SPEC)).rejects.toMatchObject({ kind: "cancelled" });
       h.queueExportStartFailure("busy", "busy");
@@ -139,6 +159,82 @@ export function boardPackPortContract(name: string, createHarness: () => BoardPa
       await expect(h.port.store.exportPack("a.ugcpack", EXPORT_SPEC)).rejects.toMatchObject({ kind: "failed" });
       h.queueExportMissingResult();
       await expect(h.port.store.exportPack("a.ugcpack", EXPORT_SPEC)).rejects.toMatchObject({ kind: "failed" });
+    });
+
+    it("活动导入在 cancel(true) 时走入取消结局，已完成与后续导入不受影响", async () => {
+      const h = await createHarness();
+      h.queuePickFile("a.ugcpack");
+      const file = (await h.port.pickFile())!;
+      const summary = { imported: 1, skipped: 0, conflicts: [], message: "导入完成" };
+      const written = ["C:/data/画板/held.ugcboard.json"];
+
+      h.holdNextImport(summary, written);
+      let settled = false;
+      const first = h.port.store.import(file, options(file)).then((r) => { settled = true; return r; });
+      await vi.waitFor(() => expect(h.calls().imports).toBe(1));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(settled).toBe(false);
+
+      const before = h.calls();
+      await h.port.store.io.cancel(true);
+      expect(h.calls().cancel - before.cancel).toBe(1);
+      expect(h.calls().cancelExport - before.cancelExport).toBe(1);
+      expect(await withTimeout(first)).toEqual({ kind: "cancelled" });
+
+      // 已完成的导入与之后新开的导入均不被本次或后续取消污染
+      h.queueImportDone(summary, written);
+      const doneResult = await h.port.store.import(file, options(file));
+      expect(doneResult).toMatchObject({ kind: "done", summary: { imported: 1, message: "导入完成" } });
+      await h.port.store.io.cancel(true);
+      expect(doneResult.kind).toBe("done");
+
+      h.holdNextImport(summary, written);
+      const released = h.port.store.import(file, options(file));
+      await vi.waitFor(() => expect(h.calls().imports).toBe(3));
+      h.releaseHeldImport();
+      const releasedResult = await withTimeout(released);
+      expect(releasedResult).toMatchObject({ kind: "done", summary: { imported: 1, message: "导入完成" } });
+      await h.port.store.io.cancel(true);
+      expect(releasedResult.kind).toBe("done");
+    });
+
+    it("活动导出在 cancel(true) 时以同形取消结局拒绝且同时触发取消桥接，释放与后续导出不受影响", async () => {
+      const h = await createHarness();
+      const value = { task_dirs: 1, bytes: 99, target: "C:/out.ugcpack" };
+
+      h.holdNextExport(value);
+      const first = h.port.store.exportPack("a.ugcpack", EXPORT_SPEC).then(
+        (v) => ({ ok: true as const, v }),
+        (e: unknown) => ({ ok: false as const, e }),
+      );
+      await vi.waitFor(() => expect(h.calls().exports).toBe(1));
+      let firstSettled = false;
+      void first.then(() => { firstSettled = true; });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(firstSettled).toBe(false);
+
+      const before = h.calls();
+      await h.port.store.io.cancel(true);
+      expect(h.calls().cancel - before.cancel).toBe(1);
+      expect(h.calls().cancelExport - before.cancelExport).toBe(1);
+      const cancelled = await withTimeout(first);
+      expect(cancelled.ok).toBe(false);
+      if (!cancelled.ok) {
+        expect(cancelled.e).toBeInstanceOf(PortError);
+        expect(cancelled.e).toMatchObject({ kind: "cancelled", code: "cancelled" });
+      }
+
+      h.queueExportSuccess(value);
+      expect(await h.port.store.exportPack("a.ugcpack", EXPORT_SPEC)).toEqual(value);
+      h.holdNextExport(value);
+      const released = h.port.store.exportPack("a.ugcpack", EXPORT_SPEC).then(
+        (v) => ({ ok: true as const, v }),
+        (e: unknown) => ({ ok: false as const, e }),
+      );
+      await vi.waitFor(() => expect(h.calls().exports).toBe(3));
+      h.releaseHeldExport();
+      expect(await withTimeout(released)).toEqual({ ok: true, v: value });
+      await h.port.store.io.cancel(true);
     });
 
     it("诊断日志与阻塞提示走端口自身", async () => {

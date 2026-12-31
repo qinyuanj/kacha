@@ -37,6 +37,7 @@ export interface FakeBoardPackCalls {
   facts: number;
   exports: number;
   cancel: number;
+  cancelExport: number;
   log: number;
   messages: number;
 }
@@ -46,9 +47,19 @@ interface QueuedImport {
   openPaths?: string[];
   phases?: ImportPhase[];
   progress?: PackProgress[];
+  hold?: boolean;
 }
 
 type ExportResult = { task_dirs: number; bytes: number; target?: string };
+interface QueuedExport { result: ExportResult | Error; hold?: boolean }
+interface ActiveGate { cancel: () => void; release: () => void }
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => { resolve = r; });
+  return { promise, resolve };
+}
+
 const defaultFs: PackFs = {
   isFile: async () => false,
   sha256: async () => { throw new Error("文件不存在"); },
@@ -63,14 +74,16 @@ export class FakeBoardPackPort implements BoardPackPort {
   private readonly pickQueue: (File | null | Error)[] = [];
   private readonly importQueue: QueuedImport[] = [];
   private readonly factsQueue: (PackEntryFact[] | Error)[] = [];
-  private readonly exportQueue: (ExportResult | Error)[] = [];
+  private readonly exportQueue: QueuedExport[] = [];
   private slots: PackSlots | null;
   private readonly picked = new WeakSet<File>();
   private readonly handlers = new Set<(progress: PackProgress) => void>();
   private readonly logEntries: Record<string, unknown>[] = [];
   private readonly messageLog: string[] = [];
-  private readonly counts: FakeBoardPackCalls = { pick: 0, slots: 0, imports: 0, facts: 0, exports: 0, cancel: 0, log: 0, messages: 0 };
+  private readonly counts: FakeBoardPackCalls = { pick: 0, slots: 0, imports: 0, facts: 0, exports: 0, cancel: 0, cancelExport: 0, log: 0, messages: 0 };
   private readonly versionText: string;
+  private activeImport: ActiveGate | null = null;
+  private activeExport: ActiveGate | null = null;
 
   constructor(private readonly options: FakeBoardPackPortOptions = {}) {
     this.userRoot = options.userRoot ?? null;
@@ -80,7 +93,15 @@ export class FakeBoardPackPort implements BoardPackPort {
     this.pickQueue.push(...(options.pickFiles ?? []));
     this.importQueue.push(...(options.imports ?? []).map((outcome) => ({ result: toImportResult(outcome) })));
     this.store = {
-      io: { cancel: async (cancelled) => { if (cancelled) this.counts.cancel += 1; } },
+      io: {
+        cancel: async (cancelled) => {
+          if (!cancelled) return;
+          this.counts.cancel += 1;
+          this.counts.cancelExport += 1;
+          this.activeImport?.cancel();
+          this.activeExport?.cancel();
+        },
+      },
       import: (file, importOptions) => this.importFile(file, importOptions),
       facts: async (spec) => this.facts(spec),
       exportPack: async (target, spec) => this.exportPack(target, spec),
@@ -90,12 +111,14 @@ export class FakeBoardPackPort implements BoardPackPort {
   queuePick(outcome: File | string | null | Error): void {
     this.pickQueue.push(typeof outcome === "string" ? new File([], outcome, { type: "application/zip" }) : outcome);
   }
-  queueImport(result: ImportResult | Error, openPaths?: string[], phases?: ImportPhase[]): void {
+  queueImport(result: ImportResult | Error, openPaths?: string[], phases?: ImportPhase[], hold = false): void {
     if (result instanceof Error) { this.importQueue.push({ result: { kind: "failed", error: result.message } }); return; }
-    this.importQueue.push({ result, openPaths, phases });
+    this.importQueue.push({ result, openPaths, phases, hold });
   }
   queueFacts(facts: PackEntryFact[] | Error): void { this.factsQueue.push(facts); }
-  queueExport(result: ExportResult | Error): void { this.exportQueue.push(result); }
+  queueExport(result: ExportResult | Error, hold = false): void { this.exportQueue.push({ result, hold }); }
+  releaseImport(): void { this.activeImport?.release(); }
+  releaseExport(): void { this.activeExport?.release(); }
   setSlots(slots: PackSlots | null): void { this.slots = slots; }
   emitProgress(progress: PackProgress): void { for (const handler of [...this.handlers]) handler(progress); }
   logs(): readonly Record<string, unknown>[] { return [...this.logEntries]; }
@@ -139,6 +162,17 @@ export class FakeBoardPackPort implements BoardPackPort {
     if (!this.picked.has(file)) return { kind: "failed", error: "没有选中画板包" };
     options.onStage("progress");
     const queued = this.importQueue.shift() ?? { result: { kind: "done" as const, summary: { imported: 0, skipped: 0, conflicts: [], message: "已导入" }, written: [], writeError: null } };
+    if (queued.hold) {
+      const gate = deferred();
+      let cancelled = false;
+      const active: ActiveGate = {
+        cancel: () => { cancelled = true; gate.resolve(); },
+        release: () => { gate.resolve(); },
+      };
+      this.activeImport = active;
+      try { await gate.promise; } finally { if (this.activeImport === active) this.activeImport = null; }
+      if (cancelled) return { kind: "cancelled" };
+    }
     if (queued.result.kind === "done") {
       for (const phase of queued.phases ?? ["extract", "boards"]) options.onPhase?.(phase);
       for (const progress of queued.progress ?? [{ done: 1, total: 2 }, { done: 2, total: 2 }]) this.emitProgress(progress);
@@ -165,10 +199,22 @@ export class FakeBoardPackPort implements BoardPackPort {
 
   private async exportPack(target: string, _spec: PackExportSpec): Promise<ExportResult> {
     this.counts.exports += 1;
-    const next = this.exportQueue.shift() ?? { task_dirs: 0, bytes: 0, target };
-    if (next instanceof Error) throw asError(next);
+    const next = this.exportQueue.shift() ?? { result: { task_dirs: 0, bytes: 0, target } };
+    if (next.hold) {
+      const gate = deferred();
+      let cancelled = false;
+      const active: ActiveGate = {
+        cancel: () => { cancelled = true; gate.resolve(); },
+        release: () => { gate.resolve(); },
+      };
+      this.activeExport = active;
+      try { await gate.promise; } finally { if (this.activeExport === active) this.activeExport = null; }
+      if (cancelled) throw new PortError({ kind: "cancelled", code: "cancelled", message: "已取消导出", status: 0 });
+    }
+    const value = next.result;
+    if (value instanceof Error) throw asError(value);
     this.emitProgress({ done: 1, total: 1 });
-    return { ...next, target: next.target ?? target };
+    return { ...value, target: value.target ?? target };
   }
 }
 
