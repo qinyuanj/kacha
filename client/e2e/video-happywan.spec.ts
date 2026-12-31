@@ -16,7 +16,7 @@ test("HappyWan 端到端工作台：分区选择、冲突确认、默认安全�
   await expect(task).toBeVisible();
   await task.locator(".node-title").click();
 
-  // 1. 模型选择器可打开并点选 HappyWan；分组顺序、极速折叠与精确价格/参考图上限由 core/modelPicker.test.ts 独占。
+  // 1. 模型选择器可打开并点选 HappyWan；分组顺序、极速折叠与精确价格/参考图上限由 slices/modelSources/modelChoices.test.ts 独占。
   const modelPicker = task.getByLabel("模型", { exact: true });
   await expect(modelPicker).toBeVisible();
   await modelPicker.click();

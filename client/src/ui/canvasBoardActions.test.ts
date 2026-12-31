@@ -151,7 +151,6 @@ function setup(options: SetupOptions) {
     userRoot: ROOT,
     discovery,
     sources: options.sources,
-    concurrency: 3,
     apply,
     boardRef,
     selectedRef,

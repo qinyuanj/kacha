@@ -8,10 +8,10 @@ import {
   type CapabilityTable,
   type ModelCategory,
   type ModelCapability,
-} from "./capabilities";
-import { modelPriceSummary } from "./cost";
-import { canonicalSourceModel, DEFAULT_SOURCE_PREFIX } from "./modelSources";
-import type { AvailableSourceModel } from "./settings";
+} from "../../core/capabilities";
+import { modelPriceSummary } from "../../core/cost";
+import { canonicalSourceModel, DEFAULT_SOURCE_PREFIX } from "../../core/modelSources";
+import type { AvailableSourceModel } from "../../core/settings";
 
 export type ModelCategoryFilter = "all" | ModelCategory;
 export type ModelScope = { kind: "all" } | { kind: "favorites" } | { kind: "source"; prefix: string };

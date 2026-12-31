@@ -6,7 +6,7 @@ import { newBoard, type Board, type TaskNode } from "../core/board";
 import { BUILTIN_TABLE, findModel } from "../core/capabilities";
 import { editBoard, type BoardChange } from "../core/edit";
 import { FIRST_FRAME_PORT, IMAGE_PORT_PREFIX, LAST_FRAME_PORT } from "../core/graph";
-import { availableModels, PREFERRED_TASK_MODEL } from "../core/settings";
+import { availableModels, DEFAULT_SETTINGS, PREFERRED_TASK_MODEL } from "../core/settings";
 import { buildConfirmItems } from "../core/submission";
 import {
   tableWithTestVideoModels,
@@ -20,6 +20,8 @@ import { BoardContext } from "./context";
 import { ModelInfo, TaskNodeView, type TaskFlowNode } from "./nodes";
 import { RunConfirmDialog } from "./RunConfirmDialog";
 import { ShellProvider } from "./shell";
+import { ModelSourcesProvider } from "../slices/modelSources";
+import { createModelSourcesViewFixture } from "../slices/modelSources/testing/modelSourcesViewFixture";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.mock("@xyflow/react", async () => {
@@ -46,7 +48,18 @@ afterEach(async () => {
   container.remove();
 });
 
-const show = (el: ReactElement) => act(async () => root.render(createElement(ShellProvider, { port: createFakePort(), children: el })));
+const TEAM_SOURCE = { prefix: "lzxsvn", base_url: DEFAULT_SETTINGS.model_sources[0].base_url, protocol: "openai-compatible" as const, enabled: true };
+const VIDEO_SLICE = await createModelSourcesViewFixture({
+  sources: [TEAM_SOURCE],
+  discovered: { lzxsvn: [...BUILTIN_TABLE.models.map((model) => model.model_id), TEST_VIDEO_MODEL_ID, TEST_VIDEO_ECONOMY_ID] },
+  concurrency: 4,
+});
+type ViewSlice = Awaited<ReturnType<typeof createModelSourcesViewFixture>>;
+const showWithSlice = (el: ReactElement, slice: ViewSlice) => act(async () => root.render(createElement(ShellProvider, {
+  port: createFakePort(),
+  children: createElement(ModelSourcesProvider, { controller: slice.controller, table: BUILTIN_TABLE, children: el }),
+})));
+const show = (el: ReactElement) => showWithSlice(el, VIDEO_SLICE);
 
 function makeVideoBoardState() {
   const table = tableWithTestVideoModels();
@@ -317,7 +330,6 @@ describe("视频输入模式端口、切换冲突确认与二次确认弹窗（#
       boardFile: "test.kacha.json",
       userRoot: "/root",
       discovery,
-      concurrency: 4,
       apply: (change) => {
         applySpy(change);
         return null;
@@ -341,9 +353,11 @@ describe("视频输入模式端口、切换冲突确认与二次确认弹窗（#
     await act(async () =>
       root.render(
         <ShellProvider port={port}>
-          <BoardContext.Provider value={actions}>
-            {createElement(TaskNodeView, { id: taskId, data: taskFlow.data, selected: true } as never)}
-          </BoardContext.Provider>
+          <ModelSourcesProvider controller={VIDEO_SLICE.controller} table={table}>
+            <BoardContext.Provider value={actions}>
+              {createElement(TaskNodeView, { id: taskId, data: taskFlow.data, selected: true } as never)}
+            </BoardContext.Provider>
+          </ModelSourcesProvider>
         </ShellProvider>,
       ),
     );
@@ -387,15 +401,15 @@ describe("视频输入模式端口、切换冲突确认与二次确认弹窗（#
     };
     applySpy.mockClear();
     ask.mockResolvedValueOnce(false);
-    await chooseModel(PREFERRED_TASK_MODEL);
+    await chooseModel(`lzxsvn/${PREFERRED_TASK_MODEL}`);
     expect(applySpy).not.toHaveBeenCalled();
 
     ask.mockResolvedValueOnce(true);
-    await chooseModel(PREFERRED_TASK_MODEL);
+    await chooseModel(`lzxsvn/${PREFERRED_TASK_MODEL}`);
     expect(applySpy).toHaveBeenCalledWith({
       kind: "setModel",
       taskId,
-      model: PREFERRED_TASK_MODEL,
+      model: `lzxsvn/${PREFERRED_TASK_MODEL}`,
       disconnectConflicts: true,
     });
   });
@@ -450,103 +464,79 @@ describe("视频输入模式端口、切换冲突确认与二次确认弹窗（#
     expect(sendText?.textContent).toBe("夕阳海浪");
   });
 
-  it("HappyWan 极速变体不与标准版在候选列表并列，改为节点内「标准 / 极速」分段切换，未发现 Prime 时置灰提示", async () => {
-    const bothDiscovery = {
+  it("HappyWan 极速分段控件接入任务节点：点击极速经 switchModel 写回规范来源标识", async () => {
+    const slice = await createModelSourcesViewFixture({
+      sources: [TEAM_SOURCE],
+      discovered: { lzxsvn: [PREFERRED_TASK_MODEL, "happywan", "happywan-prime"] },
+      concurrency: 4,
+    });
+    const discovery = {
       source: "live" as const,
       ids: [PREFERRED_TASK_MODEL, "happywan", "happywan-prime"],
       fetchedAt: "2026-12-12T00:00:00Z",
     };
-    const stdOnlyDiscovery = {
-      source: "live" as const,
-      ids: [PREFERRED_TASK_MODEL, "happywan"],
-      fetchedAt: "2026-12-12T00:00:00Z",
-    };
-    // 节点内「标准 / 极速」切换与未开放 Prime 时置灰
-    const renderHappywanTask = async (modelId: "happywan" | "happywan-prime", discovery: typeof bothDiscovery) => {
-      let seq = 0;
-      const env = { table: BUILTIN_TABLE, discovery, locked: new Set<string>(), imageSize: () => undefined, newId: () => `hw${++seq}` };
-      let board = newBoard("HappyWan 速度切换");
-      board = editBoard(board, { kind: "newPrompt", at: [0, 0] }, env).board;
-      const pId = board.nodes[0].id;
-      board = editBoard(board, { kind: "editPrompt", promptId: pId, text: "海浪" }, env).board;
-      board = editBoard(board, { kind: "newTask", at: [240, 0], promptId: pId }, env).board;
-      const tId = board.nodes[1].id;
-      board = editBoard(board, { kind: "setModel", taskId: tId, model: modelId }, env).board;
-      const switchModel = vi.fn();
-      const rfNodes = canvasNodes({
-        board,
-        table: BUILTIN_TABLE,
-        userRoot: "/root",
-        selected: new Set([tId]),
-        measured: {},
-        lineageNodes: new Set(),
-        drag: null,
-        focusPrompt: null,
-        promptDrafts: new Map(),
-        missing: new Set(),
-        imageInfos: new Map(),
-        alphaByNode: new Map(),
-        discovery,
-        concurrency: 4,
-        expanded: new Set([tId]),
-        locked: new Set(),
-        runStateOf: () => undefined,
-        statusOf: () => null,
-        menuFacts: () => ({}) as never,
-      });
-      const taskFlow = rfNodes.find((n) => n.id === tId) as TaskFlowNode;
-      const actions = {
-        table: BUILTIN_TABLE,
-        discovery,
-        availableModels: availableModels(BUILTIN_TABLE, discovery),
-        concurrency: 4,
-        userRoot: "/root",
-        apply: vi.fn(),
-        switchModel,
-        editRegion: vi.fn(),
-        previewNode: vi.fn(),
-        perform: vi.fn(),
-        setPromptDraft: vi.fn(),
-        takePromptFocus: vi.fn(),
-        relocate: vi.fn(),
-      } as never;
-      await show(
-        createElement(
-          BoardContext.Provider,
-          { value: actions },
-          createElement(TaskNodeView, { id: tId, data: taskFlow.data, selected: true } as never),
-        ),
-      );
-      return { tId, switchModel };
-    };
-
-    const std = await renderHappywanTask("happywan", bothDiscovery);
+    let seq = 0;
+    const env = { table: BUILTIN_TABLE, discovery, locked: new Set<string>(), imageSize: () => undefined, newId: () => `hw${++seq}` };
+    let board = newBoard("HappyWan 速度切换");
+    board = editBoard(board, { kind: "newPrompt", at: [0, 0] }, env).board;
+    const pId = board.nodes[0].id;
+    board = editBoard(board, { kind: "editPrompt", promptId: pId, text: "海浪" }, env).board;
+    board = editBoard(board, { kind: "newTask", at: [240, 0], promptId: pId }, env).board;
+    const tId = board.nodes[1].id;
+    board = editBoard(board, { kind: "setModel", taskId: tId, model: "happywan" }, env).board;
+    const switchModel = vi.fn();
+    const rfNodes = canvasNodes({
+      board,
+      table: BUILTIN_TABLE,
+      userRoot: "/root",
+      selected: new Set([tId]),
+      measured: {},
+      lineageNodes: new Set(),
+      drag: null,
+      focusPrompt: null,
+      promptDrafts: new Map(),
+      missing: new Set(),
+      imageInfos: new Map(),
+      alphaByNode: new Map(),
+      discovery,
+      concurrency: 4,
+      expanded: new Set([tId]),
+      locked: new Set(),
+      runStateOf: () => undefined,
+      statusOf: () => null,
+      menuFacts: () => ({}) as never,
+    });
+    const taskFlow = rfNodes.find((n) => n.id === tId) as TaskFlowNode;
+    const actions = {
+      table: BUILTIN_TABLE,
+      discovery,
+      availableModels: availableModels(BUILTIN_TABLE, discovery),
+      concurrency: 4,
+      userRoot: "/root",
+      apply: vi.fn(),
+      switchModel,
+      editRegion: vi.fn(),
+      previewNode: vi.fn(),
+      perform: vi.fn(),
+      setPromptDraft: vi.fn(),
+      takePromptFocus: vi.fn(),
+      relocate: vi.fn(),
+    } as never;
+    await showWithSlice(
+      createElement(
+        BoardContext.Provider,
+        { value: actions },
+        createElement(TaskNodeView, { id: tId, data: taskFlow.data, selected: true } as never),
+      ),
+      slice,
+    );
     const group = container.querySelector('[role="group"][aria-label="生成速度"]')!;
-    const [stdBtn, fastBtn] = [...group.querySelectorAll("button")];
+    const [stdBtn, fastBtn] = [...group.querySelectorAll("button")] as HTMLButtonElement[];
     expect(stdBtn.getAttribute("aria-pressed")).toBe("true");
-    expect(fastBtn.getAttribute("aria-pressed")).toBe("false");
-    expect(fastBtn.disabled).toBe(false);
     await act(async () => {
       fastBtn.click();
     });
-    expect(std.switchModel).toHaveBeenCalledWith(std.tId, "happywan-prime");
-
-    // 切到 Prime 后：节点内「标准 / 极速」分段控件保持极速高亮，点击标准切回标准版。
-    const fast = await renderHappywanTask("happywan-prime", bothDiscovery);
-    const [stdBtn2, fastBtn2] = [...container.querySelectorAll('[role="group"][aria-label="生成速度"] button')] as HTMLButtonElement[];
-    expect(fastBtn2.getAttribute("aria-pressed")).toBe("true");
-    await act(async () => {
-      stdBtn2.click();
-    });
-    expect(fast.switchModel).toHaveBeenCalledWith(fast.tId, "happywan");
-
-    // 网关未提供 Prime 时，极速置灰并带提示文案
-    await renderHappywanTask("happywan", stdOnlyDiscovery);
-    const [, disabledFast] = [...container.querySelectorAll('[role="group"][aria-label="生成速度"] button')] as HTMLButtonElement[];
-    expect(disabledFast.disabled).toBe(true);
-    expect(disabledFast.title).toContain("未提供");
-    expect(disabledFast.querySelector(".video-speed-mult")?.textContent).toBe("1.5×");
-    expect(container.querySelector(".task-run-cost")?.textContent).toBe("≈ ¥3.00");
+    expect(switchModel).toHaveBeenCalledWith(tId, "lzxsvn/happywan-prime");
   });
 
   it("节点操作行与 RunConfirmDialog 实时联动预估成本、锁定态隐藏价格及大额不可取消视频警示", async () => {

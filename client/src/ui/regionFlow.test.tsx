@@ -11,6 +11,9 @@ import { HoverProvider, useHoverLayer } from "./hoverInfo";
 import { PromptNodeView, ReferenceNodeView, TaskNodeView } from "./nodes";
 import { DragContext } from "./ports";
 import { ShellProvider } from "./shell";
+import { ModelSourcesProvider } from "../slices/modelSources";
+import { createModelSourcesViewFixture } from "../slices/modelSources/testing/modelSourcesViewFixture";
+import { DEFAULT_SETTINGS } from "../core/settings";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -22,6 +25,11 @@ vi.mock("@xyflow/react", () => ({
   useNodeId: () => "n1",
 }));
 
+const SLICE = await createModelSourcesViewFixture({
+  sources: [{ prefix: "lzxsvn", base_url: DEFAULT_SETTINGS.model_sources[0].base_url, protocol: "openai-compatible", enabled: true }],
+  discovered: { lzxsvn: BUILTIN_TABLE.models.map((model) => model.model_id) },
+  concurrency: 3,
+});
 let container: HTMLDivElement;
 let root: Root;
 beforeEach(() => { container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container); });
@@ -34,10 +42,17 @@ function Wrap({ actions, children }: { actions: BoardActions; children: React.Re
     {
       port: createFakePort(),
       children: createElement(
-        BoardContext.Provider,
+        ModelSourcesProvider,
         {
-          value: actions,
-          children: createElement(HoverProvider, { value: hover.controller, children: createElement(DragContext.Provider, { value: null, children }) }),
+          controller: SLICE.controller,
+          table: BUILTIN_TABLE,
+          children: createElement(
+            BoardContext.Provider,
+        {
+              value: actions,
+              children: createElement(HoverProvider, { value: hover.controller, children: createElement(DragContext.Provider, { value: null, children }) }),
+            },
+          ),
         },
       ),
     },
@@ -48,8 +63,6 @@ function mockActions(patch: Partial<BoardActions> = {}): BoardActions {
   return {
     table: BUILTIN_TABLE,
     userRoot: "/root",
-    availableModels: [],
-    concurrency: 3,
     apply: vi.fn(() => null),
     switchModel: vi.fn(),
     switchVideoMode: vi.fn(),

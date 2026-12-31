@@ -35,7 +35,7 @@ import {
   type SourceState,
 } from "../../core/settings";
 import type { ThemeChoice } from "../../core/theme";
-import type { DiscoveryProbeInput, DiscoveryProbeResult, FavoritesCommitResult, FavoritesSnapshot, ModelSourceCredentialFact, ModelSourcesPort } from "./index";
+import type { DiscoveryProbeInput, DiscoveryProbeResult, FavoritesCommitResult, FavoritesSnapshot, ModelSourceCredentialFact, ModelSourcesPort } from "./ports";
 
 export type ConnectionResult =
   | { ok: true; count: number; discoveredIds?: string[] }

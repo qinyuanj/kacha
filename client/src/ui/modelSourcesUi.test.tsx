@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // #309 多来源界面契约：GPT Image 2.6 参数、来源/计费说明与草稿可测性。
-// 来源模型候选、搜索/分组与收藏契约的唯一主 owner 是 modelPickerUi.test.tsx / core/modelPicker.test.ts。
+// 来源模型候选、搜索/分组与收藏契约的主 owner 是 slices/modelSources/modelPickerUi.test.tsx / modelChoices.test.ts。
 import { act, createElement, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

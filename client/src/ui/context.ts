@@ -1,11 +1,10 @@
 import { createContext, useEffect, useMemo, useState } from "react";
 import type { Board, PortRef, VideoInputMode } from "../core/board";
-import type { CapabilityTable, ModelCapability } from "../core/capabilities";
+import type { CapabilityTable } from "../core/capabilities";
 import type { BoardAction, MenuTarget } from "../core/contextMenu";
 import type { BoardChange, EditResult } from "../core/edit";
 import type { NodeImage } from "../core/graph";
 import type { NodeRunState } from "../core/runner";
-import type { AvailableSourceModel } from "../core/settings";
 import { createInterruptedLog, interruptedCandidates, storedStatuses, type AwaitingResumePredicate } from "../core/submission";
 import type { TaskFs } from "../core/taskDir";
 import type { ImageInfo, ShellPort } from "../shell/port";
@@ -16,13 +15,6 @@ import { CACHE_CAPACITY, createImageInfoCache, setBounded } from "./imageInfoCac
 export interface BoardActions {
   table: CapabilityTable;
   userRoot: string;
-  availableModels: ModelCapability[];
-  /** 多来源模式下的来源限定选项；旧测试/调用方不提供时按 availableModels 展示。 */
-  availableSourceModels?: AvailableSourceModel[];
-  /** 本机收藏的完整来源模型标识；不可用来源的收藏仍保留，由模型选择器按候选隐藏。 */
-  favoriteModels?: readonly string[];
-  onToggleFavoriteModel?: (favoriteId: string) => void;
-  concurrency: number;
   apply: (change: BoardChange) => EditResult | null;
   switchModel: (taskId: string, model: string) => void;
   switchVideoMode: (taskId: string, mode: VideoInputMode) => void;

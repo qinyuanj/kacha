@@ -55,7 +55,7 @@ test("画布主面板只显示白话项与生效开关，调试详情默认折�
   await expect.poll(() => edgeHandleDriftY(page, ".react-flow__edge.edge-image .react-flow__edge-path", "image:0")).toBeLessThan(8);
 
   // 2. 切模型到 Seedream 5.5：5.5 仅支持 standard，不显示「提示词润色」与「返回格式」；点「恢复默认」→「只发原词」后输入英文不被暗中改写
-  await pickModel(task, "doubao-seedream-5-5-261028");
+  await pickModel(task, "lzxsvn/doubao-seedream-5-5-261028");
   await expect(task.getByLabel("模型", { exact: true })).toHaveAttribute("title", /^Seedream 5\.5/);
   await expect(task.getByLabel("提示词润色")).toHaveCount(0);
   await expect(task.getByLabel("返回格式")).toHaveCount(0);
@@ -75,7 +75,7 @@ test("画布主面板只显示白话项与生效开关，调试详情默认折�
   await expect(task.getByRole("button", { name: "已复制" })).toBeVisible();
 
   // 4. 切模型到 Qwen：恢复默认后手动取消唯一生效的白话开关，按钮切回「恢复默认」，收起后摘要显示「只发原词」
-  await pickModel(task, "qwen-image-3.0-pro");
+  await pickModel(task, "lzxsvn/qwen-image-3.0-pro");
   await expect(task.getByLabel("模型", { exact: true })).toHaveAttribute("title", /^qwen-image-3\.0-pro/);
   await expect(task.getByRole("button", { name: "恢复默认" })).toBeVisible();
   await task.getByRole("button", { name: "恢复默认" }).click();
@@ -99,7 +99,7 @@ test("GPT Image 2.6 在默认 260px 节点里参数控件不被挤扁，可切�
   await page.goto("/e2e/edge-repro.html");
   const task = page.locator('.react-flow__node[data-id="t"]');
   await task.locator(".node-title").click();
-  await pickModel(task, "gpt-image-2.6-sunburst");
+  await pickModel(task, "lzxsvn/gpt-image-2.6-sunburst");
 
   // 默认任务节点宽度是 260px；三个参数必须在该宽度内完整可读。
   const nodeBox = await task.locator(".node").boundingBox();

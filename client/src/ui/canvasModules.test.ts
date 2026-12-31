@@ -166,7 +166,6 @@ describe("画布与会话辅助模块契约", () => {
       boardFile: "b.ugcboard.json",
       userRoot: "/root",
       discovery: { source: "live", ids: [VIDEO_MODEL_ID], fetchedAt: "0" },
-      concurrency: 2,
       apply: applySpy,
       boardRef,
       selectedRef: { current: new Set() },
@@ -297,7 +296,7 @@ describe("画布与会话辅助模块契约", () => {
     });
     const actions = canvasBoardActions({
       port, table: TABLE_WITH_VIDEO, discovery: { source: "live", ids: [imgModel, VIDEO_MODEL_ID], fetchedAt: "0" },
-      userRoot: "/root", boardFile: "a.ugcboard.json", concurrency: 3,
+      userRoot: "/root", boardFile: "a.ugcboard.json",
       boardRef, selectedRef, lockedRef, focusPromptRef,
       requestPromptFocus: (id) => { focusPromptRef.current = id; },
       setPromptDrafts: (next) => { drafts = typeof next === "function" ? next(drafts) : next; },

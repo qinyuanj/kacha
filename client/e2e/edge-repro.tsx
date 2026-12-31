@@ -10,6 +10,7 @@ import { editBoard, type BoardChange, type EditResult } from "../src/core/edit";
 import { createFakePort } from "../src/shell/testing/fakePort";
 import { BoardCanvas } from "../src/ui/BoardCanvas";
 import { ShellProvider } from "../src/ui/shell";
+import { ModelSourcesProvider } from "../src/slices/modelSources";
 
 document.documentElement.dataset.theme = "light";
 
@@ -24,9 +25,26 @@ initial.edges = [
   { from: ["r", "out"], to: ["t", "image:0"], source_layer: null, region: null, system: false, extra: {} },
 ];
 
-const port = createFakePort();
-
 const allModels = { source: "live" as const, ids: BUILTIN_TABLE.models.map((m) => m.model_id), fetchedAt: "2026-11-26T09:00:00Z" };
+const port = createFakePort({ configuredSources: ["lzxsvn"] });
+port.core.settingsPorts.readModelsCache = async () => JSON.stringify({
+  version: 2,
+  sources: {
+    lzxsvn: { prefix: "lzxsvn", base_url: "http://lzxsvn:3001", fetched_at: allModels.fetchedAt, model_ids: allModels.ids },
+  },
+});
+port.core.settingsPorts.fetch = async (url) => {
+  if (url.endsWith("/v1/models")) {
+    const raw = JSON.stringify({ object: "list", data: allModels.ids.map((id) => ({ id, object: "model" })) });
+    return {
+      status: 200,
+      headers: { get: (k: string) => (k.toLowerCase() === "x-oneapi-request-id" ? "req-e2e-edge-repro" : null) },
+      text: async () => raw,
+      arrayBuffer: async () => new TextEncoder().encode(raw).buffer,
+    };
+  }
+  return { status: 500, headers: { get: () => null }, text: async () => "", arrayBuffer: async () => new ArrayBuffer(0) };
+};
 
 function Harness() {
   const [board, setBoard] = useState<Board>(initial);
@@ -40,12 +58,12 @@ function Harness() {
       taskId: "t", submittedTaskId: "task-1", file: "result.png", path: "2026-11-26/task-1/result.png",
       record: { model: "doubao-seedream-5-0-pro-260628", prompt: "把图1变成美少女", negative_prompt: "", size_spec: { tier: "2K", ratio: "1:1", width: null, height: null }, submitted_at: "2026-11-26T09:00:00Z" },
     } }) }, "完成生成"),
-    createElement(ReactFlowProvider, null, createElement(ShellProvider, { port, children: createElement(BoardCanvas, {
+    createElement(ReactFlowProvider, null, createElement(ShellProvider, { port, children: createElement(ModelSourcesProvider, { port: port.core.modelSources, table: BUILTIN_TABLE, children: createElement(BoardCanvas, {
       board, boardFile: "repro.json", table: BUILTIN_TABLE, userRoot: "/~", apply, check: () => null,
       locked: new Set<string>(), onUndo: () => {}, onRedo: () => {}, undoLabel: null, redoLabel: null,
-      toast: () => {}, discovery: allModels, concurrency: 2, runNodes: new Map(), handled: new Set<string>(),
+      toast: () => {}, runNodes: new Map(), handled: new Set<string>(),
       onRun: () => {}, onCancelTask: () => {}, onRegenerate: () => {}, onViewSendText: () => {}, toolbarSlot: null, focus: null, theme: "light",
-    }) })),
+    }) }) })),
   );
 }
 
