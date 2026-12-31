@@ -144,6 +144,10 @@ export class UpdateController {
   environmentChanged(): void {
     const facts = this.ports.workbench.facts();
     this.ensurePreferences(facts);
+    this.reconcileEnvironment(facts);
+  }
+
+  private reconcileEnvironment(facts: UpdateWorkbenchFacts): void {
     this.recordBaseline(facts);
     this.notice = this.noticeFor(facts);
     this.publish();
@@ -164,7 +168,7 @@ export class UpdateController {
     return shouldShowUpdateNotice(facts.version, this.lastSeenVersion) ? facts.version : "";
   }
 
-  async refresh(): Promise<void> {
+  async refresh(options: { reschedulePoll?: boolean } = {}): Promise<void> {
     if (!this.ports.local.enabled) return;
     try {
       const next = await this.ports.local.status();
@@ -173,7 +177,7 @@ export class UpdateController {
       this.loaded = true;
       if (changed) {
         this.scheduler?.reschedule();
-        this.reschedulePoll();
+        if (options.reschedulePoll !== false) this.schedulePoll();
         this.pumpAuto();
         this.publish();
       }
@@ -261,12 +265,13 @@ export class UpdateController {
       const read = await this.ports.preferences.readLastSeenVersion();
       this.lastSeenVersion = read.lastSeenVersion;
       this.preferencesReadFailed = read.readFailed;
+      this.preferencesLoaded = !read.readFailed;
     } catch {
       this.preferencesReadFailed = true;
+      this.preferencesLoaded = false;
     }
     this.preferencesLoading = false;
-    this.preferencesLoaded = true;
-    this.environmentChanged();
+    this.reconcileEnvironment(this.ports.workbench.facts());
   }
 
   private preparationPorts(): UpdatePreparationPorts {
@@ -309,18 +314,13 @@ export class UpdateController {
   }
 
   private schedulePoll(): void {
+    this.cancelPoll?.();
+    this.cancelPoll = null;
     if (!this.started || !this.ports.local.enabled) return;
     this.cancelPoll = this.clock.schedule(isBusy(this.snapshot.phase) ? POLL_MS : IDLE_POLL_MS, () => {
       this.cancelPoll = null;
-      void this.refresh().then(() => { this.schedulePoll(); });
+      void this.refresh({ reschedulePoll: false }).then(() => { this.schedulePoll(); });
     });
-  }
-
-  private reschedulePoll(): void {
-    if (!this.started || !this.ports.local.enabled) return;
-    this.cancelPoll?.();
-    this.cancelPoll = null;
-    this.schedulePoll();
   }
 
   private scheduleAutoTick(): void {

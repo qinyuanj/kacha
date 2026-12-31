@@ -1,10 +1,12 @@
 // 更新切片的无头测试环境：同形端口 + 可控已读版本与工作台事实，供控制器与组件测试共用。
-import type { LastSeenVersionRead, UpdatePorts, UpdatePreferencesPort, UpdateWorkbenchFacts, UpdateWorkbenchPort } from "../ports";
+import type { UpdatePorts, UpdatePreferencesPort, UpdateWorkbenchFacts, UpdateWorkbenchPort } from "../ports";
 import { createFakeUpdateShellPort, type FakeUpdateOptions, type UpdatePortHarness } from "./fakeUpdatePort";
+import { createFakeUpdatePreferencesHarness, type FakeUpdatePreferencesHarness } from "./fakeUpdatePreferences";
 
 export interface FakeUpdateEnvironment {
   readonly host: UpdatePortHarness;
   readonly preferences: UpdatePreferencesPort;
+  readonly preferenceHarness: FakeUpdatePreferencesHarness;
   readonly workbench: UpdateWorkbenchPort;
   readonly ports: UpdatePorts;
   readonly factState: UpdateWorkbenchFacts;
@@ -18,25 +20,15 @@ export interface FakeUpdateEnvironment {
 
 export function createFakeUpdateEnvironment(options: FakeUpdateOptions & { lastSeenVersion?: string; readFailed?: boolean } = {}): FakeUpdateEnvironment {
   const host = createFakeUpdateShellPort(options);
-  const preferenceState = {
-    lastSeenVersion: options.lastSeenVersion,
-    readFailed: options.readFailed ?? false,
-    writeFails: false,
-    writes: [] as (string | undefined)[],
-    reads: 0,
-  };
-  const preferences: UpdatePreferencesPort = {
-    readLastSeenVersion: async (): Promise<LastSeenVersionRead> => {
-      preferenceState.reads += 1;
-      return { ...(preferenceState.lastSeenVersion !== undefined ? { lastSeenVersion: preferenceState.lastSeenVersion } : {}), readFailed: preferenceState.readFailed };
-    },
-    writeLastSeenVersion: async (version) => {
-      preferenceState.writes.push(version);
-      if (preferenceState.writeFails) return "read_failed";
-      preferenceState.lastSeenVersion = version;
-      return "written";
-    },
-  };
+  const initialUiState = JSON.stringify({
+    open_boards: [],
+    active_board: null,
+    ...(options.lastSeenVersion !== undefined ? { last_seen_version: options.lastSeenVersion } : {}),
+  });
+  const preferenceHarness = createFakeUpdatePreferencesHarness(initialUiState);
+  if (options.readFailed) preferenceHarness.failRead(new Error("读取界面偏好失败"));
+  const preferences = preferenceHarness.port;
+  const preferenceState = preferenceHarness.preferenceState;
   const factState: UpdateWorkbenchFacts = {
     version: "1.9.18",
     metadataReady: true,
@@ -62,7 +54,7 @@ export function createFakeUpdateEnvironment(options: FakeUpdateOptions & { lastS
     },
   };
   return {
-    host, preferences, workbench, factState, preferenceState, observation,
+    host, preferences, preferenceHarness, workbench, factState, preferenceState, observation,
     ports: { local: host.port.local, contributors: host.port.contributors, preferences, workbench },
     setFacts: (patch) => { Object.assign(factState, patch); },
     failSaveBoards: (error) => { failBoards = error; },

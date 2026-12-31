@@ -97,6 +97,37 @@ describe("更新切片无头控制器：生命周期、已读版本与横幅", (
     expect(c2.getView().notice).toBe("");
     c2.stop();
   });
+
+  it("启动读失败后经其他偏好面恢复，再重读已读版本并显示横幅或补记首见基线", async () => {
+    const failedOld = createFakeUpdateEnvironment({ lastSeenVersion: "1.0.0", readFailed: true });
+    failedOld.setFacts({ version: "1.9.18", ready: true });
+    const oldController = new UpdateController(failedOld.ports, fakeClock().clock);
+    oldController.start();
+    await settle();
+    expect(failedOld.preferenceState.writes).toEqual([]);
+    expect(oldController.getView().notice).toBe("");
+    failedOld.preferenceHarness.recoverRead();
+    await failedOld.preferenceHarness.recoverLoaded();
+    oldController.environmentChanged();
+    await settle();
+    expect(oldController.getView().notice).toBe("1.9.18");
+    expect(failedOld.preferenceState.writes).toEqual([]);
+    oldController.stop();
+
+    const failedNew = createFakeUpdateEnvironment({ readFailed: true });
+    failedNew.setFacts({ version: "1.9.18", ready: true });
+    const newController = new UpdateController(failedNew.ports, fakeClock().clock);
+    newController.start();
+    await settle();
+    expect(failedNew.preferenceState.writes).toEqual([]);
+    failedNew.preferenceHarness.recoverRead();
+    await failedNew.preferenceHarness.recoverLoaded();
+    newController.environmentChanged();
+    await settle();
+    expect(newController.getView().notice).toBe("");
+    expect(failedNew.preferenceState.writes).toEqual(["1.9.18"]);
+    newController.stop();
+  });
 });
 
 describe("更新切片无头控制器：轮询、排程与空闲自动安装", () => {
@@ -128,6 +159,33 @@ describe("更新切片无头控制器：轮询、排程与空闲自动安装", (
     fake.advance(60_000);
     await settle();
     expect(env.host.calls().status).toBe(stoppedStatus);
+  });
+
+  it("定时轮询连续观测到快照变化时每个周期只续约一个计时器，停止后无残留调用", async () => {
+    const fake = fakeClock();
+    const env = createFakeUpdateEnvironment();
+    const controller = new UpdateController(env.ports, fake.clock);
+    controller.start();
+    await settle();
+    fake.advance(5000);
+    await settle();
+    const initialStatus = env.host.calls().status;
+    env.host.setSnapshot({ ...emptySnapshot(), phase: "downloading", downloaded: 1, total: 10 });
+    fake.advance(5000);
+    await settle();
+    expect(env.host.calls().status).toBe(initialStatus + 1);
+    for (const downloaded of [2, 3, 4]) {
+      env.host.setSnapshot({ ...emptySnapshot(), phase: "downloading", downloaded, total: 10 });
+      fake.advance(500);
+      await settle();
+      expect(env.host.calls().status).toBe(initialStatus + downloaded);
+    }
+    const beforeStop = env.host.calls().status;
+    controller.stop();
+    expect(fake.pending()).toBe(0);
+    fake.advance(60_000);
+    await settle();
+    expect(env.host.calls().status).toBe(beforeStop);
   });
 
   it("空闲 30 秒倒计时到点自动准备并安装；任务变动会阻止本轮并回到等待", async () => {
