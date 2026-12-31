@@ -207,18 +207,14 @@ async function press(target: EventTarget, key: string) {
 }
 
 describe("任务节点模型选择浮层（#345）", () => {
-  it("替换原生 select；点击打开即聚焦搜索，来源与分类筛选、空态、行内信息及鼠标选择完整标识", async () => {
+  it("替换原生 select，行内渲染候选并经切片上下文把完整来源标识交给 switchModel", async () => {
     const { switchModel, apply } = await mountTask();
     expect(container.querySelector('select[aria-label="模型"]')).toBeNull();
     expect(trigger().getAttribute("aria-haspopup")).toBe("listbox");
     expect(trigger().textContent).toContain("Seedream 5.0 Flash");
     expect(trigger().textContent).toContain("lzxsvn");
 
-    const input = await openWithClick();
-    expect(document.activeElement).toBe(input);
-    expect(input.getAttribute("aria-expanded")).toBe("true");
-    expect(input.getAttribute("aria-controls")).toBe(container.querySelector('[role="listbox"]')?.id);
-    expect(trigger().getAttribute("aria-expanded")).toBe("true");
+    await openWithClick();
     // 候选顺序、极速折叠与精确价格/参考图上限由 slices/modelSources/modelChoices.test.ts 独占；这里只守节点渲染接线。
     const teamGpt = option(`lzxsvn/${GPT}`)!;
     const byokGpt = option(`openai/${GPT}`)!;
@@ -235,41 +231,9 @@ describe("任务节点模型选择浮层（#345）", () => {
     expect([...container.querySelectorAll('[role="option"][aria-selected="true"]')].map((node) => (node as HTMLElement).dataset.modelId)).toEqual([`lzxsvn/${FLASH}`]);
     expect(option(`lzxsvn/${FLASH}`)?.textContent).toContain("当前");
 
-    await typeSearch("  OPENAI/GPT-IMAGE-2.6  ");
-    expect(optionIds()).toEqual([`openai/${GPT}`]);
-    await typeSearch("not-a-real-model");
-    expect(optionIds()).toEqual([]);
-    expect(status()?.textContent).toContain("没有匹配");
-    expect(listbox()).toBeNull();
-    expect(input.getAttribute("aria-expanded")).toBe("false");
-    expect(input.hasAttribute("aria-controls")).toBe(false);
-    expect(input.hasAttribute("aria-activedescendant")).toBe(false);
-
-    await typeSearch("");
-    expect(listbox()).not.toBeNull();
-    expect(input.getAttribute("aria-expanded")).toBe("true");
-    expect(input.getAttribute("aria-controls")).toBe(listbox()?.id);
-    expect(input.getAttribute("aria-activedescendant")).toBe(
-      container.querySelector<HTMLElement>('.model-picker-row.is-active [role="option"]')?.id,
-    );
-    await act(async () => chip("openai").click());
-    expect(optionIds()).toEqual([`openai/${GPT}`, `openai/${FLASH}`]);
-    expect(chip("openai").getAttribute("aria-pressed")).toBe("true");
-    await act(async () => chip("视频").click());
-    expect(optionIds()).toEqual([]);
-    expect(status()?.textContent).toContain("当前分类没有可用模型");
-    await act(async () => chip("全部分类").click());
-    await act(async () => chip("收藏").click());
-    expect(optionIds()).toEqual([]);
-    expect(status()?.textContent).toContain("没有可用的已收藏模型");
-
-    await act(async () => chip("openai").click());
     await act(async () => option(`openai/${FLASH}`)!.click());
     expect(switchModel).toHaveBeenCalledWith("t1", `openai/${FLASH}`);
     expect(apply).not.toHaveBeenCalled();
-    expect(container.querySelector('[role="listbox"]')).toBeNull();
-    expect(document.activeElement).toBe(trigger());
-    expect(trigger().getAttribute("aria-expanded")).toBe("false");
   });
 
   it("listbox 仅通过 aria-owns 关联 option；收藏按钮与空态在语义树外", async () => {

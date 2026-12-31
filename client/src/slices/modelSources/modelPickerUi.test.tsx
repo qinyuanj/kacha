@@ -362,4 +362,53 @@ describe("同来源视频标准 / 极速分段切换", () => {
     await act(async () => fast720.click());
     expect(onSelect).toHaveBeenCalledWith(`lzxsvn/${HAPPYWAN_FAST}`);
   });
+
+  it("标准版缺当前 1080P 档时速度栏置灰标准，但选模浮层仍以标准代表行为当前且点击不改选", async () => {
+    const tableWithoutBase1080: CapabilityTable = {
+      ...BUILTIN_TABLE,
+      models: BUILTIN_TABLE.models.map((model) =>
+        model.model_id === HAPPYWAN && model.video
+          ? { ...model, video: { ...model.video, resolutions: model.video.resolutions.filter((entry) => entry !== "1080P") } }
+          : model,
+      ),
+    };
+    const both = await teamFixture([HAPPYWAN, HAPPYWAN_FAST]);
+    const onSelect = vi.fn();
+    const onPick = vi.fn();
+    function DualHarness() {
+      const { control, pickerValue } = useVideoSpeedSelection(`lzxsvn/${HAPPYWAN_FAST}`, true, "1080P", onSelect);
+      return createElement(
+        "div",
+        null,
+        control ? createElement(VideoSpeedField, { speed: control, locked: false }) : null,
+        createElement(ModelPicker, {
+          selectedId: pickerValue,
+          label: "HappyWan Prime · lzxsvn",
+          currentAvailable: true,
+          disabled: false,
+          onPick,
+        }),
+      );
+    }
+    await act(async () => root.render(
+      createElement(ModelSourcesProvider, {
+        controller: both.controller,
+        table: tableWithoutBase1080,
+        children: createElement(DualHarness),
+      }),
+    ));
+
+    const [stdBtn] = [...container.querySelectorAll('[role="group"][aria-label="生成速度"] button')] as HTMLButtonElement[];
+    expect(stdBtn.disabled).toBe(true);
+    expect(stdBtn.title).toContain("1080P");
+
+    await act(async () => (container.querySelector('button[aria-label="模型"]') as HTMLButtonElement).click());
+    const base = option(`lzxsvn/${HAPPYWAN}`);
+    expect(base).not.toBeNull();
+    expect(base!.getAttribute("aria-selected")).toBe("true");
+    expect(base!.textContent).toContain("当前");
+    await act(async () => base!.click());
+    expect(onPick).not.toHaveBeenCalled();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
 });

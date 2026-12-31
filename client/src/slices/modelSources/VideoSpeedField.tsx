@@ -46,9 +46,10 @@ export function videoSpeedControlFor(
   const currentResolution = resolution ?? pair.base.video?.default_resolution;
   const baseMissingResolution = missingResolutionFor(pair.base, currentResolution);
   const fastMissingResolution = missingResolutionFor(pair.fast, currentResolution);
-  const baseAvailable = ids.has(baseId) && !baseMissingResolution;
+  const baseDiscovered = ids.has(baseId);
+  const baseAvailable = baseDiscovered && !baseMissingResolution;
   const fastAvailable = ids.has(fastId) && !fastMissingResolution;
-  const pickerValue = listed && pair.isFast && baseAvailable ? baseId : modelId;
+  const pickerValue = listed && pair.isFast && baseDiscovered ? baseId : modelId;
   const costCompare = videoSpeedCostCompare(pair.base, pair.fast, resolution);
   return {
     pickerValue,
