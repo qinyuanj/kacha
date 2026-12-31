@@ -12,7 +12,8 @@ import { emptyHistory, recordChange, undo } from "./history";
 import { edgeHoverInfo, referenceHoverInfo, resultCopyText, resultHoverInfo, taskHoverInfo, textHoverInfo } from "./hoverInfo";
 import { blocksFileDrag, blocksKey, copyTarget, isNodeMarker, markerPaste, nodeMarker, pasteDisplayNames } from "./pageInput";
 import { connectablePorts } from "./ports";
-import { resolvePromptOptions } from "./sendPlan";
+import { DEFAULT_PROMPT_OPTIONS, resolvePromptOptions } from "./sendPlan";
+import type { SourceState } from "./settings";
 import { TEST_VIDEO_MODEL_ID as VIDEO_MODEL_ID, tableWithTestVideoModels } from "./testing/videoCapabilities";
 
 const TABLE_WITH_VIDEO = tableWithTestVideoModels();
@@ -284,15 +285,30 @@ describe("画布粘贴「复制提示词与参数」还原（#389）", () => {
     let seq = 0;
     return { table, discovery: { source: "none" }, locked: new Set<string>(), imageSize: () => undefined, newId: () => `new-${++seq}` };
   };
-  const pasteRecord = (record: ResultRecord, modelName: string, board = boardWithSeed(), table = BUILTIN_TABLE) => {
+  const pasteRecord = (record: ResultRecord, modelName: string, board = boardWithSeed(), table = BUILTIN_TABLE, sources?: readonly SourceState[]) => {
     const text = resultCopyText(resultOf(record), modelName);
     const action = dispatchClipboardPaste(
       { kind: "text", text, images: [], reason: null, readFailureCount: 0 },
       { board: true, readOnly: false, modal: false, textFocus: false, hasNodeClip: false, at: [100, 120] },
     );
     expect(action.kind).toBe("pastePromptParams");
-    return editBoard(board, { kind: "pastePromptParams", text, at: [100, 120] }, envOf(table));
+    return editBoard(board, { kind: "pastePromptParams", text, at: [100, 120] }, { ...envOf(table), ...(sources ? { sources } : {}) });
   };
+  const sourceState = (
+    prefix: string,
+    protocol: SourceState["source"]["protocol"],
+    ids: string[],
+    opts: { key?: boolean; enabled?: boolean } = {},
+  ): SourceState => ({
+    source: {
+      prefix,
+      base_url: prefix === "lzxsvn" ? "http://lzxsvn:3001" : "https://api.openai.com/v1",
+      protocol,
+      enabled: opts.enabled ?? true,
+    },
+    keyConfigured: opts.key ?? true,
+    discovery: { source: "live", ids, fetchedAt: "2027-01-01T00:00:00Z" },
+  });
   const taskFromLines = (lines: string[]) => {
     const r = editBoard(boardWithSeed(), { kind: "pastePromptParams", text: lines.join("\n"), at: [10, 20] }, envOf());
     const task = r.board.nodes.find((n): n is TaskNode => n.type === "task")!;
@@ -305,7 +321,7 @@ describe("画布粘贴「复制提示词与参数」还原（#389）", () => {
       negative_prompt: "模糊，低画质\n多余的手指",
       size_spec: { tier: "2K", ratio: "16:9", width: null, height: null },
       output_options: { output_format: "png", response_format: "url", watermark: true },
-      prompt_options: { reference_note: false, chain_phrase: true, region_phrases: true, chained_opaque_background: true, normalize_image_ref: true },
+      prompt_options: { reference_note: false, chain_phrase: false, region_phrases: false, chained_opaque_background: true, normalize_image_ref: true },
     });
     const b0 = boardWithSeed();
     const r = pasteRecord(record, "qwen-image-3.0", b0);
@@ -320,7 +336,7 @@ describe("画布粘贴「复制提示词与参数」还原（#389）", () => {
     expect(task.size_spec).toEqual(record.size_spec);
     expect(task.output_options).toEqual(record.output_options);
     expect(task.last_submitted).toBeNull();
-    expect(resolvePromptOptions(task.prompt_options)).toMatchObject({ reference_note: false, chain_phrase: true, region_phrases: true });
+    expect(resolvePromptOptions(task.prompt_options)).toMatchObject({ reference_note: false, chain_phrase: false, region_phrases: false });
 
     const posEdge = r.board.edges.find((e) => e.to[0] === task.id && e.to[1] === "positive")!;
     const negEdge = r.board.edges.find((e) => e.to[0] === task.id && e.to[1] === "negative")!;
@@ -334,7 +350,7 @@ describe("画布粘贴「复制提示词与参数」还原（#389）", () => {
     expect(undo(h, r.board, new Set())?.board).toEqual(b0);
   });
 
-  it("不支持负向提示词的模型忽略负向行；无参数行时参数保持缺省", () => {
+  it("不支持负向提示词的模型不建负向节点也不丢原文，明确提示后并入正向提示词；无参数行时参数保持缺省", () => {
     const record = baseRecord("moss-image-base-1.0", {
       prompt: "山水速写",
       negative_prompt: "低质量",
@@ -347,10 +363,124 @@ describe("画布粘贴「复制提示词与参数」还原（#389）", () => {
     expect(task.model).toBe("moss-image-base-1.0");
     const inEdges = r.board.edges.filter((e) => e.to[0] === task.id);
     expect(inEdges.map((e) => e.to[1])).toEqual(["positive"]);
+    const posEdge = inEdges.find((e) => e.to[1] === "positive")!;
+    expect(r.board.nodes.find((n) => n.id === posEdge.from[0])).toMatchObject({
+      type: "prompt",
+      text: "山水速写\n负向提示词：低质量",
+    });
+    expect(r.hint).toContain("不支持负向提示词");
     expect(task.output_options).toBeUndefined();
     expect(task.optimize_prompt_mode).toBeUndefined();
     expect(task.prompt_options).toBeUndefined();
     expect(r.selection).toHaveLength(2);
+  });
+
+  it("多行提示词里含「尺寸：」「参数：」标签行时按 resultCopyText 实际输出往返定位末尾真实尺寸", () => {
+    const record = baseRecord("lzxsvn/qwen-image-3.0", {
+      prompt: "商品海报\n尺寸：印在右下角\n参数：仅作画面文案",
+      size_spec: { tier: "2K", ratio: "16:9", width: null, height: null },
+    });
+    const r = pasteRecord(record, "qwen-image-3.0");
+    expect(r.hint).toBeUndefined();
+    const task = r.board.nodes.find((n): n is TaskNode => n.type === "task")!;
+    expect(task.size_spec).toEqual(record.size_spec);
+    const posEdge = r.board.edges.find((e) => e.to[0] === task.id && e.to[1] === "positive")!;
+    expect(r.board.nodes.find((n) => n.id === posEdge.from[0])).toMatchObject({
+      type: "prompt",
+      text: "商品海报\n尺寸：印在右下角\n参数：仅作画面文案",
+    });
+  });
+
+  it("负向标签多行歧义时不拆分、不建负向节点，完整保留正文并给出提示", () => {
+    const record = baseRecord("lzxsvn/qwen-image-3.0", {
+      prompt: "海报设计\n负向提示词：这里只是正文说明",
+      negative_prompt: "模糊，低质量",
+    });
+    const r = pasteRecord(record, "qwen-image-3.0");
+    const added = r.board.nodes.filter((n) => n.id !== "seed-p");
+    expect(added).toHaveLength(2);
+    const task = added.find((n): n is TaskNode => n.type === "task")!;
+    const inPorts = r.board.edges.filter((e) => e.to[0] === task.id).map((e) => e.to[1]);
+    expect(inPorts).toEqual(["positive"]);
+    const posEdge = r.board.edges.find((e) => e.to[0] === task.id && e.to[1] === "positive")!;
+    expect(r.board.nodes.find((n) => n.id === posEdge.from[0])).toMatchObject({
+      type: "prompt",
+      text: "海报设计\n负向提示词：这里只是正文说明\n负向提示词：模糊，低质量",
+    });
+    expect(r.hint).toContain("负向提示词");
+  });
+
+  it("「自定义补充」无法区分具体子开关时不猜测组合，保留默认补充并明确提示降级口径", () => {
+    const base = baseRecord("lzxsvn/doubao-seedream-5-0-pro-260628", {
+      prompt: "古风山水",
+      output_options: { output_format: "jpeg", response_format: "url", watermark: false },
+      prompt_options: { reference_note: true, chain_phrase: true, region_phrases: false, chained_opaque_background: true, normalize_image_ref: true },
+    });
+    const onlyRegionOff = resultCopyText(resultOf(base), "Seedream 5.0 pro");
+    const onlyRefOff = resultCopyText(
+      resultOf({ ...base, prompt_options: { ...base.prompt_options!, reference_note: false, region_phrases: true } }),
+      "Seedream 5.0 pro",
+    );
+    // 纯文本摘要相同，证明无法从文本还原是哪一组子开关关闭。
+    expect(onlyRegionOff).toBe(onlyRefOff);
+    expect(onlyRegionOff).toContain("自定义补充");
+
+    const r = pasteRecord(base, "Seedream 5.0 pro");
+    expect(r.step).not.toBeNull();
+    const task = r.board.nodes.find((n): n is TaskNode => n.type === "task")!;
+    expect(task.output_options).toMatchObject({ output_format: "jpeg", watermark: false });
+    expect(task.prompt_options).toBeUndefined();
+    expect(resolvePromptOptions(task.prompt_options)).toEqual(DEFAULT_PROMPT_OPTIONS);
+    expect(r.hint).toContain("自定义补充");
+  });
+
+  it("模型来源按当前可用来源解析完整标识：仅自带来源可用、单来源可用、多来源歧义与无可用来源", () => {
+    const record = baseRecord("openai/gpt-image-2.6-flare", {
+      prompt: "雾中森林",
+      size_spec: { tier: null, ratio: null, width: 1024, height: 1024 },
+    });
+    const byokOnly = pasteRecord(record, "GPT Image 2.6 Flare", boardWithSeed(), BUILTIN_TABLE, [
+      sourceState("lzxsvn", "openai-compatible", [], { key: false }),
+      sourceState("openai", "openai-standard", ["gpt-image-2.6-flare"]),
+    ]);
+    expect(byokOnly.hint).toBeUndefined();
+    expect(byokOnly.board.nodes.find((n): n is TaskNode => n.type === "task")?.model).toBe("openai/gpt-image-2.6-flare");
+
+    // 配了两个来源但只有 lzxsvn 停用/不可用，openai 仍是唯一可用来源；未提供密钥或发现列表不命中都不算可用。
+    const singleAvailable = pasteRecord(record, "GPT Image 2.6 Flare", boardWithSeed(), BUILTIN_TABLE, [
+      sourceState("lzxsvn", "openai-compatible", ["gpt-image-2.6-flare"], { enabled: false }),
+      sourceState("openai", "openai-standard", ["gpt-image-2.6-flare"]),
+    ]);
+    expect(singleAvailable.board.nodes.find((n): n is TaskNode => n.type === "task")?.model).toBe("openai/gpt-image-2.6-flare");
+
+    const bMulti = boardWithSeed();
+    const multiAvailable = pasteRecord(record, "GPT Image 2.6 Flare", bMulti, BUILTIN_TABLE, [
+      sourceState("lzxsvn", "openai-compatible", ["gpt-image-2.6-flare"]),
+      sourceState("openai", "openai-standard", ["gpt-image-2.6-flare"]),
+    ]);
+    expect(multiAvailable.board).toBe(bMulti);
+    expect(multiAvailable.step).toBeNull();
+    expect(multiAvailable.selection).toBeUndefined();
+    expect(multiAvailable.hint).toContain("多个可用来源");
+    expect(multiAvailable.hint).toContain("lzxsvn");
+    expect(multiAvailable.hint).toContain("openai");
+
+    const lzxsvnOnly = pasteRecord(
+      baseRecord("lzxsvn/qwen-image-3.0"),
+      "qwen-image-3.0",
+      boardWithSeed(),
+      BUILTIN_TABLE,
+      [sourceState("lzxsvn", "openai-compatible", ["qwen-image-3.0"])],
+    );
+    expect(lzxsvnOnly.board.nodes.find((n): n is TaskNode => n.type === "task")?.model).toBe("lzxsvn/qwen-image-3.0");
+
+    const bNoSource = boardWithSeed();
+    const noSource = pasteRecord(record, "GPT Image 2.6 Flare", bNoSource, BUILTIN_TABLE, [
+      sourceState("openai", "openai-standard", [], { key: false }),
+    ]);
+    expect(noSource.board).toBe(bNoSource);
+    expect(noSource.step).toBeNull();
+    expect(noSource.hint).toBeTruthy();
   });
 
   it("GPT Image 2.6 自定义像素尺寸、WebP/质量/复杂度与内联负向提示词往返一致", () => {
@@ -404,20 +534,32 @@ describe("画布粘贴「复制提示词与参数」还原（#389）", () => {
     expect(resolvePromptOptions(flash.prompt_options).normalize_image_ref).toBe(false);
   });
 
-  it("尺寸行解析边界：未知比例、未知像素、缺格式时按模型规则回落，空白负向行不建节点", () => {
+  it("尺寸行解析边界：未知比例、未知像素占位可识别，非尺寸语法放行且不改画板，空白负向行不建负向节点", () => {
     const unknownRatio = taskFromLines(["模型：qwen-image-3.0", "提示词：猫", "尺寸：2K · ?"]).task;
     expect(unknownRatio.size_spec).toMatchObject({ tier: "2K", width: null, height: null });
     const unknownPx = taskFromLines(["模型：qwen-image-3.0", "提示词：猫", "尺寸：?×?"]).task;
     expect(unknownPx.size_spec).toEqual({ tier: null, ratio: null, width: null, height: null });
-    const oddText = taskFromLines(["模型：qwen-image-3.0", "提示词：猫", "尺寸：奇怪尺寸"]).task;
-    expect(oddText.size_spec.tier).toBe("1K");
+
+    const snapCtx = { board: true, readOnly: false, modal: false, textFocus: false, hasNodeClip: false, at: [10, 20] as [number, number] };
+    for (const badSize of ["尺寸：待定", "尺寸：奇怪尺寸", "尺寸：1K", "尺寸：1K · 奇怪比例", "尺寸：1024x1024"]) {
+      const text = ["模型：qwen-image-3.0", "提示词：猫", badSize].join("\n");
+      expect(dispatchClipboardPaste({ kind: "text", text, images: [], reason: null, readFailureCount: 0 }, snapCtx)).toEqual({ kind: "pass" });
+      const b0 = boardWithSeed();
+      const r = editBoard(b0, { kind: "pastePromptParams", text, at: [10, 20] }, envOf());
+      expect(r.board).toBe(b0);
+      expect(r.step).toBeNull();
+      expect(r.selection).toBeUndefined();
+    }
 
     const blankNeg = editBoard(
       boardWithSeed(),
       { kind: "pastePromptParams", text: "模型：qwen-image-3.0\n提示词：猫\n负向提示词：   \n尺寸：2K · 1:1", at: [0, 0] },
       envOf(),
     );
-    expect(blankNeg.board.nodes.filter((n) => n.type === "prompt")).toHaveLength(2);
+    const promptNodes = blankNeg.board.nodes.filter((n) => n.type === "prompt" && n.id !== "seed-p");
+    expect(promptNodes).toHaveLength(1);
+    expect(promptNodes[0]).toMatchObject({ text: "猫\n负向提示词：   " });
+    expect(blankNeg.hint).toContain("负向提示词");
 
     const b0 = boardWithSeed();
     const notFormat = editBoard(b0, { kind: "pastePromptParams", text: "普通文本", at: [0, 0] }, envOf());

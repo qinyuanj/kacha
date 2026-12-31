@@ -7,7 +7,7 @@ import { isDefaultPromptOptions, resolvePromptOptions, type PromptOptions } from
 import { syncAutoRatios } from "./autoRatio";
 import { isVideoResult, taskCount, type Board, type BoardEdge, type PortRef, type PromptNode, type Region, type TaskNode, type VideoParams } from "./board";
 import { acceptsNegativePromptFor, findModel, isSupported, isVideoModel, layerDecompositionSupportedOf, sizeRuleOf, transparentRuleOf, type CapabilityTable, type ModelCapability, type WorkflowName } from "./capabilities";
-import { parsePromptParamsCopyText, resolveCopyModelByDisplayName, restorePromptParamsOptions, sizeSpecFromCopyText, type PromptParamsCopySpec } from "./clipboardPromptParams";
+import { layoutPastePrompt, parsePromptParamsCopyText, resolveCopyModelByDisplayName, restorePromptParamsOptions, sizeSpecFromCopyText } from "./clipboardPromptParams";
 import { defaultVideoParams, normalizeVideoParams } from "./video";
 import { modelSwitchConflict, videoModeSwitchConflict } from "./videoSwitch";
 import { attachReferences, newTask } from "./dragCreate";
@@ -18,7 +18,7 @@ import { addResultNode, COLUMN_GAP, placeNear, PROMPT_NODE_SIZE, ROW_GAP, TASK_N
 import { IMAGE_NODE_WIDTH, imageNodeSize } from "./nodeSize";
 import { setEdgeRegion } from "./region";
 import { duplicateNodes, nudgeNodes, settleAltDrag } from "./selection";
-import type { Discovery, SourceState } from "./settings";
+import { availableSourceModels, type Discovery, type SourceState } from "./settings";
 import { autoSizeSpec, customSizeSpec, manualSizeSpec, withSizeTier } from "./size";
 
 type Pos = [number, number];
@@ -262,15 +262,39 @@ function pasteDraft(board: Board, change: ChangeOf<"paste">, env: EditEnv): Draf
   return { board: r.board, step: { label: countLabel("粘贴", change.clip.nodes.length) }, selection: r.ids };
 }
 
-function pastePromptTaskNode(id: string, pos: Pos, model: ModelCapability, spec: PromptParamsCopySpec): TaskNode {
-  const options = restorePromptParamsOptions(model, spec.paramsText);
+/** 按当前可用来源解析该显示名模型的完整来源模型标识：只有一个候选写入，无来源或多来源歧义均不动画板并说明原因。 */
+function resolvePasteModelId(
+  table: CapabilityTable,
+  model: ModelCapability,
+  sources: EditEnv["sources"],
+): { ok: true; modelId: string } | { ok: false; reason: string } {
+  if (!sources) return { ok: true, modelId: model.model_id };
+  const candidates = availableSourceModels(table, sources).filter((item) => item.model.model_id === model.model_id);
+  if (candidates.length === 0) {
+    return { ok: false, reason: `当前没有可用来源提供模型「${model.display_name}」，未创建任何节点` };
+  }
+  if (candidates.length > 1) {
+    const prefixes = candidates.map((c) => c.sourcePrefix).join("、");
+    return { ok: false, reason: `模型「${model.display_name}」在多个可用来源（${prefixes}）同时可用，无法确定付费来源，未创建任何节点` };
+  }
+  return { ok: true, modelId: candidates[0].id };
+}
+
+function pastePromptTaskNode(
+  id: string,
+  pos: Pos,
+  modelId: string,
+  model: ModelCapability,
+  sizeText: string,
+  options: ReturnType<typeof restorePromptParamsOptions>,
+): TaskNode {
   return {
     type: "task",
     id,
     pos,
     size: TASK_NODE_SIZE,
-    model: model.model_id,
-    size_spec: sizeSpecFromCopyText(spec.sizeText, sizeRuleOf(model, "text_to_image")),
+    model: modelId,
+    size_spec: sizeSpecFromCopyText(sizeText, sizeRuleOf(model, "text_to_image")),
     image_ports: 0,
     layer_decomposition: false,
     transparent_background: false,
@@ -287,13 +311,19 @@ function pastePromptParamsDraft(board: Board, change: ChangeOf<"pastePromptParam
   if (!spec) return { board };
   const resolved = resolveCopyModelByDisplayName(env.table, spec.modelName);
   if (!resolved.ok) return { board, hint: resolved.reason };
+  const sourceModel = resolvePasteModelId(env.table, resolved.model, env.sources);
+  if (!sourceModel.ok) return { board, hint: sourceModel.reason };
 
-  const prompt: PromptNode = { type: "prompt", id: env.newId(), pos: round(change.at), size: PROMPT_NODE_SIZE, text: spec.prompt, extra: {} };
+  const layout = layoutPastePrompt(spec, acceptsNegativePromptFor(resolved.model, "text_to_image"));
+  const options = restorePromptParamsOptions(resolved.model, spec.paramsText);
+  const notices = [...(layout.notice !== null ? [layout.notice] : []), ...options.warnings];
+
+  const prompt: PromptNode = { type: "prompt", id: env.newId(), pos: round(change.at), size: PROMPT_NODE_SIZE, text: layout.promptText, extra: {} };
   const taskPos = placeNear(board, [prompt.pos[0] + PROMPT_NODE_SIZE[0] + COLUMN_GAP, prompt.pos[1]], TASK_NODE_SIZE, [prompt]);
-  const task = pastePromptTaskNode(env.newId(), taskPos, resolved.model, spec);
-  const negText = spec.negativePrompt;
+  const task = pastePromptTaskNode(env.newId(), taskPos, sourceModel.modelId, resolved.model, spec.sizeText, options);
+  const negText = layout.negativeText;
   const negative: PromptNode | null =
-    negText !== null && negText.trim() !== "" && acceptsNegativePromptFor(resolved.model, "text_to_image")
+    negText !== null
       ? { type: "prompt", id: env.newId(), pos: placeNear(board, [prompt.pos[0], prompt.pos[1] + PROMPT_NODE_SIZE[1] + ROW_GAP], PROMPT_NODE_SIZE, [prompt, task]), size: PROMPT_NODE_SIZE, text: negText, extra: {} }
       : null;
   const added = negative ? [prompt, negative, task] : [prompt, task];
@@ -306,6 +336,7 @@ function pastePromptParamsDraft(board: Board, change: ChangeOf<"pastePromptParam
     board: { ...board, nodes: [...board.nodes, ...added], edges },
     step: { label: countLabel("粘贴", added.length) },
     selection: added.map((n) => n.id),
+    ...(notices.length > 0 ? { hint: notices.join("；") } : {}),
   };
 }
 

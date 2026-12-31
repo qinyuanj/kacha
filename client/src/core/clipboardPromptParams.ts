@@ -11,7 +11,7 @@ import {
   type OutputOptions,
 } from "./gateway";
 import { ownRecordValue } from "./modelSources";
-import { DEFAULT_PROMPT_OPTIONS, type PromptOptions } from "./sendPlan";
+import type { PromptOptions } from "./sendPlan";
 import { GPT_IMAGE_COMPLEXITY_LABELS, GPT_IMAGE_QUALITY_LABELS, OPTIMIZE_PROMPT_LABELS, rawPromptOptionsFor } from "./sendSummary";
 import { defaultSizeSpec, type SizeSpec } from "./size";
 
@@ -24,11 +24,13 @@ const QUALITY_PREFIX = "质量：";
 const COMPLEXITY_PREFIX = "复杂度：";
 const OPTIMIZE_PREFIX = "润色：";
 const PARAM_SEP = " · ";
+const CUSTOM_SIZE_RE = /^(\d+|\?)×(\d+|\?)$/;
+const TIER_SIZE_RE = /^([^\s·][^·]*?) · (\?|\d+:\d+)$/;
 
 export interface PromptParamsCopySpec {
   /** 「模型：」行显示名（去首尾空白）。 */
   modelName: string;
-  /** 「提示词：」全文（含多行正文，原样保留）。 */
+  /** 「提示词：」全文（含多行正文，原样保留；负向分界有歧义时含全部原文行）。 */
   prompt: string;
   /** 「负向提示词：」全文；没有该行时为 null。 */
   negativePrompt: string | null;
@@ -36,6 +38,8 @@ export interface PromptParamsCopySpec {
   sizeText: string;
   /** 「参数：」行内容（没有该行时为空串）。 */
   paramsText: string;
+  /** 出现多行「负向提示词：」标签或空白负向段时置 true：不拆负向，由调用方提示并保留原文。 */
+  negativeAmbiguous?: boolean;
 }
 
 function splitLines(text: string): string[] {
@@ -44,35 +48,52 @@ function splitLines(text: string): string[] {
   return lines;
 }
 
-function sizeLineIndex(lines: string[]): number {
-  for (let i = 2; i < lines.length; i++) {
-    if (lines[i].startsWith(SIZE_LABEL)) return i;
-  }
-  return -1;
+/** 与 sizeSpecText 双向对应的两种尺寸语法：`<tier> · <ratio>`（ratio 可为 ?）或 `<宽>×<高>`（可为 ?）。 */
+function isCopySizeText(sizeText: string): boolean {
+  return TIER_SIZE_RE.test(sizeText) || CUSTOM_SIZE_RE.test(sizeText);
 }
 
-/** 头两行标签与必需「尺寸：」行都齐时返回尺寸行下标，否则 -1。 */
+/**
+ * 由文本末尾的可选「参数：」行向前定位真实「尺寸：」行：resultCopyText 只在最末或倒数第二行写尺寸，
+ * 提示词正文里的「尺寸：」「参数：」行因此不会被误当作元数据；尺寸内容还必须符合既有两种语法。
+ */
 function sizeIndexOfFormat(lines: string[]): number {
   if (lines.length < 3) return -1;
   if (!lines[0].startsWith(MODEL_LABEL) || !lines[1].startsWith(PROMPT_LABEL)) return -1;
-  return sizeLineIndex(lines);
+  let sizeIdx = lines.length - 1;
+  if (lines[sizeIdx].startsWith(PARAMS_LABEL)) sizeIdx -= 1;
+  if (sizeIdx < 2 || !lines[sizeIdx].startsWith(SIZE_LABEL)) return -1;
+  const sizeText = lines[sizeIdx].slice(SIZE_LABEL.length).trim();
+  return isCopySizeText(sizeText) ? sizeIdx : -1;
 }
 
-function promptAndNegative(lines: string[], sizeIdx: number): { prompt: string; negativePrompt: string | null } {
-  const promptLines = [lines[1].slice(PROMPT_LABEL.length)];
-  const negLines: string[] = [];
-  let sawNegative = false;
-  for (let i = 2; i < sizeIdx; i++) {
-    if (!sawNegative && lines[i].startsWith(NEGATIVE_LABEL)) {
-      sawNegative = true;
-      negLines.push(lines[i].slice(NEGATIVE_LABEL.length));
-    } else if (sawNegative) {
-      negLines.push(lines[i]);
-    } else {
-      promptLines.push(lines[i]);
+function promptAndNegative(
+  lines: string[],
+  sizeIdx: number,
+): { prompt: string; negativePrompt: string | null; negativeAmbiguous: boolean } {
+  const headPrompt = lines[1].slice(PROMPT_LABEL.length);
+  const middle = lines.slice(2, sizeIdx);
+  const negLabelIndices: number[] = [];
+  for (let i = 0; i < middle.length; i++) {
+    if (middle[i].startsWith(NEGATIVE_LABEL)) negLabelIndices.push(i);
+  }
+  if (negLabelIndices.length === 1) {
+    const rel = negLabelIndices[0];
+    const negBody = [middle[rel].slice(NEGATIVE_LABEL.length), ...middle.slice(rel + 1)].join("\n");
+    if (negBody.trim() !== "") {
+      return {
+        prompt: [headPrompt, ...middle.slice(0, rel)].join("\n"),
+        negativePrompt: negBody,
+        negativeAmbiguous: false,
+      };
     }
   }
-  return { prompt: promptLines.join("\n"), negativePrompt: sawNegative ? negLines.join("\n") : null };
+  // 无标签行即无负向段；多条标签行或空白负向段无法确定分界，整段原文留在正向提示词，不静默拆改。
+  return {
+    prompt: [headPrompt, ...middle].join("\n"),
+    negativePrompt: null,
+    negativeAmbiguous: negLabelIndices.length > 0,
+  };
 }
 
 function readParamsLine(lines: string[], index: number): string | null {
@@ -91,18 +112,51 @@ export function parsePromptParamsCopyText(text: string | null): PromptParamsCopy
   const paramsText = readParamsLine(lines, afterSize);
   const expectedEnd = afterSize + (paramsText !== null ? 1 : 0);
   if (lines.length !== expectedEnd) return null;
-  const { prompt, negativePrompt } = promptAndNegative(lines, sizeIdx);
+  const { prompt, negativePrompt, negativeAmbiguous } = promptAndNegative(lines, sizeIdx);
   return {
     modelName: lines[0].slice(MODEL_LABEL.length).trim(),
     prompt,
     negativePrompt,
     sizeText: lines[sizeIdx].slice(SIZE_LABEL.length).trim(),
     paramsText: paramsText ?? "",
+    ...(negativeAmbiguous ? { negativeAmbiguous: true } : {}),
   };
 }
 
 export function isPromptParamsCopyText(text: string | null): text is string {
   return parsePromptParamsCopyText(text) !== null;
+}
+
+export interface PastePromptLayout {
+  promptText: string;
+  negativeText: string | null;
+  notice: string | null;
+}
+
+/**
+ * 负向提示词落点的明确验收口径：
+ * - 无负向段：只建正向提示词；
+ * - 单条非空「负向提示词：」且模型支持负向端口：按格式契约建负向节点接 negative；
+ * - 目标模型不支持负向端口、或标签多行/空白导致分界歧义：不建负向节点、不接 negative，也不丢字，
+ *   把负向段原文完整保留在正向提示词里，并返回明确 notice 供界面 toast。
+ */
+export function layoutPastePrompt(spec: PromptParamsCopySpec, supportsNegative: boolean): PastePromptLayout {
+  if (spec.negativeAmbiguous) {
+    return {
+      promptText: spec.prompt,
+      negativeText: null,
+      notice: "文本中「负向提示词：」分界有歧义，已完整保留在正向提示词中，未创建负向节点",
+    };
+  }
+  if (spec.negativePrompt !== null && spec.negativePrompt.trim() !== "") {
+    if (supportsNegative) return { promptText: spec.prompt, negativeText: spec.negativePrompt, notice: null };
+    return {
+      promptText: `${spec.prompt}\n${NEGATIVE_LABEL}${spec.negativePrompt}`,
+      negativeText: null,
+      notice: "目标模型不支持负向提示词，为避免丢失原文已将该段保留在正向提示词中，未接负向端口",
+    };
+  }
+  return { promptText: spec.prompt, negativeText: null, notice: null };
 }
 
 type CopyModelResolution = { ok: true; model: ModelCapability } | { ok: false; reason: string };
@@ -125,7 +179,7 @@ function customSizeOf(widthText: string, heightText: string): SizeSpec {
 
 /** 还原「尺寸：」行为手动 size_spec（不带 auto_ratio，避免后置自动宽高比在无参考图时改写成 1:1）。 */
 export function sizeSpecFromCopyText(sizeText: string, rule: SizeRule): SizeSpec {
-  const custom = /^(\d+|\?)×(\d+|\?)$/.exec(sizeText);
+  const custom = CUSTOM_SIZE_RE.exec(sizeText);
   if (custom) return customSizeOf(custom[1], custom[2]);
   const sep = sizeText.indexOf(PARAM_SEP);
   if (sep <= 0) return defaultSizeSpec(rule);
@@ -187,29 +241,33 @@ function optimizeModeFromTags(model: ModelCapability, tags: readonly string[]): 
   return undefined;
 }
 
-function promptOptionsFromTags(model: ModelCapability, tags: readonly string[]): PromptOptions | undefined {
-  for (const tag of tags) {
-    if (tag === "只发原词") return rawPromptOptionsFor(model);
-    if (tag === "自定义补充") return { ...DEFAULT_PROMPT_OPTIONS, reference_note: false };
-  }
-  return undefined;
+function promptOptionsFromTags(model: ModelCapability, tags: readonly string[]): { options?: PromptOptions; ambiguous: boolean } {
+  // 「自定义补充」只是「部分开关关闭」的汇总文案，多个子开关组合共享同一摘要：
+  // 明确降级口径 = 不猜具体组合、保持任务默认补充设置（不写入 prompt_options），并向用户给出提示。
+  if (tags.includes("自定义补充")) return { ambiguous: true };
+  if (tags.includes("只发原词")) return { options: rawPromptOptionsFor(model), ambiguous: false };
+  return { ambiguous: false };
 }
 
 interface RestoredPromptParamsOptions {
   outputOptions?: OutputOptions;
   optimizePromptMode?: OptimizePromptMode;
   promptOptions?: PromptOptions;
+  warnings: string[];
 }
 
-/** 把「参数：」白话摘要回填为模型能力允许的任务参数；无法识别的项忽略。 */
+/** 把「参数：」白话摘要回填为模型能力允许的任务参数；无法识别的项忽略，有歧义的「自定义补充」显式降级并附提示。 */
 export function restorePromptParamsOptions(model: ModelCapability, paramsText: string): RestoredPromptParamsOptions {
   const tags = paramsText ? paramsText.split(PARAM_SEP).map((t) => t.trim()).filter(Boolean) : [];
   const outputOptions = outputOptionsFromTags(model, tags);
   const optimizePromptMode = optimizeModeFromTags(model, tags);
-  const promptOptions = promptOptionsFromTags(model, tags);
+  const prompt = promptOptionsFromTags(model, tags);
   return {
     ...(outputOptions !== undefined ? { outputOptions } : {}),
     ...(optimizePromptMode !== undefined ? { optimizePromptMode } : {}),
-    ...(promptOptions !== undefined ? { promptOptions } : {}),
+    ...(prompt.options !== undefined ? { promptOptions: prompt.options } : {}),
+    warnings: prompt.ambiguous
+      ? ["参数含「自定义补充」，摘要无法区分具体补充开关，已保留默认提示词补充设置（未猜测开关组合），请按需核对"]
+      : [],
   };
 }

@@ -171,6 +171,28 @@ describe("canvasPaste 粘贴接管与命令执行", () => {
     expect(toast).toHaveBeenCalledTimes(1);
     expect(toast.mock.calls[0][0]).toContain("画板里没有的模型");
 
+    // 非法尺寸文本（「尺寸：待定」）不是有效格式：Ctrl+V 放行，不写板、不提示不支持。
+    clipboardText = "模型：qwen-image-3.0\n提示词：猫\n尺寸：待定";
+    toast.mockClear();
+    await act(async () => {
+      window.dispatchEvent(new Event("paste", { cancelable: true }));
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    expect(latest.board.nodes).toBe(beforeFailNodes);
+    expect(toast).not.toHaveBeenCalled();
+
+    // 「自定义补充」降级时仍建节点，同时把降级口径经 useCanvasApply 提示给用户。
+    const customRecord = { ...src.record, prompt_options: { reference_note: true, chain_phrase: true, region_phrases: false, chained_opaque_background: true, normalize_image_ref: true } };
+    clipboardText = resultCopyText({ ...src, record: customRecord }, "qwen-image-3.0");
+    toast.mockClear();
+    await act(async () => {
+      window.dispatchEvent(new Event("paste", { cancelable: true }));
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    expect(latest.board.nodes).toHaveLength(4);
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(toast.mock.calls[0][0]).toContain("自定义补充");
+
     wrapper.remove();
   });
 });
