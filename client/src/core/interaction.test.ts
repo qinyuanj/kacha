@@ -5,7 +5,6 @@ import { readOnlyMenu } from "./archive";
 import { BUILTIN_TABLE } from "./capabilities";
 import { dispatchClipboardPaste } from "./clipboardDispatch";
 import { clampMenuPosition, menuItems, selectionForMenu } from "./contextMenu";
-import { moveBlockedReason, moveMessageOf, remapPath, remapUiState } from "./dataRoot";
 import { attachReferences, dragCreateItems } from "./dragCreate";
 import { canConnect, nodeImages } from "./graph";
 import { edgeHoverInfo, referenceHoverInfo, resultHoverInfo, taskHoverInfo, textHoverInfo } from "./hoverInfo";
@@ -45,7 +44,7 @@ describe("交互、菜单、剪贴板、悬浮提示、主题与自动更新契�
     expect(edgeHoverInfo({ from: ["p1", "out"], to: ["t1", "positive"], source_layer: null, region: null, system: false, extra: {} })).toBeTruthy();
   });
 
-  it("theme / dataRoot", () => {
+  it("theme", () => {
     expect(parseThemeChoice("dark")).toBe("dark");
     expect(parseThemeChoice("system")).toBe("light");
     const store = new Map<string, string>();
@@ -57,10 +56,6 @@ describe("交互、菜单、剪贴板、悬浮提示、主题与自动更新契�
     applyTheme(document.documentElement, "light");
     expect(document.documentElement.dataset.theme).toBe("light");
 
-    expect(moveBlockedReason({ pending: 1, packBusy: false, moving: false })).toBeTruthy();
-    expect(remapPath("C:/old/a.png", "C:/old", "D:/new").replace(/\\/g, "/")).toBe("D:/new/a.png");
-    expect(remapUiState({ open_boards: ["C:/old/b.ugcboard.json"], active_board: "C:/old/b.ugcboard.json" }, "C:/old", "D:/new").active_board?.replace(/\\/g, "/")).toBe("D:/new/b.ugcboard.json");
-    expect(moveMessageOf({ kind: "cancelled" })).toContain("取消");
   });
 
   it("视频结果节点边界：拒绝作为图片来源连线/拖线、屏蔽图片动作、旁路 nodeImages、保留审片动作与悬浮元信息", () => {

@@ -1,9 +1,9 @@
 import {
   PortError, type BoardListing, type BoardStore, type BoardTexts, type BoardWriteOptions,
-  type DataRootMoveResult, type DataRootStatus, type DataRootStore, type FileStore,
-  type ImageInfo, type MediaStore, type MetaStore,
+  type FileStore, type ImageInfo, type MediaStore, type MetaStore,
 } from "./port";
 import type { RecycleEntry, Usage, UsagePort } from "../slices/usage/ports";
+import { dataRootFailureKind, type DataRootMoveResult, type DataRootStatus, type DataRootStore } from "../slices/dataRoot/ports";
 import { base64Of, base64ToBytes } from "../core/base64";
 import { joinPath } from "../core/paths";
 import type { DirEntry } from "../core/relocate";
@@ -143,11 +143,6 @@ export function desktopUsageStore(usage: DesktopUsageBridge): UsagePort {
   };
 }
 
-const DATA_ROOT_KINDS: Record<string, "conflict" | "invalid" | "cancelled" | "failed"> = {
-  notEmpty: "conflict", sameRoot: "invalid", nested: "invalid", invalid: "invalid",
-  busy: "conflict", moving: "conflict", cancelled: "cancelled",
-};
-
 export function desktopDataRootStore(bridge: DesktopDataRootBridge): DataRootStore {
   return {
     status: (): Promise<DataRootStatus> => localRun(async () => {
@@ -157,7 +152,7 @@ export function desktopDataRootStore(bridge: DesktopDataRootBridge): DataRootSto
     pick: () => localRun(() => bridge.pick()),
     move: (target): Promise<DataRootMoveResult> => localRun(async () => {
       const o = await bridge.move(target);
-      if (!o.ok) throw new PortError({ kind: DATA_ROOT_KINDS[o.kind] ?? "failed", code: o.kind || "failed", message: o.message, status: 0 });
+      if (!o.ok) throw new PortError({ kind: dataRootFailureKind(o.kind), code: o.kind || "failed", message: o.message, status: 0 });
       return { root: o.root, files: o.files, bytes: o.bytes };
     }),
   };

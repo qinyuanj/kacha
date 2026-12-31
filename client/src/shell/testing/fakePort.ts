@@ -7,8 +7,8 @@ import { FEEDBACK_FAILURE_MESSAGES } from "../../core/feedback";
 import type { ThemeChoice } from "../../core/theme";
 import {
   PortError, type BoardListing, type BoardStore, type BoardTexts, type BoardWriteOptions,
-  type BrowserOptions, type ClipboardContent, type CorePorts, type DataRootMoveResult,
-  type DataRootStatus, type DataRootStore, type DiagnosticsOutcome, type DiagnosticsPackOutcome,
+  type BrowserOptions, type ClipboardContent, type CorePorts,
+  type DiagnosticsOutcome, type DiagnosticsPackOutcome,
   type FeedbackAuthStart, type FeedbackAuthStatus, type FeedbackListOutcome, type FeedbackOutcome,
   type FeedbackReadSpec, type FeedbackSpec, type FeedbackThreadOutcome,
   type FileStore, type ImageCopyResult, type ImageInfo, type MediaStore, type MetaStore,
@@ -19,6 +19,8 @@ import type { ModelSourcesPort } from "../../slices/modelSources";
 import { createFakeModelSourcesPort, type ModelSourcesTestHarness } from "../../slices/modelSources/testing/fakeModelSourcesPort";
 import { createFakeUpdateShellPort, type UpdatePortHarness } from "../../slices/update/testing/fakeUpdatePort";
 import { createFakeUsagePort } from "../../slices/usage/testing/fakeUsagePort";
+import { createFakeDataRootStore } from "../../slices/dataRoot/testing/fakeDataRootStore";
+import type { DataRootStore } from "../../slices/dataRoot/ports";
 import { errorText } from "../../core/errors";
 
 export interface FakeBoard { path: string; main: string | null; bak?: string | null; version: string | null; archived?: boolean; bytes?: number | null }
@@ -303,14 +305,24 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
 
   const usage = createFakeUsagePort().port;
 
+  const dataRootTest = createFakeDataRootStore({
+    root: options.userRoot ?? "/~",
+    pickTargets: options.pickTargets,
+    moveFiles: options.moveFiles ?? 0,
+    moveFailure: options.moveFailure ? { kind: options.moveFailure, message: "迁移失败：" + options.moveFailure } : undefined,
+  });
   const dataRoot: DataRootStore = {
-    status: async (): Promise<DataRootStatus> => ({ root: calls.dataRootRoot ?? options.userRoot ?? "/~", moving: false, done: 0, total: 0 }),
-    pick: async () => options.pickTargets?.shift() ?? "",
-    move: async (target): Promise<DataRootMoveResult> => {
+    status: async () => {
+      const status = await dataRootTest.port.status();
+      calls.dataRootRoot = status.root;
+      return status;
+    },
+    pick: () => dataRootTest.port.pick(),
+    move: async (target) => {
       calls.moveTargets = [...(calls.moveTargets ?? []), target];
-      if (options.moveFailure) throw fakeErr(options.moveFailure, "迁移失败：" + options.moveFailure);
-      calls.dataRootRoot = target;
-      return { root: target, files: options.moveFiles ?? 0, bytes: 0 };
+      const result = await dataRootTest.port.move(target);
+      calls.dataRootRoot = result.root;
+      return result;
     },
   };
 

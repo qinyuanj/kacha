@@ -14,8 +14,10 @@ import { useFeedbackReceipts } from "./ui/useFeedbackReceipts";
 import { modalOpenOf } from "./ui/appHelpers";
 import type { UiState } from "./core/uiState";
 import { AppOverlays } from "./ui/appDialogs";
-import { createDataRootActions } from "./ui/dataRootMove";
 import type { UiStateCoordinator } from "./shell/uiStateCoordinator";
+import { createSubmissionGuardHub } from "./core/submissionGuards";
+import { DataRootProvider } from "./slices/dataRoot/context";
+import type { DataRootWorkbenchPort } from "./slices/dataRoot/ports";
 import { AppShell } from "./ui/appShell";
 import { ModelSourcesProvider, useModelSourcesView } from "./slices/modelSources/context";
 import { renameBlockedNotice } from "./ui/tabView";
@@ -328,25 +330,20 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
   runnerRef.current = runner;
 
   const toast = useCallback((message: string) => store.setToastText(message), [store.setToastText]);
+  const submissionGuards = useMemo(
+    () => createSubmissionGuardHub((guard) => runner.setSubmissionGuard(guard)),
+    [runner],
+  );
 
   const pack = useBoardPack(userRoot, boards, toast);
-  const movingRootRef = useRef(false);
   const packBusy = pack.dialog?.state.stage === "progress";
-  const dataRootActions = useMemo(
-    () =>
-      createDataRootActions({
-        movingRef: movingRootRef,
-        flushAll: () => boards.flushAll(),
-        hasUnsavedChanges: () => boards.hasUnsavedChanges(),
-        pendingCount: () => pendingCountOf(runnerRef.current),
-        packBusy,
-        setSubmissionGuard: (guard) => runner.setSubmissionGuard(guard),
-        toast,
-        reload: () => window.location.reload(),
-        rebaseUiState: (fromRoot, toRoot) => uiState.workbench.remapDataRoot(fromRoot, toRoot),
-      }),
-    [boards, packBusy, runner, toast, uiState],
-  );
+  const dataRootWorkbench = useMemo<DataRootWorkbenchPort>(() => ({
+    pendingTasks: () => pendingCountOf(runner),
+    packBusy: () => packBusy,
+    flushBoards: () => boards.flushAll(),
+    hasUnsavedChanges: () => boards.hasUnsavedChanges(),
+    setSubmissionGuard: submissionGuards.scope("data-root").set,
+  }), [boards, packBusy, runner, submissionGuards]);
 
   useToastTimer(state.toastText, store.setToastText);
   useStartupReads(
@@ -523,10 +520,10 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
       pendingTasks: runner.getSnapshot().pending(),
       unsavedChanges: boards.hasUnsavedChanges(),
     }),
-    setSubmissionGuard: (guard) => runner.setSubmissionGuard(guard),
+    setSubmissionGuard: submissionGuards.scope("update").set,
     saveBoards: () => boards.flushAll(),
     saveUi: async () => { await persistUi(); },
-  }), [version, state.metadataReady, state.ready, settings.loaded, runner, boards, persistUi]);
+  }), [version, state.metadataReady, state.ready, settings.loaded, runner, boards, persistUi, submissionGuards]);
 
   const uiSignature = JSON.stringify([sessions.map((s) => s.path), activePathOf(sessions, activeKey)]);
   const persistRef = useRef(persistUi);
@@ -557,6 +554,14 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
 
   const activeRun = runState.board(orEmpty(activeKey));
   return (
+    <DataRootProvider
+      host={port.dataRoot}
+      confirm={(text) => port.ui.ask(text)}
+      reload={() => window.location.reload()}
+      notify={toast}
+      preferences={uiState.workbench}
+      workbench={dataRootWorkbench}
+    >
     <UpdateProvider host={port.update} preferences={uiState.lastSeenVersion} workbench={updateWorkbench}>
       <AppShell
         view={view} sessions={sessions} activeKey={activeKey} userRoot={userRoot} ready={ready}
@@ -619,10 +624,10 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
         onSendTextClose={() => store.setSendText(null)}
         packDialog={pack.dialog}
         toastText={state.toastText}
-        dataRoot={dataRootActions}
         table={table}
       />
     </UpdateProvider>
+    </DataRootProvider>
 
   );
 }
