@@ -3,7 +3,8 @@
 import { describe, expect, it } from "vitest";
 import fixture from "../../../contracts/task-dir-refs.json" with { type: "json" };
 import { parseBoard } from "./board";
-import { planExport, type PackFs } from "./boardPack";
+import { planExport } from "../slices/boardPack/plan";
+import type { PackFs } from "../slices/boardPack/ports";
 import { taskDirOfRelPath, taskDirOfTaskId } from "./taskDir";
 
 const ROOT = "/~";

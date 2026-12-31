@@ -11,6 +11,7 @@
       "client/src/slices/modelSources/testing",
       "client/src/slices/update/testing",
       "client/src/slices/dataRoot/testing",
+      "client/src/slices/boardPack/testing",
       "client/src/mygo.ts"
     ]
   }

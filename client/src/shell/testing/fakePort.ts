@@ -1,5 +1,5 @@
 // 内存壳端口替身：与桌面适配器同形，一般失败抛类型化 PortError；更新与致谢改由更新切片的同形适配器提供。
-import type { ImportOptions, ImportResult } from "../../core/boardPack";
+import type { BoardPackPort, ImportOptions } from "../../slices/boardPack/ports";
 import type { DownloadToFileLike, DownloadToFileRequest, DownloadToFileResult } from "../../core/run";
 import type { VideoPosterExtractor } from "../../core/videoPoster";
 import { sha256Hex } from "../../core/sha256";
@@ -12,7 +12,7 @@ import {
   type FeedbackAuthStart, type FeedbackAuthStatus, type FeedbackListOutcome, type FeedbackOutcome,
   type FeedbackReadSpec, type FeedbackSpec, type FeedbackThreadOutcome,
   type FileStore, type ImageCopyResult, type ImageInfo, type MediaStore, type MetaStore,
-  type PackStore, type PickedVideo, type PortFailureKind, type ShellPort, type UiStore,
+  type PickedVideo, type PortFailureKind, type ShellPort, type UiStore,
 } from "../port";
 import { createUiStateCoordinator } from "../uiStateCoordinator";
 import type { ModelSourcesPort } from "../../slices/modelSources";
@@ -21,18 +21,10 @@ import { createFakeUpdateShellPort, type UpdatePortHarness } from "../../slices/
 import { createFakeUsagePort } from "../../slices/usage/testing/fakeUsagePort";
 import { createFakeDataRootStore } from "../../slices/dataRoot/testing/fakeDataRootStore";
 import type { DataRootStore } from "../../slices/dataRoot/ports";
+import { createFakeBoardPackPort, type FakeImportOutcome } from "../../slices/boardPack/testing/fakeBoardPackPort";
 import { errorText } from "../../core/errors";
 
 export interface FakeBoard { path: string; main: string | null; bak?: string | null; version: string | null; archived?: boolean; bytes?: number | null }
-
-export type FakeImportOutcome =
-  | { kind: "done"; summary: { imported: number; skipped: number; conflicts: string[]; message: string }; written: string[]; writeError?: string | null }
-  | { kind: "partial"; message: string; conflicts: string[] }
-  | { kind: "failed"; error: string }
-  | { kind: "slotsFull"; message: string }
-  | { kind: "corrupt"; reason: string }
-  | { kind: "newer"; message: string }
-  | { kind: "cancelled" };
 
 export interface FakePortOptions {
   userRoot?: string;
@@ -120,21 +112,12 @@ const DEFAULT_FEEDBACK: FeedbackOutcome = { ok: true, kind: "ok", message: "已�
 const fakeErr = (kind: PortFailureKind, message: string = kind) => new PortError({ kind, code: kind, message, status: kind === "conflict" ? 409 : 0 });
 const normPath = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
 
-function toImportResult(o: FakeImportOutcome): ImportResult {
-  if (o.kind === "done") return { kind: "done", summary: { ...o.summary }, written: o.written, writeError: o.writeError ?? null };
-  if (o.kind === "partial") return { kind: "done", summary: { imported: 1, skipped: 1, conflicts: o.conflicts, message: o.message }, written: [], writeError: null };
-  if (o.kind === "failed") return { kind: "commitFailed", error: o.error };
-  return o;
-}
-
 export function createFakePort(options: FakePortOptions = {}): FakePort {
   const boards = new Map<string, FakeBoard>((options.boards ?? []).map((b) => [b.path, { ...b }]));
   const filesMap = new Map<string, Uint8Array>(Object.entries(options.files ?? {}));
   const extraDirs = new Set(options.dirs ?? []);
   const pickImages = [...(options.pickImages ?? [])];
   const pickVideos = [...(options.pickVideos ?? [])];
-  const pickPacks = [...(options.pickPackFiles ?? [])];
-  const imports = [...(options.imports ?? [])];
   const calls: FakeCalls = {
     write: [], read: [], rename: [], renameText: [], remove: [], archive: [], unarchive: [], import: [],
     copyImage: [], copyText: [], pickImages: [], pickVideo: [], pickPackFile: [],
@@ -255,7 +238,6 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
     imageUrl: (p) => `fake://file${p}`, thumbUrl: (p) => `fake://thumb${p}`,
     pickImages: async (multiple) => { const next = pickImages.shift() ?? []; calls.pickImages.push({ multiple, files: next }); return next; },
     pickVideo: async () => { const next = pickVideos.shift() ?? null; calls.pickVideo.push(next); return next; },
-    pickPackFile: async () => { const next = pickPacks.shift() ?? null; calls.pickPackFile.push(next); return next; },
     uploadReference: async (file) => { calls.uploadReference.push(file); return { path: `导入参考图/${file.name}`, sha256: `sha-${file.name}` }; },
     copyText: async (text) => { calls.copyText.push(text); },
     copyImage: async (absPath, format) => {
@@ -268,28 +250,39 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
     openTaskDir: async (absPath) => { calls.openTaskDir.push(absPath); },
   };
 
-  const pack: PackStore = {
-    io: { cancel: async () => undefined },
-    import: async (file, importOptions: ImportOptions) => {
-      calls.import.push({ file, options: importOptions });
-      const outcome = imports.shift() ?? { kind: "done", summary: { imported: 0, skipped: 0, conflicts: [], message: "已导入" }, written: [] };
-      const result = toImportResult(outcome);
-      if (result.kind !== "done") return result;
-      try {
-        for (const p of outcome.kind === "done" ? outcome.written : []) await importOptions.openBoard(p);
-        return result;
-      } catch (e) {
-        return { ...result, writeError: e instanceof Error ? e.message : String(e) };
-      }
+  const fakePack = createFakeBoardPackPort({
+    userRoot: options.userRoot ?? "/~",
+    fs: { isFile: files.isFile, sha256: files.sha256 },
+    slots,
+    pickFiles: options.pickPackFiles,
+    imports: options.imports,
+    version: "9.9.9",
+    log: (fields) => calls.log.push({ kind: "board_pack", fields }),
+    message: (text) => { calls.messages = [...(calls.messages ?? []), text]; },
+  });
+  const pack: BoardPackPort = {
+    get userRoot() { return fakePack.userRoot; },
+    get fs() { return fakePack.fs; },
+    store: {
+      io: fakePack.store.io,
+      import: async (file, importOptions) => {
+        calls.import.push({ file, options: importOptions });
+        return fakePack.store.import(file, importOptions);
+      },
+      facts: (spec) => fakePack.store.facts(spec),
+      exportPack: (target, spec) => fakePack.store.exportPack(target, spec),
     },
-    facts: async () => [],
-    exportPack: async () => ({ task_dirs: 0, bytes: 0 }),
+    pickFile: async () => { const next = await fakePack.pickFile(); calls.pickPackFile.push(next); return next; },
+    listSlots: () => fakePack.listSlots(),
+    onProgress: (handler) => fakePack.onProgress(handler),
+    version: () => fakePack.version(),
+    log: (fields) => fakePack.log(fields),
+    message: (text) => fakePack.message(text),
   };
 
   const ui: UiStore = {
     ask: async (_m: string, _o?: BrowserOptions) => calls.ask !== false,
     message: async (text) => { calls.messages = [...(calls.messages ?? []), text]; },
-    onPackProgress: async () => () => undefined,
     openExternal: (url) => { calls.openExternal = [...(calls.openExternal ?? []), url]; },
     version: async () => "9.9.9",
     log: (kind, fields) => { calls.log.push({ kind, fields }); },
@@ -398,7 +391,6 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
       now: () => new Date(0), schedule: (ms, fn) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
     },
     relocateFs: { listDir: files.listDir, isFile: files.isFile, sha256: files.sha256 },
-    packFs: { isFile: files.isFile, sha256: files.sha256 },
     imageProbe: { inspectImage: files.inspectImage },
   };
 

@@ -349,11 +349,10 @@ function desktopFeedback(bridge: DesktopFeedbackBridge, enabled: boolean): Shell
   };
 }
 
-function desktopUi(bridge: DesktopBridge, info: DesktopInfo, desktopPack: ReturnType<typeof createDesktopPack>): ShellPort["ui"] {
+function desktopUi(bridge: DesktopBridge, info: DesktopInfo): ShellPort["ui"] {
   return {
     ask: (message, _options?: BrowserOptions) => Promise.resolve(window.confirm(message)),
     message: (text, _options?: BrowserOptions) => { window.alert(text); return Promise.resolve(); },
-    onPackProgress: async (handler) => desktopPack.onProgress(handler),
     openExternal: (url) => { window.open(url, "_blank", "noopener"); },
     version: () => Promise.resolve(info.version),
     log: (kind: LogKind, fields) => bridge.diagnostics.log(kind, logFields(fields)),
@@ -377,7 +376,13 @@ export async function createDesktopPort(bridge: DesktopBridge): Promise<DesktopS
   };
   const files = desktopFileStore(local);
   const meta = desktopMetaStore(local);
-  const desktopPack = createDesktopPack(bridge);
+  const desktopPack = createDesktopPack(bridge, {
+    userRoot: info.user_data_root,
+    fs: { isFile: files.isFile, sha256: files.sha256 },
+    version: info.version,
+    log: (fields) => bridge.diagnostics.log("board_pack", logFields(fields)),
+    message: (text) => { window.alert(text); },
+  });
   const gatewayPorts = createGatewayPorts(bridge);
   const uiState = createUiStateCoordinator({
     readUiState: () => meta.readUiState(),
@@ -401,7 +406,6 @@ export async function createDesktopPort(bridge: DesktopBridge): Promise<DesktopS
 
   const media: MediaStore = {
     ...desktopMediaStore(info.user_data_root),
-    pickPackFile: () => desktopPack.pickPackFile(),
     pickImages: (multiple) => pickLocalImages(local, multiple),
     pickVideo: () => pickLocalVideo(local),
     uploadReference: (file) => uploadReference(local, info.user_data_root, file),
@@ -420,8 +424,8 @@ export async function createDesktopPort(bridge: DesktopBridge): Promise<DesktopS
     files,
     meta,
     media,
-    pack: desktopPack.store,
-    ui: desktopUi(bridge, info, desktopPack),
+    pack: desktopPack,
+    ui: desktopUi(bridge, info),
     usage: desktopUsageStore(bridge.usage),
     update,
     dataRoot: desktopDataRootStore(bridge.dataRoot),
@@ -437,7 +441,6 @@ export async function createDesktopPort(bridge: DesktopBridge): Promise<DesktopS
         schedule: (ms, fn) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
       },
       relocateFs: { listDir: files.listDir, isFile: files.isFile, sha256: files.sha256 },
-      packFs: { isFile: files.isFile, sha256: files.sha256 },
       imageProbe: { inspectImage: files.inspectImage },
       modelSources,
     },

@@ -1,29 +1,16 @@
-import { BOARD_EXTENSION, type Board } from "../core/board";
+// 画板包导入导出的无界面编排（从 ui/boardPackOps.ts 迁入切片）。
+import { BOARD_EXTENSION, type Board } from "../../core/board";
+import { PACK_EXTENSION } from "../../core/boardPack";
+import { errorText } from "../../core/errors";
+import { isSlotsFullText, slotsRefusal } from "../../ui/boardText";
 import {
-  buildExportSpec, exportSources, PACK_EXTENSION, planExport, planPackContents, runCancellable,
-  type ExportPlan, type ImportOptions, type ImportPhase, type ImportResult, type PackContents, type PackEntryFact,
-} from "../core/boardPack";
-import { errorText } from "../core/errors";
-import type { LogKind } from "../shell/port";
-import type { PackDialogState } from "./BoardPackDialog";
-import { isSlotsFullText, PACK_IMPORT_TEXT, slotsRefusal } from "./boardText";
-
-export interface ExportDeps {
-  packFs: Parameters<typeof planExport>[2];
-  io: Parameters<typeof runCancellable>[0];
-  facts(spec: ReturnType<typeof exportSources>): Promise<PackEntryFact[]>;
-  exportPack(target: string, spec: ReturnType<typeof buildExportSpec>): Promise<{ task_dirs: number; bytes: number; target?: string }>;
-  version(): Promise<string>;
-  log(kind: LogKind, fields: Record<string, unknown>): void;
-}
-
-export interface PackImportDeps {
-  pickPackFile(): Promise<File | null>;
-  import(file: File, options: ImportOptions): Promise<{ kind: string } & Record<string, unknown>>;
-  listSlots(): Promise<{ used: number; total: number } | null>;
-  openBoard(path: string): Promise<void>;
-  log(kind: LogKind, fields: Record<string, unknown>): void;
-}
+  buildExportSpec, exportSources, planExport, planPackContents, runCancellable,
+  type ExportPlan, type PackContents,
+} from "./plan";
+import type { PackExportSpec } from "../../core/boardPack";
+import type { BoardPackBoards, BoardPackPort, ImportPhase, ImportResult } from "./ports";
+import { PACK_IMPORT_TEXT } from "./text";
+import type { PackDialogState } from "./view";
 
 export type ImportOutcome =
   | { kind: "toast"; text: string }
@@ -33,7 +20,7 @@ export type ImportOutcome =
 type PackImportResult = ImportOutcome | { kind: "failed"; text: string };
 type ExportStep =
   | { kind: "failed"; text: string }
-  | { kind: "confirm"; boardFile: string; plan: Awaited<ReturnType<typeof planExport>>; contents: ReturnType<typeof planPackContents> };
+  | { kind: "confirm"; boardFile: string; plan: ExportPlan; contents: PackContents };
 
 export const IMPORT_PHASES: Record<ImportPhase, string> = {
   check: "正在检查画板包…", merge: "正在合并任务目录…", extract: "正在解压画板包…",
@@ -50,37 +37,46 @@ const exportLogFields = (boardFile: string, plan: ExportPlan, contents: PackCont
   missing: plan.missing.length, duplicates: contents.bytes < contents.totalBytes ? 1 : 0, estimated_bytes: contents.bytes,
 });
 
-export async function exportPlanStep(deps: ExportDeps, board: Board, boardFile: string, userRoot: string, progress: (title: string) => () => void): Promise<ExportStep> {
-  let plan;
-  try { plan = await planExport(board, userRoot, deps.packFs); }
+export async function exportPlanStep(
+  port: Pick<BoardPackPort, "fs" | "store" | "log">,
+  board: Board,
+  boardFile: string,
+  userRoot: string,
+  showProgress: (title: string) => void,
+): Promise<ExportStep> {
+  let plan: ExportPlan;
+  try { plan = await planExport(board, userRoot, port.fs); }
   catch (e) { return { kind: "failed", text: `无法导出画板包：${errorText(e)}` }; }
   const { stem } = exportTargetOf(boardFile);
-  const outcome = await runCancellable(deps.io, progress(`正在计算画板包大小：${stem}`), () => deps.facts(exportSources(plan)));
+  const outcome = await runCancellable(port.store.io, () => showProgress(`正在计算画板包大小：${stem}`), () => port.store.facts(exportSources(plan)));
   if (!outcome.ok) {
-    deps.log("board_pack", { action: "export", board_file: boardFile, stage: "hash", result: outcome.result });
+    port.log({ action: "export", board_file: boardFile, stage: "hash", result: outcome.result });
     return { kind: "failed", text: outcome.result === "cancelled" ? "已取消导出画板包" : `无法导出画板包：${outcome.error}` };
   }
   return { kind: "confirm", boardFile, plan, contents: planPackContents(outcome.value) };
 }
 
 export async function exportPackStep(
-  deps: ExportDeps, boardFile: string, plan: Awaited<ReturnType<typeof planExport>>,
-  contents: ReturnType<typeof planPackContents>, progress: (title: string) => () => void,
+  port: Pick<BoardPackPort, "store" | "log" | "version">,
+  boardFile: string,
+  plan: ExportPlan,
+  contents: PackContents,
+  showProgress: (title: string) => void,
 ): Promise<{ ok: true; text: string } | { ok: false; text: string }> {
   const { stem, target } = exportTargetOf(boardFile);
-  const spec = buildExportSpec(await deps.version(), boardFile, plan, contents);
+  const spec: PackExportSpec = buildExportSpec(await port.version(), boardFile, plan, contents);
   const fields = { ...exportLogFields(boardFile, plan, contents), duplicates: spec.omitted.length };
-  const outcome = await runCancellable(deps.io, progress(`正在导出画板包：${stem}`), () => deps.exportPack(target, spec));
+  const outcome = await runCancellable(port.store.io, () => showProgress(`正在导出画板包：${stem}`), () => port.store.exportPack(target, spec));
   if (!outcome.ok) {
-    deps.log("board_pack", { ...fields, result: outcome.result });
+    port.log({ ...fields, result: outcome.result });
     return { ok: false, text: outcome.result === "cancelled" ? "已取消导出画板包" : `导出画板包失败：${outcome.error}` };
   }
-  deps.log("board_pack", { ...fields, task_dirs: outcome.value.task_dirs, bytes: outcome.value.bytes, result: "ok" });
+  port.log({ ...fields, task_dirs: outcome.value.task_dirs, bytes: outcome.value.bytes, result: "ok" });
   return { ok: true, text: `已导出画板包 ${outcome.value.target ?? target}` };
 }
 
 export const progressDialog = (title: string): PackDialogState => ({ stage: "progress", title });
-export const confirmDialog = (boardFile: string, plan: Awaited<ReturnType<typeof planExport>>, contents: ReturnType<typeof planPackContents>): PackDialogState =>
+export const confirmDialog = (boardFile: string, plan: ExportPlan, contents: PackContents): PackDialogState =>
   ({ stage: "confirmExport", boardFile, plan, contents });
 
 function doneOutcome(result: Extract<ImportResult, { kind: "done" }>): ImportOutcome {
@@ -105,21 +101,26 @@ export function importOutcome(result: ImportResult): ImportOutcome {
   return doneOutcome(result);
 }
 
-export async function packImportOutcome(deps: PackImportDeps, progress: (title: string) => () => void, onPhase: (phase: ImportPhase) => void): Promise<PackImportResult> {
+export async function packImportOutcome(
+  port: Pick<BoardPackPort, "pickFile" | "listSlots" | "log"> & { readonly store: Pick<BoardPackPort["store"], "import"> },
+  boards: Pick<BoardPackBoards, "openImportedBoard">,
+  showProgress: (title: string) => void,
+  onPhase: (phase: ImportPhase) => void,
+): Promise<PackImportResult> {
   let file: File | null;
-  try { file = await deps.pickPackFile(); }
+  try { file = await port.pickFile(); }
   catch (e) { return { kind: "failed", text: `导入画板包失败：${errorText(e)}` }; }
   if (!file) return { kind: "failed", text: "" };
   try {
-    const result = await deps.import(file, {
+    const result = await port.store.import(file, {
       file,
-      openBoard: (p) => deps.openBoard(p),
-      slotsRefusal: async (adding) => { const slots = await deps.listSlots(); return slots ? slotsRefusal(slots, adding) : null; },
-      onStage: progress(`正在导入画板包：${file.name}`),
+      openBoard: (p) => boards.openImportedBoard(p),
+      slotsRefusal: async (adding) => { const slots = await port.listSlots(); return slots ? slotsRefusal(slots, adding) : null; },
+      onStage: () => showProgress(`正在导入画板包：${file!.name}`),
       onPhase,
-      log: (k, f) => deps.log(k, f),
+      log: (_kind, fields) => port.log(fields),
     });
-    return importOutcome(result as never);
+    return importOutcome(result);
   } catch (e) {
     return { kind: "failed", text: `导入画板包失败：${errorText(e)}` };
   }

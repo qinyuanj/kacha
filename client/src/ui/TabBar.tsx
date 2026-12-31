@@ -4,6 +4,7 @@ import { CloseIcon, PlusIcon } from "./icons";
 import { InlineRename } from "./inlineRename";
 import type { Session } from "./useBoardSessions";
 import { isTabArchived, renameBlockedNotice, renameDraftOf, tabClassOf, tabMenuItems, tabTitleOf, type TabMenuAction } from "./tabView";
+import { useBoardPack } from "../slices/boardPack";
 
 interface Props {
   sessions: Session[];
@@ -15,7 +16,6 @@ interface Props {
   onCloseOthers?: (key: string) => void;
   onRename: (key: string, title: string) => void;
   onCreate: () => void;
-  onExportPack: (key: string) => void;
   onCopy?: (key: string) => void;
   onArchive?: (key: string) => void;
   onUnarchive?: (key: string) => void;
@@ -184,13 +184,13 @@ export function TabBar({
   onCloseOthers,
   onRename,
   onCreate,
-  onExportPack,
   onCopy,
   onArchive,
   onUnarchive,
   onNotify,
   onMenuOpenChange,
 }: Props) {
+  const pack = useBoardPack();
   const [menu, setMenu] = useState<MenuState | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const { editing, setEditing, beginRename } = useTabRename(sessions, userRoot, renameRequest, onNotify);
@@ -209,7 +209,7 @@ export function TabBar({
   const actions: MenuActions = {
     beginRename,
     copy: onCopy,
-    exportPack: onExportPack,
+    exportPack: (key) => { void pack.prepareExport(key); },
     archive: onArchive,
     unarchive: onUnarchive,
     close: onClose,

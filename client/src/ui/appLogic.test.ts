@@ -13,16 +13,15 @@ import {
 import {
   activateBoard, activeSession, applyActive, applyWithFlush, archivedPath, boardFileOf, boardNoticeText,
   boardOpenState, boardTitleOf, cancelTaskOn, checkActive, closeBoardList, failingSessions, historyLabels,
-  jumpToTask, openBoardList, openFromList, openManageBoards, packMenuPick, redoOn, togglePackMenu, undoOn,
+  jumpToTask, openBoardList, openFromList, openManageBoards, redoOn, undoOn,
 } from "./appCallbacks";
 import { AppNotices, ArchivedBar, SaveFailureBar } from "./appNotices";
 import { loadSendTextForNode } from "./appRunHooks";
-import { AppPackMenu, AppWorkspace } from "./appShell";
-import { AppShell } from "./appShell";
+import { AppWorkspace, AppShell } from "./appShell";
 import { appView, archivedAction, canvasBoard, createBoardOrExplain, dismissBoardNotice, focusFor, handledOf, lockedOf, orEmpty, settingsEnabled, versionOrEmpty, versionOrUndefined } from "./appView";
 import { BoardContext, knownImageInfo, primeImageInfo, useBoardActions, useImageInfo, useImageInfos, useMissingImages, useStoredStatuses } from "./context";
 import { ShellProvider } from "./shell";
-import { useBoardPack } from "./useBoardPack";
+import { BoardPackController, BoardPackProvider } from "../slices/boardPack";
 import type { Session } from "./useBoardSessions";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -59,8 +58,6 @@ describe("工作台动作、回调、视图、外壳与上下文", () => {
     const fn = vi.fn();
     undoOn(fn, "k1"); redoOn(fn, "k1"); undoOn(fn, null); redoOn(fn, null);
     activateBoard(fn, fn, "k1");
-    expect(togglePackMenu(null, { x: 1, y: 2 })).toEqual({ x: 1, y: 2 });
-    expect(togglePackMenu({ x: 1, y: 2 }, { x: 3, y: 4 })).toBeNull();
     closeBoardList(fn, fn);
     openBoardList(flush, fn);
     openManageBoards(flush, fn, fn);
@@ -70,9 +67,6 @@ describe("工作台动作、回调、视图、外壳与上下文", () => {
     expect(boardTitleOf([s], "k1")).toBe("A");
     expect(boardTitleOf([], "x")).toContain("已关闭");
     jumpToTask(fn, fn, null, { boardKey: "k1", taskNodeId: "t1" });
-    packMenuPick("importPack", s, fn, fn);
-    packMenuPick("exportPack", s, fn, fn);
-    packMenuPick("exportPack", newer, fn, fn);
     openFromList(async () => false, fn, "/a");
     openFromList(async () => { throw new Error("e"); }, fn, "/a");
     cancelTaskOn({ cancel: fn } as never, "k1", "t1");
@@ -158,51 +152,50 @@ describe("工作台动作、回调、视图、外壳与上下文", () => {
     await copySendText({ copyText: async () => { throw new Error("e"); }, toast }, "hi");
   });
 
-  it("AppShell / AppNotices / AppPackMenu / AppWorkspace / context / useBoardPack", async () => {
+  it("AppShell / AppNotices / AppWorkspace / context", async () => {
     const port = createFakePort();
     const s = okSession();
     const indicator = { active: [], activity: { busy: false, pending: 0, reading: 0, waiting: 0, running: 0, backoff: 0, boards: [] }, titleOf: () => "", onJump: vi.fn(), onCancelCopy: vi.fn(), onCancelWaiting: vi.fn() };
     const shellProps: ComponentProps<typeof AppShell> = {
       view: appView({ sessions: [s], activeKey: "k1", userRoot: "/root" }),
       sessions: [s], activeKey: "k1", userRoot: "/root", ready: true,
-      packMenu: { x: 1, y: 2 }, boardListOpen: true, manageBoards: false, settingsLoaded: true, runIndicator: indicator,
+      boardListOpen: true, manageBoards: false, settingsLoaded: true, runIndicator: indicator,
       theme: { choice: "light", effective: "light", choose: vi.fn() },
       tableError: "tErr", settingsFileProblem: "sErr", settingsOpen: false,
       canvasProps: { board: s.board } as never,
       onActivate: vi.fn(), onCloseTab: vi.fn(), onRename: vi.fn(), onCreate: vi.fn(), onOpenList: vi.fn(),
-      onExportPack: vi.fn(), onOpenFeedback: vi.fn(),
+      onOpenFeedback: vi.fn(),
       onOpenListItem: vi.fn(), onCloseBoardList: vi.fn(), onDeleteBoard: vi.fn(), onArchiveBoard: vi.fn(),
-      onUnarchiveBoard: vi.fn(), onCopyBoard: vi.fn(), onExportBoard: vi.fn(), onTogglePackMenu: vi.fn(),
-      onPackMenuPick: vi.fn(), onPackMenuClose: vi.fn(), onDismissTableError: vi.fn(), onOpenSettings: vi.fn(),
+      onUnarchiveBoard: vi.fn(), onCopyBoard: vi.fn(), onExportBoard: vi.fn(),
+      onDismissTableError: vi.fn(), onOpenSettings: vi.fn(),
       onManageBoards: vi.fn(), onUnarchive: vi.fn(), onCopyArchived: vi.fn(),
-      onDismissBoardNotice: vi.fn(), onReload: vi.fn(), onRetrySave: vi.fn(), onExportFailure: vi.fn(),
-      onCloseMissing: vi.fn(), onImportPack: vi.fn(), onToolbarSlot: vi.fn(),
+      onDismissBoardNotice: vi.fn(), onReload: vi.fn(), onRetrySave: vi.fn(),
+      onCloseMissing: vi.fn(), onToolbarSlot: vi.fn(),
     };
-    await act(async () => root.render(createElement(ShellProvider, { port, children: createElement(AppShell, { ...shellProps, view: { ...shellProps.view, openState: "none", active: undefined, activeArchived: true, boardNotice: "bn", failures: [{ key: "k1", board: s.board, saveError: "se", missing: true, conflicted: false }] } }) })));
+    const renderWithPack = async (el: ReturnType<typeof createElement>) => {
+      const pack = new BoardPackController(port.pack, { flushAll: async () => undefined, getBoard: () => null, boardFileName: () => null, openImportedBoard: async () => undefined });
+      await act(async () => root.render(createElement(ShellProvider, { port, children: createElement(BoardPackProvider, { controller: pack, children: el }) })));
+    };
+    await renderWithPack(createElement(AppShell, { ...shellProps, view: { ...shellProps.view, openState: "none", active: undefined, activeArchived: true, boardNotice: "bn", failures: [{ key: "k1", board: s.board, saveError: "se", missing: true, conflicted: false }] } }));
     expect(container.textContent).toContain("tErr");
-    await act(async () => root.render(createElement(AppNotices, { ...shellProps, failures: [{ key: "k1", board: s.board, saveError: "se", missing: false, conflicted: true }], activeArchived: true, boardNotice: "bn", onExportPack: vi.fn() })));
+    await renderWithPack(createElement(AppNotices, { ...shellProps, failures: [{ key: "k1", board: s.board, saveError: "se", missing: false, conflicted: true }], activeArchived: true, boardNotice: "bn" }));
     await act(async () => root.render(createElement(SaveFailureBar, { board: s.board, saveError: "se", missing: false, conflicted: false, onReload: vi.fn(), onRetry: vi.fn(), onExport: vi.fn(), onClose: vi.fn() })));
     await act(async () => root.render(createElement(ArchivedBar, { onUnarchive: vi.fn(), onCopy: vi.fn() })));
-    await act(async () => root.render(createElement(AppPackMenu, { at: { x: 0, y: 0 }, exportDisabledReason: "none", onPick: vi.fn(), onClose: vi.fn() })));
-    await act(async () => root.render(createElement(AppWorkspace, { active: { key: "k", path: "/n", status: "newer", version: 99 }, userRoot: "/r", ready: true, onCreate: vi.fn(), onImportPack: vi.fn(), canvasProps: {} as never })));
+    await renderWithPack(createElement(AppWorkspace, { active: { key: "k", path: "/n", status: "newer", version: 99 }, userRoot: "/r", ready: true, onCreate: vi.fn(), canvasProps: {} as never }));
 
-    // context + useBoardPack
+    // context
     primeImageInfo("/img/p.png", { sha256: "s", bytes: 1, width: 10, height: 10, format: "png", has_alpha: false });
     expect(knownImageInfo("/img/p.png")?.width).toBe(10);
     const bWithRef = { ...newBoard("t"), nodes: [{ id: "r1", type: "reference" as const, pos: [0, 0] as [number, number], size: [100, 100] as [number, number], extra: {}, path: "a.png", sha256: "s", display_name: "a.png" }] };
-    let packApi: ReturnType<typeof useBoardPack> | null = null;
     function ContextProbe() {
       useBoardActions();
       useImageInfo("/img/p.png");
       const infos = useImageInfos(["/img/p.png"]);
       useMissingImages([{ key: "r1", absPath: "/img/p.png" }], infos);
       useStoredStatuses(bWithRef, "a.ugcboard.json", "/root", new Set());
-      packApi = useBoardPack("/root", { flushAll: async () => undefined, getBoard: () => s.board, boardFileName: () => "a.ugcboard.json", openImportedBoard: async () => undefined }, vi.fn());
       return null;
     }
     await act(async () => root.render(createElement(ShellProvider, { port, children: createElement(BoardContext.Provider, { value: {} as never, children: createElement(ContextProbe) }) })));
-    await act(async () => { await packApi!.prepareExport("k1"); });
-    await act(async () => { await packApi!.importPack(); });
   });
 
 });

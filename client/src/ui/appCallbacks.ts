@@ -75,10 +75,6 @@ export function activateBoard(setActiveKey: (key: string) => void, clearFocus: (
   setActiveKey(key);
 }
 
-export function togglePackMenu(current: { x: number; y: number } | null, at: { x: number; y: number }): { x: number; y: number } | null {
-  return current ? null : at;
-}
-
 export function closeBoardList(setBoardListOpen: (open: boolean) => void, setManageBoards: (manage: boolean) => void): void {
   setBoardListOpen(false);
   setManageBoards(false);
@@ -113,12 +109,6 @@ export function boardTitleOf(sessions: readonly Session[], key: string): string 
 export function jumpToTask(setActiveKey: (key: string) => void, setFocus: (next: { boardKey: string; nodeId: string; nonce: number }) => void, current: { boardKey: string; nodeId: string; nonce: number } | null, task: { boardKey: string; taskNodeId: string }): void {
   setActiveKey(task.boardKey);
   setFocus({ boardKey: task.boardKey, nodeId: task.taskNodeId, nonce: (current?.nonce ?? 0) + 1 });
-}
-
-export function packMenuPick(action: "importPack" | "exportPack", session: Session | undefined, importPack: () => void, prepareExport: (key: string) => void): void {
-  if (action === "importPack") return void importPack();
-  if (session?.status !== "ok") return;
-  void prepareExport(session.key);
 }
 
 export function openFromList(open: (path: string, activate: boolean) => Promise<boolean>, toast: (message: string) => void, path: string): void {
