@@ -5,6 +5,7 @@ import type { ImportOptions, ImportResult, PackEntryFact, PackExportSpec, PackFs
 import type { DirEntry, RelocateFs } from "../core/relocate";
 import type { DownloadToFileLike, RunDeps } from "../core/run";
 import type { ModelSourcesPort } from "../slices/modelSources";
+import type { UpdateShellPort } from "../slices/update/ports";
 import type { UiStateCoordinator } from "./uiStateCoordinator";
 import type { ImageProbe } from "../core/submission";
 import type { TaskFs } from "../core/taskDir";
@@ -12,14 +13,11 @@ import type { ClipboardContent } from "../core/clipboardDispatch";
 import type { FeedbackStatusCode } from "../core/feedback";
 
 export type { ClipboardContent } from "../core/clipboardDispatch";
-export type UpdateStatus = import("../core/update").UpdateSnapshot;
-
 export type LogKind =
   | "task" | "connection" | "download" | "system" | "board_save_failed"
   | "relocate" | "rate_limit" | "queue_dispatch" | "board_pack";
 
 export interface ShellFeatures {
-  readonly update: boolean;
   readonly feedback: boolean;
 }
 
@@ -172,7 +170,6 @@ export interface FeedbackPort {
   authStatus(): Promise<FeedbackAuthStatus>;
   authStart(): Promise<FeedbackAuthStart>;
   authReset(): Promise<void>;
-  contributors(): Promise<string[]>;
   listMine(options?: { force?: boolean }): Promise<FeedbackListOutcome>;
   thread(number: number): Promise<FeedbackThreadOutcome>;
   markRead(spec: FeedbackReadSpec): Promise<void>;
@@ -214,12 +211,6 @@ export interface CorePorts {
   modelSources: ModelSourcesPort;
 }
 
-export interface UpdatePort {
-  status(): Promise<UpdateStatus>;
-  check(): Promise<void>;
-  install(): Promise<void>;
-}
-
 export interface ShellPort {
   readonly userRoot: string;
   readonly features: ShellFeatures;
@@ -230,7 +221,7 @@ export interface ShellPort {
   readonly pack: PackStore;
   readonly ui: UiStore;
   readonly usage: UsagePort;
-  readonly update: UpdatePort;
+  readonly update: UpdateShellPort;
   readonly core: CorePorts;
   readonly uiState: UiStateCoordinator;
   readonly dataRoot: DataRootStore;

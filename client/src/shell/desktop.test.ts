@@ -9,7 +9,8 @@ vi.mock("mygo-runtime", () => ({ isMyGo: runtime.isMyGo, call: runtime.call }));
 import { createDesktopPort } from "./desktop";
 import { mygoBridge } from "./desktopBridge";
 import { clipboardContentOf, extensionOf } from "./desktopClipboard";
-import { servedFileUrl, updateSnapshotOf } from "./desktopStores";
+import { servedFileUrl } from "./desktopStores";
+import { updateSnapshotOf } from "./desktopUpdate";
 import { PortError, portFailureOf, type FeedbackAuthStart, type FeedbackAuthStatus } from "./port";
 import { createFakePort } from "./testing/fakePort";
 import { makeBridge, TEST_INFO as INFO } from "./testing/portContracts";
@@ -66,7 +67,7 @@ describe("port / bridge / boot", () => {
     });
     const { port } = await createDesktopPort(mygoBridge());
     // 期望数组与交给底层 transport 的可变数组独立，防止原地改写回执绕过断言。
-    await expect(port.feedback.contributors()).resolves.toEqual(["回执画师甲", "回执画师乙"]);
+    await expect(port.update.contributors.contributors()).resolves.toEqual(["回执画师甲", "回执画师乙"]);
     expect(runtime.call.mock.calls.filter(([method]) => method === contributorsRoute)).toEqual([[contributorsRoute]]);
   });
 
@@ -117,13 +118,13 @@ describe("port / bridge / boot", () => {
     expect(bridge.feedback.authStart).toHaveBeenCalledTimes(startCases.length);
   });
 
-  it("feedback.contributors 在 RPC 返回非法值时静默过滤或回退空数组", async () => {
+  it("update.contributors 在 RPC 返回非法值时静默过滤或回退空数组", async () => {
     const bridge = makeBridge();
     const { port } = await createDesktopPort(bridge);
     vi.mocked(bridge.feedback.contributors).mockResolvedValueOnce(null as unknown as string[]);
-    expect(await port.feedback.contributors()).toEqual([]);
+    expect(await port.update.contributors.contributors()).toEqual([]);
     vi.mocked(bridge.feedback.contributors).mockResolvedValueOnce(["有效画师", 42, null] as unknown as string[]);
-    expect(await port.feedback.contributors()).toEqual(["有效画师"]);
+    expect(await port.update.contributors.contributors()).toEqual(["有效画师"]);
   });
 
   it("desktopBoot 缺少 MyGo 时拒绝，就绪后缓存端口", async () => {
@@ -327,9 +328,9 @@ describe("desktopStores / desktopClipboard / createDesktopPort", () => {
     await port.usage.recycle();
     await port.usage.restore("id");
     await port.usage.purgeExpired();
-    expect((await port.update.status()).phase).toBe("idle");
-    await port.update.check();
-    await port.update.install();
+    expect((await port.update.local.status()).phase).toBe("idle");
+    await port.update.local.check();
+    await port.update.local.install();
     expect((await port.dataRoot.status()).root).toBe("C:/data");
     expect(await port.dataRoot.pick()).toBe("D:/new");
     expect((await port.dataRoot.move("D:/new")).files).toBe(2);
@@ -361,9 +362,9 @@ describe("desktopStores / desktopClipboard / createDesktopPort", () => {
     vi.mocked(bridge.local.isFile).mockRejectedValueOnce(new Error("rpc fail"));
     await expect(port.files.isFile("a")).rejects.toMatchObject({ kind: "failed", message: "rpc fail" });
     const offPort = (await createDesktopPort(makeBridge({ info: async () => ({ ...INFO, features: { update: false } }) }))).port;
-    expect(offPort.features.update).toBe(false);
-    await expect(offPort.update.status()).rejects.toMatchObject({ kind: "unavailable" });
-    await expect(offPort.update.check()).rejects.toMatchObject({ kind: "unavailable" });
-    await expect(offPort.update.install()).rejects.toMatchObject({ kind: "unavailable" });
+    expect(offPort.update.local.enabled).toBe(false);
+    await expect(offPort.update.local.status()).rejects.toMatchObject({ kind: "unavailable" });
+    await expect(offPort.update.local.check()).rejects.toMatchObject({ kind: "unavailable" });
+    await expect(offPort.update.local.install()).rejects.toMatchObject({ kind: "unavailable" });
   });
 });

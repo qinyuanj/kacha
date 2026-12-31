@@ -4,7 +4,7 @@ import {
   type FeedbackListOutcome, type FeedbackReadSpec, type FeedbackSpec, type FeedbackThreadOutcome,
   type ImageCopyFailure, type ImageCopyResult, type ImageInfo, type LogKind,
   type MediaStore, type PickedVideo, type RecycleEntry, type SaveCopyOutcome, type ShellFeatures, type ShellPort,
-  type UpdatePort, type UsageCandidate,
+  type UsageCandidate,
 } from "./port";
 import type { PackEntryFact, PackExportSpec } from "../core/boardPack";
 import type { ThemeChoice } from "../core/theme";
@@ -17,7 +17,7 @@ import { sniffImage } from "../core/taskDir";
 import { joinPath, toRootRelative } from "../core/paths";
 import {
   checked, desktopBoardStore, desktopDataRootStore, desktopFileStore, desktopMediaStore,
-  desktopMetaStore, desktopUpdateStore, desktopUsageStore, localRun, unavailableUpdateStore,
+  desktopMetaStore, desktopUsageStore, localRun,
 } from "./desktopStores";
 import { createDesktopPack } from "./desktopPack";
 import { imageCodec } from "./imageCodec";
@@ -25,6 +25,7 @@ import { composeOverlay } from "./overlay";
 import { createDesktopVideoPosterExtractor } from "./videoPoster";
 import { createGatewayPorts } from "./desktopGateway";
 import { createDesktopModelSourcesPort } from "./desktopModelSources";
+import { desktopUpdateShellPort } from "./desktopUpdate";
 import { createUiStateCoordinator } from "./uiStateCoordinator";
 import { FEEDBACK_FAILURE_MESSAGES, FEEDBACK_READ_FAILED } from "../core/feedback";
 
@@ -325,15 +326,6 @@ async function readFeedbackThread(bridge: DesktopFeedbackBridge, number: number)
   try { return normalizeThreadOutcome(number, await bridge.thread(number)); } catch { return degradedFeedbackThread(number); }
 }
 
-async function readContributors(bridge: DesktopFeedbackBridge): Promise<string[]> {
-  try {
-    const names = await bridge.contributors();
-    return Array.isArray(names) ? names.filter((name): name is string => typeof name === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
 function desktopFeedback(bridge: DesktopFeedbackBridge, enabled: boolean): ShellPort["feedback"] {
   if (!enabled) {
     return {
@@ -341,7 +333,6 @@ function desktopFeedback(bridge: DesktopFeedbackBridge, enabled: boolean): Shell
       authStatus: () => bridge.authStatus(),
       authStart: () => bridge.authStart(),
       authReset: () => bridge.authReset(),
-      contributors: async () => [],
       listMine: async () => unavailableFeedbackList(),
       thread: async (number) => unavailableFeedbackThread(number),
       markRead: async () => undefined,
@@ -352,7 +343,6 @@ function desktopFeedback(bridge: DesktopFeedbackBridge, enabled: boolean): Shell
     authStatus: () => bridge.authStatus(),
     authStart: () => bridge.authStart(),
     authReset: () => bridge.authReset(),
-    contributors: () => readContributors(bridge),
     listMine: (options) => readFeedbackList(bridge, options?.force === true),
     thread: (number) => readFeedbackThread(bridge, number),
     markRead: (spec) => bridge.markRead(spec),
@@ -383,7 +373,6 @@ export async function createDesktopPort(bridge: DesktopBridge): Promise<DesktopS
   const info = await bridge.info();
   const { local, clipboard } = bridge;
   const features: ShellFeatures = {
-    update: bridge.update !== undefined && (info.features.update ?? false),
     feedback: bridge.feedback !== undefined && (info.features.feedback ?? false),
   };
   const files = desktopFileStore(local);
@@ -401,7 +390,14 @@ export async function createDesktopPort(bridge: DesktopBridge): Promise<DesktopS
     now: () => new Date(),
     logConnection: (fields) => bridge.diagnostics.log("connection", logFields(fields)),
   });
-  const update: UpdatePort = features.update && bridge.update ? desktopUpdateStore(bridge.update) : unavailableUpdateStore();
+  const openExternal = (url: string) => { window.open(url, "_blank", "noopener"); };
+  const update = desktopUpdateShellPort({
+    update: bridge.update,
+    updateEnabled: bridge.update !== undefined && (info.features.update ?? false),
+    feedback: bridge.feedback,
+    feedbackEnabled: features.feedback,
+    openExternal,
+  });
 
   const media: MediaStore = {
     ...desktopMediaStore(info.user_data_root),

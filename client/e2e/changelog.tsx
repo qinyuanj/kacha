@@ -2,25 +2,25 @@
 import "../src/styles/index.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { createFakePort } from "../src/shell/testing/fakePort";
-import { ChangelogDialog } from "../src/ui/ChangelogDialog";
-import { ShellProvider } from "../src/ui/shell";
+import { ChangelogDialog, UpdateProvider } from "../src/slices/update";
+import { createFakeUpdateEnvironment } from "../src/slices/update/testing/fakeUpdateEnvironment";
 import {
   CONTROLLED_CHANGELOG,
   CONTROLLED_CONTRIBUTORS,
   CONTROLLED_CURRENT_VERSION,
 } from "./changelogFixture";
 
-const port = createFakePort({ feedbackContributors: CONTROLLED_CONTRIBUTORS });
+const environment = createFakeUpdateEnvironment();
+environment.host.queueContributors([...CONTROLLED_CONTRIBUTORS]);
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <ShellProvider port={port}>
+    <UpdateProvider host={environment.host.port} preferences={environment.preferences} workbench={environment.workbench}>
       <ChangelogDialog
         currentVersion={CONTROLLED_CURRENT_VERSION}
         markdown={CONTROLLED_CHANGELOG}
         onClose={() => undefined}
       />
-    </ShellProvider>
+    </UpdateProvider>
   </StrictMode>,
 );

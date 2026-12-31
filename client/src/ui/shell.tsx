@@ -15,4 +15,3 @@ export function ShellProvider({ port, children }: { port: ShellPort; children: R
 
 export const useShell = (): ShellPort => useRequiredContext(ShellContext, "桌面壳端口尚未注入");
 
-export const useOptionalShell = (): ShellPort | null => useContext(ShellContext);

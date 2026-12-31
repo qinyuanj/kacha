@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { NOTICE_PREFIX, THANKS_PREFIX, THANKS_SEPARATOR, mergeThanksEntries, parseChangelog, splitStaticThanks, visibleReleases, type ChangelogDocument } from "../core/changelog";
-import type { ShellPort } from "../shell/port";
-import changelogText from "../../../docs/release/changelog.md?raw";
-import { CloseIcon } from "./icons";
-import { useOptionalShell } from "./shell";
-import { closeOnBackdrop, useModalFocus } from "./useModalFocus";
+import { NOTICE_PREFIX, THANKS_PREFIX, THANKS_SEPARATOR, mergeThanksEntries, parseChangelog, splitStaticThanks, visibleReleases, type ChangelogDocument } from "./changelog";
+import changelogText from "../../../../docs/release/changelog.md?raw";
+import { CloseIcon } from "../../ui/icons";
+import { closeOnBackdrop, useModalFocus } from "../../ui/useModalFocus";
+import { useOptionalUpdateView } from "./context";
 
 // 格式错误只让弹窗显示提示，不让整个页面在加载时崩溃；日常验证由守护测试抓。
 function loadChangelog(markdown: string): { doc: ChangelogDocument; error: string | null } {
@@ -36,7 +35,7 @@ function handleTabCycle(
 }
 
 interface ThanksSource {
-  readonly shell: ShellPort | null;
+  readonly contributors: (() => Promise<string[]>) | null;
   readonly doc: ChangelogDocument;
 }
 
@@ -50,16 +49,16 @@ function rawStaticThanksEntries(staticThanks: string | null): readonly string[] 
   return parts.length > 0 ? parts : null;
 }
 
-/** 每次 shell 或 doc 转换都生成新来源身份；渲染时按身份匹配，避免 A→B→A 切回后复活旧结果。 */
+/** 每次贡献者来源或 doc 转换都生成新来源身份；渲染时按身份匹配，避免 A→B→A 切回后复活旧结果。 */
 function useChangelogThanks(doc: ChangelogDocument): readonly string[] | null {
-  const shell = useOptionalShell();
-  const source = useMemo<ThanksSource>(() => ({ shell, doc }), [shell, doc]);
+  const contributors = useOptionalUpdateView()?.contributors ?? null;
+  const source = useMemo<ThanksSource>(() => ({ contributors, doc }), [contributors, doc]);
   const [live, setLive] = useState<LiveThanks | null>(null);
 
   useEffect(() => {
-    if (!source.shell) return;
+    if (!source.contributors) return;
     let active = true;
-    void source.shell.feedback.contributors()
+    void source.contributors()
       .then((names) => { if (active) setLive({ source, names }); })
       .catch(() => undefined);
     return () => { active = false; };
@@ -70,6 +69,13 @@ function useChangelogThanks(doc: ChangelogDocument): readonly string[] | null {
   // 纯 mergeThanksEntries 无论实时列表是否为空都按同一规则清理并去重静态项，这里兜住首帧/失败原文展示。
   if (names.length === 0) return rawStaticThanksEntries(doc.thanks);
   return mergeThanksEntries(doc.thanks, names) ?? rawStaticThanksEntries(doc.thanks);
+}
+
+/** 切片自带的弹层宿主：AppOverlays 只挂载它，不从工作台透传开关与回调。 */
+export function UpdateChangelogDialog() {
+  const update = useOptionalUpdateView();
+  if (!update?.changelogOpen) return null;
+  return <ChangelogDialog currentVersion={update.version} onClose={update.closeChangelog} />;
 }
 
 export function ChangelogDialog({

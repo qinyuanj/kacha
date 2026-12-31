@@ -11,12 +11,11 @@ import { ChevronDownIcon, SettingsIcon } from "./icons";
 import { RunIndicator } from "./RunIndicator";
 import { TabBar } from "./TabBar";
 import { ThemeSwitch } from "./ThemeSwitch";
-import { UpdateToolbarControl } from "./UpdateToolbarControl";
-import type { UpdateStatusView } from "./updateView";
-import { useUpdateNoticeTimer } from "./useAppState";
+import { UpdateNoticeBar } from "../slices/update/UpdateBars";
+import { UpdateToolbarControl } from "../slices/update/UpdateToolbarControl";
+import { useOptionalUpdateView } from "../slices/update/context";
 import type { Session } from "./useBoardSessions";
 import type { ThemeControl } from "./useTheme";
-import type { UpdateControl } from "./useUpdate";
 import { feedbackUnreadBadgeTitle } from "../core/feedbackReceipts";
 
 function AppTopBar(props: {
@@ -27,10 +26,7 @@ function AppTopBar(props: {
   onCreate(): void; onExportPack(key: string): void;
   onCopy(key: string): void; onArchive(key: string): void; onUnarchive(key: string): void; onNotify(message: string): void;
   onTabMenuOpenChange?(open: boolean): void;
-  updateNotice: string | null; onOpenChangelog(): void; onCloseUpdateNotice(): void;
 }) {
-  const [noticeFocused, setNoticeFocused] = useState(false);
-  useUpdateNoticeTimer(props.updateNotice, props.onCloseUpdateNotice, noticeFocused);
   return (
     <>
       <div className="topbar">
@@ -52,18 +48,7 @@ function AppTopBar(props: {
           onMenuOpenChange={props.onTabMenuOpenChange}
         />
       </div>
-      {props.updateNotice && (
-        <div
-          className="bar update-notice"
-          role="status"
-          onFocus={() => setNoticeFocused(true)}
-          onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setNoticeFocused(false); }}
-        >
-          <span>已更新到 {props.updateNotice}</span>
-          <button onClick={props.onOpenChangelog}>看看改了什么</button>
-          <button className="link" onClick={props.onCloseUpdateNotice} aria-label="关闭更新提示">关闭</button>
-        </div>
-      )}
+      <UpdateNoticeBar />
     </>
   );
 }
@@ -72,8 +57,8 @@ function AppToolbar(props: {
   setToolbarSlot(slot: HTMLElement | null): void; canvasReady: boolean;
   runIndicator: ComponentProps<typeof RunIndicator>; packMenuOpen: boolean; packMenuDisabled: boolean;
   boardListOpen: boolean; onTogglePackMenu(at: { x: number; y: number }): void; onOpenList(trigger: HTMLElement): void;
-  version: string | null; onOpenChangelog(): void; settingsLoaded: boolean; onOpenSettings(): void;
-  onOpenFeedback(): void; update: UpdateControl; theme: ThemeControl;
+  settingsLoaded: boolean; onOpenSettings(): void;
+  onOpenFeedback(): void; theme: ThemeControl;
   feedbackUnread?: number; feedbackNeedsInfo?: number;
 }) {
   return (
@@ -85,7 +70,7 @@ function AppToolbar(props: {
         <button className="topbar-button" aria-haspopup="menu" aria-expanded={props.packMenuOpen} disabled={props.packMenuDisabled} onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); props.onTogglePackMenu({ x: r.left, y: r.bottom + 2 }); }}>
           画板包 <ChevronDownIcon />
         </button>
-        {props.version && <UpdateToolbarControl {...props.update} version={props.version} onOpenChangelog={props.onOpenChangelog} />}
+        <UpdateToolbarControl />
         <button className="topbar-button feedback-entry" onClick={props.onOpenFeedback} aria-haspopup="dialog" title={feedbackUnreadBadgeTitle(props.feedbackUnread ?? 0, props.feedbackNeedsInfo ?? 0)}>
           反馈
           {(props.feedbackUnread ?? 0) > 0 && <span className={`topbar-badge${(props.feedbackNeedsInfo ?? 0) > 0 ? " needs-info" : ""}`} aria-label={`${props.feedbackUnread} 条未读反馈回执`}>{props.feedbackUnread}</span>}
@@ -138,11 +123,11 @@ export function AppWorkspace({ active, userRoot, ready, onCreate, onImportPack, 
 export function AppShell(props: {
   view: AppView; sessions: Session[]; activeKey: string | null; userRoot: string | null; ready: boolean;
   renameRequest?: { key: string; nonce: number } | null;
-  version: string | null; updateNotice: string | null; packMenu: { x: number; y: number } | null;
+  packMenu: { x: number; y: number } | null;
   feedbackUnread?: number; feedbackNeedsInfo?: number;
   boardListOpen: boolean; manageBoards: boolean; settingsLoaded: boolean;
-  runIndicator: ComponentProps<typeof RunIndicator>; updateStatus: UpdateStatusView; update: UpdateControl; theme: ThemeControl;
-  onDeferUpdate(): void; tableError: string | null; settingsFileProblem: string | null; settingsOpen: boolean;
+  runIndicator: ComponentProps<typeof RunIndicator>; theme: ThemeControl;
+  tableError: string | null; settingsFileProblem: string | null; settingsOpen: boolean;
   usageNotice: { level: "warn" | "alert"; total: number; limit: number } | null;
   canvasProps: ComponentProps<typeof BoardCanvas>;
   onActivate(key: string): void; onCloseTab(key: string): void; onCloseOtherTabs?(key: string): void;
@@ -150,8 +135,7 @@ export function AppShell(props: {
   onCreate(): void; onOpenList(): void; onExportPack(key: string): void;
   onCopyTab?(key: string): void; onArchiveTab?(key: string): void; onUnarchiveTab?(key: string): void; onNotify?(message: string): void;
   onTabMenuOpenChange?(open: boolean): void;
-  onOpenChangelog(): void;
-  onOpenFeedback(): void; onCloseUpdateNotice(): void; onOpenListItem(path: string): void; onCloseBoardList(): void;
+  onOpenFeedback(): void; onOpenListItem(path: string): void; onCloseBoardList(): void;
   onDeleteBoard(path: string): Promise<void>; onRenameBoard?(path: string, title: string): Promise<string | null>; onArchiveBoard(path: string): Promise<void>;
   onUnarchiveBoard(path: string): Promise<string | null>; onCopyBoard(path: string): Promise<string | null>;
   onExportBoard(path: string): void; onTogglePackMenu(at: { x: number; y: number }): void;
@@ -162,6 +146,7 @@ export function AppShell(props: {
   onCloseMissing(key: string): void; onImportPack(): void; onToolbarSlot(slot: HTMLElement | null): void;
 }) {
   const { view, sessions, activeKey, userRoot, ready } = props;
+  const update = useOptionalUpdateView();
   const [boardListAnchor, setBoardListAnchor] = useState<{ x: number; y: number } | null>(null);
   const boardListTrigger = useRef<HTMLElement | null>(null);
   const openBoardListAt = useCallback((trigger: HTMLElement, manage: boolean) => {
@@ -196,17 +181,14 @@ export function AppShell(props: {
         onUnarchive={(k) => props.onUnarchiveTab?.(k)}
         onNotify={(m) => props.onNotify?.(m)}
         onTabMenuOpenChange={props.onTabMenuOpenChange}
-        updateNotice={props.updateNotice}
-        onOpenChangelog={props.onOpenChangelog}
-        onCloseUpdateNotice={props.onCloseUpdateNotice}
       />
-      <AppToolbar setToolbarSlot={props.onToolbarSlot} canvasReady={view.openState === "ok"} runIndicator={props.runIndicator} packMenuOpen={props.packMenu !== null} packMenuDisabled={!userRoot} boardListOpen={props.boardListOpen} onTogglePackMenu={props.onTogglePackMenu} onOpenList={(t) => openBoardListAt(t, false)} version={props.version} onOpenChangelog={props.onOpenChangelog} onOpenFeedback={props.onOpenFeedback} settingsLoaded={props.settingsLoaded} onOpenSettings={props.onOpenSettings} update={props.update} theme={props.theme} feedbackUnread={props.feedbackUnread} feedbackNeedsInfo={props.feedbackNeedsInfo} />
+      <AppToolbar setToolbarSlot={props.onToolbarSlot} canvasReady={view.openState === "ok"} runIndicator={props.runIndicator} packMenuOpen={props.packMenu !== null} packMenuDisabled={!userRoot} boardListOpen={props.boardListOpen} onTogglePackMenu={props.onTogglePackMenu} onOpenList={(t) => openBoardListAt(t, false)} onOpenFeedback={props.onOpenFeedback} settingsLoaded={props.settingsLoaded} onOpenSettings={props.onOpenSettings} theme={props.theme} feedbackUnread={props.feedbackUnread} feedbackNeedsInfo={props.feedbackNeedsInfo} />
       {props.boardListOpen && userRoot && (
         <BoardListDialog openPaths={sessions.map((s) => s.path)} manage={props.manageBoards} at={boardListAnchor} trigger={boardListTrigger.current} onOpen={props.onOpenListItem} onDelete={props.onDeleteBoard} onRename={props.onRenameBoard} onArchive={props.onArchiveBoard} onUnarchive={props.onUnarchiveBoard} onCopy={props.onCopyBoard} onExport={props.onExportBoard} onClose={closeBoardList} />
       )}
       {props.packMenu && <AppPackMenu at={props.packMenu} exportDisabledReason={view.exportDisabled} onPick={props.onPackMenuPick} onClose={props.onPackMenuClose} />}
-      <AppNotices failures={view.failures} tableError={props.tableError} settingsFileProblem={props.settingsFileProblem} settingsOpen={props.settingsOpen} usageNotice={props.usageNotice} activeArchived={view.activeArchived} boardNotice={view.boardNotice} updateStatus={props.updateStatus} onDeferUpdate={props.onDeferUpdate} onDismissTableError={props.onDismissTableError} onOpenSettings={props.onOpenSettings} onManageBoards={(t) => openBoardListAt(t, true)} onDismissUsage={props.onDismissUsage} onUnarchive={props.onUnarchive} onCopyArchived={props.onCopyArchived} onDismissBoardNotice={props.onDismissBoardNotice} onReload={props.onReload} onRetrySave={props.onRetrySave} onExportPack={props.onExportFailure} onCloseMissing={props.onCloseMissing} />
-      <main className="workspace"><AppWorkspace active={view.active} userRoot={userRoot} ready={ready} onCreate={props.onCreate} onImportPack={props.onImportPack} canvasProps={props.canvasProps} /></main>
+      <AppNotices failures={view.failures} tableError={props.tableError} settingsFileProblem={props.settingsFileProblem} settingsOpen={props.settingsOpen} usageNotice={props.usageNotice} activeArchived={view.activeArchived} boardNotice={view.boardNotice} onDismissTableError={props.onDismissTableError} onOpenSettings={props.onOpenSettings} onManageBoards={(t) => openBoardListAt(t, true)} onDismissUsage={props.onDismissUsage} onUnarchive={props.onUnarchive} onCopyArchived={props.onCopyArchived} onDismissBoardNotice={props.onDismissBoardNotice} onReload={props.onReload} onRetrySave={props.onRetrySave} onExportPack={props.onExportFailure} onCloseMissing={props.onCloseMissing} />
+      <main className="workspace"><AppWorkspace active={view.active} userRoot={userRoot} ready={ready} onCreate={props.onCreate} onImportPack={props.onImportPack} canvasProps={{ ...props.canvasProps, modalOpen: props.canvasProps.modalOpen || (update?.changelogOpen ?? false) }} /></main>
     </div>
   );
 }

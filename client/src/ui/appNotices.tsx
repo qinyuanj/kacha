@@ -2,7 +2,7 @@ import type { Board } from "../core/board";
 import type { SizeTier } from "../core/boardSize";
 import { saveFailureNotice } from "./appHelpers";
 import { ARCHIVE_TEXT, MANAGE_BOARDS_TEXT, usageLimitText } from "./boardText";
-import type { UpdateStatusView } from "./updateView";
+import { UpdateStatusBar } from "../slices/update/UpdateBars";
 
 export interface SaveFailure { key: string; board: Board; saveError: string; missing: boolean; conflicted: boolean }
 
@@ -14,7 +14,6 @@ export interface AppNoticesProps {
   usageNotice: { level: SizeTier; total: number; limit: number } | null;
   activeArchived: boolean;
   boardNotice: string | null;
-  updateStatus: UpdateStatusView;
   onDismissTableError(): void;
   onOpenSettings(): void;
   onManageBoards(trigger: HTMLElement): void;
@@ -22,7 +21,6 @@ export interface AppNoticesProps {
   onUnarchive(): void;
   onCopyArchived(): void;
   onDismissBoardNotice(): void;
-  onDeferUpdate(): void;
   onReload(key: string): void;
   onRetrySave(key: string): void;
   onExportPack(key: string): void;
@@ -67,15 +65,6 @@ export function ArchivedBar({ onUnarchive, onCopy }: { onUnarchive(): void; onCo
   );
 }
 
-function UpdateStatusBar({ view, onDefer }: { view: UpdateStatusView; onDefer(): void }) {
-  return (
-    <div className="bar bar-info update-status" role="status" data-update-phase={view.phase}>
-      <span>{view.text}</span>
-      {view.canDefer && <button onClick={onDefer}>稍后</button>}
-    </div>
-  );
-}
-
 function ConfigWarnings({ tableError, settingsFileProblem, settingsOpen, onDismissTableError, onOpenSettings }: {
   tableError: string | null; settingsFileProblem: string | null; settingsOpen: boolean;
   onDismissTableError(): void; onOpenSettings(): void;
@@ -101,7 +90,7 @@ function ConfigWarnings({ tableError, settingsFileProblem, settingsOpen, onDismi
 export function AppNotices(props: AppNoticesProps) {
   return (
     <>
-      {props.updateStatus.visible && <UpdateStatusBar view={props.updateStatus} onDefer={props.onDeferUpdate} />}
+      <UpdateStatusBar />
       {props.failures.map((f) => (
         <SaveFailureBar
           key={f.key} board={f.board} saveError={f.saveError} missing={f.missing} conflicted={f.conflicted}

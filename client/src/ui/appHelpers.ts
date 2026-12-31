@@ -47,9 +47,6 @@ export function restorePlan(ui: UiState, opened: readonly string[], failed: read
   return { opened: open, notices, activate };
 }
 
-export const shouldRecordVersion = (version: string | undefined, lastSeenVersion: string | undefined, uiReadFailed: boolean): boolean =>
-  !!version && lastSeenVersion === undefined && !uiReadFailed;
-
 export function stopTasksText(count: number, resumable = 0): string {
   const videoCount = Math.min(count, Math.max(0, resumable));
   if (videoCount === 0) {
@@ -70,10 +67,10 @@ export const usageNoticeVisible = (level: SizeTier | null, dismissed: SizeTier |
   !!level && !(dismissed === "alert" || dismissed === level);
 
 export const modalOpenOf = (s: {
-  settingsOpen: boolean; changelogOpen: boolean; boardListOpen: boolean; confirmOpen: boolean;
+  settingsOpen: boolean; boardListOpen: boolean; confirmOpen: boolean;
   sendTextOpen: boolean; packDialogOpen: boolean; packMenuOpen?: boolean; tabMenuOpen?: boolean; feedbackOpen?: boolean;
 }): boolean =>
-  Boolean(s.settingsOpen || s.changelogOpen || s.boardListOpen || s.confirmOpen || s.sendTextOpen || s.packDialogOpen || s.packMenuOpen || s.tabMenuOpen || s.feedbackOpen);
+  Boolean(s.settingsOpen || s.boardListOpen || s.confirmOpen || s.sendTextOpen || s.packDialogOpen || s.packMenuOpen || s.tabMenuOpen || s.feedbackOpen);
 
 export const packExportDisabled = (active: { status: string } | undefined): string | null =>
   !active ? "没有打开的画板" : active.status === "ok" ? null : "画板无法打开，不能导出";

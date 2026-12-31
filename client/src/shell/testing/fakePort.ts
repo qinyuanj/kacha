@@ -1,11 +1,10 @@
-// 内存壳端口替身：与桌面适配器同形，一般失败抛类型化 PortError；contributors 按端口契约静默兑现空数组。
+// 内存壳端口替身：与桌面适配器同形，一般失败抛类型化 PortError；更新与致谢改由更新切片的同形适配器提供。
 import type { ImportOptions, ImportResult } from "../../core/boardPack";
 import type { DownloadToFileLike, DownloadToFileRequest, DownloadToFileResult } from "../../core/run";
 import type { VideoPosterExtractor } from "../../core/videoPoster";
 import { sha256Hex } from "../../core/sha256";
 import { FEEDBACK_FAILURE_MESSAGES } from "../../core/feedback";
 import type { ThemeChoice } from "../../core/theme";
-import { emptySnapshot, type UpdateSnapshot } from "../../core/update";
 import {
   PortError, type BoardListing, type BoardStore, type BoardTexts, type BoardWriteOptions,
   type BrowserOptions, type ClipboardContent, type CorePorts, type DataRootMoveResult,
@@ -13,11 +12,12 @@ import {
   type FeedbackAuthStart, type FeedbackAuthStatus, type FeedbackListOutcome, type FeedbackOutcome,
   type FeedbackReadSpec, type FeedbackSpec, type FeedbackThreadOutcome,
   type FileStore, type ImageCopyResult, type ImageInfo, type MediaStore, type MetaStore,
-  type PackStore, type PickedVideo, type PortFailureKind, type ShellPort, type UiStore, type UpdatePort, type UsagePort,
+  type PackStore, type PickedVideo, type PortFailureKind, type ShellPort, type UiStore, type UsagePort,
 } from "../port";
 import { createUiStateCoordinator } from "../uiStateCoordinator";
 import type { ModelSourcesPort } from "../../slices/modelSources";
 import { createFakeModelSourcesPort, type ModelSourcesTestHarness } from "../../slices/modelSources/testing/fakeModelSourcesPort";
+import { createFakeUpdateShellPort, type UpdatePortHarness } from "../../slices/update/testing/fakeUpdatePort";
 import { errorText } from "../../core/errors";
 
 export interface FakeBoard { path: string; main: string | null; bak?: string | null; version: string | null; archived?: boolean; bytes?: number | null }
@@ -42,15 +42,12 @@ export interface FakePortOptions {
   imports?: FakeImportOutcome[];
   writeFailures?: Map<string, PortFailureKind>;
   renameFailures?: Map<string, PortFailureKind>;
-  updateDisabled?: boolean;
   feedbackDisabled?: boolean;
   nativeThemeFailure?: true;
   slots?: { used: number; total: number };
   files?: Record<string, Uint8Array>;
   dirs?: string[];
   diagnosticsOutcome?: DiagnosticsOutcome;
-  update?: UpdateSnapshot;
-  updateInstallFailure?: PortFailureKind;
   pickTargets?: string[];
   moveFailure?: PortFailureKind;
   moveFiles?: number;
@@ -60,7 +57,6 @@ export interface FakePortOptions {
   /** 注入底层复位等待或失败：替身原样等待 Promise、原样透传拒绝，调用计数仍按每次调用递增。 */
   feedbackAuthReset?: () => Promise<void> | void;
   feedbackSend?: (spec: FeedbackSpec) => Promise<FeedbackOutcome> | FeedbackOutcome;
-  feedbackContributors?: string[] | (() => Promise<string[]> | string[]);
   feedbackList?: FeedbackListOutcome | ((force?: boolean) => Promise<FeedbackListOutcome> | FeedbackListOutcome);
   feedbackThread?: FeedbackThreadOutcome | ((number: number) => Promise<FeedbackThreadOutcome> | FeedbackThreadOutcome);
   feedbackMarkRead?: (spec: FeedbackReadSpec) => Promise<void> | void;
@@ -80,8 +76,6 @@ export interface FakeCalls {
   archive: { from: string; to: string; version?: string }[];
   unarchive: { from: string; to: string }[];
   import: { file: File; options: ImportOptions }[];
-  updateCheck: number;
-  updateInstall: number;
   copyImage: { path: string; format?: string }[];
   copyText: string[];
   pickImages: { multiple: boolean; files: File[] }[];
@@ -117,7 +111,7 @@ export interface FakeCalls {
   deleteApiKeyForSource: string[];
 }
 
-export type FakePort = ShellPort & { calls: FakeCalls; modelSourcesTest: ModelSourcesTestHarness };
+export type FakePort = ShellPort & { calls: FakeCalls; modelSourcesTest: ModelSourcesTestHarness; updateTest: UpdatePortHarness };
 
 const DEFAULT_FEEDBACK: FeedbackOutcome = { ok: true, kind: "ok", message: "已提交 #17", number: 17, url: "https://gitea.test/kacha-feedback/issues/17" };
 const fakeErr = (kind: PortFailureKind, message: string = kind) => new PortError({ kind, code: kind, message, status: kind === "conflict" ? 409 : 0 });
@@ -140,7 +134,7 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
   const imports = [...(options.imports ?? [])];
   const calls: FakeCalls = {
     write: [], read: [], rename: [], renameText: [], remove: [], archive: [], unarchive: [], import: [],
-    updateCheck: 0, updateInstall: 0, copyImage: [], copyText: [], pickImages: [], pickVideo: [], pickPackFile: [],
+    copyImage: [], copyText: [], pickImages: [], pickVideo: [], pickPackFile: [],
     saveCopyAs: [], openTaskDir: [], log: [], uploadReference: [], inspectImage: [], list: 0, uiStateWrites: [],
     exportDiagnostics: 0, feedback: [], feedbackList: [], feedbackThread: [], feedbackMarkRead: [], diagnosticsPack: 0, nativeTheme: [], downloadToFile: [],
     hasApiKey: [], credentialRevision: [], writeApiKeyForSource: [], deleteApiKeyForSource: [],
@@ -303,16 +297,8 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
     setNativeTheme: async (choice: ThemeChoice) => { calls.nativeTheme.push(choice); if (options.nativeThemeFailure) throw new Error("原生主题同步失败"); },
   };
 
-  const snapshot: UpdateSnapshot = options.update ?? emptySnapshot();
-  const update: UpdatePort = {
-    status: async () => { if (options.updateDisabled) throw fakeErr("unavailable", "桌面版没有自动更新"); return snapshot; },
-    check: async () => { if (options.updateDisabled) throw fakeErr("unavailable", "桌面版没有自动更新"); calls.updateCheck++; },
-    install: async () => {
-      if (options.updateDisabled) throw fakeErr("unavailable", "桌面版没有自动更新");
-      calls.updateInstall++;
-      if (options.updateInstallFailure) throw fakeErr(options.updateInstallFailure, "安装失败");
-    },
-  };
+  const updateTest = createFakeUpdateShellPort();
+  const update = updateTest.port;
 
   const usage: UsagePort = {
     usage: async () => ({ total_bytes: 0, boards_bytes: 0, meta_bytes: 0, last_access: 0, by_date: [], unreferenced: null, unreadable_board: null, limit_bytes: null, limit_level: null }),
@@ -412,8 +398,8 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
 
   return {
     userRoot: options.userRoot ?? "/~",
-    features: { update: !options.updateDisabled, feedback: options.feedbackDisabled !== true },
-    board, files, meta, media, pack, ui, usage, update, dataRoot, core, uiState, calls, modelSourcesTest: modelSourcesFake,
+    features: { feedback: options.feedbackDisabled !== true },
+    board, files, meta, media, pack, ui, usage, update, dataRoot, core, uiState, calls, modelSourcesTest: modelSourcesFake, updateTest,
     feedback: {
       send: async (spec) => { calls.feedback.push(spec); return options.feedbackSend ? options.feedbackSend(spec) : (options.feedbackOutcome ?? DEFAULT_FEEDBACK); },
       authStatus: async () => options.feedbackAuthStatus ?? { authorized: true, pending: false, message: "已授权" },
@@ -421,15 +407,6 @@ export function createFakePort(options: FakePortOptions = {}): FakePort {
       authReset: async () => {
         calls.feedbackAuthReset = (calls.feedbackAuthReset ?? 0) + 1;
         await options.feedbackAuthReset?.();
-      },
-      contributors: async () => {
-        try {
-          const source = options.feedbackContributors;
-          const names = typeof source === "function" ? await source() : source ?? [];
-          return Array.isArray(names) ? names.filter((name): name is string => typeof name === "string") : [];
-        } catch {
-          return [];
-        }
       },
       listMine: async (opts) => {
         const force = opts?.force === true;
