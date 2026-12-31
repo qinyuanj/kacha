@@ -350,7 +350,7 @@ describe("画布粘贴「复制提示词与参数」还原（#389）", () => {
     expect(undo(h, r.board, new Set())?.board).toEqual(b0);
   });
 
-  it("不支持负向提示词的模型不建负向节点也不丢原文，明确提示后并入正向提示词；无参数行时参数保持缺省", () => {
+  it("不支持负向提示词的模型按 Brief 忽略负向行、不建负向节点并明确提示；无参数行时参数保持缺省", () => {
     const record = baseRecord("moss-image-base-1.0", {
       prompt: "山水速写",
       negative_prompt: "低质量",
@@ -366,9 +366,11 @@ describe("画布粘贴「复制提示词与参数」还原（#389）", () => {
     const posEdge = inEdges.find((e) => e.to[1] === "positive")!;
     expect(r.board.nodes.find((n) => n.id === posEdge.from[0])).toMatchObject({
       type: "prompt",
-      text: "山水速写\n负向提示词：低质量",
+      text: "山水速写",
     });
+    expect(r.board.nodes.some((n) => n.type === "prompt" && n.text.includes("低质量"))).toBe(false);
     expect(r.hint).toContain("不支持负向提示词");
+    expect(r.hint).toContain("忽略");
     expect(task.output_options).toBeUndefined();
     expect(task.optimize_prompt_mode).toBeUndefined();
     expect(task.prompt_options).toBeUndefined();
@@ -532,6 +534,27 @@ describe("画布粘贴「复制提示词与参数」还原（#389）", () => {
     expect(flash.optimize_prompt_mode).toBeUndefined();
     expect(flash.output_options).toBeUndefined();
     expect(resolvePromptOptions(flash.prompt_options).normalize_image_ref).toBe(false);
+  });
+
+  it("小数宽高比（如 2.35:1）按真实 resultCopyText 输出往返还原尺寸，非正比值继续放行", () => {
+    for (const ratio of ["2.35:1", "1:2.35"]) {
+      const record = baseRecord("lzxsvn/qwen-image-3.0", {
+        prompt: "电影感宽银幕",
+        size_spec: { tier: "1K", ratio, width: null, height: null },
+      });
+      const text = resultCopyText(resultOf(record), "qwen-image-3.0");
+      expect(text).toContain(`尺寸：1K · ${ratio}`);
+      const r = pasteRecord(record, "qwen-image-3.0");
+      expect(r.hint).toBeUndefined();
+      const task = r.board.nodes.find((n): n is TaskNode => n.type === "task")!;
+      expect(task.size_spec).toEqual(record.size_spec);
+    }
+
+    const snapCtx = { board: true, readOnly: false, modal: false, textFocus: false, hasNodeClip: false, at: [10, 20] as [number, number] };
+    for (const badRatio of ["0:1", "1:0", "0.0:2", "0:2.5"]) {
+      const text = ["模型：qwen-image-3.0", "提示词：猫", `尺寸：1K · ${badRatio}`].join("\n");
+      expect(dispatchClipboardPaste({ kind: "text", text, images: [], reason: null, readFailureCount: 0 }, snapCtx)).toEqual({ kind: "pass" });
+    }
   });
 
   it("尺寸行解析边界：未知比例、未知像素占位可识别，非尺寸语法放行且不改画板，空白负向行不建负向节点", () => {

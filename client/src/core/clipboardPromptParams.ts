@@ -13,7 +13,7 @@ import {
 import { ownRecordValue } from "./modelSources";
 import type { PromptOptions } from "./sendPlan";
 import { GPT_IMAGE_COMPLEXITY_LABELS, GPT_IMAGE_QUALITY_LABELS, OPTIMIZE_PROMPT_LABELS, rawPromptOptionsFor } from "./sendSummary";
-import { defaultSizeSpec, type SizeSpec } from "./size";
+import { defaultSizeSpec, ratioValue, type SizeSpec } from "./size";
 
 const MODEL_LABEL = "模型：";
 const PROMPT_LABEL = "提示词：";
@@ -25,7 +25,7 @@ const COMPLEXITY_PREFIX = "复杂度：";
 const OPTIMIZE_PREFIX = "润色：";
 const PARAM_SEP = " · ";
 const CUSTOM_SIZE_RE = /^(\d+|\?)×(\d+|\?)$/;
-const TIER_SIZE_RE = /^([^\s·][^·]*?) · (\?|\d+:\d+)$/;
+const TIER_SIZE_RE = /^([^\s·][^·]*?) · (\?|\d+(?:\.\d+)?:\d+(?:\.\d+)?)$/;
 
 export interface PromptParamsCopySpec {
   /** 「模型：」行显示名（去首尾空白）。 */
@@ -48,9 +48,11 @@ function splitLines(text: string): string[] {
   return lines;
 }
 
-/** 与 sizeSpecText 双向对应的两种尺寸语法：`<tier> · <ratio>`（ratio 可为 ?）或 `<宽>×<高>`（可为 ?）。 */
+/** 与 sizeSpecText 双向对应的两种尺寸语法：`<tier> · <ratio>`（ratio 可为 ? 或正数宽高比）或 `<宽>×<高>`（可为 ?）。 */
 function isCopySizeText(sizeText: string): boolean {
-  return TIER_SIZE_RE.test(sizeText) || CUSTOM_SIZE_RE.test(sizeText);
+  const tierMatch = TIER_SIZE_RE.exec(sizeText);
+  if (tierMatch) return tierMatch[2] === "?" || ratioValue(tierMatch[2]) !== null;
+  return CUSTOM_SIZE_RE.test(sizeText);
 }
 
 /**
@@ -137,8 +139,8 @@ export interface PastePromptLayout {
  * 负向提示词落点的明确验收口径：
  * - 无负向段：只建正向提示词；
  * - 单条非空「负向提示词：」且模型支持负向端口：按格式契约建负向节点接 negative；
- * - 目标模型不支持负向端口、或标签多行/空白导致分界歧义：不建负向节点、不接 negative，也不丢字，
- *   把负向段原文完整保留在正向提示词里，并返回明确 notice 供界面 toast。
+ * - 单条非空「负向提示词：」但目标模型不支持负向端口：按工单 Brief 忽略该行（不建负向节点、不接线、不拼入正向），并返回明确 notice；
+ * - 标签多行/空白导致分界歧义：不拆负向、不建负向节点、不接 negative，把整段原文完整保留在正向提示词里并返回明确 notice。
  */
 export function layoutPastePrompt(spec: PromptParamsCopySpec, supportsNegative: boolean): PastePromptLayout {
   if (spec.negativeAmbiguous) {
@@ -151,9 +153,9 @@ export function layoutPastePrompt(spec: PromptParamsCopySpec, supportsNegative: 
   if (spec.negativePrompt !== null && spec.negativePrompt.trim() !== "") {
     if (supportsNegative) return { promptText: spec.prompt, negativeText: spec.negativePrompt, notice: null };
     return {
-      promptText: `${spec.prompt}\n${NEGATIVE_LABEL}${spec.negativePrompt}`,
+      promptText: spec.prompt,
       negativeText: null,
-      notice: "目标模型不支持负向提示词，为避免丢失原文已将该段保留在正向提示词中，未接负向端口",
+      notice: "目标模型不支持负向提示词，已忽略负向提示词行，未创建负向节点",
     };
   }
   return { promptText: spec.prompt, negativeText: null, notice: null };
@@ -177,7 +179,7 @@ function customSizeOf(widthText: string, heightText: string): SizeSpec {
   return { tier: null, ratio: null, width, height };
 }
 
-/** 还原「尺寸：」行为手动 size_spec（不带 auto_ratio，避免后置自动宽高比在无参考图时改写成 1:1）。 */
+/** 还原「尺寸：」行为 size_spec：已知宽高比时不带 auto_ratio（避免后置自动宽高比在无参考图时改写成 1:1）；? 比例沿用 defaultSizeSpec(rule, tier)。 */
 export function sizeSpecFromCopyText(sizeText: string, rule: SizeRule): SizeSpec {
   const custom = CUSTOM_SIZE_RE.exec(sizeText);
   if (custom) return customSizeOf(custom[1], custom[2]);
