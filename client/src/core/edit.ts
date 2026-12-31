@@ -6,14 +6,15 @@ import { DEFAULT_OUTPUT_OPTIONS, GPT_IMAGE_COMPLEXITIES, GPT_IMAGE_QUALITIES, de
 import { isDefaultPromptOptions, resolvePromptOptions, type PromptOptions } from "./sendPlan";
 import { syncAutoRatios } from "./autoRatio";
 import { isVideoResult, taskCount, type Board, type BoardEdge, type PortRef, type PromptNode, type Region, type TaskNode, type VideoParams } from "./board";
-import { findModel, isSupported, isVideoModel, layerDecompositionSupportedOf, sizeRuleOf, transparentRuleOf, type CapabilityTable, type ModelCapability, type WorkflowName } from "./capabilities";
+import { acceptsNegativePromptFor, findModel, isSupported, isVideoModel, layerDecompositionSupportedOf, sizeRuleOf, transparentRuleOf, type CapabilityTable, type ModelCapability, type WorkflowName } from "./capabilities";
+import { parsePromptParamsCopyText, resolveCopyModelByDisplayName, restorePromptParamsOptions, sizeSpecFromCopyText, type PromptParamsCopySpec } from "./clipboardPromptParams";
 import { defaultVideoParams, normalizeVideoParams } from "./video";
 import { modelSwitchConflict, videoModeSwitchConflict } from "./videoSwitch";
 import { attachReferences, newTask } from "./dragCreate";
 import { canConnect, connect, disconnect, forkPrompt, moveImagePort, removeNodes, splitReferenceRefusal, syncImagePorts, workflowOf, type Connection } from "./graph";
 import { countLabel, MERGE_PAUSE_MS, type UserChange } from "./history";
-import { addAsReference, addAsReferenceTarget, continueEditing, LOCKED_HINT, pasteClip, PASTE_OFFSET, type Clip, type Outcome } from "./iterate";
-import { addResultNode, PROMPT_NODE_SIZE, type RunResult } from "./layout";
+import { addAsReference, addAsReferenceTarget, continueEditing, LOCKED_HINT, pasteClip, PASTE_OFFSET, userEdge, type Clip, type Outcome } from "./iterate";
+import { addResultNode, COLUMN_GAP, placeNear, PROMPT_NODE_SIZE, ROW_GAP, TASK_NODE_SIZE, type RunResult } from "./layout";
 import { IMAGE_NODE_WIDTH, imageNodeSize } from "./nodeSize";
 import { setEdgeRegion } from "./region";
 import { duplicateNodes, nudgeNodes, settleAltDrag } from "./selection";
@@ -75,6 +76,8 @@ export type BoardChange =
   /** 复制选中节点：Ctrl+J 原地偏移（drag = null）；Alt + 拖开始时叠在原处（与这次拖动合为一步），副本按复制顺序追加在节点末尾。 */
   | { kind: "duplicate"; ids: string[]; drag: DragRef | null }
   | { kind: "paste"; clip: Clip }
+  /** 「复制提示词与参数」文本粘贴：一次变更内解析模型与参数、建提示词（含负向）与任务节点并连线。 */
+  | { kind: "pastePromptParams"; text: string; at: Pos }
   | { kind: "newPrompt"; at: Pos }
   /** promptId = 从该提示词拖线建节点，接新任务的正向端口。 */
   | { kind: "newTask"; at: Pos; promptId: string | null }
@@ -257,6 +260,53 @@ function pasteDraft(board: Board, change: ChangeOf<"paste">, env: EditEnv): Draf
   if (!change.clip.nodes.length) return { board };
   const r = pasteClip(board, change.clip, env.newId);
   return { board: r.board, step: { label: countLabel("粘贴", change.clip.nodes.length) }, selection: r.ids };
+}
+
+function pastePromptTaskNode(id: string, pos: Pos, model: ModelCapability, spec: PromptParamsCopySpec): TaskNode {
+  const options = restorePromptParamsOptions(model, spec.paramsText);
+  return {
+    type: "task",
+    id,
+    pos,
+    size: TASK_NODE_SIZE,
+    model: model.model_id,
+    size_spec: sizeSpecFromCopyText(spec.sizeText, sizeRuleOf(model, "text_to_image")),
+    image_ports: 0,
+    layer_decomposition: false,
+    transparent_background: false,
+    last_submitted: null,
+    extra: {},
+    ...(options.outputOptions !== undefined ? { output_options: options.outputOptions } : {}),
+    ...(options.optimizePromptMode !== undefined ? { optimize_prompt_mode: options.optimizePromptMode } : {}),
+    ...(options.promptOptions !== undefined ? { prompt_options: options.promptOptions } : {}),
+  };
+}
+
+function pastePromptParamsDraft(board: Board, change: ChangeOf<"pastePromptParams">, env: EditEnv): Draft {
+  const spec = parsePromptParamsCopyText(change.text);
+  if (!spec) return { board };
+  const resolved = resolveCopyModelByDisplayName(env.table, spec.modelName);
+  if (!resolved.ok) return { board, hint: resolved.reason };
+
+  const prompt: PromptNode = { type: "prompt", id: env.newId(), pos: round(change.at), size: PROMPT_NODE_SIZE, text: spec.prompt, extra: {} };
+  const taskPos = placeNear(board, [prompt.pos[0] + PROMPT_NODE_SIZE[0] + COLUMN_GAP, prompt.pos[1]], TASK_NODE_SIZE, [prompt]);
+  const task = pastePromptTaskNode(env.newId(), taskPos, resolved.model, spec);
+  const negText = spec.negativePrompt;
+  const negative: PromptNode | null =
+    negText !== null && negText.trim() !== "" && acceptsNegativePromptFor(resolved.model, "text_to_image")
+      ? { type: "prompt", id: env.newId(), pos: placeNear(board, [prompt.pos[0], prompt.pos[1] + PROMPT_NODE_SIZE[1] + ROW_GAP], PROMPT_NODE_SIZE, [prompt, task]), size: PROMPT_NODE_SIZE, text: negText, extra: {} }
+      : null;
+  const added = negative ? [prompt, negative, task] : [prompt, task];
+  const edges = [
+    ...board.edges,
+    userEdge(prompt.id, "out", task.id, "positive"),
+    ...(negative ? [userEdge(negative.id, "out", task.id, "negative")] : []),
+  ];
+  return {
+    board: { ...board, nodes: [...board.nodes, ...added], edges },
+    step: { label: countLabel("粘贴", added.length) },
+    selection: added.map((n) => n.id),
+  };
 }
 
 // ---- 节点增删与重新定位 ----
@@ -718,6 +768,7 @@ const HANDLERS: DraftHandlers = {
   nudge: nudgeDraft,
   duplicate: duplicateDraft,
   paste: pasteDraft,
+  pastePromptParams: pastePromptParamsDraft,
   newPrompt: newPromptDraft,
   newTask: newTaskDraft,
   addReferences: addReferencesDraft,

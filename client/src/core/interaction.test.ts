@@ -1,15 +1,18 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { newBoard, type Board, type ReferenceNode, type ResultNode, type TaskNode } from "./board";
+import { newBoard, type Board, type ReferenceNode, type ResultNode, type ResultRecord, type TaskNode } from "./board";
 import { readOnlyMenu } from "./archive";
-import { BUILTIN_TABLE } from "./capabilities";
-import { dispatchClipboardPaste } from "./clipboardDispatch";
+import { BUILTIN_TABLE, type CapabilityTable } from "./capabilities";
+import { dispatchClipboardPaste, type ClipboardContent } from "./clipboardDispatch";
 import { clampMenuPosition, menuItems, selectionForMenu } from "./contextMenu";
 import { attachReferences, dragCreateItems } from "./dragCreate";
 import { canConnect, nodeImages } from "./graph";
-import { edgeHoverInfo, referenceHoverInfo, resultHoverInfo, taskHoverInfo, textHoverInfo } from "./hoverInfo";
+import { editBoard, type EditEnv } from "./edit";
+import { emptyHistory, recordChange, undo } from "./history";
+import { edgeHoverInfo, referenceHoverInfo, resultCopyText, resultHoverInfo, taskHoverInfo, textHoverInfo } from "./hoverInfo";
 import { blocksFileDrag, blocksKey, copyTarget, isNodeMarker, markerPaste, nodeMarker, pasteDisplayNames } from "./pageInput";
 import { connectablePorts } from "./ports";
+import { resolvePromptOptions } from "./sendPlan";
 import { TEST_VIDEO_MODEL_ID as VIDEO_MODEL_ID, tableWithTestVideoModels } from "./testing/videoCapabilities";
 
 const TABLE_WITH_VIDEO = tableWithTestVideoModels();
@@ -42,6 +45,50 @@ describe("交互、菜单、剪贴板、悬浮提示、主题与自动更新契�
     expect(resultHoverInfo({ node: { id: "x", type: "result", pos: [0, 0], size: [100, 100], extra: {}, task_id: "t", file: "a.png", path: "a.png", layer_count: 0, record: { model: "m", prompt: "p", negative_prompt: "", size_spec: { tier: "1K", ratio: "1:1", width: null, height: null }, submitted_at: "2026-01-01T00:00:00Z" } }, modelName: "m", image: undefined, missing: false })).toBeTruthy();
     expect(taskHoverInfo({ modelName: "m", sizeSpec: { tier: "1K", ratio: "1:1", width: null, height: null }, reasons: [], warnings: [], status: null })).toBeTruthy();
     expect(edgeHoverInfo({ from: ["p1", "out"], to: ["t1", "positive"], source_layer: null, region: null, system: false, extra: {} })).toBeTruthy();
+  });
+
+  it("「复制提示词与参数」文本分派：标记 > 图片 > 文本、输入框放行、只读拒绝、格式守卫", () => {
+    const src: ResultNode = {
+      id: "res-src", type: "result", pos: [0, 0], size: [200, 200], extra: {},
+      task_id: "task-src", file: "result.png", path: "2026-01-01/task-src/result.png", layer_count: 0,
+      record: {
+        model: "lzxsvn/qwen-image-3.0",
+        prompt: "一只橘猫坐在窗台\n阳光洒在毛发上",
+        negative_prompt: "模糊，低画质",
+        size_spec: { tier: "2K", ratio: "16:9", width: null, height: null },
+        output_options: { output_format: "png", response_format: "url", watermark: true },
+        prompt_options: { reference_note: false, chain_phrase: true, region_phrases: true, chained_opaque_background: true, normalize_image_ref: true },
+        submitted_at: "2026-01-01T00:00:00Z",
+      },
+    };
+    const copyText = resultCopyText(src, "qwen-image-3.0");
+    const ctx = { board: true, readOnly: false, modal: false, textFocus: false, hasNodeClip: false, at: [120, 80] as [number, number] };
+    const textSnap = (text: string | null, kind: ClipboardContent["kind"] = "text"): ClipboardContent =>
+      ({ kind, text, images: [], reason: null, readFailureCount: 0 });
+
+    expect(dispatchClipboardPaste(textSnap(copyText), ctx)).toEqual({ kind: "pastePromptParams", text: copyText, at: [120, 80] });
+    expect(dispatchClipboardPaste(textSnap(copyText.replace(/\n/g, "\r\n")), ctx)).toMatchObject({ kind: "pastePromptParams" });
+    expect(dispatchClipboardPaste(textSnap(`${copyText}\n`), ctx)).toMatchObject({ kind: "pastePromptParams" });
+
+    expect(dispatchClipboardPaste(textSnap(copyText), { ...ctx, textFocus: true }).kind).toBe("pass");
+    expect(dispatchClipboardPaste(textSnap(copyText), { ...ctx, board: false }).kind).toBe("pass");
+    expect(dispatchClipboardPaste(textSnap(copyText), { ...ctx, modal: true }).kind).toBe("pass");
+    expect(dispatchClipboardPaste(textSnap(nodeMarker(1), "mark"), { ...ctx, hasNodeClip: true }).kind).toBe("pasteNodes");
+    expect(dispatchClipboardPaste({ ...textSnap(copyText), images: [new File([], "a.png")] }, ctx).kind).toBe("importImages");
+    expect(dispatchClipboardPaste(textSnap(copyText), { ...ctx, readOnly: true })).toEqual({ kind: "refuse", reason: "readOnly" });
+
+    const noParamsText = copyText.split("\n").slice(0, -1).join("\n");
+    expect(dispatchClipboardPaste(textSnap(noParamsText), ctx)).toMatchObject({ kind: "pastePromptParams" });
+    expect(dispatchClipboardPaste(textSnap("模型：qwen-image-3.0\n提示词：只有前两行"), ctx)).toEqual({ kind: "pass" });
+    expect(dispatchClipboardPaste(textSnap("模型名称：qwen-image-3.0\n提示词：猫\n尺寸：2K · 1:1"), ctx)).toEqual({ kind: "pass" });
+    expect(dispatchClipboardPaste(textSnap("模型：qwen-image-3.0\n说明：猫\n尺寸：2K · 1:1"), ctx)).toEqual({ kind: "pass" });
+    expect(dispatchClipboardPaste(textSnap("模型：qwen-image-3.0\n提示词：猫\n负向提示词：狗"), ctx)).toEqual({ kind: "pass" });
+    expect(dispatchClipboardPaste(textSnap(`${copyText}\n备注：额外行`), ctx)).toEqual({ kind: "pass" });
+    expect(dispatchClipboardPaste(textSnap(`${copyText}\n额外多出来的一行`), ctx)).toEqual({ kind: "pass" });
+    expect(dispatchClipboardPaste(textSnap(null), { ...ctx, textFocus: true })).toEqual({ kind: "pass" });
+    expect(dispatchClipboardPaste(textSnap("普通文本"), ctx)).toEqual({ kind: "pass" });
+    expect(dispatchClipboardPaste(textSnap(null, "text"), ctx)).toEqual({ kind: "pass" });
+    expect(dispatchClipboardPaste(textSnap(null, "empty"), ctx).kind).toBe("notice");
   });
 
   it("theme", () => {
@@ -213,5 +260,195 @@ describe("交互、菜单、剪贴板、悬浮提示、主题与自动更新契�
     expect(taskHoverInfo({ ...baseHover, status: { kind: "failed", label: "超时", detail: "gateway timeout" } }).some((l) => l.text.includes("gateway timeout"))).toBe(true);
     expect(taskHoverInfo({ ...baseHover, status: { kind: "cancelled", gatewayMayContinue: false } }).some((l) => l.text.includes("取消"))).toBe(true);
     expect(taskHoverInfo({ ...baseHover, status: { kind: "awaiting_resume", detail: "等待网关" } }).some((l) => l.text.includes("等待网关"))).toBe(true);
+  });
+});
+
+describe("画布粘贴「复制提示词与参数」还原（#389）", () => {
+  const baseRecord = (model: string, patch: Partial<ResultRecord> = {}): ResultRecord => ({
+    model,
+    prompt: "提示词正文",
+    negative_prompt: "",
+    size_spec: { tier: "1K", ratio: "1:1", width: null, height: null },
+    submitted_at: "2026-01-01T00:00:00Z",
+    ...patch,
+  });
+  const resultOf = (record: ResultRecord): ResultNode => ({
+    id: "res-src", type: "result", pos: [0, 0], size: [200, 200], extra: {},
+    task_id: "t-src", file: "result.png", path: "d/t-src/result.png", layer_count: 0, record,
+  });
+  const boardWithSeed = (): Board => ({
+    ...newBoard("粘贴还原"),
+    nodes: [{ id: "seed-p", type: "prompt", pos: [800, 600], size: [200, 100], extra: {}, text: "已有提示词" }],
+  });
+  const envOf = (table: CapabilityTable = BUILTIN_TABLE): EditEnv => {
+    let seq = 0;
+    return { table, discovery: { source: "none" }, locked: new Set<string>(), imageSize: () => undefined, newId: () => `new-${++seq}` };
+  };
+  const pasteRecord = (record: ResultRecord, modelName: string, board = boardWithSeed(), table = BUILTIN_TABLE) => {
+    const text = resultCopyText(resultOf(record), modelName);
+    const action = dispatchClipboardPaste(
+      { kind: "text", text, images: [], reason: null, readFailureCount: 0 },
+      { board: true, readOnly: false, modal: false, textFocus: false, hasNodeClip: false, at: [100, 120] },
+    );
+    expect(action.kind).toBe("pastePromptParams");
+    return editBoard(board, { kind: "pastePromptParams", text, at: [100, 120] }, envOf(table));
+  };
+  const taskFromLines = (lines: string[]) => {
+    const r = editBoard(boardWithSeed(), { kind: "pastePromptParams", text: lines.join("\n"), at: [10, 20] }, envOf());
+    const task = r.board.nodes.find((n): n is TaskNode => n.type === "task")!;
+    return { r, task };
+  };
+
+  it("提示词/负向提示词/模型/尺寸/参数一次还原并连线，选中新建节点且一次撤销整体回退", () => {
+    const record = baseRecord("lzxsvn/qwen-image-3.0", {
+      prompt: "一只橘猫坐在窗台\n阳光洒在毛发上",
+      negative_prompt: "模糊，低画质\n多余的手指",
+      size_spec: { tier: "2K", ratio: "16:9", width: null, height: null },
+      output_options: { output_format: "png", response_format: "url", watermark: true },
+      prompt_options: { reference_note: false, chain_phrase: true, region_phrases: true, chained_opaque_background: true, normalize_image_ref: true },
+    });
+    const b0 = boardWithSeed();
+    const r = pasteRecord(record, "qwen-image-3.0", b0);
+    expect(r.hint).toBeUndefined();
+    expect(r.step).not.toBeNull();
+
+    const added = r.board.nodes.filter((n) => n.id !== "seed-p");
+    expect(added).toHaveLength(3);
+    expect(r.board.nodes[0]).toBe(b0.nodes[0]);
+    const task = added.find((n): n is TaskNode => n.type === "task")!;
+    expect(task.model).toBe("qwen-image-3.0");
+    expect(task.size_spec).toEqual(record.size_spec);
+    expect(task.output_options).toEqual(record.output_options);
+    expect(task.last_submitted).toBeNull();
+    expect(resolvePromptOptions(task.prompt_options)).toMatchObject({ reference_note: false, chain_phrase: true, region_phrases: true });
+
+    const posEdge = r.board.edges.find((e) => e.to[0] === task.id && e.to[1] === "positive")!;
+    const negEdge = r.board.edges.find((e) => e.to[0] === task.id && e.to[1] === "negative")!;
+    expect(posEdge.system).toBe(false);
+    expect(negEdge.system).toBe(false);
+    expect(r.board.nodes.find((n) => n.id === posEdge.from[0])).toMatchObject({ type: "prompt", text: record.prompt });
+    expect(r.board.nodes.find((n) => n.id === negEdge.from[0])).toMatchObject({ type: "prompt", text: record.negative_prompt });
+    expect(new Set(r.selection)).toEqual(new Set(added.map((n) => n.id)));
+
+    const h = recordChange(emptyHistory(), b0, r.step!, 1000);
+    expect(undo(h, r.board, new Set())?.board).toEqual(b0);
+  });
+
+  it("不支持负向提示词的模型忽略负向行；无参数行时参数保持缺省", () => {
+    const record = baseRecord("moss-image-base-1.0", {
+      prompt: "山水速写",
+      negative_prompt: "低质量",
+      size_spec: { tier: "1K", ratio: "1:1", width: null, height: null },
+    });
+    const r = pasteRecord(record, "MOSS Base 1.0");
+    const added = r.board.nodes.filter((n) => n.id !== "seed-p");
+    expect(added).toHaveLength(2);
+    const task = added.find((n): n is TaskNode => n.type === "task")!;
+    expect(task.model).toBe("moss-image-base-1.0");
+    const inEdges = r.board.edges.filter((e) => e.to[0] === task.id);
+    expect(inEdges.map((e) => e.to[1])).toEqual(["positive"]);
+    expect(task.output_options).toBeUndefined();
+    expect(task.optimize_prompt_mode).toBeUndefined();
+    expect(task.prompt_options).toBeUndefined();
+    expect(r.selection).toHaveLength(2);
+  });
+
+  it("GPT Image 2.6 自定义像素尺寸、WebP/质量/复杂度与内联负向提示词往返一致", () => {
+    const record = baseRecord("lzxsvn/gpt-image-2.6-sunburst", {
+      prompt: "赛博朋克城市夜景",
+      negative_prompt: "阴天",
+      size_spec: { tier: null, ratio: null, width: 1536, height: 1024 },
+      output_options: { output_format: "webp", response_format: "b64_json", watermark: false, quality: "xhigh", complexity: "medium" },
+    });
+    const r = pasteRecord(record, "GPT Image 2.6 Sunburst");
+    const task = r.board.nodes.find((n): n is TaskNode => n.type === "task")!;
+    expect(task.size_spec).toEqual(record.size_spec);
+    expect(task.output_options).toEqual(record.output_options);
+    const inPorts = r.board.edges.filter((e) => e.to[0] === task.id).map((e) => e.to[1]).sort();
+    expect(inPorts).toEqual(["negative", "positive"]);
+    expect(r.board.nodes.filter((n) => n.type === "prompt" && n.id !== "seed-p")).toHaveLength(2);
+  });
+
+  it("参数行回填 JPEG/无水印/润色/只发原词，未知参数项与不支持当前模型的润色档忽略", () => {
+    const record = baseRecord("lzxsvn/doubao-seedream-5-0-pro-260628", {
+      prompt: "古风山水",
+      size_spec: { tier: "1.5K", ratio: "3:4", width: null, height: null },
+      output_options: { output_format: "jpeg", response_format: "url", watermark: false },
+      optimize_prompt_mode: "fast",
+      prompt_options: { reference_note: false, chain_phrase: false, region_phrases: false, chained_opaque_background: false, normalize_image_ref: false },
+    });
+    const text = resultCopyText(resultOf(record), "Seedream 5.0 pro");
+    expect(text.split("\n").at(-1)).toBe("参数：JPEG · 无水印 · 润色：快速 · 只发原词");
+    const r = pasteRecord(record, "Seedream 5.0 pro");
+    const task = r.board.nodes.find((n): n is TaskNode => n.type === "task")!;
+    expect(task.output_options).toEqual(record.output_options);
+    expect(task.optimize_prompt_mode).toBe("fast");
+    expect(task.size_spec).toEqual(record.size_spec);
+    expect(resolvePromptOptions(task.prompt_options)).toMatchObject({
+      reference_note: false, chain_phrase: false, region_phrases: false, chained_opaque_background: false,
+    });
+
+    const messy = taskFromLines([
+      "模型：Seedream 5.0 pro", "提示词：猫", "尺寸：2K · 16:9",
+      "参数：JPEG · 神秘参数 · 质量：不存在档 · 复杂度：离谱 · 润色：火星",
+    ]).task;
+    expect(messy.output_options).toMatchObject({ output_format: "jpeg", watermark: false });
+    expect(messy.optimize_prompt_mode).toBeUndefined();
+    expect(messy.prompt_options).toBeUndefined();
+
+    const flash = taskFromLines([
+      "模型：Seedream 5.0 Flash", "提示词：猫", "尺寸：2K · 1:1", "参数：润色：快速 · 只发原词",
+    ]).task;
+    expect(flash.optimize_prompt_mode).toBeUndefined();
+    expect(flash.output_options).toBeUndefined();
+    expect(resolvePromptOptions(flash.prompt_options).normalize_image_ref).toBe(false);
+  });
+
+  it("尺寸行解析边界：未知比例、未知像素、缺格式时按模型规则回落，空白负向行不建节点", () => {
+    const unknownRatio = taskFromLines(["模型：qwen-image-3.0", "提示词：猫", "尺寸：2K · ?"]).task;
+    expect(unknownRatio.size_spec).toMatchObject({ tier: "2K", width: null, height: null });
+    const unknownPx = taskFromLines(["模型：qwen-image-3.0", "提示词：猫", "尺寸：?×?"]).task;
+    expect(unknownPx.size_spec).toEqual({ tier: null, ratio: null, width: null, height: null });
+    const oddText = taskFromLines(["模型：qwen-image-3.0", "提示词：猫", "尺寸：奇怪尺寸"]).task;
+    expect(oddText.size_spec.tier).toBe("1K");
+
+    const blankNeg = editBoard(
+      boardWithSeed(),
+      { kind: "pastePromptParams", text: "模型：qwen-image-3.0\n提示词：猫\n负向提示词：   \n尺寸：2K · 1:1", at: [0, 0] },
+      envOf(),
+    );
+    expect(blankNeg.board.nodes.filter((n) => n.type === "prompt")).toHaveLength(2);
+
+    const b0 = boardWithSeed();
+    const notFormat = editBoard(b0, { kind: "pastePromptParams", text: "普通文本", at: [0, 0] }, envOf());
+    expect(notFormat.board).toBe(b0);
+    expect(notFormat.step).toBeNull();
+  });
+
+  it("模型显示名不存在、为空、同名多候选或仅命中视频模型时不建任何节点并给出原因", () => {
+    const b0 = boardWithSeed();
+    const unknown = editBoard(b0, { kind: "pastePromptParams", text: "模型：完全不存在的模型\n提示词：猫\n尺寸：2K · 1:1", at: [0, 0] }, envOf());
+    expect(unknown.board).toBe(b0);
+    expect(unknown.step).toBeNull();
+    expect(unknown.hint).toContain("完全不存在的模型");
+
+    const empty = editBoard(b0, { kind: "pastePromptParams", text: "模型：\n提示词：猫\n尺寸：2K · 1:1", at: [0, 0] }, envOf());
+    expect(empty.board).toBe(b0);
+    expect(empty.step).toBeNull();
+    expect(empty.hint).toBeTruthy();
+
+    const videoOnly = editBoard(b0, { kind: "pastePromptParams", text: "模型：HappyWan\n提示词：猫\n尺寸：2K · 1:1", at: [0, 0] }, envOf());
+    expect(videoOnly.board).toBe(b0);
+    expect(videoOnly.hint).toBeTruthy();
+
+    const dupTable = {
+      ...BUILTIN_TABLE,
+      models: BUILTIN_TABLE.models.map((m) => (m.model_id === "qwen-image-3.0-pro" ? { ...m, display_name: "qwen-image-3.0" } : m)),
+    };
+    const dup = editBoard(b0, { kind: "pastePromptParams", text: "模型：qwen-image-3.0\n提示词：猫\n尺寸：1K · 1:1", at: [0, 0] }, envOf(dupTable));
+    expect(dup.board).toBe(b0);
+    expect(dup.step).toBeNull();
+    expect(dup.hint).toContain("同名");
+    expect(dup.selection).toBeUndefined();
   });
 });
