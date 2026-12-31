@@ -8,8 +8,7 @@ import { RunConfirmDialog } from "./RunConfirmDialog";
 import { SendTextDialog } from "./SendTextDialog";
 import { useModelSourcesView } from "../slices/modelSources/context";
 import { SettingsPanel } from "../slices/modelSources/SettingsPanel";
-import type { DataRootActions } from "./dataRootMove";
-import { DataRootSection } from "./DataRootSection";
+import { DataRootSection } from "../slices/dataRoot/DataRootSection";
 import { DiagnosticsSection } from "./DiagnosticsSection";
 import type { FeedbackReceiptsControl } from "./useFeedbackReceipts";
 import { UsageSection } from "../slices/usage/UsageSection";
@@ -37,7 +36,6 @@ export function AppOverlays({
   onSendTextClose,
   packDialog,
   toastText,
-  dataRoot,
   table,
 }: {
   settingsOpen: boolean;
@@ -56,8 +54,6 @@ export function AppOverlays({
   onSendTextClose(): void;
   packDialog: BoardPackDialogProps | null;
   toastText: string | null;
-  /** 数据位置迁移的接线（#161）。 */
-  dataRoot?: DataRootActions;
   /** 来源详情按当前能力表计算可用模型；省略时使用内置能力表。 */
   table?: CapabilityTable;
 }) {
@@ -70,7 +66,7 @@ export function AppOverlays({
           version={version}
           table={table}
           slots={{
-            dataRoot: dataRoot ? <DataRootSection actions={dataRoot} /> : undefined,
+            dataRoot: <DataRootSection />,
             diagnostics: <DiagnosticsSection />,
             usage: <UsageSection />,
           }}

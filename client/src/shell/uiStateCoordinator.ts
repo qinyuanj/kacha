@@ -1,6 +1,6 @@
 // 界面状态文件 ui-state.json 的唯一单写者：共享一份内存镜像，按调用顺序串行落盘。
 // 工作台字段、模型收藏与数据根路径重映射都只改自己负责的字段，未知顶层偏好原样保留。
-import { remapPath, remapUiState } from "../core/dataRoot";
+import { remapPath, remapUiState } from "../slices/dataRoot/rules";
 import { normalizeFavoriteModels, toggleFavoriteModel } from "../core/modelFavorites";
 import { parseUiState, serializeUiState, type UiState } from "../core/uiState";
 

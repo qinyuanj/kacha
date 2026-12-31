@@ -6,7 +6,7 @@ import { DEFAULT_SETTINGS, serializeSettings } from "../core/settings";
 import { BUILTIN_TABLE } from "../core/capabilities";
 import type { Usage } from "../slices/usage";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
-import { DataRootSection } from "./DataRootSection";
+import { DataRootProvider } from "../slices/dataRoot/context";
 import { diagnosticsMessageOf } from "./DiagnosticsSection";
 import { AppOverlays } from "./appDialogs";
 import { ShellProvider } from "./shell";
@@ -20,13 +20,29 @@ let root: Root;
 beforeEach(() => { container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container); });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
 
+const dataRootWorkbench = {
+  pendingTasks: () => 0,
+  packBusy: () => false,
+  flushBoards: async () => undefined,
+  hasUnsavedChanges: () => false,
+  setSubmissionGuard: () => undefined,
+};
+
 const renderIn = (port: FakePort, el: ReturnType<typeof createElement>) =>
   act(async () => root.render(createElement(ShellProvider, {
     port,
-    children: createElement(UsageProvider, {
-      host: port.usage,
-      enabled: true,
-      children: createElement(ModelSourcesProvider, { port: port.core.modelSources, table: BUILTIN_TABLE, children: el }),
+    children: createElement(DataRootProvider, {
+      host: port.dataRoot,
+      confirm: (text: string) => port.ui.ask(text),
+      reload: () => undefined,
+      notify: () => undefined,
+      preferences: port.uiState.workbench,
+      workbench: dataRootWorkbench,
+      children: createElement(UsageProvider, {
+        host: port.usage,
+        enabled: true,
+        children: createElement(ModelSourcesProvider, { port: port.core.modelSources, table: BUILTIN_TABLE, children: el }),
+      }),
     }),
   })));
 
@@ -36,17 +52,8 @@ const sampleUsage = (patch: Partial<Usage> = {}): Usage => ({
   unreadable_board: null, limit_bytes: 4096, limit_level: "warn", ...patch,
 });
 
-const dataRootActions = () => ({ guard: () => ({ pending: 0, packBusy: false, moving: false }), prepare: async () => undefined, finish: vi.fn(), rebaseUiState: async () => undefined });
-
 describe("设置、诊断、数据根与用量界面", () => {
-  it("DataRootSection 迁移数据根", async () => {
-    const port = createFakePort({ pickTargets: ["D:/moved"], moveFiles: 1 });
-    await renderIn(port, createElement(DataRootSection, { actions: dataRootActions() }));
-    await act(async () => container.querySelector("button")!.click());
-    expect(container.textContent).toContain("D:/moved");
-  });
-
-  it("AppOverlays 等设置加载后才挂载切片设置弹窗，并通过具名插槽注入数据根、诊断与用量", async () => {
+  it("AppOverlays 等设置加载后才挂载切片设置弹窗，并通过具名插槽直挂数据根、诊断与用量", async () => {
     const port = createFakePort({ configuredSources: ["lzxsvn"], diagnosticsOutcome: { kind: "saved", bytes: 42 } });
     port.usage.usage = async () => sampleUsage();
     let releaseRead!: (text: string | null) => void;
@@ -63,7 +70,7 @@ describe("设置、诊断、数据根与用量界面", () => {
         feedbackOpen: false, onFeedbackClose: vi.fn(), feedbackBoardName: "",
         confirm: null, onConfirmCancel: vi.fn(), onConfirm: vi.fn(),
         sendText: null, onCopyText: vi.fn(), onSendTextClose: vi.fn(),
-        packDialog: null, toastText: null, dataRoot: dataRootActions(),
+        packDialog: null, toastText: null,
       });
     }
     await renderIn(port, createElement(Harness));

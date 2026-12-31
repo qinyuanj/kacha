@@ -7,6 +7,7 @@ import type { DownloadToFileLike, RunDeps } from "../core/run";
 import type { ModelSourcesPort } from "../slices/modelSources";
 import type { UpdateShellPort } from "../slices/update/ports";
 import type { UsagePort } from "../slices/usage/ports";
+import type { DataRootStore } from "../slices/dataRoot/ports";
 export type { UsageCandidate, RecycleEntry, UsagePort } from "../slices/usage/ports";
 import type { UiStateCoordinator } from "./uiStateCoordinator";
 import type { ImageProbe } from "../core/submission";
@@ -176,14 +177,6 @@ export interface UiStore {
   isEditableTarget(target: EventTarget | null): boolean;
   installInputTakeover(): () => void;
   setNativeTheme(choice: ThemeChoice): Promise<void>;
-}
-
-export interface DataRootStatus { root: string; moving: boolean; done: number; total: number }
-export type DataRootMoveResult = { root: string; files: number; bytes: number };
-export interface DataRootStore {
-  status(): Promise<DataRootStatus>;
-  pick(): Promise<string>;
-  move(target: string): Promise<DataRootMoveResult>;
 }
 
 export interface CorePorts {

@@ -15,7 +15,6 @@ import { canvasBoardActions } from "./canvasBoardActions";
 import { isImageFile } from "./canvasDrop";
 import { saveNodeAsOf } from "./canvasFrame";
 import { allRegionTargetsOf, imageNodeOf, nodePreviewRequest, regionEditRequest } from "./canvasPreview";
-import { confirmTextOf, createDataRootActions, performMove } from "./dataRootMove";
 import { createImageInfoCache } from "./imageInfoCache";
 
 describe("画布与会话辅助模块契约", () => {
@@ -36,7 +35,7 @@ describe("画布与会话辅助模块契约", () => {
     expect(deleteFailureState(conflict).conflicted).toBe(true);
   });
 
-  it("altDrag / boardText / canvasDrop / canvasPreview / imageInfoCache / dataRootMove", async () => {
+  it("altDrag / boardText / canvasDrop / canvasPreview / imageInfoCache", async () => {
     const p1 = { id: "p1", type: "prompt" as const, pos: [10, 20] as [number, number], size: [200, 100] as [number, number], extra: {}, text: "hi" };
     const b = { ...newBoard("t"), nodes: [p1] };
     const start = altDragStart(true, ["p1"], b, 1);
@@ -58,56 +57,6 @@ describe("画布与会话辅助模块契约", () => {
     expect(cache.known("a")).toBeUndefined();
     expect(cache.known("c")).toEqual(info);
 
-    expect(confirmTextOf("D:/new")).toContain("D:/new");
-    const port = createFakePort({ pickTargets: ["D:/new"], moveFiles: 3 });
-    const msgs: string[] = [];
-    const rebase = vi.fn(async () => undefined);
-    await performMove(port, { guard: () => ({ pending: 0, packBusy: false, moving: false }), prepare: async () => undefined, finish: vi.fn(), rebaseUiState: rebase }, (m) => msgs.push(m));
-    expect(msgs.some((m) => m.includes("D:/new"))).toBe(true);
-    expect(rebase).toHaveBeenCalledWith("/~", "D:/new");
-  });
-
-  it("dataRootMove 组装准备、守卫、失败释放与迁移收尾", async () => {
-    const movingRef = { current: false };
-    let unsaved = false;
-    const setSubmissionGuard = vi.fn();
-    const toast = vi.fn();
-    const reload = vi.fn();
-    const rebase = vi.fn(async () => undefined);
-    const actions = createDataRootActions({
-      movingRef,
-      flushAll: async () => undefined,
-      hasUnsavedChanges: () => unsaved,
-      pendingCount: () => 2,
-      packBusy: true,
-      setSubmissionGuard,
-      toast,
-      reload,
-      rebaseUiState: rebase,
-    });
-
-    expect(actions.guard()).toEqual({ pending: 2, packBusy: true, moving: false });
-    await actions.prepare();
-    expect(actions.guard()).toEqual({ pending: 2, packBusy: true, moving: true });
-    const guard = setSubmissionGuard.mock.calls.at(-1)![0] as () => void;
-    guard();
-    expect(toast).toHaveBeenCalledWith("正在迁移数据位置，请等它结束");
-    actions.finish(false);
-    expect(movingRef.current).toBe(false);
-    expect(setSubmissionGuard).toHaveBeenLastCalledWith(null);
-    expect(reload).not.toHaveBeenCalled();
-
-    await actions.prepare();
-    actions.finish(true);
-    expect(reload).toHaveBeenCalledTimes(1);
-
-    unsaved = true;
-    await expect(actions.prepare()).rejects.toThrow("仍有未保存的画板改动");
-    expect(movingRef.current).toBe(false);
-    expect(setSubmissionGuard).toHaveBeenLastCalledWith(null);
-
-    await actions.rebaseUiState("/old", "/new");
-    expect(rebase).toHaveBeenCalledWith("/old", "/new");
   });
 
   it("视频结果重定位支持按身份找回与选本机视频文件，恢复后可预览和另存且不调用 inspectImage", async () => {
