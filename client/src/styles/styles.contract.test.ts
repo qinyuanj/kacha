@@ -70,15 +70,21 @@ describe("样式契约", () => {
   });
 
   it("弹窗标题栏使用 <h2> 而非 <strong>", () => {
-    const dialogs = ["BoardPackDialog.tsx", "ChangelogDialog.tsx", "RunConfirmDialog.tsx", "SendTextDialog.tsx", "FeedbackDialog.tsx", "BoardListDialog.tsx", "SettingsPanel.tsx", "UsageSection.tsx", "previewViews.tsx"];
+    const dialogs = ["BoardPackDialog.tsx", "ChangelogDialog.tsx", "RunConfirmDialog.tsx", "SendTextDialog.tsx", "FeedbackDialog.tsx", "BoardListDialog.tsx", "UsageSection.tsx", "previewViews.tsx"];
     for (const name of dialogs) {
-      const src = read(`../ui/${name}`);
-      const blocks = [...src.matchAll(/modal-head[^>]*>([\s\S]*?)<\/div>/g)].map((m) => m[1]);
+      const blocks = [...read(`../ui/${name}`).matchAll(/modal-head[^>]*>([\s\S]*?)<\/div>/g)].map((m) => m[1]);
       expect(blocks.length, name).toBeGreaterThanOrEqual(1);
       for (const b of blocks) {
         expect(b, name).not.toMatch(/<strong\b/);
         expect(b, name).toMatch(/<h2\b/);
       }
+    }
+    // 模型来源切片的高级设置弹窗同样遵守标题栏语义契约。
+    const sliceBlocks = [...read("../slices/modelSources/SettingsPanel.tsx").matchAll(/modal-head[^>]*>([\s\S]*?)<\/div>/g)].map((m) => m[1]);
+    expect(sliceBlocks.length).toBeGreaterThanOrEqual(1);
+    for (const b of sliceBlocks) {
+      expect(b).not.toMatch(/<strong\b/);
+      expect(b).toMatch(/<h2\b/);
     }
   });
 

@@ -1,4 +1,4 @@
-import { isPlainHttp, parseConcurrency, validateSourceBaseUrlForPrefix } from "../core/settings";
+import { isPlainHttp, parseConcurrency, validateSourceBaseUrlForPrefix } from "../../core/settings";
 import {
   DEFAULT_SOURCE_PREFIX,
   isModelSourceProtocol,
@@ -7,7 +7,7 @@ import {
   validateSourcePrefix,
   type ModelSource,
   type ModelSourceProtocol,
-} from "../core/modelSources";
+} from "../../core/modelSources";
 
 export const SOURCE_PROTOCOL_OPTIONS: readonly { value: ModelSourceProtocol; label: string }[] = Object.freeze([
   { value: "openai-compatible", label: "OpenAI 兼容（中转 / 聚合网关）" },

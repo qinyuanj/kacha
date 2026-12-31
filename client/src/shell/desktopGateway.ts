@@ -1,17 +1,12 @@
 import { base64ToBytes } from "../core/base64";
 import type { FetchLike } from "../core/gateway";
 import type { DownloadToFileLike, DownloadToFileRequest, DownloadToFileResult } from "../core/run";
-import type { ApplySourceSettingsRequest, ApplySourceSettingsResult } from "../core/settings";
-import type { DesktopBridge, DesktopDownloadOutcome, DesktopDownloadRequest, DesktopGatewayResponse, DesktopSourceSettingsRequest, DesktopSourceSettingsResult } from "./desktop";
+import type { DesktopBridge, DesktopDownloadOutcome, DesktopDownloadRequest, DesktopGatewayResponse } from "./desktop";
 import { localRun } from "./desktopStores";
 import { PortError, type PortFailureKind } from "./port";
 
+/** 桌面壳通往任务运行器的网关端口：来源配置与凭据事务由模型来源切片的桌面适配器独占。 */
 export interface GatewayPorts {
-  hasApiKey(sourcePrefix: string): Promise<boolean>;
-  credentialRevision(sourcePrefix: string): Promise<string>;
-  writeApiKeyForSource(sourcePrefix: string, key: string): Promise<void>;
-  deleteApiKeyForSource(sourcePrefix: string): Promise<void>;
-  applySourceSettings(request: ApplySourceSettingsRequest): Promise<ApplySourceSettingsResult>;
   fetch: FetchLike;
   downloadToFile: DownloadToFileLike;
 }
@@ -117,37 +112,10 @@ async function downloadThroughGateway(gateway: GatewayBridge, request: DownloadT
   }
 }
 
-function sourceSettingsRequest(request: ApplySourceSettingsRequest): DesktopSourceSettingsRequest {
-  return {
-    write_settings: request.writeSettings,
-    settings_text: request.settingsText,
-    changes: request.changes.map((c) => (c.action === "replace" ? { prefix: c.prefix, action: "replace", key: c.key } : { prefix: c.prefix, action: "delete" })),
-    prefixes: [...request.prefixes],
-  };
-}
-
-function sourceSettingsResult(result: DesktopSourceSettingsResult): ApplySourceSettingsResult {
-  return {
-    settingsWritten: result.settings_written,
-    configured: result.configured ?? {},
-    ...(result.revisions !== undefined ? { revisions: result.revisions } : {}),
-  };
-}
-
-async function applySourceSettingsThroughGateway(gateway: GatewayBridge, request: ApplySourceSettingsRequest): Promise<ApplySourceSettingsResult> {
-  const res = await localRun(() => gateway.applySourceSettings(sourceSettingsRequest(request)));
-  return sourceSettingsResult(res);
-}
-
 export function createGatewayPorts(bridge: DesktopBridge): GatewayPorts {
   const { gateway } = bridge;
   let nextDownloadSeq = 0;
   return {
-    hasApiKey: (sourcePrefix) => localRun(() => gateway.hasApiKey(sourcePrefix)),
-    credentialRevision: (sourcePrefix) => localRun(() => gateway.sourceCredentialRevision(sourcePrefix)),
-    writeApiKeyForSource: (sourcePrefix, key) => localRun(() => gateway.writeApiKeyForSource(sourcePrefix, key)),
-    deleteApiKeyForSource: (sourcePrefix) => localRun(() => gateway.deleteApiKeyForSource(sourcePrefix)),
-    applySourceSettings: (request) => applySourceSettingsThroughGateway(gateway, request),
     fetch: (url, init) => fetchThroughGateway(gateway, url, init),
     downloadToFile: (request) => downloadThroughGateway(gateway, request, () => `dl-${++nextDownloadSeq}`),
   };

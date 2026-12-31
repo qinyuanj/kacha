@@ -5,3 +5,6 @@ export * from "./ModelPicker";
 export * from "./VideoSpeedField";
 export * from "./modelChoices";
 export * from "./modelPickerLayout";
+export * from "./SettingsPanel";
+export * from "./settingsPanelView";
+export * from "./modelSourcePresets";

@@ -1,4 +1,4 @@
-import { DEFAULT_SOURCE_PREFIX, normalizeSourceBaseUrl, type ModelSource, type ModelSourceProtocol } from "../core/modelSources";
+import { DEFAULT_SOURCE_PREFIX, normalizeSourceBaseUrl, type ModelSource, type ModelSourceProtocol } from "../../core/modelSources";
 
 /** BYOK 预设与占位提示共用的默认地址，避免同一地址在界面模块重复定义。 */
 export const OPENAI_OFFICIAL_BASE_URL = "https://api.openai.com/v1";

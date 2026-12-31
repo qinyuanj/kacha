@@ -1,7 +1,7 @@
 // 高级设置、多模型来源与按来源隔离的模型发现。
 // settings.json 只保存非敏感配置；API 密钥由桌面 Go 服务按来源保护存储，前端只读取“是否已配置”。
 import { findModel, isVideoModel, maxReferencesOf, modelsByTier, protocolShapeOf, type CapabilityTable, type ModelCapability } from "./capabilities";
-import { isRequestShapeImplemented, type FetchLike } from "./gateway";
+import { isRequestShapeImplemented } from "./gateway";
 import {
   DEFAULT_SOURCE_PREFIX,
   canonicalSourceModel,
@@ -544,43 +544,6 @@ export function defaultEditModel(table: CapabilityTable, discovery: Discovery, l
   const toolbar = table.models.find((m) => m.model_id === defaultTaskModel(table, discovery, lastModel));
   if (toolbar && canEdit(toolbar)) return toolbar;
   return availableModels(table, discovery).find(canEdit) ?? shelved(table).find(canEdit) ?? null;
-}
-
-export interface ApplySourceSettingsRequest {
-  writeSettings: boolean;
-  settingsText: string;
-  changes: readonly SourceKeyChange[];
-  prefixes: readonly string[];
-}
-
-export interface ApplySourceSettingsResult {
-  settingsWritten: boolean;
-  configured: Record<string, boolean>;
-  /** 提交后各来源的新凭据修订；旧端口不返回时前端保留旧值或置空。 */
-  revisions?: Record<string, string>;
-}
-
-export interface SettingsPorts {
-  readSettings(): Promise<string | null>;
-  defaultBaseUrl(): Promise<string>;
-  writeSettings(text: string): Promise<void>;
-  readModelsCache(): Promise<string | null>;
-  writeModelsCache(text: string): Promise<void>;
-  /** 桌面壳新接口：只查询某来源是否已配置，不返回明文密钥。 */
-  hasApiKey?(prefix: string): Promise<boolean>;
-  writeApiKeyForSource?(prefix: string, key: string): Promise<void>;
-  deleteApiKeyForSource?(prefix: string): Promise<void>;
-  /** 桌面壳事务提交接口：settings.json 与多来源 DPAPI 密钥一次原子提交，任一失败回滚。 */
-  applySourceSettings?(request: ApplySourceSettingsRequest): Promise<ApplySourceSettingsResult>;
-  /** 桌面壳给出的不透明凭据修订标识；旧端口没有该接口时按空串处理。 */
-  credentialRevision?(prefix: string): Promise<string>;
-  /** 旧接口仅用于历史测试适配；生产桌面桥不再提供 readApiKey。 */
-  readApiKey?(): Promise<string | null>;
-  writeApiKey?(key: string): Promise<void>;
-  deleteApiKey?(): Promise<void>;
-  fetch: FetchLike;
-  now(): Date;
-  log(kind: "connection", fields: Record<string, unknown>): void;
 }
 
 export type SourceKeyChange =

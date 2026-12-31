@@ -26,7 +26,6 @@ import { createDesktopVideoPosterExtractor } from "./videoPoster";
 import { createGatewayPorts } from "./desktopGateway";
 import { createDesktopModelSourcesPort } from "./desktopModelSources";
 import { createUiStateCoordinator } from "./uiStateCoordinator";
-import { DEFAULT_SETTINGS } from "../core/settings";
 import { FEEDBACK_FAILURE_MESSAGES, FEEDBACK_READ_FAILED } from "../core/feedback";
 
 export interface DesktopOutcome { ok: boolean; kind: string; message: string; version: string }
@@ -445,16 +444,6 @@ export async function createDesktopPort(bridge: DesktopBridge): Promise<DesktopS
       packFs: { isFile: files.isFile, sha256: files.sha256 },
       imageProbe: { inspectImage: files.inspectImage },
       modelSources,
-      settingsPorts: {
-        ...gatewayPorts,
-        readSettings: meta.readSettings,
-        defaultBaseUrl: () => Promise.resolve(DEFAULT_SETTINGS.base_url),
-        writeSettings: meta.writeSettings,
-        readModelsCache: meta.readModelsCache,
-        writeModelsCache: meta.writeModelsCache,
-        now: () => new Date(),
-        log: (kind, fields) => bridge.diagnostics.log(kind, logFields(fields)),
-      },
     },
   };
 

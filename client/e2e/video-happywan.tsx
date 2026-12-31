@@ -120,6 +120,7 @@ const controlledFetch: FetchLike = async (url, init) => {
 const port = createFakePort({
   boards: [{ path: boardPath, main: serializeBoard(initial), version: "v1", bytes: 1024 }],
   files: { "/~/导入参考图/ref.png": PNG_1X1 },
+  configuredSources: ["lzxsvn"],
   extractVideoPoster: async () => {
     e2eState.posterCalls += 1;
     // 第 1 次成功抽出合法 JPEG 封面；第 2 次故意抛错验证无封面降级占位。
@@ -140,10 +141,11 @@ port.core.runDeps.downloadToFile = async (req) => {
 port.core.runDeps.fetch = controlledFetch;
 port.core.runDeps.now = () => new Date(1797054623000 + e2eState.submits.length * 1000);
 port.core.runDeps.videoPollPolicy = { initialIntervalMs: 10, maxIntervalMs: 20, transientBackoffMs: [10], maxWaitMs: 5000 };
-port.core.settingsPorts.fetch = controlledFetch;
-port.core.settingsPorts.defaultBaseUrl = async () => "https://gateway.e2e";
-port.core.settingsPorts.readSettings = async () => JSON.stringify({ format_version: 1, base_url: "https://gateway.e2e", concurrency: 2 });
-port.core.settingsPorts.hasApiKey = async (prefix) => prefix === "lzxsvn";
+port.modelSourcesTest.seedSettings(JSON.stringify({ format_version: 1, base_url: "https://gateway.e2e", concurrency: 2 }));
+port.modelSourcesTest.queueProbe({
+  ok: true,
+  ids: ["doubao-seedream-5-5-261028", "doubao-seedream-5-0-flash-260915", "happywan-prime", "happywan"],
+});
 port.ui.ask = async (message, options) => {
   e2eState.asks.push({ message, title: options?.title, okLabel: options?.okLabel });
   return e2eState.askAnswers.shift() ?? true;
