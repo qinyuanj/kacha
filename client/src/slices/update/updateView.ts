@@ -1,5 +1,5 @@
-import { autoInstallText, type AutoInstallView } from "../core/updateAutoInstall";
-import { canCheck, canInstall, progressText, updateText, type UpdatePhase, type UpdateSnapshot } from "../core/update";
+import { autoInstallText, type AutoInstallView } from "./updateAutoInstall";
+import { canCheck, canInstall, progressText, updateText, type UpdatePhase, type UpdateSnapshot } from "./update";
 
 const VISIBLE_PHASES: ReadonlySet<UpdatePhase> = new Set(["available", "downloading", "ready", "installing"]);
 const UPDATE_PHASES: ReadonlySet<UpdatePhase> = new Set(["available", "downloading", "ready", "installing"]);

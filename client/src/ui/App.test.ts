@@ -13,7 +13,7 @@ import { PNG_1X1_OPAQUE } from "../core/testing/imageFixtures";
 import { makeTestVideoModelRaw, TEST_VIDEO_MODEL_ID, TEST_VIDEO_REQUEST_SHAPE } from "../core/testing/videoCapabilities";
 import { registerTestVideoProtocol, TEST_VIDEO_TASKS_PREFIX } from "../core/testing/videoProtocol";
 import { THEME_MIRROR_KEY } from "../core/theme";
-import { emptySnapshot } from "../core/update";
+import { emptySnapshot } from "../slices/update";
 import { VIDEO_RESULT_FILE } from "../core/videoRun";
 import { PortError, type BoardListing } from "../shell/port";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
@@ -73,8 +73,8 @@ describe("App 工作台集成", () => {
     const bPath = "/~/画板/已有.ugcboard.json";
     const port = createFakePort({
       boards: [{ path: bPath, main: serializeBoard(newBoard("已有")), version: "v1" }],
-      update: { ...emptySnapshot(), phase: "ready", version: "9.9.9", verified: true, installable: true },
     });
+    port.updateTest.setSnapshot({ ...emptySnapshot(), phase: "ready", version: "9.9.9", verified: true, installable: true });
     port.meta.readUiState = async () => JSON.stringify({ open_boards: [bPath, "/~/画板/不存在.ugcboard.json"], active_board: bPath, last_seen_version: "1.0.0" });
     port.board.list = async () => listing([{ name: "已有.ugcboard.json", path: bPath, archived: false, bytes: 10 }]);
     port.usage.usage = async () => ({ total_bytes: 2000, boards_bytes: 1000, meta_bytes: 100, last_access: 1, by_date: [], unreferenced: [], unreadable_board: null, limit_bytes: 1000, limit_level: "alert" });

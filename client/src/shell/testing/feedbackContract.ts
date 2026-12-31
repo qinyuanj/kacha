@@ -90,7 +90,6 @@ export function markFeedbackListRead(list: FeedbackListOutcome, spec: FeedbackRe
 export interface FeedbackPortHarness {
   port: ShellPort;
   lastSpec(): FeedbackSpec | undefined;
-  failContributors(): void;
   setAuthReset(handler: () => Promise<void>): void;
   lastListForce(): boolean | undefined;
   lastMarkRead(): FeedbackReadSpec | undefined;
@@ -102,7 +101,7 @@ export interface FeedbackPortHarness {
 /** 真实端口与内存替身共用这一组断言：失败是返回值，不靠异常或 HTTP 状态分支。 */
 export function feedbackPortContract(
   name: string,
-  createHarness: (outcome: FeedbackOutcome, contributors?: string[]) => Promise<FeedbackPortHarness> | FeedbackPortHarness,
+  createHarness: (outcome: FeedbackOutcome) => Promise<FeedbackPortHarness> | FeedbackPortHarness,
 ): void {
   describe(`${name} 的 Feedback.send 端口契约（#205）`, () => {
     it("成功与失败都返回 ok/kind/message/number/url 同形结局", async () => {
@@ -120,24 +119,6 @@ export function feedbackPortContract(
       const harness = await createHarness(FEEDBACK_SUCCESS);
       await harness.port.feedback.send(FEEDBACK_SPEC);
       expect(harness.lastSpec()).toEqual(FEEDBACK_SPEC);
-    });
-
-    it("contributors() 成功时原样透传外部输入的实时贡献者名单", async () => {
-      const input = [...FEEDBACK_CONTRIBUTORS];
-      const expected = [...FEEDBACK_CONTRIBUTORS];
-      const { port } = await createHarness(FEEDBACK_SUCCESS, input);
-      const got = await port.feedback.contributors();
-      expect(got).toEqual(expected);
-      expect(got).not.toBe(input);
-      got.push("调用方篡改");
-      expect(input).toEqual(expected);
-      expect(await port.feedback.contributors()).toEqual(expected);
-    });
-
-    it("contributors() 联网异常时静默兑现空数组", async () => {
-      const harness = await createHarness(FEEDBACK_SUCCESS);
-      harness.failContributors();
-      await expect(harness.port.feedback.contributors()).resolves.toEqual([]);
     });
 
     it("authReset() 等待底层复位完成并在底层拒绝时原样透传失败", async () => {

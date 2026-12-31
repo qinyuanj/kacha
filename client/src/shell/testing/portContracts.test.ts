@@ -2,7 +2,7 @@ import { createDesktopPort, type DesktopFeedbackBridge, type DesktopLocalBridge 
 import { sha256Hex } from "../../core/sha256";
 import { createFakePort } from "./fakePort";
 import { boardStoreContract, downloadToFileContract, fileStoreContract, makeBridge, TEST_INFO } from "./portContracts";
-import { FEEDBACK_CONTRIBUTORS, FEEDBACK_LIST, FEEDBACK_THREAD, feedbackPortContract, markFeedbackListRead } from "./feedbackContract";
+import { FEEDBACK_LIST, FEEDBACK_THREAD, feedbackPortContract, markFeedbackListRead } from "./feedbackContract";
 import type { FeedbackListOutcome, FeedbackOutcome, FeedbackReadSpec, FeedbackSpec, FeedbackThreadOutcome } from "../port";
 
 const BOARD_PATH = "C:/data/画板/共享.ugcboard.json";
@@ -82,9 +82,8 @@ fileStoreContract("桌面壳", desktopHarness);
 fileStoreContract("内存替身", () => ({ port: createFakePort(), filePath: FILE_PATH, fileDir: FILE_DIR, bytes: BYTES }));
 downloadToFileContract("桌面壳", desktopHarness);
 downloadToFileContract("内存替身", () => ({ port: createFakePort(), targetPath: "C:/data/2026-12-11/20261211T120000Z-abcdef01/result.mp4" }));
-feedbackPortContract("桌面壳", async (outcome: FeedbackOutcome, contributors: string[] = [...FEEDBACK_CONTRIBUTORS]) => {
+feedbackPortContract("桌面壳", async (outcome: FeedbackOutcome) => {
   let sent: FeedbackSpec | undefined;
-  let contributorsFailed = false;
   let authResetHandler: () => Promise<void> = async () => undefined;
   let listOutcome: FeedbackListOutcome = { ...FEEDBACK_LIST, items: [], unread_count: 0 };
   let threadOutcome: FeedbackThreadOutcome = FEEDBACK_THREAD;
@@ -95,10 +94,7 @@ feedbackPortContract("桌面壳", async (outcome: FeedbackOutcome, contributors:
       authStatus: async () => ({ authorized: true, pending: false, message: "" }),
       authStart: async () => ({ ok: true, url: "", message: "" }),
       authReset: () => authResetHandler(),
-      contributors: async () => {
-        if (contributorsFailed) throw new Error("offline");
-        return contributors;
-      },
+      contributors: async () => [],
       listMine: async (force) => { lastForce = force; return listOutcome; },
       thread: async () => threadOutcome,
       markRead: async (spec) => { lastMarkRead = spec; listOutcome = markFeedbackListRead(listOutcome, spec); },
@@ -111,7 +107,6 @@ feedbackPortContract("桌面壳", async (outcome: FeedbackOutcome, contributors:
   return {
     port,
     lastSpec: () => sent,
-    failContributors: () => { contributorsFailed = true; },
     setAuthReset: (handler) => { authResetHandler = handler; },
     lastListForce: () => lastForce,
     lastMarkRead: () => lastMarkRead,
@@ -120,8 +115,7 @@ feedbackPortContract("桌面壳", async (outcome: FeedbackOutcome, contributors:
     setFeedbackEnabled: (enabled) => buildPort(enabled),
   };
 });
-feedbackPortContract("内存替身", (outcome: FeedbackOutcome, contributors: string[] = [...FEEDBACK_CONTRIBUTORS]) => {
-  let contributorsFailed = false;
+feedbackPortContract("内存替身", (outcome: FeedbackOutcome) => {
   let authResetHandler: () => Promise<void> = async () => undefined;
   let listOutcome: FeedbackListOutcome = { ...FEEDBACK_LIST, items: [], unread_count: 0 };
   let threadOutcome: FeedbackThreadOutcome = FEEDBACK_THREAD;
@@ -131,10 +125,6 @@ feedbackPortContract("内存替身", (outcome: FeedbackOutcome, contributors: st
     feedbackDisabled: !feedbackEnabled,
     feedbackOutcome: outcome,
     feedbackAuthReset: () => authResetHandler(),
-    feedbackContributors: async () => {
-      if (contributorsFailed) throw new Error("offline");
-      return contributors;
-    },
     feedbackList: (force) => { lastForce = force; return listOutcome; },
     feedbackThread: () => threadOutcome,
     feedbackMarkRead: (spec) => { lastMarkRead = spec; listOutcome = markFeedbackListRead(listOutcome, spec); },
@@ -143,7 +133,6 @@ feedbackPortContract("内存替身", (outcome: FeedbackOutcome, contributors: st
   return {
     port,
     lastSpec: () => port.calls.feedback.at(-1),
-    failContributors: () => { contributorsFailed = true; },
     setAuthReset: (handler) => { authResetHandler = handler; },
     lastListForce: () => lastForce,
     lastMarkRead: () => lastMarkRead,

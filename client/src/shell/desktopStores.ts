@@ -1,13 +1,12 @@
 import {
   PortError, type BoardListing, type BoardStore, type BoardTexts, type BoardWriteOptions,
   type DataRootMoveResult, type DataRootStatus, type DataRootStore, type FileStore,
-  type ImageInfo, type MediaStore, type MetaStore, type RecycleEntry, type UpdatePort, type Usage, type UsagePort,
+  type ImageInfo, type MediaStore, type MetaStore, type RecycleEntry, type Usage, type UsagePort,
 } from "./port";
 import { base64Of, base64ToBytes } from "../core/base64";
 import { joinPath } from "../core/paths";
 import type { DirEntry } from "../core/relocate";
-import type { DesktopDataRootBridge, DesktopLocalBridge, DesktopOutcome, DesktopUpdateBridge, DesktopUsageBridge } from "./desktop";
-import { emptySnapshot, type UpdatePhase, type UpdateSnapshot } from "../core/update";
+import type { DesktopDataRootBridge, DesktopLocalBridge, DesktopOutcome, DesktopUsageBridge } from "./desktop";
 
 const KIND_BY_GO: Record<string, "conflict" | "missing" | "alreadyExists" | "slotsFull" | "archived" | "invalid" | "failed"> = {
   conflict: "conflict", missing: "missing", alreadyExists: "alreadyExists",
@@ -125,34 +124,6 @@ export function servedFileUrl(root: string, absPath: string): string {
 export function desktopMediaStore(root: string): Pick<MediaStore, "imageUrl" | "thumbUrl"> {
   const url = (absPath: string) => servedFileUrl(root, absPath);
   return { imageUrl: url, thumbUrl: url };
-}
-
-const UPDATE_PHASES = new Set<UpdatePhase>(["disabled", "idle", "checking", "up_to_date", "available", "downloading", "ready", "installing", "error"]);
-
-export function updateSnapshotOf(raw: Awaited<ReturnType<DesktopUpdateBridge["status"]>>): UpdateSnapshot {
-  return {
-    ...emptySnapshot(),
-    phase: UPDATE_PHASES.has(raw.phase as UpdatePhase) ? (raw.phase as UpdatePhase) : "error",
-    current: raw.current ?? "", version: raw.version ?? "", notes: raw.notes ?? "", page_url: raw.page_url ?? "",
-    downloaded: raw.downloaded ?? 0, total: raw.total ?? 0,
-    verified: raw.verified === true, installable: raw.installable === true,
-    error: raw.error ?? "", checked_at: raw.checked_at ?? "",
-  };
-}
-
-export function unavailableUpdateStore(): UpdatePort {
-  const reject = async (): Promise<never> => {
-    throw new PortError({ kind: "unavailable", code: "unavailable", message: "桌面客户端：自动更新尚不可用", status: 0 });
-  };
-  return { status: reject, check: reject, install: reject };
-}
-
-export function desktopUpdateStore(update: DesktopUpdateBridge): UpdatePort {
-  return {
-    status: () => localRun(async () => updateSnapshotOf(await update.status())),
-    check: () => localRun(() => update.check()),
-    install: () => localRun(() => update.install()),
-  };
 }
 
 const USAGE_LEVELS = new Set(["warn", "alert"]);

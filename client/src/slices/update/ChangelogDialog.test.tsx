@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, createElement, StrictMode, useLayoutEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import contributorThanksContract from "../../../contracts/contributor-thanks.json" with { type: "json" };
-import * as changelog from "../core/changelog";
-import { createFakePort } from "../shell/testing/fakePort";
+import contributorThanksContract from "../../../../contracts/contributor-thanks.json" with { type: "json" };
+import * as changelog from "./changelog";
 import { ChangelogDialog } from "./ChangelogDialog";
-import { ShellProvider, useOptionalShell } from "./shell";
+import { UpdateProvider } from "./context";
+import { createFakeUpdateEnvironment, type FakeUpdateEnvironment } from "./testing/fakeUpdateEnvironment";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let container: HTMLDivElement;
@@ -16,7 +17,7 @@ let previous: HTMLButtonElement;
 let onClose: ReturnType<typeof vi.fn<() => void>>;
 let scroll: ReturnType<typeof vi.fn>;
 // 产品版本只由桌面配置声明；测试读取它，避免另写一条版本线。
-const currentVersion = /^\s*version:\s*["']([^"']+)["']/m.exec(readFileSync("../mygo.config.ts", "utf8"))![1];
+const currentVersion = /^\s*version:\s*["']([^"']+)["']/m.exec(readFileSync(resolve(import.meta.dirname, "../../../../mygo.config.ts"), "utf8"))![1];
 
 beforeEach(() => {
   container = document.createElement("div");
@@ -39,11 +40,18 @@ async function show(version = currentVersion, markdown?: string) {
   const props = markdown === undefined ? { currentVersion: version, onClose } : { currentVersion: version, onClose, markdown };
   await act(async () => root.render(createElement(ChangelogDialog, props)));
 }
-async function showWithPort(port: ReturnType<typeof createFakePort>, markdown: string, version = currentVersion) {
-  await act(async () => root.render(createElement(ShellProvider, {
-    port,
+const makeEnv = (contributors?: string[] | (() => Promise<string[]> | string[])): FakeUpdateEnvironment =>
+  createFakeUpdateEnvironment(contributors === undefined ? {} : { contributors });
+async function showWithEnv(env: FakeUpdateEnvironment, markdown: string, version = currentVersion) {
+  await act(async () => root.render(createElement(UpdateProvider, {
+    host: env.host.port, preferences: env.preferences, workbench: env.workbench,
     children: createElement(ChangelogDialog, { currentVersion: version, onClose, markdown }),
   })));
+}
+async function showWithContributors(contributors: string[] | (() => Promise<string[]> | string[]), markdown: string, version = currentVersion) {
+  const env = makeEnv(contributors);
+  await showWithEnv(env, markdown, version);
+  return env;
 }
 /** 在被动 useEffect 尚未运行的首个同步提交里读取一次 DOM，证明静态致谢首帧直出而非 effect 补写。 */
 function FirstCommitObserver({ onFirstCommit, children }: { onFirstCommit: () => void; children: ReactNode }) {
@@ -153,23 +161,10 @@ describe("可选桌面壳与实时致谢", () => {
   const STATIC_THANKS_NAME = "离线基线画师";
   const STATIC_THANKS_MARKDOWN = `${changelog.THANKS_PREFIX}${STATIC_THANKS_NAME}`;
 
-  it("useOptionalShell 在没有 Provider 时返回 null，在 Provider 内返回注入的端口", async () => {
-    const seen: Array<unknown> = [];
-    function Probe() {
-      seen.push(useOptionalShell());
-      return null;
-    }
-    await act(async () => root.render(createElement(Probe)));
-    expect(seen.at(-1)).toBeNull();
-    const port = createFakePort();
-    await act(async () => root.render(createElement(ShellProvider, { port, children: createElement(Probe) })));
-    expect(seen.at(-1)).toBe(port);
-  });
-
-  it("有 ShellProvider 时首帧先显示静态名单，实时贡献者到达后按序合并，连续同来源更新保留结果", async () => {
+  it("有 UpdateProvider 时首帧先显示静态名单，实时贡献者到达后按序合并，连续同来源更新保留结果", async () => {
     const pending = deferred<string[]>();
     const contributors = vi.fn(() => pending.promise);
-    const port = createFakePort({ feedbackContributors: contributors });
+    const env = makeEnv(contributors);
     let firstCommitThanks: string | null | undefined;
     let callsAtFirstCommit = -1;
     const onFirstCommit = () => {
@@ -179,8 +174,8 @@ describe("可选桌面壳与实时致谢", () => {
     const renderObserved = async (version = currentVersion) => {
       await act(async () => root.render(createElement(FirstCommitObserver, {
         onFirstCommit,
-        children: createElement(ShellProvider, {
-          port,
+        children: createElement(UpdateProvider, {
+          host: env.host.port, preferences: env.preferences, workbench: env.workbench,
           children: createElement(ChangelogDialog, { currentVersion: version, onClose, markdown: STATIC_THANKS_MARKDOWN }),
         }),
       })));
@@ -213,14 +208,14 @@ describe("可选桌面壳与实时致谢", () => {
       .mockReturnValueOnce(firstLive.promise)
       .mockReturnValueOnce(secondLive.promise)
       .mockReturnValueOnce(emptyLive.promise);
-    const port = createFakePort({ feedbackContributors: contributors });
+    const env = makeEnv(contributors);
 
-    await showWithPort(port, `${changelog.THANKS_PREFIX}甲画师`);
+    await showWithEnv(env, `${changelog.THANKS_PREFIX}甲画师`);
     firstLive.resolve(["旧实时"]);
     await flushPromises();
     expect(Array.from(container.querySelectorAll(".changelog-thanks-item"), (el) => el.textContent)).toEqual(["甲画师", "旧实时"]);
 
-    await showWithPort(port, `${changelog.THANKS_PREFIX}乙画师`);
+    await showWithEnv(env, `${changelog.THANKS_PREFIX}乙画师`);
     expect(Array.from(container.querySelectorAll(".changelog-thanks-item"), (el) => el.textContent)).toEqual(["乙画师"]);
     expect(contributors).toHaveBeenCalledTimes(2);
 
@@ -228,7 +223,7 @@ describe("可选桌面壳与实时致谢", () => {
     await flushPromises();
     expect(Array.from(container.querySelectorAll(".changelog-thanks-item"), (el) => el.textContent)).toEqual(["乙画师", "新实时"]);
 
-    await showWithPort(port, "");
+    await showWithEnv(env, "");
     expect(container.querySelector(".changelog-thanks")).toBeNull();
     expect(contributors).toHaveBeenCalledTimes(3);
   });
@@ -240,22 +235,22 @@ describe("可选桌面壳与实时致谢", () => {
     const contributorsA = vi.fn()
       .mockReturnValueOnce(firstA.promise)
       .mockReturnValueOnce(secondA.promise);
-    const portA = createFakePort({ feedbackContributors: contributorsA });
+    const envA = makeEnv(contributorsA);
     const contributorsB = vi.fn(() => pendingB.promise);
-    const portB = createFakePort({ feedbackContributors: contributorsB });
+    const envB = makeEnv(contributorsB);
 
-    await showWithPort(portA, STATIC_THANKS_MARKDOWN);
+    await showWithEnv(envA, STATIC_THANKS_MARKDOWN);
     firstA.resolve(["旧A实时"]);
     await flushPromises();
     expect(Array.from(container.querySelectorAll(".changelog-thanks-item"), (el) => el.textContent)).toEqual([STATIC_THANKS_NAME, "旧A实时"]);
 
     // 切换到 B 且保持 B 的请求未完成（不 resolve 也不 reject）。
-    await showWithPort(portB, STATIC_THANKS_MARKDOWN);
+    await showWithEnv(envB, STATIC_THANKS_MARKDOWN);
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME);
     expect(contributorsB).toHaveBeenCalledTimes(1);
 
     // 使用同一 markdown 切回 A：新生命周期待决时必须显示静态名单，不能复活旧 A 结果。
-    await showWithPort(portA, STATIC_THANKS_MARKDOWN);
+    await showWithEnv(envA, STATIC_THANKS_MARKDOWN);
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME);
     expect(contributorsA).toHaveBeenCalledTimes(2);
 
@@ -267,8 +262,8 @@ describe("可选桌面壳与实时致谢", () => {
 
   it("静态名单为空时默认不渲染致谢栏，实时贡献者到达后渲染", async () => {
     const pending = deferred<string[]>();
-    const port = createFakePort({ feedbackContributors: () => pending.promise });
-    await showWithPort(port, "");
+    const env = makeEnv(() => pending.promise);
+    await showWithEnv(env, "");
     expect(container.querySelector(".changelog-thanks")).toBeNull();
     pending.resolve(["小画师", "新画师"]);
     await flushPromises();
@@ -278,9 +273,9 @@ describe("可选桌面壳与实时致谢", () => {
   it("实时名单底层请求失败时静默保留静态名单，不显示错误提示", async () => {
     const pending = deferred<string[]>();
     const contributors = vi.fn(() => pending.promise);
-    const port = createFakePort({ feedbackContributors: contributors });
+    const env = makeEnv(contributors);
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    await showWithPort(port, STATIC_THANKS_MARKDOWN);
+    await showWithEnv(env, STATIC_THANKS_MARKDOWN);
 
     expect(contributors).toHaveBeenCalledTimes(1);
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + STATIC_THANKS_NAME);
@@ -303,7 +298,7 @@ describe("可选桌面壳与实时致谢", () => {
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + punctuationOnly);
 
     const pending = deferred<string[]>();
-    await showWithPort(createFakePort({ feedbackContributors: () => pending.promise }), markdown);
+    await showWithContributors(() => pending.promise, markdown);
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + punctuationOnly);
 
     pending.resolve([]);
@@ -311,7 +306,7 @@ describe("可选桌面壳与实时致谢", () => {
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + punctuationOnly);
 
     const blankLive = deferred<string[]>();
-    await showWithPort(createFakePort({ feedbackContributors: () => blankLive.promise }), markdown);
+    await showWithContributors(() => blankLive.promise, markdown);
     blankLive.resolve(["  ", "\u200b"]);
     await flushPromises();
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + punctuationOnly);
@@ -321,8 +316,8 @@ describe("可选桌面壳与实时致谢", () => {
     const staticWithDuplicate = joinThanks("Alice", "Alice；");
     const markdown = changelog.THANKS_PREFIX + staticWithDuplicate;
     const pending = deferred<string[]>();
-    const port = createFakePort({ feedbackContributors: vi.fn(() => pending.promise) });
-    await showWithPort(port, markdown);
+    const env = makeEnv(vi.fn(() => pending.promise));
+    await showWithEnv(env, markdown);
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + staticWithDuplicate);
 
     pending.resolve([]);
@@ -330,8 +325,8 @@ describe("可选桌面壳与实时致谢", () => {
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + staticWithDuplicate);
 
     const live = deferred<string[]>();
-    const livePort = createFakePort({ feedbackContributors: vi.fn(() => live.promise) });
-    await showWithPort(livePort, markdown);
+    const liveEnv = makeEnv(vi.fn(() => live.promise));
+    await showWithEnv(liveEnv, markdown);
     live.resolve(["alice"]);
     await flushPromises();
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "Alice");
@@ -351,7 +346,7 @@ describe("可选桌面壳与实时致谢", () => {
     await show(currentVersion, changelog.THANKS_PREFIX + "\u0085");
     expect(container.querySelector(".changelog-thanks")).toBeNull();
 
-    await showWithPort(createFakePort({ feedbackContributors: () => pending.promise }), markdown);
+    await showWithContributors(() => pending.promise, markdown);
     pending.resolve(['Sam "甲、乙"']);
     await flushPromises();
     expect(readItems()).toEqual(["علي ", " بدر", 'Sam "甲、乙"']);
@@ -364,9 +359,10 @@ describe("可选桌面壳与实时致谢", () => {
     const contributors = vi.fn()
       .mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(second.promise);
-    const port = createFakePort({ feedbackContributors: contributors });
-    await act(async () => root.render(createElement(StrictMode, null, createElement(ShellProvider, {
-      port, children: createElement(ChangelogDialog, { currentVersion, markdown: STATIC_THANKS_MARKDOWN, onClose }),
+    const env = makeEnv(contributors);
+    await act(async () => root.render(createElement(StrictMode, null, createElement(UpdateProvider, {
+      host: env.host.port, preferences: env.preferences, workbench: env.workbench,
+      children: createElement(ChangelogDialog, { currentVersion, markdown: STATIC_THANKS_MARKDOWN, onClose }),
     }))));
     expect(contributors).toHaveBeenCalledTimes(2);
 
@@ -379,7 +375,7 @@ describe("可选桌面壳与实时致谢", () => {
     expect(Array.from(container.querySelectorAll(".changelog-thanks-item"), (el) => el.textContent)).toEqual([STATIC_THANKS_NAME, "新画师"]);
   });
 
-  it("无 ShellProvider 时同一实例更换 markdown 直接跟随新文档的静态名单与空名单", async () => {
+  it("无 UpdateProvider 时同一实例更换 markdown 直接跟随新文档的静态名单与空名单", async () => {
     await show(currentVersion, `${changelog.THANKS_PREFIX}甲画师`);
     expect(container.querySelector(".changelog-thanks")?.textContent).toBe(changelog.THANKS_PREFIX + "甲画师");
 

@@ -7,6 +7,8 @@ import {
 } from "../core/feedbackReceipts";
 import type { FeedbackComment, FeedbackListOutcome, FeedbackSummary, FeedbackThreadOutcome, ShellPort } from "../shell/port";
 import { useShell } from "./shell";
+import { useOptionalUpdateView } from "../slices/update/context";
+import type { UpdateTrigger } from "../slices/update/ports";
 import type { FeedbackReceiptsControl } from "./useFeedbackReceipts";
 
 function isSafeHttpUrl(value: string): boolean {
@@ -228,7 +230,7 @@ function useThreadSelection(port: ShellPort, markRead: FeedbackReceiptsControl["
   return { selected, thread, loading, error, open, back };
 }
 
-function useMineActions(receipts: FeedbackReceiptsControl, port: ShellPort, setActionError: (message: string) => void) {
+function useMineActions(receipts: FeedbackReceiptsControl, trigger: UpdateTrigger | null, setActionError: (message: string) => void) {
   const [allBusy, setAllBusy] = useState(false);
   const [updateBusy, setUpdateBusy] = useState(false);
   const [updateMessage, setUpdateMessage] = useState("");
@@ -244,8 +246,11 @@ function useMineActions(receipts: FeedbackReceiptsControl, port: ShellPort, setA
   const checkUpdate = useCallback(async () => {
     if (updateBusy) return;
     setUpdateBusy(true); setUpdateMessage("");
-    try { await port.update.check(); setUpdateMessage("已发起检查更新"); } catch { setUpdateMessage("检查更新失败，请稍后重试"); } finally { setUpdateBusy(false); }
-  }, [port, updateBusy]);
+    try {
+      const result = trigger ? await trigger.checkNow() : { ok: false as const, reason: "更新尚不可用" };
+      setUpdateMessage(result.ok ? "已发起检查更新" : (result.reason ?? "检查更新失败，请稍后重试"));
+    } catch { setUpdateMessage("检查更新失败，请稍后重试"); } finally { setUpdateBusy(false); }
+  }, [trigger, updateBusy]);
   return { allBusy, updateBusy, updateMessage, refresh, markAllRead, checkUpdate };
 }
 
@@ -253,9 +258,10 @@ interface FeedbackMineViewProps { receipts: FeedbackReceiptsControl; version: st
 
 export function FeedbackMineView({ receipts, version, onGoSubmit }: FeedbackMineViewProps) {
   const port = useShell();
+  const update = useOptionalUpdateView();
   const [actionError, setActionError] = useState("");
   const selection = useThreadSelection(port, receipts.markRead, setActionError);
-  const actions = useMineActions(receipts, port, setActionError);
+  const actions = useMineActions(receipts, update?.trigger ?? null, setActionError);
   const openUrl = (url: string) => { if (isSafeHttpUrl(url)) port.ui.openExternal(url); };
   if (selection.selected) {
     return (
@@ -272,7 +278,7 @@ export function FeedbackMineView({ receipts, version, onGoSubmit }: FeedbackMine
           </div>
         )}
         {selection.thread?.ok && (
-          <FeedbackThreadBody thread={selection.thread} version={version} updateEnabled={port.features.update === true} updateBusy={actions.updateBusy} updateMessage={actions.updateMessage} actionError={actionError} onOpenUrl={openUrl} onCheckUpdate={() => void actions.checkUpdate()} />
+          <FeedbackThreadBody thread={selection.thread} version={version} updateEnabled={update?.enabled === true} updateBusy={actions.updateBusy} updateMessage={actions.updateMessage} actionError={actionError} onOpenUrl={openUrl} onCheckUpdate={() => void actions.checkUpdate()} />
         )}
       </div>
     );

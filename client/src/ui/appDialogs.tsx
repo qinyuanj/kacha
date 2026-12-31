@@ -2,7 +2,7 @@
 import type { ConfirmItem } from "../core/submission";
 import type { CapabilityTable } from "../core/capabilities";
 import { BoardPackDialog, type BoardPackDialogProps } from "./BoardPackDialog";
-import { ChangelogDialog } from "./ChangelogDialog";
+import { UpdateChangelogDialog } from "../slices/update/ChangelogDialog";
 import { FeedbackDialog } from "./FeedbackDialog";
 import { RunConfirmDialog } from "./RunConfirmDialog";
 import { SendTextDialog } from "./SendTextDialog";
@@ -23,9 +23,7 @@ function AppToast({ text }: { text: string }) {
 export function AppOverlays({
   settingsOpen,
   onSettingsClose,
-  changelogOpen,
   version,
-  onChangelogClose,
   build,
   feedbackOpen,
   onFeedbackClose,
@@ -44,9 +42,7 @@ export function AppOverlays({
 }: {
   settingsOpen: boolean;
   onSettingsClose(): void;
-  changelogOpen: boolean;
   version: string;
-  onChangelogClose(): void;
   build: string;
   feedbackOpen: boolean;
   onFeedbackClose(): void;
@@ -80,7 +76,7 @@ export function AppOverlays({
           }}
         />
       )}
-      {changelogOpen && <ChangelogDialog currentVersion={version} onClose={onChangelogClose} />}
+      <UpdateChangelogDialog />
       {feedbackOpen && <FeedbackDialog version={version} build={build} boardName={feedbackBoardName} onClose={onFeedbackClose} receipts={feedbackReceipts} />}
       {confirm && (
         <RunConfirmDialog

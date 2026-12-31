@@ -45,11 +45,6 @@ export function usageNoticeOf(notice: { level: SizeTier; total: number; limit: n
   return usageNoticeVisible(notice.level, dismissed) ? notice : null;
 }
 
-export function updateNoticeOf(ready: boolean, version: string | null | undefined, lastSeenVersion: string | undefined, shouldShow: (version: string, lastSeen: string | undefined) => boolean): string | null {
-  if (!ready || !version) return null;
-  return shouldShow(version, lastSeenVersion) ? version : null;
-}
-
 export function createBoardOrExplain(
   create: (onCreated?: (key: string) => void) => Promise<string | null>,
   toast: (message: string) => void,

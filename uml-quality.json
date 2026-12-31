@@ -9,6 +9,7 @@
       "client/src/core/testing",
       "client/src/shell/testing",
       "client/src/slices/modelSources/testing",
+      "client/src/slices/update/testing",
       "client/src/mygo.ts"
     ]
   }

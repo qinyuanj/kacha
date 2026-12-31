@@ -3,8 +3,6 @@ import type { Board } from "./core/board";
 import { BUILTIN_TABLE, type CapabilityTable } from "./core/capabilities";
 import type { BoardChange } from "./core/edit";
 import type { Runner, RunTarget } from "./core/runner";
-import type { UpdatePreparationPorts } from "./core/updatePreparation";
-import { shouldShowUpdateNotice } from "./core/changelog";
 import { useUsageLimit } from "./ui/useUsageLimit";
 import { useRunner } from "./ui/useRunner";
 import { useAppTheme } from "./ui/useTheme";
@@ -13,10 +11,7 @@ import { useResumeVideoTasks, useRunCallbacks } from "./ui/appRunHooks";
 import { useBoardSessions, type Session } from "./ui/useBoardSessions";
 import { errorText } from "./core/errors";
 import { useShell } from "./ui/shell";
-import { useUpdate } from "./ui/useUpdate";
-import { useUpdateAutoInstall } from "./ui/useUpdateAutoInstall";
 import { useFeedbackReceipts } from "./ui/useFeedbackReceipts";
-import { updateStatusView } from "./ui/updateView";
 import { modalOpenOf } from "./ui/appHelpers";
 import type { UiState } from "./core/uiState";
 import { AppOverlays } from "./ui/appDialogs";
@@ -25,7 +20,7 @@ import type { UiStateCoordinator } from "./shell/uiStateCoordinator";
 import { AppShell } from "./ui/appShell";
 import { ModelSourcesProvider, useModelSourcesView } from "./slices/modelSources/context";
 import { renameBlockedNotice } from "./ui/tabView";
-import { isPristineNewBoard, useAppState, useRestoreTabs, useStartupReads, useToastTimer, useVersionNotice, type AppStore } from "./ui/useAppState";
+import { isPristineNewBoard, useAppState, useRestoreTabs, useStartupReads, useToastTimer, type AppStore } from "./ui/useAppState";
 import {
   appView,
   archivedAction,
@@ -42,9 +37,10 @@ import {
   focusFor,
   openFromList,
   packMenuPick,
-  updateNoticeOf,
   usageNoticeOf,
 } from "./ui/appView";
+import { UpdateProvider } from "./slices/update/context";
+import type { UpdateWorkbenchPort } from "./slices/update/ports";
 import {
   activateBoard,
   boardFileOf,
@@ -153,7 +149,6 @@ function useF2Rename(
 
 interface UiPersistenceSnapshot {
   metadataReady: boolean;
-  lastSeenVersion: string | undefined;
 }
 
 function favoritesReadyOf(settings: { loaded: boolean; favoritesReadFailed: boolean }): boolean {
@@ -179,7 +174,6 @@ type UiPersistenceBoards = {
 interface WorkbenchRecoveryDeps {
   coordinator: UiStateCoordinator;
   boards: UiPersistenceBoards;
-  store: Pick<AppStore, "setLastSeenVersion">;
   toast: (message: string) => void;
   fallbackKeyRef: { current: string | null };
   initialUiRef: { current: UiState | null };
@@ -218,8 +212,6 @@ async function restoreRecoveredWorkbench(deps: WorkbenchRecoveryDeps): Promise<b
   dropFallbackAfterRestore(deps.boards, deps.fallbackKeyRef, openedAny);
   focusRecoveredBoard(deps.boards, latest.state.active_board);
   deps.initialUiRef.current = latest.state;
-  deps.uiRef.current = { ...deps.uiRef.current, lastSeenVersion: latest.state.last_seen_version };
-  deps.store.setLastSeenVersion(latest.state.last_seen_version);
   return true;
 }
 
@@ -236,14 +228,8 @@ function useUiPersistence({ coordinator, boards, store, toast, fallbackKeyRef, f
   const { state, initialUi: initialUiRef, uiReadFailedRef } = store;
   const boardsRef = useRef(boards);
   boardsRef.current = boards;
-  const uiRef = useRef<UiPersistenceSnapshot>({
-    metadataReady: state.metadataReady,
-    lastSeenVersion: state.lastSeenVersion,
-  });
-  uiRef.current = {
-    metadataReady: state.metadataReady,
-    lastSeenVersion: state.lastSeenVersion,
-  };
+  const uiRef = useRef<UiPersistenceSnapshot>({ metadataReady: state.metadataReady });
+  uiRef.current = { metadataReady: state.metadataReady };
   const writeUi = useCallback(() => {
     const ui = uiRef.current;
     if (!ui.metadataReady || uiReadFailedRef.current) return Promise.resolve();
@@ -252,7 +238,6 @@ function useUiPersistence({ coordinator, boards, store, toast, fallbackKeyRef, f
     return coordinator.workbench.write({
       openBoards: snapshot.sessions.map((s) => s.path),
       activeBoard: active?.path ?? null,
-      lastSeenVersion: ui.lastSeenVersion,
     }).then(() => undefined);
   }, [coordinator, uiReadFailedRef]);
   const persistUi = writeUi;
@@ -266,7 +251,6 @@ function useUiPersistence({ coordinator, boards, store, toast, fallbackKeyRef, f
       const restored = await restoreRecoveredWorkbench({
         coordinator,
         boards: boardsRef.current,
-        store,
         toast,
         fallbackKeyRef,
         initialUiRef,
@@ -279,7 +263,7 @@ function useUiPersistence({ coordinator, boards, store, toast, fallbackKeyRef, f
       uiReadFailedRef.current = false;
       await persistRepairedUi(persistUi, toast);
     })();
-  }, [favoritesReady, state.metadataReady, coordinator, fallbackKeyRef, initialUiRef, persistUi, store, toast, uiReadFailedRef]);
+  }, [favoritesReady, state.metadataReady, coordinator, fallbackKeyRef, initialUiRef, persistUi, toast, uiReadFailedRef]);
 
   return { persistUi };
 }
@@ -373,7 +357,6 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
     store,
     setTable,
   );
-  useVersionNotice(state.metadataReady, version, state.lastSeenVersion, store.uiReadFailedRef.current, store.setLastSeenVersion);
 
   const confirmCtx = useMemo(
     () => ({ table, discovery: builtinDiscovery, sources: sourcesRecord, concurrency: settings.settings.concurrency, probe: port.core.imageProbe }),
@@ -521,11 +504,6 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
     startupFallbackKeyRef,
   );
 
-  const openChangelog = useCallback(() => {
-    store.setLastSeenVersion(versionOrUndefined(version));
-    store.setChangelogOpen(true);
-  }, [version, store]);
-
   const { persistUi } = useUiPersistence({
     coordinator: uiState,
     boards,
@@ -534,34 +512,22 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
     fallbackKeyRef: startupFallbackKeyRef,
     favoritesReady: favoritesReadyOf(settings),
   });
-  const updateDeps = useMemo<UpdatePreparationPorts>(
-    () => ({
-      queue: {
-        pending: () => runner.getSnapshot().pending(),
-        setSubmissionGuard: (guard) => runner.setSubmissionGuard(guard),
-      },
-      saveBoards: () => boards.flushAll(),
-      saveUi: async () => {
-        await persistUi();
-      },
-      unsavedChanges: () => boards.hasUnsavedChanges(),
-    }),
-    [runner, boards, persistUi],
-  );
-  const update = useUpdate(updateDeps);
-  const updateIdle = useCallback(
-    () => ({
+  const updateWorkbench = useMemo<UpdateWorkbenchPort>(() => ({
+    facts: () => ({
+      version: versionOrUndefined(version),
+      metadataReady: state.metadataReady,
+      ready: state.ready,
       boardsReady: state.ready,
       settingsLoaded: settings.loaded,
       pendingTasks: runner.getSnapshot().pending(),
       unsavedChanges: boards.hasUnsavedChanges(),
     }),
-    [state.ready, settings.loaded, runner, boards],
-  );
-  const autoInstall = useUpdateAutoInstall({ snapshot: update.snapshot, loaded: update.loaded, idle: updateIdle, install: update.install });
-  const updateStatus = updateStatusView({ snapshot: update.snapshot, auto: autoInstall.view });
+    setSubmissionGuard: (guard) => runner.setSubmissionGuard(guard),
+    saveBoards: () => boards.flushAll(),
+    saveUi: async () => { await persistUi(); },
+  }), [version, state.metadataReady, state.ready, settings.loaded, runner, boards, persistUi]);
 
-  const uiSignature = JSON.stringify([sessions.map((s) => s.path), activePathOf(sessions, activeKey), state.lastSeenVersion]);
+  const uiSignature = JSON.stringify([sessions.map((s) => s.path), activePathOf(sessions, activeKey)]);
   const persistRef = useRef(persistUi);
   persistRef.current = persistUi;
   const ready = state.ready;
@@ -574,7 +540,7 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
   const usageLimit = useUsageLimit(usageEnabled(state.metadataReady, userRoot));
   const usageNotice = usageNoticeOf(usageLimit.notice, state.usageDismissed);
   const modalOpen = modalOpenOf({
-    settingsOpen: state.settingsOpen, changelogOpen: state.changelogOpen, boardListOpen: state.boardListOpen,
+    settingsOpen: state.settingsOpen, boardListOpen: state.boardListOpen,
     confirmOpen: state.confirm !== null, sendTextOpen: state.sendText !== null, packDialogOpen: pack.dialog !== null,
     packMenuOpen: state.packMenu !== null, tabMenuOpen, feedbackOpen,
   });
@@ -590,20 +556,18 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
 
   if (state.fatal) return <div className="fatal">启动失败：{state.fatal}</div>;
 
-  const updateNotice = updateNoticeOf(ready, versionOrEmpty(version), state.lastSeenVersion, shouldShowUpdateNotice);
-
   const activeRun = runState.board(orEmpty(activeKey));
   return (
-    <>
+    <UpdateProvider host={port.update} preferences={uiState.lastSeenVersion} workbench={updateWorkbench}>
       <AppShell
         view={view} sessions={sessions} activeKey={activeKey} userRoot={userRoot} ready={ready}
         renameRequest={renameRequest}
-        version={versionOrEmpty(version)} updateNotice={updateNotice} packMenu={state.packMenu}
+        packMenu={state.packMenu}
         boardListOpen={state.boardListOpen} manageBoards={state.manageBoards}
         settingsLoaded={settingsEnabled(settings.loaded, userRoot)} tableError={state.tableError}
         settingsFileProblem={settings.fileProblem} settingsOpen={state.settingsOpen}
         feedbackUnread={feedbackReceipts.unreadCount} feedbackNeedsInfo={feedbackReceipts.needsInfoCount}
-        usageNotice={usageNotice} updateStatus={updateStatus} update={update} onDeferUpdate={autoInstall.defer}
+        usageNotice={usageNotice}
         runIndicator={{
           active: runState.active, activity: runState.activity, titleOf: view.titleOf,
           onJump: (t) => jumpToTask(boards.setActiveKey, store.setFocus, state.focus, t),
@@ -622,10 +586,9 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
         onCloseTab={(key) => void closeOne(key)} onCloseOtherTabs={closeOtherTabs}
         onRename={(key, title) => void boards.renameBoard(key, title)}
         onCreate={() => void createOne()} onOpenList={() => openBoardList(boards.flushAll, store.setBoardListOpen)}
-        onExportPack={(key) => void pack.prepareExport(key)} onOpenChangelog={openChangelog}
+        onExportPack={(key) => void pack.prepareExport(key)}
         onCopyTab={copyTab} onArchiveTab={archiveTab} onUnarchiveTab={unarchiveTab} onNotify={toast}
         onTabMenuOpenChange={setTabMenuOpen}
-        onCloseUpdateNotice={() => store.setLastSeenVersion(versionOrUndefined(version))}
         onOpenListItem={(path) => openFromList(openPath, toast, path)}
         onCloseBoardList={() => { closeBoardList(store.setBoardListOpen, store.setManageBoards); usageLimit.refresh(); }}
         onDeleteBoard={deleteBoardAt} onRenameBoard={boards.renameBoardAt} onArchiveBoard={archiveBoardAtPath}
@@ -647,7 +610,7 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
       />
       <AppOverlays
         settingsOpen={state.settingsOpen} onSettingsClose={() => store.setSettingsOpen(false)}
-        changelogOpen={state.changelogOpen} version={versionOrEmpty(version)} onChangelogClose={() => store.setChangelogOpen(false)}
+        version={versionOrEmpty(version)}
         build={versionOrEmpty(version)} feedbackOpen={feedbackOpen} onFeedbackClose={() => setFeedbackOpen(false)}
         feedbackReceipts={feedbackReceipts}
         feedbackBoardName={activeKey ? view.titleOf(activeKey) : ""}
@@ -662,7 +625,7 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
         dataRoot={dataRootActions}
         table={table}
       />
-    </>
+    </UpdateProvider>
 
   );
 }

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { newBoard, type Board, type ReferenceNode, type ResultNode, type TaskNode } from "./board";
 import { readOnlyMenu } from "./archive";
 import { BUILTIN_TABLE } from "./capabilities";
@@ -15,10 +15,6 @@ import { TEST_VIDEO_MODEL_ID as VIDEO_MODEL_ID, tableWithTestVideoModels } from 
 
 const TABLE_WITH_VIDEO = tableWithTestVideoModels();
 import { applyMirroredTheme, applyTheme, mirrorTheme, parseThemeChoice, readMirroredTheme } from "./theme";
-import { canCheck, canInstall, emptySnapshot, nextCheckDelay, progressText, updateText } from "./update";
-import { autoInstallText, autoInstallView, autoStep, createAutoInstall, idleBlocker, INITIAL_AUTO_STATE } from "./updateAutoInstall";
-import { createUpdatePreparation } from "./updatePreparation";
-import { createUpdateScheduler } from "./updateScheduler";
 
 describe("交互、菜单、剪贴板、悬浮提示、主题与自动更新契约", () => {
   it("contextMenu / pageInput / clipboardDispatch / hoverInfo", () => {
@@ -65,35 +61,6 @@ describe("交互、菜单、剪贴板、悬浮提示、主题与自动更新契�
     expect(remapPath("C:/old/a.png", "C:/old", "D:/new").replace(/\\/g, "/")).toBe("D:/new/a.png");
     expect(remapUiState({ open_boards: ["C:/old/b.ugcboard.json"], active_board: "C:/old/b.ugcboard.json" }, "C:/old", "D:/new").active_board?.replace(/\\/g, "/")).toBe("D:/new/b.ugcboard.json");
     expect(moveMessageOf({ kind: "cancelled" })).toContain("取消");
-  });
-
-  it("update / updateAutoInstall / updatePreparation / updateScheduler", async () => {
-    const ready = { ...emptySnapshot(), current: "1.8.6", phase: "ready" as const, version: "1.9.0", verified: true, installable: true };
-    expect(canCheck(emptySnapshot())).toBe(true);
-    expect(canInstall(ready)).toBe(true);
-    expect(updateText(ready)).toContain("1.9.0");
-    expect(progressText({ ...ready, phase: "downloading", downloaded: 50, total: 100 })).toContain("50%");
-    expect(nextCheckDelay(emptySnapshot(), 1000, true)).toBeGreaterThan(0);
-
-    expect(idleBlocker({ boardsReady: true, settingsLoaded: true, pendingTasks: 1, unsavedChanges: false })).toBeTruthy();
-    const step = autoStep(INITIAL_AUTO_STATE, { snapshot: ready, loaded: true, boardsReady: true, settingsLoaded: true, pendingTasks: 0, unsavedChanges: false }, 1000);
-    expect(step.install).toBe(true);
-    expect(autoInstallText(autoInstallView(step.state, 1000), ready)).toContain("1.9.0");
-    const auto = createAutoInstall({ install: vi.fn(async () => ({ ok: true as const })), now: () => 0, changed: vi.fn() });
-    auto.defer();
-    expect(auto.view().deferred).toBe(true);
-
-    const prep = createUpdatePreparation({
-      queue: { pending: () => 0, setSubmissionGuard: vi.fn() },
-      saveBoards: async () => undefined,
-      saveUi: async () => undefined,
-      unsavedChanges: () => false,
-    });
-    expect((await prep.prepare()).ok).toBe(true);
-
-    const sched = createUpdateScheduler({ check: vi.fn(), snapshot: () => emptySnapshot(), schedule: () => () => undefined, now: () => 0 });
-    const stop = sched.start();
-    stop();
   });
 
   it("视频结果节点边界：拒绝作为图片来源连线/拖线、屏蔽图片动作、旁路 nodeImages、保留审片动作与悬浮元信息", () => {

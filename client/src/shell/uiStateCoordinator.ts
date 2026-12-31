@@ -44,9 +44,21 @@ export interface FavoritesUiStateStore {
   toggleMany(modelIds: readonly string[]): Promise<FavoritesUpdateResult>;
 }
 
+export interface LastSeenVersionReadResult {
+  readonly lastSeenVersion?: string;
+  readonly readFailed: boolean;
+}
+
+/** 更新切片独占的已读版本读写面：只改 last_seen_version，其余工作台与收藏字段原样保留。 */
+export interface LastSeenVersionUiStateStore {
+  readLastSeenVersion(): Promise<LastSeenVersionReadResult>;
+  writeLastSeenVersion(version: string | undefined): Promise<WorkbenchWriteResult>;
+}
+
 export interface UiStateCoordinator {
   workbench: WorkbenchUiStateStore;
   favorites: FavoritesUiStateStore;
+  lastSeenVersion: LastSeenVersionUiStateStore;
 }
 
 function withFavorites(state: UiState, favorites: readonly string[]): UiState {
@@ -66,6 +78,13 @@ function withWorkbench(state: UiState, preferences: WorkbenchPreferences): UiSta
   return next;
 }
 
+function withLastSeenVersion(state: UiState, version: string | undefined): UiState {
+  const next: UiState = { ...state };
+  if (version === undefined) delete next.last_seen_version;
+  else next.last_seen_version = version;
+  return next;
+}
+
 function toggleFavorites(current: readonly string[], modelIds: readonly string[]): string[] {
   let next = [...current];
   for (const id of modelIds) next = toggleFavoriteModel(next, id);
@@ -79,8 +98,10 @@ function asError(error: unknown): Error {
 class UiStateCoordinatorImpl implements UiStateCoordinator {
   readonly workbench: WorkbenchUiStateStore;
   readonly favorites: FavoritesUiStateStore;
+  readonly lastSeenVersion: LastSeenVersionUiStateStore;
   private state: UiState = parseUiState(null);
   private loaded = false;
+  private loadAttempted = false;
   private lastReadError: Error = new Error("读取界面偏好失败");
   private chain: Promise<unknown> = Promise.resolve();
   private readonly dataRootRemaps: { fromRoot: string; toRoot: string }[] = [];
@@ -97,6 +118,10 @@ class UiStateCoordinatorImpl implements UiStateCoordinator {
       toggle: (modelId) => this.enqueue(() => this.toggleFavorite(modelId)),
       toggleMany: (modelIds) => this.enqueue(() => this.toggleFavorites(modelIds)),
     };
+    this.lastSeenVersion = {
+      readLastSeenVersion: () => this.enqueue(() => this.readLastSeenVersion()),
+      writeLastSeenVersion: (version) => this.enqueue(() => this.writeLastSeenVersion(version)),
+    };
   }
 
   // 每次操作等上一次彻底结束（含失败）后再执行，避免两个异步写盘互相覆盖。
@@ -109,6 +134,7 @@ class UiStateCoordinatorImpl implements UiStateCoordinator {
   // 初读失败后保持未装载；下一次读写会重新从磁盘装载，而不是拿默认空状态覆盖原文件。
   private async ensureLoaded(): Promise<boolean> {
     if (this.loaded) return true;
+    this.loadAttempted = true;
     try {
       this.state = parseUiState(await this.io.readUiState());
       this.loaded = true;
@@ -154,6 +180,21 @@ class UiStateCoordinatorImpl implements UiStateCoordinator {
   private async writeWorkbench(preferences: WorkbenchPreferences): Promise<WorkbenchWriteResult> {
     if (!(await this.ensureLoaded())) return "read_failed";
     this.state = withWorkbench(this.state, this.remapWorkbenchPreferences(preferences));
+    await this.writeState();
+    return "written";
+  }
+
+  private async readLastSeenVersion(): Promise<LastSeenVersionReadResult> {
+    // 启动读取刚失败时不要因更新切片的后台读取立刻二次打盘；工作台/收藏的显式恢复仍负责重读。
+    if (!this.loaded && this.loadAttempted) return { readFailed: true };
+    const ok = await this.ensureLoaded();
+    const state = this.copyState();
+    return { ...(state.last_seen_version !== undefined ? { lastSeenVersion: state.last_seen_version } : {}), readFailed: !ok };
+  }
+
+  private async writeLastSeenVersion(version: string | undefined): Promise<WorkbenchWriteResult> {
+    if (!(await this.ensureLoaded())) return "read_failed";
+    this.state = withLastSeenVersion(this.state, version);
     await this.writeState();
     return "written";
   }

@@ -1,8 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import { newBoard, type Board } from "../core/board";
-import { emptySnapshot, type UpdatePhase } from "../core/update";
-import { IDLE_AUTO_VIEW } from "../core/updateAutoInstall";
 import type { BoardListing, Usage } from "../shell/port";
 import { boardGroups, boardRow, listDescription, listTitle, overSlots, runArchivedAction, runConfirm, slotsFull } from "./boardListView";
 import { slotsRefusal } from "./boardText";
@@ -11,7 +9,7 @@ import { dismissible, estimateText, exportButtonLabel, exportSummary, progressMa
 import { applyPasteEffect, decideClipboardPaste, pasteEffect, pastePosition } from "./canvasPasteApply";
 import { canvasClassName, canvasEdges, canvasThemeProps, clientPointOf, dropTargetAt, edgeIdOf, posOf } from "./canvasPoint";
 import { copyOutcome, imageCopyFailureText, imageFormatOf } from "./copySelection";
-import { decideRegenerate, decideRun, modalOpenOf, packExportDisabled, readStartup, restorePlan, saveFailureNotice, shouldRecordVersion, usageNoticeVisible } from "./appHelpers";
+import { decideRegenerate, decideRun, modalOpenOf, packExportDisabled, readStartup, restorePlan, saveFailureNotice, usageNoticeVisible } from "./appHelpers";
 import {
   baseImageAlt, baseImagePath, clearRects, dragPoint, editStateOf, exportAllImages, exportOneImage,
   initialEditTarget, layerName, layerOcrStyles, layerOcrText, layerStyleOf, overRegionLimit,
@@ -20,10 +18,8 @@ import {
 } from "./previewLogic";
 import { BUILTIN_TABLE } from "../core/capabilities";
 import { settingsFileProblem } from "../slices/modelSources/controller";
-import { manualDownloadUrl, updateButtonView, updateSectionView, updateStatusView, updateToolbarView } from "./updateView";
 import { canClean, cleanUnreferenced, cleanupNote, limitDraftOf, parseLimitDraft, unreadableNotice, unreferencedSummary, usageBreakdown, usageByDate, usageNoticeOf } from "./usageView";
 
-const snap = (phase: UpdatePhase, patch: Partial<ReturnType<typeof emptySnapshot>> = {}) => ({ ...emptySnapshot(), phase, ...patch });
 const sampleUsage = (patch: Partial<Usage> = {}): Usage => ({
   total_bytes: 1024, boards_bytes: 512, meta_bytes: 256, last_access: 1700000000,
   by_date: [{ date: "2026-01-01", bytes: 512 }], unreferenced: [{ dir: "d1", bytes: 512, last_write: 1 }],
@@ -31,34 +27,7 @@ const sampleUsage = (patch: Partial<Usage> = {}): Usage => ({
 });
 
 describe("UI 视图与纯逻辑合集", () => {
-  it("updateView / usageView / settingsFileProblem", async () => {
-    for (const p of ["available", "downloading", "ready", "installing"] as UpdatePhase[]) {
-      expect(updateStatusView({ snapshot: snap(p), auto: IDLE_AUTO_VIEW }).visible).toBe(true);
-      expect(updateButtonView(snap(p), "1.8.6", true).tone).toBe("action");
-    }
-    for (const p of ["disabled", "idle", "checking", "up_to_date", "error"] as UpdatePhase[]) {
-      expect(updateStatusView({ snapshot: snap(p), auto: IDLE_AUTO_VIEW }).visible).toBe(false);
-      expect(updateButtonView(snap(p), "1.8.6", true).tone).toBe("neutral");
-    }
-    expect(updateButtonView(snap("available"), "1.8.6", false)).toEqual({ label: "1.8.6", tone: "neutral", status: "自动更新尚不可用" });
-    expect(updateStatusView({ snapshot: snap("ready"), auto: { ...IDLE_AUTO_VIEW, counting: true } }).canDefer).toBe(true);
-    expect(updateSectionView({ snapshot: snap("ready", { verified: true, installable: true }), preparing: true, prepareError: "busy" })).toMatchObject({ canCheck: false, canInstall: false });
-    const page = "http://lzxsvn:3000/qinyuanj/kacha-cd/releases/tag/v2.0.0";
-    expect(manualDownloadUrl(snap("error", { error: "net", page_url: page }), "", false)).toBe(page);
-    expect(manualDownloadUrl(snap("error", { error: "net", page_url: page }), "", true)).toBe("");
-    expect(manualDownloadUrl(snap("error", { error: "net", page_url: "file:///C:/evil.exe" }), "", false)).toBe("");
-    expect(manualDownloadUrl(snap("idle", { page_url: page }), "", false)).toBe("");
-    expect(manualDownloadUrl(snap("ready", { page_url: page }), "替换失败", false)).toBe(page);
-    expect(updateToolbarView({ snapshot: snap("ready", { verified: true, installable: true }), preparing: false, prepareError: "", installError: "", updateEnabled: true })).toMatchObject({
-      showInstall: true, canInstall: true, manualUrl: "",
-    });
-    expect(updateToolbarView({ snapshot: snap("installing"), preparing: true, prepareError: "busy", installError: "", updateEnabled: true })).toMatchObject({
-      canInstall: false, reason: "busy",
-    });
-    expect(updateToolbarView({ snapshot: snap("ready", { error: "安装失败，可重试", page_url: page }), preparing: false, prepareError: "", installError: "", updateEnabled: true })).toMatchObject({
-      reason: "安装失败，可重试", manualUrl: page,
-    });
-
+  it("usageView / settingsFileProblem", async () => {
     expect(usageNoticeOf(sampleUsage())).toEqual({ level: "warn", total: 1024, limit: 2048 });
     expect(usageNoticeOf(sampleUsage({ limit_level: null }))).toBeNull();
     expect(limitDraftOf(null)).toBe("");
@@ -312,10 +281,9 @@ describe("UI 视图与纯逻辑合集", () => {
     expect(sr.tableError).toContain("nope");
     expect(sr.uiReadFailed).toBe(true);
     expect(restorePlan({ open_boards: ["/a", "/b", "/c"], active_board: "/b" }, ["/a"], ["/c"])).toEqual({ opened: ["/a"], notices: ["找不到画板文件：/b"], activate: "/a" });
-    expect(shouldRecordVersion("1.0", undefined, false)).toBe(true);
     expect(usageNoticeVisible("warn", "warn")).toBe(false);
     expect(usageNoticeVisible("alert", "warn")).toBe(true);
-    expect(modalOpenOf({ settingsOpen: false, changelogOpen: false, boardListOpen: false, confirmOpen: false, sendTextOpen: false, packDialogOpen: false })).toBe(false);
+    expect(modalOpenOf({ settingsOpen: false, boardListOpen: false, confirmOpen: false, sendTextOpen: false, packDialogOpen: false })).toBe(false);
     expect(packExportDisabled(undefined)).toBe("没有打开的画板");
     expect(packExportDisabled({ status: "corrupt" })).toContain("不能导出");
     expect(packExportDisabled({ status: "ok" })).toBeNull();

@@ -6,6 +6,8 @@ import redactionFixture from "../../../contracts/redaction-samples.json" with { 
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
 import { FeedbackDialog, feedbackBoardName, formatSystemLabel } from "./FeedbackDialog";
 import { ShellProvider } from "./shell";
+import { UpdateProvider } from "../slices/update";
+import { createFakeUpdateEnvironment } from "../slices/update/testing/fakeUpdateEnvironment";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let container: HTMLDivElement;
@@ -249,13 +251,14 @@ describe("FeedbackDialog 授权、附件、脱敏、预览、发送与重试", (
         comments: [{ id: 92, body: "已在 `v9.9.9` 中修复并发布", author: "维护者", created_at: "2026-12-30T07:50:00Z", updated_at: "2026-12-30T07:50:00Z" }],
       },
     });
-    await act(async () => root.render(createElement(ShellProvider, { key: "release", port: releasePort, children: createElement(FeedbackDialog, { key: "release", version: "1.8.6", build: "1.8.6", boardName: "b", onClose: vi.fn() }) })));
+    const releaseUpdate = createFakeUpdateEnvironment();
+    await act(async () => root.render(createElement(ShellProvider, { key: "release", port: releasePort, children: createElement(UpdateProvider, { host: releaseUpdate.host.port, preferences: releaseUpdate.preferences, workbench: releaseUpdate.workbench, children: createElement(FeedbackDialog, { key: "release", version: "1.8.6", build: "1.8.6", boardName: "b", onClose: vi.fn() }) }) })));
     await clickBtn("我的反馈");
     await flush();
     await clickBtn("#19");
     await flush();
     await clickBtn("检查更新");
-    expect(releasePort.calls.updateCheck).toBe(1);
+    expect(releaseUpdate.host.calls().check).toBe(1);
   });
 
   it("我的反馈离线时温和提示且保留重试入口", async () => {
