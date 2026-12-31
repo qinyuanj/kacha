@@ -1,42 +1,29 @@
 // 画板包（ADR 0013）的模态：导出前确认（含完整提示词、预估大小、缺图清单）、可取消的进度、导入后的冲突清单。
-// 可见判定在 ui/boardPackView.ts（#137），这里只留接线与 DOM 摆放。
-import { useEffect, useState } from "react";
-import { useShell } from "./shell";
-import type { ExportPlan, PackContents } from "../core/boardPack";
-import { dismissible, estimateText, exportButtonLabel, exportSummary, progressMax, progressText } from "./boardPackView";
-import { closeOnBackdrop, useModalFocus } from "./useModalFocus";
-
-export type PackDialogState =
-  | { stage: "confirmExport"; boardFile: string; plan: ExportPlan; contents: PackContents }
-  /** detail：进度阶段内正在做的一步（导入时按 ImportPhase 换）。 */
-  | { stage: "progress"; title: string; detail?: string }
-  /** 有冲突、本机存储导入请求失败或打开画板失败时才弹：message 是结局，notice 是完整的补充说明（文案见 boardText）。 */
-  | { stage: "importDone"; message: string; conflicts: string[]; notice: string | null };
+// 画板包切片自管弹窗；这里只接收控制器视图中的状态与进度并渲染。
+import { useState } from "react";
+import { closeOnBackdrop, useModalFocus } from "../../ui/useModalFocus";
+import type { PackProgress } from "./ports";
+import { dismissible, estimateText, exportButtonLabel, exportSummary, progressMax, progressText, type PackDialogState } from "./view";
 
 export interface BoardPackDialogProps {
   state: PackDialogState;
+  progress: PackProgress;
   onExport: () => void;
   onCancelProgress: () => void;
   onClose: () => void;
 }
 
-/** 进度阶段：听本机存储的进度回报，可取消。 */
-function Progress({ title, detail, onCancel }: { title: string; detail?: string; onCancel: () => void }) {
-  const port = useShell();
-  const [progress, setProgress] = useState({ done: 0, total: 0 });
+/** 进度阶段：读取切片订阅的本机存储进度回报，可取消。 */
+function Progress({ title, detail, progress: value, onCancel }: { title: string; detail?: string; progress: PackProgress; onCancel: () => void }) {
   const [cancelling, setCancelling] = useState(false);
-  useEffect(() => {
-    const unlisten = port.ui.onPackProgress(setProgress);
-    return () => void unlisten.then((fn) => fn());
-  }, []);
   return (
     <>
       <div className="modal-head">
         <h2>{title}</h2>
       </div>
       {detail && <div className="muted small pack-phase">{detail}</div>}
-      <progress className="pack-progress" value={progress.done} max={progressMax(progress)} />
-      <div className="muted small">{progressText(progress)}</div>
+      <progress className="pack-progress" value={value.done} max={progressMax(value)} />
+      <div className="muted small">{progressText(value)}</div>
       <div className="modal-foot">
         <button
           disabled={cancelling}
@@ -118,14 +105,14 @@ function ImportDone({ state, onClose }: { state: Extract<PackDialogState, { stag
   );
 }
 
-export function BoardPackDialog({ state, onExport, onCancelProgress, onClose }: BoardPackDialogProps) {
+export function BoardPackDialog({ state, progress, onExport, onCancelProgress, onClose }: BoardPackDialogProps) {
   // 进度中不响应点背景或 Esc 关闭：只能点「取消」。
   const dismiss = dismissible(state) ? onClose : undefined;
   const modalProps = useModalFocus({ onClose: dismiss });
   return (
     <div className="modal-backdrop" onMouseDown={(e) => closeOnBackdrop(e, dismiss)}>
       <div {...modalProps} className="modal" aria-label="画板包">
-        {state.stage === "progress" && <Progress title={state.title} detail={state.detail} onCancel={onCancelProgress} />}
+        {state.stage === "progress" && <Progress title={state.title} detail={state.detail} progress={progress} onCancel={onCancelProgress} />}
         {state.stage === "confirmExport" && <ConfirmExport state={state} onExport={onExport} onClose={onClose} />}
         {state.stage === "importDone" && <ImportDone state={state} onClose={onClose} />}
       </div>

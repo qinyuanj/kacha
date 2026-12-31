@@ -1,7 +1,7 @@
 import { errorText } from "../core/errors";
 import type { SizeLines } from "../core/boardSize";
 import type { ThemeChoice } from "../core/theme";
-import type { ImportOptions, ImportResult, PackEntryFact, PackExportSpec, PackFs, PackIo } from "../core/boardPack";
+import type { BoardPackPort } from "../slices/boardPack/ports";
 import type { DirEntry, RelocateFs } from "../core/relocate";
 import type { DownloadToFileLike, RunDeps } from "../core/run";
 import type { ModelSourcesPort } from "../slices/modelSources";
@@ -105,7 +105,6 @@ export interface MediaStore {
   thumbUrl(absPath: string): string;
   pickImages(multiple: boolean): Promise<File[]>;
   pickVideo(): Promise<PickedVideo | null>;
-  pickPackFile(): Promise<File | null>;
   uploadReference(file: File): Promise<{ path: string; sha256: string }>;
   copyText(text: string): Promise<void>;
   copyImage(absPath: string, format?: string): Promise<ImageCopyResult>;
@@ -113,13 +112,6 @@ export interface MediaStore {
   saveCopyAs(absPath: string): Promise<SaveCopyOutcome>;
   downloadImage(path: string, name?: string): Promise<SaveCopyOutcome>;
   openTaskDir(absPath: string): Promise<void>;
-}
-
-export interface PackStore {
-  readonly io: PackIo;
-  import(file: File, options: ImportOptions): Promise<ImportResult>;
-  facts(spec: Pick<PackExportSpec, "task_dirs" | "files">): Promise<PackEntryFact[]>;
-  exportPack(target: string, spec: PackExportSpec): Promise<{ task_dirs: number; bytes: number; target?: string }>;
 }
 
 export interface FeedbackAttachment { name: string; content_type: string; data: string }
@@ -168,7 +160,6 @@ export type DiagnosticsOutcome =
 export interface UiStore {
   ask(message: string, options?: BrowserOptions): Promise<boolean>;
   message(text: string, options?: BrowserOptions): Promise<void>;
-  onPackProgress(handler: (progress: { done: number; total: number }) => void): Promise<() => void>;
   openExternal(url: string): void;
   version(): Promise<string>;
   log(kind: LogKind, fields: Record<string, unknown>): void;
@@ -183,7 +174,6 @@ export interface CorePorts {
   taskFs: TaskFs;
   runDeps: RunDeps & { downloadToFile: DownloadToFileLike };
   relocateFs: RelocateFs;
-  packFs: PackFs;
   imageProbe: ImageProbe;
   modelSources: ModelSourcesPort;
 }
@@ -195,7 +185,7 @@ export interface ShellPort {
   readonly files: FileStore;
   readonly meta: MetaStore;
   readonly media: MediaStore;
-  readonly pack: PackStore;
+  readonly pack: BoardPackPort;
   readonly ui: UiStore;
   readonly usage: UsagePort;
   readonly update: UpdateShellPort;

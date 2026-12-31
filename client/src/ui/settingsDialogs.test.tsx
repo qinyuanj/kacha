@@ -12,6 +12,7 @@ import { AppOverlays } from "./appDialogs";
 import { ShellProvider } from "./shell";
 import { ModelSourcesProvider, useModelSourcesView, type ModelSourcesController, type ModelSourcesSnapshot } from "../slices/modelSources";
 import { UsageProvider } from "../slices/usage";
+import { BoardPackController, BoardPackProvider } from "../slices/boardPack";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -28,10 +29,13 @@ const dataRootWorkbench = {
   setSubmissionGuard: () => undefined,
 };
 
-const renderIn = (port: FakePort, el: ReturnType<typeof createElement>) =>
-  act(async () => root.render(createElement(ShellProvider, {
+const renderIn = (port: FakePort, el: ReturnType<typeof createElement>) => {
+  const pack = new BoardPackController(port.pack, { flushAll: async () => undefined, getBoard: () => null, boardFileName: () => null, openImportedBoard: async () => undefined });
+  return act(async () => root.render(createElement(ShellProvider, {
     port,
-    children: createElement(DataRootProvider, {
+    children: createElement(BoardPackProvider, {
+      controller: pack,
+      children: createElement(DataRootProvider, {
       host: port.dataRoot,
       confirm: (text: string) => port.ui.ask(text),
       reload: () => undefined,
@@ -44,7 +48,9 @@ const renderIn = (port: FakePort, el: ReturnType<typeof createElement>) =>
         children: createElement(ModelSourcesProvider, { port: port.core.modelSources, table: BUILTIN_TABLE, children: el }),
       }),
     }),
+    }),
   })));
+};
 
 const sampleUsage = (patch: Partial<Usage> = {}): Usage => ({
   total_bytes: 2048, boards_bytes: 1024, meta_bytes: 256, last_access: 1700000000,
@@ -70,7 +76,7 @@ describe("设置、诊断、数据根与用量界面", () => {
         feedbackOpen: false, onFeedbackClose: vi.fn(), feedbackBoardName: "",
         confirm: null, onConfirmCancel: vi.fn(), onConfirm: vi.fn(),
         sendText: null, onCopyText: vi.fn(), onSendTextClose: vi.fn(),
-        packDialog: null, toastText: null,
+        toastText: null,
       });
     }
     await renderIn(port, createElement(Harness));

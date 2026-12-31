@@ -3,6 +3,7 @@ import { saveFailureNotice } from "./appHelpers";
 import { ARCHIVE_TEXT } from "./boardText";
 import { UpdateStatusBar } from "../slices/update/UpdateBars";
 import { UsageLimitBar } from "../slices/usage/UsageLimitBar";
+import { useBoardPack } from "../slices/boardPack";
 
 export interface SaveFailure { key: string; board: Board; saveError: string; missing: boolean; conflicted: boolean }
 
@@ -21,7 +22,6 @@ export interface AppNoticesProps {
   onDismissBoardNotice(): void;
   onReload(key: string): void;
   onRetrySave(key: string): void;
-  onExportPack(key: string): void;
   onCloseMissing(key: string): void;
 }
 
@@ -75,6 +75,7 @@ function ConfigWarnings({ tableError, settingsFileProblem, settingsOpen, onDismi
 }
 
 export function AppNotices(props: AppNoticesProps) {
+  const pack = useBoardPack();
   return (
     <>
       <UpdateStatusBar />
@@ -82,7 +83,7 @@ export function AppNotices(props: AppNoticesProps) {
         <SaveFailureBar
           key={f.key} board={f.board} saveError={f.saveError} missing={f.missing} conflicted={f.conflicted}
           onReload={() => props.onReload(f.key)} onRetry={() => props.onRetrySave(f.key)}
-          onExport={() => props.onExportPack(f.key)} onClose={() => props.onCloseMissing(f.key)}
+          onExport={() => void pack.prepareExport(f.key)} onClose={() => props.onCloseMissing(f.key)}
         />
       ))}
       <ConfigWarnings

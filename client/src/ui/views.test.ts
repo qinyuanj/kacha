@@ -3,9 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import { newBoard, type Board } from "../core/board";
 import type { BoardListing } from "../shell/port";
 import { boardGroups, boardRow, listDescription, listTitle, overSlots, runArchivedAction, runConfirm, slotsFull } from "./boardListView";
-import { slotsRefusal } from "./boardText";
-import { confirmDialog, exportPackStep, exportPlanStep, importOutcome, packImportOutcome, progressDialog } from "./boardPackOps";
-import { dismissible, estimateText, exportButtonLabel, exportSummary, progressMax, progressText } from "./boardPackView";
 import { applyPasteEffect, decideClipboardPaste, pasteEffect, pastePosition } from "./canvasPasteApply";
 import { canvasClassName, canvasEdges, canvasThemeProps, clientPointOf, dropTargetAt, edgeIdOf, posOf } from "./canvasPoint";
 import { copyOutcome, imageCopyFailureText, imageFormatOf } from "./copySelection";
@@ -30,7 +27,7 @@ describe("UI 视图与纯逻辑合集", () => {
     expect(settingsFileProblem("unreadable")).toContain("不会覆盖");
   });
 
-  it("boardListView 与 boardPackView / boardPackOps", async () => {
+  it("boardListView", async () => {
     const entry = { name: "a.ugcboard.json", path: "/a.ugcboard.json", archived: false, bytes: 100 };
     const listing: BoardListing = { boards: [entry, { name: "b.ugcboard.json", path: "/b.ugcboard.json", archived: true, bytes: 200 }], slots: { used: 21, total: 20 }, size_lines: { warn: 50, alert: 150 } };
     expect(boardGroups(listing, true).editable).toHaveLength(1);
@@ -50,65 +47,6 @@ describe("UI 视图与纯逻辑合集", () => {
     expect(await runArchivedAction(async () => null, entry)).toBeNull();
     expect(await runArchivedAction(async () => { throw new Error("err"); }, entry)).toBe("err");
 
-    expect(progressText({ done: 0, total: 0 })).toBe("准备中…");
-    expect(progressText({ done: 2048, total: 2 * 1024 * 1024 })).toContain("MB");
-    expect(progressMax({ done: 0, total: 0 })).toBe(1);
-    expect(estimateText(100, 200)).toContain("省去");
-    expect(estimateText(100, 100)).not.toContain("省去");
-    expect(exportSummary(1, 2)).toContain("2 张参考图");
-    expect(exportSummary(1, 0)).not.toContain("参考图");
-    expect(exportButtonLabel(1)).toBe("仍然导出…");
-    expect(exportButtonLabel(0)).toBe("导出并下载…");
-    expect(dismissible(progressDialog("x"))).toBe(false);
-
-    const b = newBoard("t");
-    const deps = {
-      packFs: { isFile: vi.fn(async () => true), sha256: vi.fn(async () => "s") },
-      io: { cancel: vi.fn(async () => undefined) },
-      facts: vi.fn(async () => [{ entry: "a", size: 10, sha256: "s" }]),
-      exportPack: vi.fn(async () => ({ task_dirs: 0, bytes: 10, target: "/out.ugcpack" })),
-      version: async () => "1.8.6",
-      log: vi.fn(),
-    };
-    const step = await exportPlanStep(deps, b, "a.ugcboard.json", "/root", () => () => undefined);
-    expect(step.kind).toBe("confirm");
-    if (step.kind === "confirm") {
-      expect(confirmDialog(step.boardFile, step.plan, step.contents).stage).toBe("confirmExport");
-      expect(await exportPackStep(deps, step.boardFile, step.plan, step.contents, () => () => undefined)).toMatchObject({ ok: true });
-      deps.exportPack.mockRejectedValueOnce(new Error("已取消"));
-      expect(await exportPackStep(deps, step.boardFile, step.plan, step.contents, () => () => undefined)).toMatchObject({ ok: false });
-      deps.exportPack.mockRejectedValueOnce(new Error("io"));
-      expect(await exportPackStep(deps, step.boardFile, step.plan, step.contents, () => () => undefined)).toMatchObject({ ok: false });
-    }
-    deps.facts.mockRejectedValueOnce(new Error("已取消"));
-    expect((await exportPlanStep(deps, b, "a.ugcboard.json", "/root", () => () => undefined)).kind).toBe("failed");
-    deps.facts.mockRejectedValueOnce(new Error("boom"));
-    expect((await exportPlanStep(deps, b, "a.ugcboard.json", "/root", () => () => undefined)).kind).toBe("failed");
-
-    expect(importOutcome({ kind: "newer", message: "v9" })).toEqual({ kind: "message", text: "v9" });
-    expect(importOutcome({ kind: "corrupt", reason: "zip" })).toMatchObject({ kind: "toast" });
-    expect(importOutcome({ kind: "cancelled" })).toMatchObject({ kind: "toast" });
-    expect(importOutcome({ kind: "slotsFull", message: "full" })).toEqual({ kind: "toast", text: "full" });
-    expect(importOutcome({ kind: "failed", error: "x" })).toMatchObject({ kind: "toast" });
-    expect(importOutcome({ kind: "commitFailed", error: "x" })).toMatchObject({ kind: "dialog" });
-    expect(importOutcome({ kind: "commitFailed", error: slotsRefusal({ used: 20, total: 20 }, 1)! })).toMatchObject({ kind: "toast" });
-    expect(importOutcome({ kind: "done", summary: { imported: 1, skipped: 0, conflicts: [], message: "ok" }, written: [], writeError: null })).toEqual({ kind: "toast", text: "ok" });
-    expect(importOutcome({ kind: "done", summary: { imported: 1, skipped: 0, conflicts: ["c"], message: "ok" }, written: [], writeError: "w" })).toMatchObject({ kind: "dialog" });
-
-    const impDeps = {
-      pickPackFile: vi.fn<() => Promise<File | null>>(async () => new File([], "a.ugcpack")),
-      import: vi.fn(async (_f, o) => { await o.slotsRefusal?.(1); await o.openBoard("/a"); o.log("board_pack", {}); return { kind: "done", summary: { imported: 1, skipped: 0, conflicts: [], message: "ok" }, written: [], writeError: null }; }),
-      listSlots: vi.fn(async () => ({ used: 1, total: 20 })),
-      openBoard: vi.fn(async () => undefined),
-      log: vi.fn(),
-    };
-    expect(await packImportOutcome(impDeps, () => () => undefined, vi.fn())).toEqual({ kind: "toast", text: "ok" });
-    impDeps.pickPackFile.mockResolvedValueOnce(null);
-    expect(await packImportOutcome(impDeps, () => () => undefined, vi.fn())).toEqual({ kind: "failed", text: "" });
-    impDeps.pickPackFile.mockRejectedValueOnce(new Error("pick"));
-    expect(await packImportOutcome(impDeps, () => () => undefined, vi.fn())).toMatchObject({ kind: "failed" });
-    impDeps.import.mockRejectedValueOnce(new Error("imp"));
-    expect(await packImportOutcome(impDeps, () => () => undefined, vi.fn())).toMatchObject({ kind: "failed" });
   });
 
   it("copySelection / canvasPasteApply / canvasPoint", () => {

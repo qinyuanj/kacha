@@ -1,7 +1,7 @@
 // 工作台的各个对话框与浮层（#137）：从 src/App.tsx 拆出的子组件，让 App 只留接线。
 import type { ConfirmItem } from "../core/submission";
 import type { CapabilityTable } from "../core/capabilities";
-import { BoardPackDialog, type BoardPackDialogProps } from "./BoardPackDialog";
+import { BoardPackOverlay } from "../slices/boardPack/BoardPackOverlay";
 import { UpdateChangelogDialog } from "../slices/update/ChangelogDialog";
 import { FeedbackDialog } from "./FeedbackDialog";
 import { RunConfirmDialog } from "./RunConfirmDialog";
@@ -34,7 +34,6 @@ export function AppOverlays({
   sendText,
   onCopyText,
   onSendTextClose,
-  packDialog,
   toastText,
   table,
 }: {
@@ -52,7 +51,6 @@ export function AppOverlays({
   sendText: ConfirmItem | null;
   onCopyText(text: string): void;
   onSendTextClose(): void;
-  packDialog: BoardPackDialogProps | null;
   toastText: string | null;
   /** 来源详情按当前能力表计算可用模型；省略时使用内置能力表。 */
   table?: CapabilityTable;
@@ -83,7 +81,7 @@ export function AppOverlays({
         />
       )}
       {sendText && <SendTextDialog item={sendText} onCopy={onCopyText} onClose={onSendTextClose} />}
-      {packDialog && <BoardPackDialog {...packDialog} />}
+      <BoardPackOverlay />
       {toastText && <AppToast text={toastText} />}
     </>
   );

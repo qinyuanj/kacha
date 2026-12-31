@@ -9,7 +9,6 @@ export interface AppState {
   settingsOpen: boolean;
   boardListOpen: boolean;
   manageBoards: boolean;
-  packMenu: { x: number; y: number } | null;
   confirm: { boardKey: string; board: import("../core/board").Board; items: ConfirmItem[]; scope: "selection" | "board" } | null;
   sendText: ConfirmItem | null;
   tableError: string | null;
@@ -25,7 +24,6 @@ export interface AppStore {
   setSettingsOpen(open: boolean): void;
   setBoardListOpen(open: boolean): void;
   setManageBoards(manage: boolean): void;
-  setPackMenu(menu: { x: number; y: number } | null): void;
   setConfirm(confirm: AppState["confirm"]): void;
   setSendText(item: ConfirmItem | null): void;
   setTableError(error: string | null): void;
@@ -42,7 +40,6 @@ export function useAppState(): AppStore {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [boardListOpen, setBoardListOpen] = useState(false);
   const [manageBoards, setManageBoards] = useState(false);
-  const [packMenu, setPackMenu] = useState<{ x: number; y: number } | null>(null);
   const [confirm, setConfirm] = useState<AppState["confirm"]>(null);
   const [sendText, setSendText] = useState<ConfirmItem | null>(null);
   const [tableError, setTableError] = useState<string | null>(null);
@@ -58,7 +55,6 @@ export function useAppState(): AppStore {
       settingsOpen,
       boardListOpen,
       manageBoards,
-      packMenu,
       confirm,
       sendText,
       tableError,
@@ -71,7 +67,6 @@ export function useAppState(): AppStore {
     setSettingsOpen,
     setBoardListOpen,
     setManageBoards,
-    setPackMenu,
     setConfirm,
     setSendText,
     setTableError,

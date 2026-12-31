@@ -5,7 +5,6 @@ import type { BoardChange } from "./core/edit";
 import type { Runner, RunTarget } from "./core/runner";
 import { useRunner } from "./ui/useRunner";
 import { useAppTheme } from "./ui/useTheme";
-import { useBoardPack } from "./ui/useBoardPack";
 import { useResumeVideoTasks, useRunCallbacks } from "./ui/appRunHooks";
 import { useBoardSessions, type Session } from "./ui/useBoardSessions";
 import { errorText } from "./core/errors";
@@ -36,8 +35,8 @@ import {
   dismissBoardNotice,
   focusFor,
   openFromList,
-  packMenuPick,
 } from "./ui/appView";
+import { BoardPackProvider, useBoardPackController, useBoardPackSnapshot } from "./slices/boardPack/context";
 import { UpdateProvider } from "./slices/update/context";
 import type { UpdateWorkbenchPort } from "./slices/update/ports";
 import { UsageProvider, useOptionalUsageView } from "./slices/usage/context";
@@ -52,7 +51,6 @@ import {
   openBoardList,
   openManageBoards,
   redoOn,
-  togglePackMenu,
   undoOn,
 } from "./ui/appCallbacks";
 import {
@@ -335,15 +333,21 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
     [runner],
   );
 
-  const pack = useBoardPack(userRoot, boards, toast);
-  const packBusy = pack.dialog?.state.stage === "progress";
+  const packBoards = useMemo(() => ({
+    flushAll: boards.flushAll,
+    getBoard: boards.getBoard,
+    boardFileName: boards.boardFileName,
+    openImportedBoard: boards.openImportedBoard,
+  }), [boards.flushAll, boards.getBoard, boards.boardFileName, boards.openImportedBoard]);
+  const packController = useBoardPackController(port.pack, packBoards);
+  const packView = useBoardPackSnapshot(packController);
   const dataRootWorkbench = useMemo<DataRootWorkbenchPort>(() => ({
     pendingTasks: () => pendingCountOf(runner),
-    packBusy: () => packBusy,
+    packBusy: () => packView.packBusy,
     flushBoards: () => boards.flushAll(),
     hasUnsavedChanges: () => boards.hasUnsavedChanges(),
     setSubmissionGuard: submissionGuards.scope("data-root").set,
-  }), [boards, packBusy, runner, submissionGuards]);
+  }), [boards, packView.packBusy, runner, submissionGuards]);
 
   useToastTimer(state.toastText, store.setToastText);
   useStartupReads(
@@ -461,13 +465,13 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
         {
           keyOf: (p) => boards.keyOf(p),
           open: (p, activate) => openPath(p, activate),
-          prepareExport: (k) => pack.prepareExport(k),
+          prepareExport: (k) => packController.prepareExport(k),
           toast,
         },
         path,
       );
     },
-    [boards, openPath, pack, toast],
+    [boards, openPath, packController, toast],
   );
 
   const discardMissingBoard = useCallback(
@@ -537,8 +541,8 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
   const view = appView({ sessions, activeKey, userRoot });
   const modalOpen = modalOpenOf({
     settingsOpen: state.settingsOpen, boardListOpen: state.boardListOpen,
-    confirmOpen: state.confirm !== null, sendTextOpen: state.sendText !== null, packDialogOpen: pack.dialog !== null,
-    packMenuOpen: state.packMenu !== null, tabMenuOpen, feedbackOpen,
+    confirmOpen: state.confirm !== null, sendTextOpen: state.sendText !== null, packDialogOpen: packView.dialog !== null,
+    packMenuOpen: packView.menu !== null, tabMenuOpen, feedbackOpen,
   });
   const { closeOtherTabs, copyTab, archiveTab, unarchiveTab } = useTabActions({
     sessions,
@@ -554,6 +558,7 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
 
   const activeRun = runState.board(orEmpty(activeKey));
   return (
+    <BoardPackProvider controller={packController}>
     <DataRootProvider
       host={port.dataRoot}
       confirm={(text) => port.ui.ask(text)}
@@ -566,7 +571,6 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
       <AppShell
         view={view} sessions={sessions} activeKey={activeKey} userRoot={userRoot} ready={ready}
         renameRequest={renameRequest}
-        packMenu={state.packMenu}
         boardListOpen={state.boardListOpen} manageBoards={state.manageBoards}
         settingsLoaded={settingsEnabled(settings.loaded, userRoot)} tableError={state.tableError}
         settingsFileProblem={settings.fileProblem} settingsOpen={state.settingsOpen}
@@ -589,7 +593,6 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
         onCloseTab={(key) => void closeOne(key)} onCloseOtherTabs={closeOtherTabs}
         onRename={(key, title) => void boards.renameBoard(key, title)}
         onCreate={() => void createOne()} onOpenList={() => openBoardList(boards.flushAll, store.setBoardListOpen)}
-        onExportPack={(key) => void pack.prepareExport(key)}
         onCopyTab={copyTab} onArchiveTab={archiveTab} onUnarchiveTab={unarchiveTab} onNotify={toast}
         onTabMenuOpenChange={setTabMenuOpen}
         onOpenListItem={(path) => openFromList(openPath, toast, path)}
@@ -597,17 +600,15 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
         onDeleteBoard={deleteBoardAt} onRenameBoard={boards.renameBoardAt} onArchiveBoard={archiveBoardAtPath}
         onUnarchiveBoard={boards.unarchiveBoard} onCopyBoard={boards.copyAsNewBoard}
         onExportBoard={(path) => void exportBoardAt(path).catch((e) => toast(errorText(e)))}
-        onTogglePackMenu={(at) => store.setPackMenu(togglePackMenu(state.packMenu, at))}
-        onPackMenuPick={(action) => packMenuPick(action, view.active, () => void pack.importPack(), (k) => void pack.prepareExport(k))}
-        onPackMenuClose={() => store.setPackMenu(null)} onDismissTableError={() => store.setTableError(null)}
+        onDismissTableError={() => store.setTableError(null)}
         onOpenSettings={() => store.setSettingsOpen(true)}
         onManageBoards={() => openManageBoards(boards.flushAll, store.setManageBoards, store.setBoardListOpen)}
         onUnarchive={() => void archivedAction(view.archived, boards.unarchiveBoard, toast)}
         onCopyArchived={() => void archivedAction(view.archived, boards.copyAsNewBoard, toast)}
         onDismissBoardNotice={() => dismissBoardNotice(view.active, boards.dismissNotice)}
         onReload={(key) => void boards.reload(key)} onRetrySave={(key) => void boards.retrySave(key)}
-        onExportFailure={(key) => void pack.prepareExport(key)} onCloseMissing={(key) => void discardMissingBoard(key)}
-        onImportPack={() => void pack.importPack()} onOpenFeedback={() => { setFeedbackOpen(true); feedbackReceipts.activate(); }}
+        onCloseMissing={(key) => void discardMissingBoard(key)}
+        onOpenFeedback={() => { setFeedbackOpen(true); feedbackReceipts.activate(); }}
         theme={theme} onToolbarSlot={setToolbarSlot}
       />
       <AppOverlays
@@ -622,12 +623,12 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
         sendText={state.sendText}
         onCopyText={copyText}
         onSendTextClose={() => store.setSendText(null)}
-        packDialog={pack.dialog}
         toastText={state.toastText}
         table={table}
       />
     </UpdateProvider>
     </DataRootProvider>
+    </BoardPackProvider>
 
   );
 }

@@ -11,7 +11,6 @@ import type { BoardListing } from "../shell/port";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
 import { ActionMenu, nextIndex, type ActionMenuItem } from "./actionMenu";
 import { BoardListDialog } from "./BoardListDialog";
-import { BoardPackDialog, type PackDialogState } from "./BoardPackDialog";
 import { BoardToolbar } from "./BoardToolbar";
 import { redoHint, selectedLabel, toolbarHint, undoHint } from "./boardToolbarText";
 import { CanvasToolbar } from "./canvasToolbar";
@@ -20,6 +19,7 @@ import { TabBar } from "./TabBar";
 import { CollapsiblePayloadPreview, RequestPayloadPreview, TaskDebugDetails, TaskPromptAssembly, TaskRequestParams } from "./TaskSendDetails";
 import { ThemeSwitch } from "./ThemeSwitch";
 import type { Session } from "./useBoardSessions";
+import { BoardPackController, BoardPackProvider } from "../slices/boardPack";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -78,16 +78,22 @@ describe("工作台列表、标签栏、工具栏、主题与更新入口", () =
   });
 
   it("TabBar 切换、双击改名、右键导出与关闭", async () => {
-    const onActivate = vi.fn(), onClose = vi.fn(), onCloseOthers = vi.fn(), onRename = vi.fn(), onCreate = vi.fn(), onExportPack = vi.fn(), onCopy = vi.fn(), onArchive = vi.fn(), onNotify = vi.fn();
+    const onActivate = vi.fn(), onClose = vi.fn(), onCloseOthers = vi.fn(), onRename = vi.fn(), onCreate = vi.fn(), onCopy = vi.fn(), onArchive = vi.fn(), onNotify = vi.fn();
     const s1 = session("k1", "画板A");
     const s2 = session("k2", "画板B");
     const archived: Session = { ...session("k3", "归档板"), path: "/~/画板/归档/归档板.ugcboard.json" };
     const broken: Session = { key: "k4", path: "/~/画板/损坏.ugcboard.json", status: "corrupt", reason: "bad" };
     const baseFailed = session("k5", "保存异常板");
     const saveFailed: Session = baseFailed.status === "ok" ? { ...baseFailed, saveError: "磁盘已满" } : baseFailed;
-    await renderIn(createFakePort(), createElement(TabBar, {
-      sessions: [s1, s2, archived, broken, saveFailed], activeKey: "k1", userRoot: "/~",
-      onActivate, onClose, onCloseOthers, onRename, onCreate, onExportPack, onCopy, onArchive, onNotify,
+    const port = createFakePort();
+    const pack = new BoardPackController(port.pack, { flushAll: async () => undefined, getBoard: () => null, boardFileName: () => null, openImportedBoard: async () => undefined });
+    const prepareExport = vi.spyOn(pack, "prepareExport").mockResolvedValue(undefined);
+    await renderIn(port, createElement(BoardPackProvider, {
+      controller: pack,
+      children: createElement(TabBar, {
+        sessions: [s1, s2, archived, broken, saveFailed], activeKey: "k1", userRoot: "/~",
+        onActivate, onClose, onCloseOthers, onRename, onCreate, onCopy, onArchive, onNotify,
+      }),
     }));
     const tabs = [...container.querySelectorAll(".tab")] as HTMLElement[];
     const tab = tabs[0];
@@ -116,7 +122,7 @@ describe("工作台列表、标签栏、工具栏、主题与更新入口", () =
     expect(items).toEqual(["重命名", "复制为新画板", "导出画板包…", "归档", "关闭标签", "关闭其他标签"]);
     const exportBtn = [...container.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent?.includes("导出画板包")) as HTMLElement;
     await act(async () => exportBtn.click());
-    expect(onExportPack).toHaveBeenCalledWith("k1");
+    expect(prepareExport).toHaveBeenCalledWith("k1");
 
     // 归档标签双击前置拦阻且右键重命名置灰
     await act(async () => { tabs[2].dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
@@ -323,64 +329,6 @@ describe("工作台列表、标签栏、工具栏、主题与更新入口", () =
     expect(container.textContent).toContain("POST /v1/videos");
     await renderIn(port, createElement(RequestPayloadPreview, { preview: null }));
     expect(container.innerHTML).toBe("");
-  });
-
-  it("BoardPackDialog 导出确认、进度取消与导入冲突清单契约", async () => {
-    const port = createFakePort();
-    let emitProgress: ((p: { done: number; total: number }) => void) | null = null;
-    port.ui.onPackProgress = async (cb) => {
-      emitProgress = cb;
-      return () => { emitProgress = null; };
-    };
-    const onExport = vi.fn();
-    const onCancel = vi.fn();
-    const onClose = vi.fn();
-
-    // 1. 导出确认：缺失图片 vs 缺失视频文案分支
-    const baseConfirm: Extract<PackDialogState, { stage: "confirmExport" }> = {
-      stage: "confirmExport",
-      boardFile: "demo.ugcboard.json",
-      plan: {
-        board: newBoard("demo"),
-        taskDirs: ["2026-12-12/t1"],
-        files: [{ source: "/root/references/a.png", entry: "references/a.png" }],
-        missing: [{ nodeId: "r1", path: "references/missing.png" }],
-      },
-      contents: { duplicates: {}, bytes: 1024, totalBytes: 2048 },
-    };
-    await renderIn(port, createElement(BoardPackDialog, { state: baseConfirm, onExport, onCancelProgress: onCancel, onClose }));
-    expect(container.textContent).toContain("张图片缺失");
-    await act(async () => container.querySelector("button.primary")!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
-    expect(onExport).toHaveBeenCalledTimes(1);
-
-    const videoMissingConfirm: Extract<PackDialogState, { stage: "confirmExport" }> = {
-      ...baseConfirm,
-      plan: { ...baseConfirm.plan, missing: [{ nodeId: "v1", path: "2026-12-12/t1/result.mp4" }] },
-    };
-    await renderIn(port, createElement(BoardPackDialog, { state: videoMissingConfirm, onExport, onCancelProgress: onCancel, onClose }));
-    expect(container.textContent).toContain("个文件缺失");
-
-    // 2. 进度阶段：接收进度更新并点击取消
-    await renderIn(port, createElement(BoardPackDialog, {
-      state: { stage: "progress", title: "正在导出", detail: "打包媒体文件" },
-      onExport, onCancelProgress: onCancel, onClose,
-    }));
-    await act(async () => emitProgress?.({ done: 2, total: 5 }));
-    expect(container.textContent).toContain("打包媒体文件");
-    const cancelBtn = container.querySelector("button")!;
-    await act(async () => cancelBtn.click());
-    expect(onCancel).toHaveBeenCalledTimes(1);
-    expect(cancelBtn.disabled).toBe(true);
-
-    // 3. 导入结局：显示 notice 与冲突清单，点击知道了关闭
-    await renderIn(port, createElement(BoardPackDialog, {
-      state: { stage: "importDone", message: "导入完成（部分跳过）", conflicts: ["2026-12-12/t1"], notice: "请核对版本" },
-      onExport, onCancelProgress: onCancel, onClose,
-    }));
-    expect(container.textContent).toContain("请核对版本");
-    expect(container.textContent).toContain("2026-12-12/t1");
-    await act(async () => container.querySelector("button.primary")!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
-    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("ActionMenu 键盘导航（方向键/Home/End/回车/空格/Esc）、全禁用项与外部点击关闭", async () => {

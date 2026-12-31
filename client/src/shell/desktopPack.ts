@@ -1,13 +1,16 @@
-import { PortError, type PackStore } from "./port";
-import type { ImportOptions, ImportPhase, ImportResult, PackEntryFact, PackExportSpec } from "../core/boardPack";
+// 画板包切片的桌面窄端口适配器：只实现 BoardPackPort，不再把能力散落到 UI / 媒体 / 画板 / core 宽端口。
+import { PortError } from "./port";
+import type { PackEntryFact, PackExportSpec } from "../core/boardPack";
+import type { BoardPackPort, ImportOptions, ImportPhase, ImportResult, PackFs, PackProgress } from "../slices/boardPack/ports";
 import { localRun } from "./desktopStores";
 import type { DesktopBridge, DesktopExportOutcome, DesktopPackBridge, DesktopPackOutcome, DesktopPackSnapshot } from "./desktop";
 
-export interface PackProgress { done: number; total: number }
-export interface DesktopPack {
-  store: PackStore;
-  pickPackFile(): Promise<File | null>;
-  onProgress(handler: (progress: PackProgress) => void): () => void;
+export interface DesktopPackDeps {
+  readonly userRoot: string | null;
+  readonly fs: PackFs;
+  readonly version: string;
+  readonly log: (fields: Record<string, unknown>) => void;
+  readonly message: (text: string) => void | Promise<void>;
 }
 
 const POLL_MS = 100;
@@ -104,7 +107,7 @@ async function exportPackThroughGo(
   return { ...(await awaitExport(pack, publish)), target: picked.path };
 }
 
-export function createDesktopPack(bridge: DesktopBridge): DesktopPack {
+export function createDesktopPack(bridge: DesktopBridge, deps: DesktopPackDeps): BoardPackPort {
   const { pack } = bridge;
   const pickedPacks = new WeakMap<File, string>();
   const handlers = new Set<(progress: PackProgress) => void>();
@@ -113,6 +116,8 @@ export function createDesktopPack(bridge: DesktopBridge): DesktopPack {
   };
 
   return {
+    userRoot: deps.userRoot,
+    fs: deps.fs,
     store: {
       io: {
         cancel: async (cancelled) => {
@@ -134,16 +139,23 @@ export function createDesktopPack(bridge: DesktopBridge): DesktopPack {
       facts: (spec: Pick<PackExportSpec, "task_dirs" | "files">): Promise<PackEntryFact[]> => localRun(() => pack.facts(spec)),
       exportPack: (name, spec) => exportPackThroughGo(pack, name, spec, publish),
     },
-    pickPackFile: async () => {
+    pickFile: async () => {
       const path = await localRun(() => pack.pick());
       if (!path) return null;
       const file = new File([], baseName(path), { type: "application/zip" });
       pickedPacks.set(file, path);
       return file;
     },
+    listSlots: async () => {
+      try { return (await localRun(() => bridge.local.listBoards())).slots; }
+      catch { return null; }
+    },
     onProgress: (handler) => {
       handlers.add(handler);
       return () => { handlers.delete(handler); };
     },
+    version: async () => deps.version,
+    log: (fields) => deps.log(fields),
+    message: async (text) => { await deps.message(text); },
   };
 }

@@ -1,4 +1,12 @@
-import type { PackDialogState } from "./BoardPackDialog";
+// 画板包弹窗的可渲染状态与可见判定（从 ui/boardPackView.ts 迁入切片）。
+import type { ExportPlan, PackContents } from "./plan";
+
+export type PackDialogState =
+  | { stage: "confirmExport"; boardFile: string; plan: ExportPlan; contents: PackContents }
+  /** detail：进度阶段内正在做的一步（导入时按 ImportPhase 换）。 */
+  | { stage: "progress"; title: string; detail?: string }
+  /** 有冲突、本机存储导入请求失败或打开画板失败时才弹：message 是结局，notice 是完整的补充说明。 */
+  | { stage: "importDone"; message: string; conflicts: string[]; notice: string | null };
 
 const formatSize = (bytes: number) => (bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
