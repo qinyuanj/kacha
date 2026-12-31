@@ -1,11 +1,13 @@
 import { errorText } from "../core/errors";
-import type { SizeLines, SizeTier } from "../core/boardSize";
+import type { SizeLines } from "../core/boardSize";
 import type { ThemeChoice } from "../core/theme";
 import type { ImportOptions, ImportResult, PackEntryFact, PackExportSpec, PackFs, PackIo } from "../core/boardPack";
 import type { DirEntry, RelocateFs } from "../core/relocate";
 import type { DownloadToFileLike, RunDeps } from "../core/run";
 import type { ModelSourcesPort } from "../slices/modelSources";
 import type { UpdateShellPort } from "../slices/update/ports";
+import type { UsagePort } from "../slices/usage/ports";
+export type { UsageCandidate, RecycleEntry, UsagePort } from "../slices/usage/ports";
 import type { UiStateCoordinator } from "./uiStateCoordinator";
 import type { ImageProbe } from "../core/submission";
 import type { TaskFs } from "../core/taskDir";
@@ -60,24 +62,6 @@ export interface ImageInfo { sha256: string; bytes: number; width: number; heigh
 export interface BoardListEntry { name: string; path: string; archived: boolean; bytes: number | null }
 export interface BoardListing { boards: BoardListEntry[]; slots: { used: number; total: number }; size_lines: SizeLines }
 export interface BrowserOptions { title?: string; kind?: "error" | "info" | "warning"; okLabel?: string; cancelLabel?: string }
-export interface UsageCandidate { dir: string; bytes: number; last_write: number }
-export interface Usage {
-  total_bytes: number; boards_bytes: number; meta_bytes: number; last_access: number;
-  by_date: { date: string; bytes: number }[];
-  unreferenced: UsageCandidate[] | null; unreadable_board: string | null;
-  limit_bytes: number | null; limit_level: SizeTier | null;
-}
-export interface RecycleEntry { id: string; dir: string; bytes: number; cleaned_at: number; location: string; expired: boolean }
-export interface CleanupResult { ok: boolean; kind: string; message: string; moved: UsageCandidate[]; skipped: string[]; failed: string[] }
-
-export interface UsagePort {
-  usage(): Promise<Usage>;
-  cleanupUnreferenced(dirs: string[]): Promise<CleanupResult>;
-  setLimit(bytes: number): Promise<void>;
-  recycle(): Promise<RecycleEntry[]>;
-  restore(id: string): Promise<void>;
-  purgeExpired(): Promise<void>;
-}
 
 export interface BoardStore {
   read(path: string): Promise<BoardTexts>;

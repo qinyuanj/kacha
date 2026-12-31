@@ -128,7 +128,6 @@ export function AppShell(props: {
   boardListOpen: boolean; manageBoards: boolean; settingsLoaded: boolean;
   runIndicator: ComponentProps<typeof RunIndicator>; theme: ThemeControl;
   tableError: string | null; settingsFileProblem: string | null; settingsOpen: boolean;
-  usageNotice: { level: "warn" | "alert"; total: number; limit: number } | null;
   canvasProps: ComponentProps<typeof BoardCanvas>;
   onActivate(key: string): void; onCloseTab(key: string): void; onCloseOtherTabs?(key: string): void;
   onRename(key: string, title: string): void;
@@ -140,7 +139,7 @@ export function AppShell(props: {
   onUnarchiveBoard(path: string): Promise<string | null>; onCopyBoard(path: string): Promise<string | null>;
   onExportBoard(path: string): void; onTogglePackMenu(at: { x: number; y: number }): void;
   onPackMenuPick(action: "importPack" | "exportPack"): void; onPackMenuClose(): void;
-  onDismissTableError(): void; onOpenSettings(): void; onManageBoards(): void; onDismissUsage(): void;
+  onDismissTableError(): void; onOpenSettings(): void; onManageBoards(): void;
   onUnarchive(): void; onCopyArchived(): void; onDismissBoardNotice(): void;
   onReload(key: string): void; onRetrySave(key: string): void; onExportFailure(key: string): void;
   onCloseMissing(key: string): void; onImportPack(): void; onToolbarSlot(slot: HTMLElement | null): void;
@@ -187,7 +186,7 @@ export function AppShell(props: {
         <BoardListDialog openPaths={sessions.map((s) => s.path)} manage={props.manageBoards} at={boardListAnchor} trigger={boardListTrigger.current} onOpen={props.onOpenListItem} onDelete={props.onDeleteBoard} onRename={props.onRenameBoard} onArchive={props.onArchiveBoard} onUnarchive={props.onUnarchiveBoard} onCopy={props.onCopyBoard} onExport={props.onExportBoard} onClose={closeBoardList} />
       )}
       {props.packMenu && <AppPackMenu at={props.packMenu} exportDisabledReason={view.exportDisabled} onPick={props.onPackMenuPick} onClose={props.onPackMenuClose} />}
-      <AppNotices failures={view.failures} tableError={props.tableError} settingsFileProblem={props.settingsFileProblem} settingsOpen={props.settingsOpen} usageNotice={props.usageNotice} activeArchived={view.activeArchived} boardNotice={view.boardNotice} onDismissTableError={props.onDismissTableError} onOpenSettings={props.onOpenSettings} onManageBoards={(t) => openBoardListAt(t, true)} onDismissUsage={props.onDismissUsage} onUnarchive={props.onUnarchive} onCopyArchived={props.onCopyArchived} onDismissBoardNotice={props.onDismissBoardNotice} onReload={props.onReload} onRetrySave={props.onRetrySave} onExportPack={props.onExportFailure} onCloseMissing={props.onCloseMissing} />
+      <AppNotices failures={view.failures} tableError={props.tableError} settingsFileProblem={props.settingsFileProblem} settingsOpen={props.settingsOpen} activeArchived={view.activeArchived} boardNotice={view.boardNotice} onDismissTableError={props.onDismissTableError} onOpenSettings={props.onOpenSettings} onManageBoards={(t) => openBoardListAt(t, true)} onUnarchive={props.onUnarchive} onCopyArchived={props.onCopyArchived} onDismissBoardNotice={props.onDismissBoardNotice} onReload={props.onReload} onRetrySave={props.onRetrySave} onExportPack={props.onExportFailure} onCloseMissing={props.onCloseMissing} />
       <main className="workspace"><AppWorkspace active={view.active} userRoot={userRoot} ready={ready} onCreate={props.onCreate} onImportPack={props.onImportPack} canvasProps={{ ...props.canvasProps, modalOpen: props.canvasProps.modalOpen || (update?.changelogOpen ?? false) }} /></main>
     </div>
   );

@@ -12,7 +12,7 @@ import type { DataRootActions } from "./dataRootMove";
 import { DataRootSection } from "./DataRootSection";
 import { DiagnosticsSection } from "./DiagnosticsSection";
 import type { FeedbackReceiptsControl } from "./useFeedbackReceipts";
-import { UsageSection } from "./UsageSection";
+import { UsageSection } from "../slices/usage/UsageSection";
 
 /** 一次性的提示（底部浮出的那句话）。 */
 function AppToast({ text }: { text: string }) {

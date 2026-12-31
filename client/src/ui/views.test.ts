@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import { newBoard, type Board } from "../core/board";
-import type { BoardListing, Usage } from "../shell/port";
+import type { BoardListing } from "../shell/port";
 import { boardGroups, boardRow, listDescription, listTitle, overSlots, runArchivedAction, runConfirm, slotsFull } from "./boardListView";
 import { slotsRefusal } from "./boardText";
 import { confirmDialog, exportPackStep, exportPlanStep, importOutcome, packImportOutcome, progressDialog } from "./boardPackOps";
@@ -9,7 +9,7 @@ import { dismissible, estimateText, exportButtonLabel, exportSummary, progressMa
 import { applyPasteEffect, decideClipboardPaste, pasteEffect, pastePosition } from "./canvasPasteApply";
 import { canvasClassName, canvasEdges, canvasThemeProps, clientPointOf, dropTargetAt, edgeIdOf, posOf } from "./canvasPoint";
 import { copyOutcome, imageCopyFailureText, imageFormatOf } from "./copySelection";
-import { decideRegenerate, decideRun, modalOpenOf, packExportDisabled, readStartup, restorePlan, saveFailureNotice, usageNoticeVisible } from "./appHelpers";
+import { decideRegenerate, decideRun, modalOpenOf, packExportDisabled, readStartup, restorePlan, saveFailureNotice } from "./appHelpers";
 import {
   baseImageAlt, baseImagePath, clearRects, dragPoint, editStateOf, exportAllImages, exportOneImage,
   initialEditTarget, layerName, layerOcrStyles, layerOcrText, layerStyleOf, overRegionLimit,
@@ -18,42 +18,9 @@ import {
 } from "./previewLogic";
 import { BUILTIN_TABLE } from "../core/capabilities";
 import { settingsFileProblem } from "../slices/modelSources/controller";
-import { canClean, cleanUnreferenced, cleanupNote, limitDraftOf, parseLimitDraft, unreadableNotice, unreferencedSummary, usageBreakdown, usageByDate, usageNoticeOf } from "./usageView";
-
-const sampleUsage = (patch: Partial<Usage> = {}): Usage => ({
-  total_bytes: 1024, boards_bytes: 512, meta_bytes: 256, last_access: 1700000000,
-  by_date: [{ date: "2026-01-01", bytes: 512 }], unreferenced: [{ dir: "d1", bytes: 512, last_write: 1 }],
-  unreadable_board: null, limit_bytes: 2048, limit_level: "warn", ...patch,
-});
 
 describe("UI 视图与纯逻辑合集", () => {
-  it("usageView / settingsFileProblem", async () => {
-    expect(usageNoticeOf(sampleUsage())).toEqual({ level: "warn", total: 1024, limit: 2048 });
-    expect(usageNoticeOf(sampleUsage({ limit_level: null }))).toBeNull();
-    expect(limitDraftOf(null)).toBe("");
-    expect(limitDraftOf(1024 * 1024 * 1.5)).toBe("1.5");
-    expect(parseLimitDraft("  ")).toEqual({ ok: true, bytes: 0 });
-    expect(parseLimitDraft("2")).toEqual({ ok: true, bytes: 2 * 1024 * 1024 });
-    expect(parseLimitDraft("-1").ok).toBe(false);
-    expect(parseLimitDraft("1e20").ok).toBe(false);
-    expect(unreferencedSummary([])).toBe("没有未引用任务目录");
-    expect(unreferencedSummary([{ dir: "d1", bytes: 512, last_write: 1 }])).toContain("1 个未引用任务目录");
-    expect(cleanupNote({ moved: [], skipped: [] })).toContain("0 个任务目录");
-    expect(cleanupNote({ moved: [], skipped: ["a"] })).toContain("未动");
-    expect(canClean(null, false)).toBe(false);
-    expect(canClean(sampleUsage(), true)).toBe(false);
-    expect(canClean(sampleUsage({ unreadable_board: "a" }), false)).toBe(false);
-    expect(canClean(sampleUsage(), false)).toBe(true);
-    expect(unreadableNotice("a")).toContain("a");
-    expect(usageBreakdown(sampleUsage())).toContain("画板");
-    expect(usageByDate(sampleUsage())).toContain("2026-01-01");
-    expect(usageByDate(sampleUsage({ by_date: [] }))).toBe("还没有任务目录");
-    const uport = { usage: { cleanupUnreferenced: vi.fn(async () => ({ moved: [{ dir: "d1", bytes: 1, last_write: 1 }], skipped: [] })) } };
-    expect(await cleanUnreferenced(uport, null)).toEqual({ kind: "done", note: "" });
-    expect(await cleanUnreferenced(uport, sampleUsage())).toMatchObject({ kind: "done" });
-    uport.usage.cleanupUnreferenced.mockRejectedValueOnce(new Error("fail"));
-    expect(await cleanUnreferenced(uport, sampleUsage())).toEqual({ kind: "failed", error: "fail" });
-
+  it("settingsFileProblem", async () => {
     expect(settingsFileProblem("ok")).toBeNull();
     expect(settingsFileProblem("newer")).toContain("更新版本");
     expect(settingsFileProblem("corrupt", 0, "bad")).toContain("bad");
@@ -281,8 +248,6 @@ describe("UI 视图与纯逻辑合集", () => {
     expect(sr.tableError).toContain("nope");
     expect(sr.uiReadFailed).toBe(true);
     expect(restorePlan({ open_boards: ["/a", "/b", "/c"], active_board: "/b" }, ["/a"], ["/c"])).toEqual({ opened: ["/a"], notices: ["找不到画板文件：/b"], activate: "/a" });
-    expect(usageNoticeVisible("warn", "warn")).toBe(false);
-    expect(usageNoticeVisible("alert", "warn")).toBe(true);
     expect(modalOpenOf({ settingsOpen: false, boardListOpen: false, confirmOpen: false, sendTextOpen: false, packDialogOpen: false })).toBe(false);
     expect(packExportDisabled(undefined)).toBe("没有打开的画板");
     expect(packExportDisabled({ status: "corrupt" })).toContain("不能导出");

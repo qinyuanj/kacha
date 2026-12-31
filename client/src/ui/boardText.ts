@@ -2,6 +2,7 @@
 import policy from "../../../contracts/board-policy.json" with { type: "json" };
 import type { ClipboardNotice } from "../core/clipboardDispatch";
 import { MAX_PASTE_BYTES, type PasteRefusal } from "../core/pageInput";
+import { formatBytes } from "../core/formatBytes";
 
 /** 画板已不存在（另一页面删除或改名）。 */
 export const BOARD_MISSING_TEXT = "该画板已不存在，可能已在别处改名或删除";
@@ -56,17 +57,6 @@ export const PACK_IMPORT_TEXT = {
 /** 已超出画板位的老用户：现有画板照常编辑，列表顶部提示。 */
 export const OVER_SLOTS_TEXT = "删除不再需要的画板后才能新建。";
 
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ["KiB", "MiB", "GiB", "TiB"];
-  let v = bytes;
-  let u = -1;
-  do {
-    v /= 1024;
-    u += 1;
-  } while (v >= 1024 && u < units.length - 1);
-  return `${v >= 100 ? Math.round(v) : v.toFixed(1)} ${units[u]}`;
-}
 
 /** 画板体量一律写「约 X」：本机存储按任务目录累加、不去重，可能略大于导出画板包时的预估（#87）。 */
 export const approxSizeText = (bytes: number) => `约 ${formatBytes(bytes)}`;
@@ -74,11 +64,6 @@ export const approxSizeText = (bytes: number) => `约 ${formatBytes(bytes)}`;
 /** 用量提醒里的「管理画板」入口与同名对话框标题。 */
 export const MANAGE_BOARDS_TEXT = "管理画板";
 
-/** 用量接近（warn）/ 达到（alert）上限时说明当前用量与上限；生成照常，不指向任何整理动作。 */
-export const usageLimitText = (level: "warn" | "alert", total: number, limit: number) =>
-  level === "alert"
-    ? `用量已满（${formatBytes(total)} / 上限 ${formatBytes(limit)}），生成不受影响。`
-    : `用量接近上限（${formatBytes(total)} / 上限 ${formatBytes(limit)}），生成不受影响。`;
 
 /** 粘贴（#96）：被拒时的原因文案与超限提示。只读归档沿用共享的 ARCHIVE_TEXT.readOnly。 */
 export const PASTE_TEXT = {

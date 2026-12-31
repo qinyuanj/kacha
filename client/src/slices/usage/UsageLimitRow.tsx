@@ -1,15 +1,10 @@
 import { useEffect, useState } from "react";
-import { errorText } from "../core/errors";
-import { useShell } from "./shell";
+import { useUsageView } from "./context";
 import { limitDraftOf, parseLimitDraft } from "./usageView";
 
-interface Props {
-  limitBytes: number | null;
-  onSaved(): void;
-}
-
-export function UsageLimitRow({ limitBytes, onSaved }: Props) {
-  const port = useShell();
+export function UsageLimitRow() {
+  const usage = useUsageView();
+  const limitBytes = usage.usage?.limit_bytes ?? null;
   const [draft, setDraft] = useState(() => limitDraftOf(limitBytes));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -23,12 +18,8 @@ export function UsageLimitRow({ limitBytes, onSaved }: Props) {
     }
     setBusy(true);
     setError(null);
-    try {
-      await port.usage.setLimit(parsed.bytes);
-      onSaved();
-    } catch (e) {
-      setError(errorText(e));
-    }
+    const result = await usage.setLimit(parsed.bytes);
+    if (!result.ok) setError(result.error);
     setBusy(false);
   };
 

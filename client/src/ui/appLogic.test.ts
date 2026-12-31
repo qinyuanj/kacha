@@ -15,11 +15,11 @@ import {
   boardOpenState, boardTitleOf, cancelTaskOn, checkActive, closeBoardList, failingSessions, historyLabels,
   jumpToTask, openBoardList, openFromList, openManageBoards, packMenuPick, redoOn, togglePackMenu, undoOn,
 } from "./appCallbacks";
-import { AppNotices, ArchivedBar, SaveFailureBar, UsageLimitBar } from "./appNotices";
+import { AppNotices, ArchivedBar, SaveFailureBar } from "./appNotices";
 import { loadSendTextForNode } from "./appRunHooks";
 import { AppPackMenu, AppWorkspace } from "./appShell";
 import { AppShell } from "./appShell";
-import { appView, archivedAction, canvasBoard, createBoardOrExplain, dismissBoardNotice, focusFor, handledOf, lockedOf, orEmpty, settingsEnabled, usageEnabled, usageNoticeOf, versionOrEmpty, versionOrUndefined } from "./appView";
+import { appView, archivedAction, canvasBoard, createBoardOrExplain, dismissBoardNotice, focusFor, handledOf, lockedOf, orEmpty, settingsEnabled, versionOrEmpty, versionOrUndefined } from "./appView";
 import { BoardContext, knownImageInfo, primeImageInfo, useBoardActions, useImageInfo, useImageInfos, useMissingImages, useStoredStatuses } from "./context";
 import { ShellProvider } from "./shell";
 import { useBoardPack } from "./useBoardPack";
@@ -82,8 +82,6 @@ describe("工作台动作、回调、视图、外壳与上下文", () => {
 
     const v = appView({ sessions: [s], activeKey: "k1", userRoot: "/root" });
     expect(v.titleOf("k1")).toBe("A");
-    expect(usageNoticeOf({ level: "warn", total: 1, limit: 2 }, null)?.level).toBe("warn");
-    expect(usageNoticeOf(null, null)).toBeNull();
     await createBoardOrExplain(async () => "full", fn);
     expect(canvasBoard(s, newBoard("E"))).toBe(s.board);
     expect(canvasBoard(undefined, newBoard("E")).title).toBe("E");
@@ -94,7 +92,6 @@ describe("工作台动作、回调、视图、外壳与上下文", () => {
     expect(versionOrUndefined(null)).toBeUndefined();
     expect(versionOrEmpty(null)).toBe("");
     expect(settingsEnabled(true, "/r")).toBe(true);
-    expect(usageEnabled(true, "/r")).toBe(true);
     dismissBoardNotice(s, fn);
     dismissBoardNotice(newer, fn);
     await archivedAction(null, async () => null, fn);
@@ -171,13 +168,13 @@ describe("工作台动作、回调、视图、外壳与上下文", () => {
       packMenu: { x: 1, y: 2 }, boardListOpen: true, manageBoards: false, settingsLoaded: true, runIndicator: indicator,
       theme: { choice: "light", effective: "light", choose: vi.fn() },
       tableError: "tErr", settingsFileProblem: "sErr", settingsOpen: false,
-      usageNotice: { level: "alert", total: 2, limit: 1 }, canvasProps: { board: s.board } as never,
+      canvasProps: { board: s.board } as never,
       onActivate: vi.fn(), onCloseTab: vi.fn(), onRename: vi.fn(), onCreate: vi.fn(), onOpenList: vi.fn(),
       onExportPack: vi.fn(), onOpenFeedback: vi.fn(),
       onOpenListItem: vi.fn(), onCloseBoardList: vi.fn(), onDeleteBoard: vi.fn(), onArchiveBoard: vi.fn(),
       onUnarchiveBoard: vi.fn(), onCopyBoard: vi.fn(), onExportBoard: vi.fn(), onTogglePackMenu: vi.fn(),
       onPackMenuPick: vi.fn(), onPackMenuClose: vi.fn(), onDismissTableError: vi.fn(), onOpenSettings: vi.fn(),
-      onManageBoards: vi.fn(), onDismissUsage: vi.fn(), onUnarchive: vi.fn(), onCopyArchived: vi.fn(),
+      onManageBoards: vi.fn(), onUnarchive: vi.fn(), onCopyArchived: vi.fn(),
       onDismissBoardNotice: vi.fn(), onReload: vi.fn(), onRetrySave: vi.fn(), onExportFailure: vi.fn(),
       onCloseMissing: vi.fn(), onImportPack: vi.fn(), onToolbarSlot: vi.fn(),
     };
@@ -185,7 +182,6 @@ describe("工作台动作、回调、视图、外壳与上下文", () => {
     expect(container.textContent).toContain("tErr");
     await act(async () => root.render(createElement(AppNotices, { ...shellProps, failures: [{ key: "k1", board: s.board, saveError: "se", missing: false, conflicted: true }], activeArchived: true, boardNotice: "bn", onExportPack: vi.fn() })));
     await act(async () => root.render(createElement(SaveFailureBar, { board: s.board, saveError: "se", missing: false, conflicted: false, onReload: vi.fn(), onRetry: vi.fn(), onExport: vi.fn(), onClose: vi.fn() })));
-    await act(async () => root.render(createElement(UsageLimitBar, { level: "warn", total: 1, limit: 2, onManage: vi.fn(), onDismiss: vi.fn() })));
     await act(async () => root.render(createElement(ArchivedBar, { onUnarchive: vi.fn(), onCopy: vi.fn() })));
     await act(async () => root.render(createElement(AppPackMenu, { at: { x: 0, y: 0 }, exportDisabledReason: "none", onPick: vi.fn(), onClose: vi.fn() })));
     await act(async () => root.render(createElement(AppWorkspace, { active: { key: "k", path: "/n", status: "newer", version: 99 }, userRoot: "/r", ready: true, onCreate: vi.fn(), onImportPack: vi.fn(), canvasProps: {} as never })));

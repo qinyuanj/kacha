@@ -1,5 +1,4 @@
 import type { Board } from "../core/board";
-import type { SizeTier } from "../core/boardSize";
 import { effectiveTable, type CapabilityTable } from "../core/capabilities";
 import { errorText } from "../core/errors";
 import { regenerateDispatch, runDispatch, type ConfirmItem } from "../core/submission";
@@ -62,9 +61,6 @@ export const discardMissingText = `画板文件已不存在，关闭后本页内
 export const boardMissingText = "画板不存在，可能已在别处改名或删除；请刷新列表";
 export const boardRenamedText = "画板不存在，可能已在别处改名；请刷新列表";
 export const errorMessage = (e: unknown) => errorText(e);
-
-export const usageNoticeVisible = (level: SizeTier | null, dismissed: SizeTier | null): boolean =>
-  !!level && !(dismissed === "alert" || dismissed === level);
 
 export const modalOpenOf = (s: {
   settingsOpen: boolean; boardListOpen: boolean; confirmOpen: boolean;

@@ -3,7 +3,6 @@ import type { Board } from "./core/board";
 import { BUILTIN_TABLE, type CapabilityTable } from "./core/capabilities";
 import type { BoardChange } from "./core/edit";
 import type { Runner, RunTarget } from "./core/runner";
-import { useUsageLimit } from "./ui/useUsageLimit";
 import { useRunner } from "./ui/useRunner";
 import { useAppTheme } from "./ui/useTheme";
 import { useBoardPack } from "./ui/useBoardPack";
@@ -28,7 +27,6 @@ import {
   lockedOf,
   orEmpty,
   settingsEnabled,
-  usageEnabled,
   versionOrEmpty,
   versionOrUndefined,
   canvasBoard,
@@ -37,10 +35,10 @@ import {
   focusFor,
   openFromList,
   packMenuPick,
-  usageNoticeOf,
 } from "./ui/appView";
 import { UpdateProvider } from "./slices/update/context";
 import type { UpdateWorkbenchPort } from "./slices/update/ports";
+import { UsageProvider, useOptionalUsageView } from "./slices/usage/context";
 import {
   activateBoard,
   boardFileOf,
@@ -277,11 +275,13 @@ export function App({ version }: AppProps) {
   const store = useAppState();
   const [table, setTable] = useState<CapabilityTable>(BUILTIN_TABLE);
   const toast = useCallback((message: string) => store.setToastText(message), [store.setToastText]);
-  // 工作台根部单次挂载模型来源切片上下文：来源投影、收藏、并发与续查判定由节点直接消费。
+  // 工作台根部挂载存储用量切片上下文：顶栏提醒、高级设置面板与窄刷新触发器共享同一控制器。
   return (
-    <ModelSourcesProvider port={port.core.modelSources} table={table} onNotice={toast}>
-      <AppWorkbench version={version} store={store} table={table} setTable={setTable} />
-    </ModelSourcesProvider>
+    <UsageProvider host={port.usage} enabled={store.state.metadataReady && !!port.userRoot}>
+      <ModelSourcesProvider port={port.core.modelSources} table={table} onNotice={toast}>
+        <AppWorkbench version={version} store={store} table={table} setTable={setTable} />
+      </ModelSourcesProvider>
+    </UsageProvider>
   );
 }
 
@@ -295,6 +295,7 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
   const userRoot = port.userRoot;
   const feedbackReceipts = useFeedbackReceipts(port);
   const { state } = store;
+  const usage = useOptionalUsageView();
   const modelSources = useModelSourcesView();
   const settings = modelSources.snapshot;
   const settingsController = modelSources.controller;
@@ -537,8 +538,6 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
   }, [ready, uiSignature, toast]);
 
   const view = appView({ sessions, activeKey, userRoot });
-  const usageLimit = useUsageLimit(usageEnabled(state.metadataReady, userRoot));
-  const usageNotice = usageNoticeOf(usageLimit.notice, state.usageDismissed);
   const modalOpen = modalOpenOf({
     settingsOpen: state.settingsOpen, boardListOpen: state.boardListOpen,
     confirmOpen: state.confirm !== null, sendTextOpen: state.sendText !== null, packDialogOpen: pack.dialog !== null,
@@ -567,7 +566,6 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
         settingsLoaded={settingsEnabled(settings.loaded, userRoot)} tableError={state.tableError}
         settingsFileProblem={settings.fileProblem} settingsOpen={state.settingsOpen}
         feedbackUnread={feedbackReceipts.unreadCount} feedbackNeedsInfo={feedbackReceipts.needsInfoCount}
-        usageNotice={usageNotice}
         runIndicator={{
           active: runState.active, activity: runState.activity, titleOf: view.titleOf,
           onJump: (t) => jumpToTask(boards.setActiveKey, store.setFocus, state.focus, t),
@@ -590,7 +588,7 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
         onCopyTab={copyTab} onArchiveTab={archiveTab} onUnarchiveTab={unarchiveTab} onNotify={toast}
         onTabMenuOpenChange={setTabMenuOpen}
         onOpenListItem={(path) => openFromList(openPath, toast, path)}
-        onCloseBoardList={() => { closeBoardList(store.setBoardListOpen, store.setManageBoards); usageLimit.refresh(); }}
+        onCloseBoardList={() => { closeBoardList(store.setBoardListOpen, store.setManageBoards); usage?.trigger.refresh(); }}
         onDeleteBoard={deleteBoardAt} onRenameBoard={boards.renameBoardAt} onArchiveBoard={archiveBoardAtPath}
         onUnarchiveBoard={boards.unarchiveBoard} onCopyBoard={boards.copyAsNewBoard}
         onExportBoard={(path) => void exportBoardAt(path).catch((e) => toast(errorText(e)))}
@@ -599,7 +597,6 @@ function AppWorkbench({ version, store, table, setTable }: AppProps & {
         onPackMenuClose={() => store.setPackMenu(null)} onDismissTableError={() => store.setTableError(null)}
         onOpenSettings={() => store.setSettingsOpen(true)}
         onManageBoards={() => openManageBoards(boards.flushAll, store.setManageBoards, store.setBoardListOpen)}
-        onDismissUsage={() => store.setUsageDismissed(usageNotice?.level ?? null)}
         onUnarchive={() => void archivedAction(view.archived, boards.unarchiveBoard, toast)}
         onCopyArchived={() => void archivedAction(view.archived, boards.copyAsNewBoard, toast)}
         onDismissBoardNotice={() => dismissBoardNotice(view.active, boards.dismissNotice)}

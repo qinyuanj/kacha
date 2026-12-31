@@ -4,17 +4,14 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, serializeSettings } from "../core/settings";
 import { BUILTIN_TABLE } from "../core/capabilities";
-import type { Usage } from "../shell/port";
+import type { Usage } from "../slices/usage";
 import { createFakePort, type FakePort } from "../shell/testing/fakePort";
 import { DataRootSection } from "./DataRootSection";
 import { diagnosticsMessageOf } from "./DiagnosticsSection";
 import { AppOverlays } from "./appDialogs";
 import { ShellProvider } from "./shell";
-import { UsageLimitRow } from "./UsageLimitRow";
-import { UsageRecycle } from "./UsageRecycle";
-import { UsageSection } from "./UsageSection";
-import { useUsageLimit } from "./useUsageLimit";
 import { ModelSourcesProvider, useModelSourcesView, type ModelSourcesController, type ModelSourcesSnapshot } from "../slices/modelSources";
+import { UsageProvider } from "../slices/usage";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -26,7 +23,11 @@ afterEach(async () => { await act(async () => root.unmount()); container.remove(
 const renderIn = (port: FakePort, el: ReturnType<typeof createElement>) =>
   act(async () => root.render(createElement(ShellProvider, {
     port,
-    children: createElement(ModelSourcesProvider, { port: port.core.modelSources, table: BUILTIN_TABLE, children: el }),
+    children: createElement(UsageProvider, {
+      host: port.usage,
+      enabled: true,
+      children: createElement(ModelSourcesProvider, { port: port.core.modelSources, table: BUILTIN_TABLE, children: el }),
+    }),
   })));
 
 const sampleUsage = (patch: Partial<Usage> = {}): Usage => ({
@@ -38,46 +39,11 @@ const sampleUsage = (patch: Partial<Usage> = {}): Usage => ({
 const dataRootActions = () => ({ guard: () => ({ pending: 0, packBusy: false, moving: false }), prepare: async () => undefined, finish: vi.fn(), rebaseUiState: async () => undefined });
 
 describe("设置、诊断、数据根与用量界面", () => {
-  it("DataRootSection / UsageSection / UsageLimitRow / UsageRecycle / useUsageLimit", async () => {
+  it("DataRootSection 迁移数据根", async () => {
     const port = createFakePort({ pickTargets: ["D:/moved"], moveFiles: 1 });
-    port.usage.usage = async () => sampleUsage();
-    port.usage.recycle = async () => [
-      { id: "r1", dir: "2026-01-01/t1", bytes: 1024, cleaned_at: 1700000000, location: "/rec/r1", expired: false },
-      { id: "r2", dir: "2026-01-01/t2", bytes: 512, cleaned_at: 1600000000, location: "/rec/r2", expired: true },
-    ];
-    const setLimit = vi.fn(async () => undefined);
-    const restore = vi.fn(async () => undefined);
-    const purge = vi.fn(async () => undefined);
-    port.usage.setLimit = setLimit;
-    port.usage.restore = restore;
-    port.usage.purgeExpired = purge;
-
     await renderIn(port, createElement(DataRootSection, { actions: dataRootActions() }));
     await act(async () => container.querySelector("button")!.click());
     expect(container.textContent).toContain("D:/moved");
-
-    await renderIn(port, createElement(UsageSection));
-    const cleanBtn = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("清理未引用"))!;
-    await act(async () => cleanBtn.click());
-    const confirmBtn = container.querySelector(".modal button.primary, .modal button.danger") as HTMLButtonElement | null;
-    if (confirmBtn) await act(async () => confirmBtn.click());
-
-    await renderIn(port, createElement(UsageLimitRow, { limitBytes: 1024 * 1024, onSaved: vi.fn() }));
-    const input = container.querySelector("input")!;
-    await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "10"); input.dispatchEvent(new Event("input", { bubbles: true })); });
-    await act(async () => container.querySelector("button")!.click());
-    expect(setLimit).toHaveBeenCalled();
-
-    await renderIn(port, createElement(UsageRecycle, { onChanged: vi.fn() }));
-    await act(async () => ([...container.querySelectorAll("button")].find((b) => b.textContent?.includes("恢复"))!).click());
-    expect(restore).toHaveBeenCalledWith("r1");
-    await act(async () => ([...container.querySelectorAll("button")].find((b) => b.textContent?.includes("清理期满项"))!).click());
-    expect(purge).toHaveBeenCalled();
-
-    let got: unknown = null;
-    function Probe({ enabled }: { enabled: boolean }) { got = useUsageLimit(enabled).notice; return null; }
-    await renderIn(port, createElement(Probe, { enabled: true }));
-    expect(got).toMatchObject({ level: "warn" });
   });
 
   it("AppOverlays 等设置加载后才挂载切片设置弹窗，并通过具名插槽注入数据根、诊断与用量", async () => {
