@@ -26,6 +26,10 @@ export interface UsagePortHarness {
   limitValues(): readonly number[];
 }
 
+export function unreadableCleanupMessage(board: string): string {
+  return `画板读不懂（${board}），拒绝清理`;
+}
+
 const EMPTY_USAGE: Usage = {
   total_bytes: 0, boards_bytes: 0, meta_bytes: 0, last_access: 0, by_date: [],
   unreferenced: null, unreadable_board: null, limit_bytes: null, limit_level: null,
@@ -97,6 +101,8 @@ export class FakeUsagePort implements UsagePort {
     const outcome = this.cleanupQueue.shift();
     if (outcome instanceof Error) throw outcome;
     if (outcome) return outcome;
+    const unreadableBoard = this.currentUsage.unreadable_board;
+    if (unreadableBoard) throw new Error(unreadableCleanupMessage(unreadableBoard));
     const candidates = this.currentUsage.unreferenced ?? [];
     const moved: UsageCandidate[] = [];
     const skipped: string[] = [];

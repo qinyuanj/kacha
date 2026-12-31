@@ -2,7 +2,7 @@
 import { desktopUsageStore } from "../desktopStores";
 import type { DesktopCleanupResult, DesktopUsage, DesktopUsageBridge, DesktopUsageOutcome } from "../desktop";
 import type { CleanupResult, RecycleEntry, Usage, UsageCandidate } from "../../slices/usage/ports";
-import type { UsagePortHarness } from "../../slices/usage/testing/fakeUsagePort";
+import { unreadableCleanupMessage, type UsagePortHarness } from "../../slices/usage/testing/fakeUsagePort";
 
 const EMPTY_USAGE: Usage = {
   total_bytes: 0, boards_bytes: 0, meta_bytes: 0, last_access: 0, by_date: [],
@@ -49,6 +49,10 @@ export function createDesktopUsageHarness(options: { usage?: Partial<Usage>; rec
       const outcome = cleanupQueue.shift();
       if (outcome instanceof Error) throw outcome;
       if (outcome) return outcome;
+      const unreadableBoard = currentUsage.unreadable_board;
+      if (unreadableBoard) {
+        return { ok: false, kind: "invalid", message: unreadableCleanupMessage(unreadableBoard), moved: [], skipped: [], failed: [] };
+      }
       const candidates = currentUsage.unreferenced ?? [];
       const moved: UsageCandidate[] = [];
       const skipped: string[] = [];

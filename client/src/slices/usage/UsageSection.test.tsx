@@ -112,4 +112,27 @@ describe("存储用量与回收区切片界面", () => {
     await vi.waitFor(() => expect(container.querySelector(".usage-limit-notice")?.textContent).toContain("用量已满"));
     expect(container.querySelector("[data-testid=probe-notice]")?.textContent).toBe("alert");
   });
+
+  it("同一 Provider 内关闭并重开设置会重新读取回收区到期状态", async () => {
+    const recycle = [
+      { id: "r1", dir: "t1", bytes: 10, cleaned_at: 1, location: "/rec/r1", expired: false },
+    ];
+    const fake = createFakeUsagePort({ usage: usageOf(), recycle });
+    await renderWithUsage(fake, createElement(UsageSection));
+    await vi.waitFor(() => expect(container.querySelectorAll("[data-testid=recycle-entry]")).toHaveLength(1));
+    expect(container.textContent).toContain("保留中");
+    expect((container.querySelector("[data-testid=recycle-purge]") as HTMLButtonElement).disabled).toBe(true);
+    const recycleCalls = fake.calls().recycle;
+    await act(async () => {
+      root.render(createElement(UsageProvider, { host: fake.port, enabled: true, children: null }));
+    });
+    fake.setRecycle([{ ...recycle[0], expired: true }]);
+    await act(async () => {
+      root.render(createElement(UsageProvider, { host: fake.port, enabled: true, children: createElement(UsageSection) }));
+    });
+    await vi.waitFor(() => expect(container.textContent).toContain("已期满"));
+    expect(container.textContent).not.toContain("保留中");
+    expect(fake.calls().recycle).toBeGreaterThan(recycleCalls);
+    expect((container.querySelector("[data-testid=recycle-purge]") as HTMLButtonElement).disabled).toBe(false);
+  });
 });

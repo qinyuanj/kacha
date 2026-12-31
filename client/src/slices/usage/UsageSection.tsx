@@ -76,7 +76,7 @@ export function UsageSection() {
   const usage = useUsageView();
   useEffect(() => {
     void usage.controller.refresh();
-    void usage.controller.loadRecycle();
+    void usage.controller.loadRecycle(true);
   }, [usage.controller]);
   const current = usage.usage;
 
