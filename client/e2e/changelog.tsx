@@ -10,8 +10,7 @@ import {
   CONTROLLED_CURRENT_VERSION,
 } from "./changelogFixture";
 
-const environment = createFakeUpdateEnvironment();
-environment.host.queueContributors([...CONTROLLED_CONTRIBUTORS]);
+const environment = createFakeUpdateEnvironment({ contributors: [...CONTROLLED_CONTRIBUTORS] });
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
